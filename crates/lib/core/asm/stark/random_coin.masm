@@ -452,6 +452,7 @@ pub proc init_seed()
     # Absorb PCS parameters as one full Eidos block:
     # [nq, query_pow_bits, deep_pow_bits, folding_pow_bits,
     #  log_blowup, log_final_degree, fold_arity, 0].
+    # The final felt is the schedule mode; zero selects one FRI difficulty for every fold.
     mem_load.FOLDING_POW_BITS_PTR
     mem_load.DEEP_POW_BITS_PTR
     mem_load.QUERY_POW_BITS_PTR
@@ -465,8 +466,11 @@ pub proc init_seed()
     exec.eidos_absorb_block
     #=> [...]
 
-    # Bind the trusted preprocessed-trace commitment before statement-owned inputs, matching
-    # `StarkProof::from_data`. It remains buffered until the claim commitment completes the block.
+    # Bind [auxiliary difficulty, composition difficulty, OOD difficulty, explicit schedule
+    # length]. All four are zero for the recursive verifier's supported settings.
+    padw exec.eidos_observe_word
+
+    # Bind the trusted preprocessed-trace commitment before statement-owned inputs.
     padw mem_loadw_le.PREPROCESSED_TRACE_COM_PTR
     exec.eidos_observe_word
 

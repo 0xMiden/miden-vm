@@ -5,7 +5,6 @@
 //! profiling binaries.
 
 use crate::pcs::{
-    deep::DeepParams,
     fri::{FriParams, fold::FriFold},
     params::PcsParams,
 };
@@ -61,40 +60,31 @@ pub const PARALLEL_STR: &str = if cfg!(feature = "concurrent") {
 /// (`log_quotient_degree = 3`).
 pub const TEST_PCS_PARAMS: PcsParams = PcsParams {
     log_blowup: 3,
-    deep: DeepParams { deep_pow_bits: 0 },
     fri: FriParams {
         fold: FRI_FOLD_ARITY_4,
         log_final_degree: 2,
-        folding_pow_bits: 0,
     },
     num_queries: 2,
-    query_pow_bits: 0,
 };
 
 /// PCS parameters for benchmarks (realistic security, zero PoW).
 pub const BENCH_PCS_PARAMS: PcsParams = PcsParams {
     log_blowup: 2,
-    deep: DeepParams { deep_pow_bits: 0 },
     fri: FriParams {
         fold: FRI_FOLD_ARITY_4,
         log_final_degree: 8,
-        folding_pow_bits: 0,
     },
     num_queries: 30,
-    query_pow_bits: 0,
 };
 
 /// PCS parameters for quotient commit benchmarks (lower blowup, single query).
 pub const QC_PCS_PARAMS: PcsParams = PcsParams {
     log_blowup: 1,
-    deep: DeepParams { deep_pow_bits: 0 },
     fri: FriParams {
         fold: FRI_FOLD_ARITY_4,
         log_final_degree: 0,
-        folding_pow_bits: 0,
     },
     num_queries: 1,
-    query_pow_bits: 0,
 };
 
 /// Constraint degree used in quotient commit benchmarks (matches KeccakAir).

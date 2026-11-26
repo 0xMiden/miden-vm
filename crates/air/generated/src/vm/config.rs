@@ -4,7 +4,8 @@
 //! identities. Concrete runtime configuration construction belongs to the VM STARK backend.
 
 use miden_core::Felt;
-pub use miden_stark::{config::RelationDigest, pcs::PcsParams};
+use miden_stark::grinding::{FoldingGrinding, PcsGrinding};
+pub use miden_stark::{config::RelationDigest, grinding::GrindingSchedule, pcs::PcsParams};
 
 // PCS PARAMETERS
 // ================================================================================================
@@ -16,30 +17,33 @@ pub const LOG_FOLDING_ARITY: u8 = 2;
 /// Log2 of the final polynomial degree (degree = 128).
 const LOG_FINAL_DEGREE: u8 = 7;
 /// Proof-of-work bits for FRI folding challenges.
-pub(crate) const FOLDING_POW_BITS: usize = 4;
+const FOLDING_POW_BITS: u8 = 4;
 /// Proof-of-work bits for DEEP composition polynomial.
-pub(crate) const DEEP_POW_BITS: usize = 12;
+const DEEP_POW_BITS: u8 = 12;
 /// Number of FRI query repetitions.
 const NUM_QUERIES: usize = 27;
 /// Proof-of-work bits for the query phase. Together with 27 queries, this gives the query round
 /// exactly 96 conjectured bits; lowering either value drops the preset below that target.
-const QUERY_POW_BITS: usize = 17;
+const QUERY_POW_BITS: u8 = 17;
 
-/// Default PCS parameters shared by all hash function configurations.
+/// Default PCS geometry shared by all hash function configurations.
 ///
 /// These are protocol constants. They must not depend on the process environment or benchmark
 /// settings because the same factory is used by production provers and verifiers.
 pub fn pcs_params() -> PcsParams {
-    PcsParams::new(
-        LOG_BLOWUP,
-        LOG_FOLDING_ARITY,
-        LOG_FINAL_DEGREE,
-        FOLDING_POW_BITS,
-        DEEP_POW_BITS,
-        NUM_QUERIES,
-        QUERY_POW_BITS,
-    )
-    .expect("invalid PCS parameters")
+    PcsParams::new(LOG_BLOWUP, LOG_FOLDING_ARITY, LOG_FINAL_DEGREE, NUM_QUERIES)
+        .expect("invalid PCS parameters")
+}
+
+/// Default grinding schedule shared by all hash function configurations.
+///
+/// It grinds only before the PCS challenges, with one difficulty for every FRI fold, which is the
+/// schedule the recursive verifier supports.
+pub fn grinding() -> GrindingSchedule {
+    let folding = FoldingGrinding::uniform(FOLDING_POW_BITS);
+    let pcs = PcsGrinding::new(DEEP_POW_BITS, folding, QUERY_POW_BITS)
+        .expect("invalid grinding schedule");
+    GrindingSchedule::from_pcs(pcs)
 }
 
 /// Version of the VM external multi-AIR statement semantics.

@@ -262,10 +262,7 @@ fn bench_pcs_params() -> PcsParams {
         3,  // log_blowup (must be >= max log_qd = 3)
         2,  // log_folding_arity (arity 4)
         2,  // log_final_degree
-        0,  // folding_pow_bits
-        0,  // deep_pow_bits
         30, // num_queries
-        0,  // query_pow_bits
     )
     .expect("valid PCS params")
 }
@@ -277,8 +274,13 @@ fn run_prove(
     core_height: usize,
     chip_height: usize,
 ) {
-    let config =
-        GenericStarkConfig::new(bench_pcs_params(), test_lmcs(), Dft::default(), test_challenger());
+    let config = GenericStarkConfig::new(
+        bench_pcs_params(),
+        miden_stark::grinding::GrindingSchedule::NONE,
+        test_lmcs(),
+        Dft::default(),
+        test_challenger(),
+    );
 
     let core_air = OverrideConstraintDegree {
         inner: BenchAir { kind: BenchAirKind::Core },

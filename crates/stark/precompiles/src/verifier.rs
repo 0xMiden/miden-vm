@@ -2,7 +2,10 @@
 
 use alloc::{vec, vec::Vec};
 
-use miden_air::precompiles::{ChipletAir, ChipletMultiAir, policy::precompile_pcs_params};
+use miden_air::precompiles::{
+    ChipletAir, ChipletMultiAir,
+    policy::{precompile_grinding, precompile_pcs_params},
+};
 use miden_core::{
     Felt,
     deferred::DeferredRoot,
@@ -13,7 +16,7 @@ use miden_serde_utils::deserialize_schema_exact;
 use miden_stark::{
     PreprocessedValidationError, StarkConfig, VerifierError, VerifierInstance,
     air::Statement,
-    config::{blake3_256_config, keccak_config, observe_protocol_params},
+    config::{blake3_256_config, keccak_config, protocol_challenger},
     lmcs::Lmcs as LmcsTrait,
     proof::StarkProofData,
 };
@@ -36,20 +39,6 @@ pub fn verify_deferred(
     proof: &StarkProof,
     public_root: DeferredRoot,
 ) -> Result<ProofSecurityParameters, VerifyError> {
-    let (log_max_height, alignment) = verify_stark(proof, public_root)?;
-
-    Ok(security::proof_security_parameters(
-        &precompile_pcs_params(),
-        log_max_height,
-        alignment,
-        proof.hash_fn(),
-    ))
-}
-
-fn verify_stark(
-    proof: &StarkProof,
-    public_root: DeferredRoot,
-) -> Result<(u32, usize), VerifyError> {
     if proof.bytes().len() > MAX_STARK_PROOF_BYTES {
         return Err(VerifyError::ProofTooLarge {
             size: proof.bytes().len(),
@@ -60,26 +49,35 @@ fn verify_stark(
     let params = precompile_pcs_params();
     match proof.hash_fn() {
         HashFunction::Blake3_256 => {
-            let config = blake3_256_config(params, PRECOMPILE_RELATION_DIGEST);
+            let config =
+                blake3_256_config(params, precompile_grinding(), PRECOMPILE_RELATION_DIGEST);
             verify_stark_with_config(
                 &config,
+                proof.hash_fn(),
                 commitments::BLAKE3.into(),
                 proof.bytes(),
                 public_root,
             )
         },
         HashFunction::Keccak => {
-            let config = keccak_config(params, PRECOMPILE_RELATION_DIGEST);
+            let config = keccak_config(params, precompile_grinding(), PRECOMPILE_RELATION_DIGEST);
             verify_stark_with_config(
                 &config,
+                proof.hash_fn(),
                 commitments::KECCAK.into(),
                 proof.bytes(),
                 public_root,
             )
         },
         HashFunction::Eidos => {
-            let config = eidos_config(params, PRECOMPILE_RELATION_DIGEST);
-            verify_stark_with_config(&config, commitments::EIDOS.into(), proof.bytes(), public_root)
+            let config = eidos_config(params, precompile_grinding(), PRECOMPILE_RELATION_DIGEST);
+            verify_stark_with_config(
+                &config,
+                proof.hash_fn(),
+                commitments::EIDOS.into(),
+                proof.bytes(),
+                public_root,
+            )
         },
     }
 }
@@ -89,10 +87,11 @@ type PreprocessedCommitment<SC> =
 
 fn verify_stark_with_config<SC>(
     config: &SC,
+    hash_fn: HashFunction,
     preprocessed_commitment: PreprocessedCommitment<SC>,
     proof_bytes: &[u8],
     public_root: DeferredRoot,
-) -> Result<(u32, usize), VerifyError>
+) -> Result<ProofSecurityParameters, VerifyError>
 where
     SC: StarkConfig<Felt, QuadFelt>,
     <SC::Lmcs as LmcsTrait>::Commitment: DeserializeOwned,
@@ -111,14 +110,19 @@ where
     )
     .expect("chiplet statement inputs are valid");
 
-    let mut challenger = config.challenger();
-    observe_protocol_params(config.pcs(), &mut challenger);
+    let challenger = protocol_challenger(config);
 
     VerifierInstance::new(config, &statement, Some(preprocessed_commitment))?
         .verify(&proof, challenger)?;
 
     let log_max_height = u32::from(proof.log_trace_heights().iter().copied().max().unwrap_or(0));
-    Ok((log_max_height, config.lmcs().alignment()))
+    Ok(security::proof_security_parameters(
+        config.pcs(),
+        config.grinding(),
+        log_max_height,
+        config.lmcs().alignment(),
+        hash_fn,
+    ))
 }
 
 /// Why precompile STARK verification rejected a proof.

@@ -9,6 +9,7 @@ use tracing::{debug_span, trace_span};
 
 use crate::{
     domain::{Coset, LiftedDomain},
+    grinding::FoldingGrinding,
     lmcs::{Lmcs, LmcsTree, tree_indices::TreeIndices},
     pcs::fri::FriParams,
     transcript::ProverChannel,
@@ -91,7 +92,8 @@ where
     /// send the polynomial directly. The query phase then spot-checks that each fold was
     /// performed correctly.
     pub fn new<Ch>(
-        params: &FriParams,
+        params: FriParams,
+        folding: &FoldingGrinding,
         lmcs: &L,
         domain: &LiftedDomain<F>,
         evals: Vec<EF>,
@@ -102,14 +104,13 @@ where
     {
         let log_arity = params.fold.log_arity();
         let arity = params.fold.arity();
-        let log_blowup = domain.log_blowup();
         let mut subgroup = *domain.lde_coset().subgroup();
 
-        let mut folded_trees = Vec::new();
+        let difficulties = params.round_difficulties(domain, folding);
+        let mut folded_trees = Vec::with_capacity(difficulties.len());
 
         debug_assert_eq!(evals.len(), subgroup.size(), "evals length must match subgroup size");
         let final_poly_len = params.final_poly_len(domain);
-        let final_domain_size = final_poly_len << log_blowup;
 
         // ─────────────────────────────────────────────────────────────────────────
         // Precompute s_inv for all cosets
@@ -142,8 +143,7 @@ where
         reverse_slice_index_bits(&mut s_invs);
 
         let mut folded_evals = evals;
-        while subgroup.size() > final_domain_size {
-            let round = folded_trees.len();
+        for (round, bits) in difficulties.enumerate() {
             let domain_size = subgroup.size();
             let folded_subgroup = subgroup.shrink(log_arity);
 
@@ -171,8 +171,8 @@ where
             // Grind and sample folding challenge beta
             // ─────────────────────────────────────────────────────────────────────
             let _pow_witness =
-                trace_span!(target: "miden::vm::prove", "FRI folding grind", round, bits = params.folding_pow_bits)
-                    .in_scope(|| channel.grind(params.folding_pow_bits));
+                trace_span!(target: "miden::vm::prove", "FRI folding grind", round, bits)
+                    .in_scope(|| channel.grind(bits));
             let beta: EF = channel.sample_algebra_element();
 
             // ─────────────────────────────────────────────────────────────────────
@@ -214,7 +214,6 @@ where
         // ─────────────────────────────────────────────────────────────────────────
         // Extract final polynomial coefficients
         // ─────────────────────────────────────────────────────────────────────────
-        // The remaining evaluations are on a domain of size `final_domain_size`.
         // The remaining polynomial has at most `final_poly_len` coefficients:
         // 1. Take the first `final_poly_len` evaluations (others are redundant due to blowup)
         // 2. Convert from bit-reversed to standard order
@@ -253,7 +252,7 @@ where
     /// bit-reversed order).
     pub fn prove_queries<Ch>(
         &self,
-        params: &FriParams,
+        params: FriParams,
         lmcs: &L,
         mut tree_indices: TreeIndices,
         channel: &mut Ch,

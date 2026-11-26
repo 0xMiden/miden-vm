@@ -207,18 +207,23 @@ where
     /// 0. Reconstruct and validate AIR ordering from the proof heights, observe the optional
     ///    preprocessed commitment, then absorb statement-owned inputs and trace-shape data.
     /// 1. Receive the main trace commitment.
-    /// 2. Sample randomness for auxiliary traces.
+    /// 2. Check the grinding witness, then sample randomness for auxiliary traces.
     /// 3. Receive the auxiliary trace commitment.
     /// 4. Receive auxiliary values, per AIR instance in proof order.
-    /// 5. Sample the constraint folding challenge `alpha` and accumulation challenge `beta`.
+    /// 5. Check the grinding witness, then sample constraint folding `alpha` and accumulation
+    ///    `beta`.
     /// 6. Receive the quotient commitment.
-    /// 7. Sample the OOD point `z`.
+    /// 7. Check the grinding witness, then sample the OOD point `z`.
     /// 8. Build PCS commitment groups, including per-group tree depths for any virtually lifted
     ///    preprocessed tree.
     /// 9. Parse the PCS sub-proof via `PcsProof::read_from_channel`.
     ///
-    /// Does **not** verify constraints or check the quotient identity.
-    /// Finalizes the transcript and returns the digest alongside the parsed view.
+    /// For a Miden instance, initialize `challenger` with
+    /// [`protocol_challenger(config)`](crate::config::protocol_challenger) using the verifier
+    /// instance's config.
+    ///
+    /// Returns the parsed proof and the digest of the consumed transcript. Use
+    /// [`VerifierInstance::verify`](crate::VerifierInstance::verify) to authenticate the proof.
     #[allow(clippy::type_complexity)]
     pub fn from_data<MA, SC>(
         instance: &VerifierInstance<'_, L::F, EF, MA, SC>,
@@ -252,7 +257,8 @@ where
         let log_blowup = config.pcs().log_blowup();
         let log_max_trace_height = trace_order.max_log_height();
         let max_lde_domain = LiftedDomain::<L::F>::try_canonical(log_max_trace_height, log_blowup)?;
-        config.pcs().validate_domain(&max_lde_domain)?;
+        let grinding = config.grinding();
+        config.pcs().validate_domain(&max_lde_domain, grinding)?;
 
         // The preprocessed commitment is a trusted statement input and must be bound
         // before the rest of the instance data, matching the prover/verifier transcript.
@@ -292,6 +298,9 @@ where
         let max_num_randomness =
             proof_ordered_airs.iter().map(|air| air.num_randomness()).max().unwrap_or(0);
 
+        // Check the outer witnesses to reproduce the verifier's challenges. The structured
+        // proof carries only the PCS witnesses, which the recursive verifier reads from advice.
+        channel.grind(grinding.auxiliary())?;
         for _ in 0..max_num_randomness {
             let _: EF = channel.sample_algebra_element();
         }
@@ -312,6 +321,7 @@ where
 
         // 5. Sample constraint folding alpha and accumulation beta; the draws stay because
         // they advance the transcript.
+        channel.grind(grinding.composition())?;
         let _: EF = channel.sample_algebra_element();
         let _: EF = channel.sample_algebra_element();
 
@@ -319,6 +329,7 @@ where
         let quotient_commit = channel.receive_commitment()?.clone();
 
         // 7. Sample OOD point (outside max trace domain H and max LDE coset gK)
+        channel.grind(grinding.ood())?;
         let z: EF = max_lde_domain.sample_ood_point(&mut channel);
         let h = max_lde_domain.trace_subgroup().generator();
         let z_next = z * h;
@@ -378,7 +389,8 @@ where
 
         // 9. Parse PCS sub-proof
         let pcs_proof = PcsProof::read_from_channel::<_, 2>(
-            config.pcs(),
+            *config.pcs(),
+            grinding.pcs(),
             config.lmcs(),
             &commitments,
             &max_lde_domain,

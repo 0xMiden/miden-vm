@@ -91,6 +91,7 @@ pub trait ProverChannel: Channel {
         self.hint_commitment_slice(core::slice::from_ref(&value));
     }
 
+    /// Records a grinding witness. At zero difficulty, writes zero without changing the challenger.
     fn grind(&mut self, bits: usize) -> Self::F;
 }
 
@@ -138,7 +139,11 @@ where
     }
 
     fn grind(&mut self, bits: usize) -> Self::F {
-        let witness = self.challenger.grind(bits);
+        let witness = if bits == 0 {
+            F::ZERO
+        } else {
+            self.challenger.grind(bits)
+        };
         self.fields.push(witness);
         witness
     }

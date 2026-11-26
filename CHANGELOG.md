@@ -10,6 +10,10 @@
 
 #### Changes
 
+- [BREAKING] Added native grinding before LogUp, constraint composition, and OOD sampling, plus per-fold FRI grinding. Regenerate all VM and precompile proofs and update any pinned VM and PVM verifier roots. Recursive verification requires zero grinding at the three new sites and uniform FRI grinding.
+
+- [BREAKING] Pass a `GrindingSchedule` when constructing STARK configs or deriving proof security parameters. Custom configs implement `StarkConfig::grinding()`. Replace `observe_protocol_params` with `protocol_challenger(&config)` to initialize Miden transcripts. Miden's `security::ProtocolParams` now holds `log_final_degree` from `ProofSecurityParameters`, adds `composition_pow_bits`, and replaces `folding_pow_bits` with `folding_grinding`.
+
 - [BREAKING] Replaced Miette with local diagnostic types in `miden-utils-diagnostics`. Use the existing Miden `Report` re-export, implement `Diagnostic` for custom error metadata, and use `diagnostic!` for messages with labels. The renderer emits plain text ([#4246](https://github.com/0xMiden/miden-vm/pull/4246)).
 - Consolidated Word conversion, Word ordering and String/Arc serialization tests using Proptest ([#4252](https://github.com/0xMiden/miden-vm/pull/4252)).
 
@@ -33,8 +37,8 @@
 - Fixed `miden-format` writing signature commas into a preceding item's trailing comment, which produced MASM that no longer parsed. A trailing comma before `)` no longer makes signature wrapping flip between runs ([#4116](https://github.com/0xMiden/miden-vm/issues/4116)).
 - Fixed `PartialMmr::untrack` panicking in debug builds on a leaf position invalid for the forest. The position is now validated against the forest before `InOrderIndex::from_leaf_pos` runs, so invalid positions return the documented empty vec ([#4257](https://github.com/0xMiden/miden-vm/pull/4257)).
 - Fixed `Forest::trees_larger_than(u32::MAX)` panicking in debug builds and returning the input forest unchanged in release builds. It now returns the empty forest, since no tree has an index larger than `u32::MAX` ([#4259](https://github.com/0xMiden/miden-vm/pull/4259)).
-- [BREAKING] Proving, verification, and proof parsing now return `FoldingExceedsDegree` when a full FRI fold would exceed the trace's coefficient bound. This replaces `FinalDegreeUnreachable` at construction. Use `PcsParams::supports_every_trace_height` to check a preset.
 - [BREAKING] Rejected unused opcode 47, required zero padding in LOOP, CALL and SYSCALL hash inputs, and required short operation batches to be final in the VM decoder AIR. The VM proof relation and recursive VM verifier root change ([#4239](https://github.com/0xMiden/miden-vm/pull/4239)).
+- [BREAKING] At some trace heights, the last full FRI fold enforced a weaker degree bound than the trace required. Proving, verification, and proof parsing now reject those heights with `FoldingExceedsDegree`, replacing the constructor's `FinalDegreeUnreachable` check. Both deployed presets satisfy `PcsParams::supports_every_trace_height`.
 - Restored `no_std` builds for VM libraries by using `alloc` in the constraint compiler, building processor traces serially without `std`, and gating diagnostic rendering behind `std` ([#3934](https://github.com/0xMiden/miden-vm/pull/3934)).
 - Enabled `miden-test-utils` builds without `std` by keeping logging and test-only dependencies behind its `std` feature ([#3934](https://github.com/0xMiden/miden-vm/pull/3934)).
 - Fixed `miden-format` leaving struct and enum bodies over the line limit when they contained comments or line breaks, or nested struct field types. Each field now gets its own line and long fields wrap, keeping comments and blank lines. Type items no longer get a space before `;` or `:` when wrapped ([#4126](https://github.com/0xMiden/miden-vm/pull/4126)).

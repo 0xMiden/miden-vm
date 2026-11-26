@@ -16,6 +16,7 @@ use super::*;
 use crate::{
     air::log2_strict_u8,
     domain::LiftedDomain,
+    grinding::FoldingGrinding,
     lmcs::tree_indices::TreeIndices,
     testing::{
         canonical_domain,
@@ -43,7 +44,7 @@ struct FriRoundtripCase {
     log_blowup: u8,
     log_final_degree: u8,
     fold: FriFold,
-    folding_pow_bits: usize,
+    folding_pow_bits: u8,
     num_queries: usize,
 }
 
@@ -106,21 +107,29 @@ fn build_initial_evals(
 }
 
 fn prove_queries(
-    params: &FriParams,
+    params: FriParams,
+    folding: &FoldingGrinding,
     lmcs: &BaseLmcs,
     domain: &LiftedDomain<Felt>,
     evals: Vec<QuadFelt>,
     tree_indices: TreeIndices,
 ) -> (TestDigest, TestTranscriptData) {
     let mut prover_channel = prover_channel();
-    let fri_polys =
-        FriPolys::<Felt, QuadFelt, _>::new(params, lmcs, domain, evals, &mut prover_channel);
+    let fri_polys = FriPolys::<Felt, QuadFelt, _>::new(
+        params,
+        folding,
+        lmcs,
+        domain,
+        evals,
+        &mut prover_channel,
+    );
     fri_polys.prove_queries(params, lmcs, tree_indices, &mut prover_channel);
     prover_channel.finalize()
 }
 
 fn verify_queries(
-    params: &FriParams,
+    params: FriParams,
+    folding: &FoldingGrinding,
     lmcs: &BaseLmcs,
     transcript: &TestTranscriptData,
     domain: &LiftedDomain<Felt>,
@@ -132,7 +141,7 @@ fn verify_queries(
         Some(challenger) => VerifierTranscript::from_data(challenger, transcript),
         None => verifier_channel(transcript),
     };
-    let oracle = FriOracle::new(params, domain, &mut channel)?;
+    let oracle = FriOracle::new(params, folding, domain, &mut channel)?;
     oracle.test_low_degree(lmcs, params, initial_evals.clone(), tree_indices, &mut channel)?;
     let digest = channel.finalize().expect("transcript should finalize cleanly");
     Ok(digest)
@@ -145,8 +154,8 @@ fn run_roundtrip_case(case: &FriRoundtripCase, seed: u64) -> Result<(), FriError
     let params = FriParams {
         fold: case.fold,
         log_final_degree: case.log_final_degree,
-        folding_pow_bits: case.folding_pow_bits,
     };
+    let folding = FoldingGrinding::uniform(case.folding_pow_bits);
 
     let evals = random_lde_matrix::<QuadFelt>(
         &mut rng,
@@ -166,15 +175,28 @@ fn run_roundtrip_case(case: &FriRoundtripCase, seed: u64) -> Result<(), FriError
     let initial_evals = build_initial_evals(&evals, &tree_indices);
 
     let (prover_digest, transcript) =
-        prove_queries(&params, &lmcs, &domain, evals, tree_indices.clone());
-    let verifier_digest =
-        verify_queries(&params, &lmcs, &transcript, &domain, &initial_evals, tree_indices, None)?;
+        prove_queries(params, &folding, &lmcs, &domain, evals, tree_indices.clone());
+    let verifier_digest = verify_queries(
+        params,
+        &folding,
+        &lmcs,
+        &transcript,
+        &domain,
+        &initial_evals,
+        tree_indices,
+        None,
+    )?;
     assert_eq!(prover_digest, verifier_digest);
 
     // Re-parse FriProof (commit phase only) from a fresh channel.
     let mut reparse_channel = verifier_channel(&transcript);
-    FriProof::<Felt, QuadFelt, _>::read_from_channel(&params, &domain, &mut reparse_channel)
-        .expect("FriProof re-parse should succeed");
+    FriProof::<Felt, QuadFelt, _>::read_from_channel(
+        params,
+        &folding,
+        &domain,
+        &mut reparse_channel,
+    )
+    .expect("FriProof re-parse should succeed");
 
     Ok(())
 }
@@ -199,11 +221,8 @@ fn test_fri_verify_wrong_eval() {
     let log_blowup: u8 = 2;
     let log_final_degree: u8 = 2;
 
-    let params = FriParams {
-        fold: FRI_FOLD_ARITY_2,
-        log_final_degree,
-        folding_pow_bits: 1,
-    };
+    let params = FriParams { fold: FRI_FOLD_ARITY_2, log_final_degree };
+    let folding = FoldingGrinding::uniform(1);
 
     let evals =
         random_lde_matrix::<QuadFelt>(&mut rng, log_poly_degree, log_blowup, 1, Felt::ONE).values;
@@ -224,9 +243,17 @@ fn test_fri_verify_wrong_eval() {
     initial_evals.insert(first_idx, wrong_eval);
 
     let (_prover_digest, transcript) =
-        prove_queries(&params, &lmcs, &domain, evals, tree_indices.clone());
-    let result =
-        verify_queries(&params, &lmcs, &transcript, &domain, &initial_evals, tree_indices, None);
+        prove_queries(params, &folding, &lmcs, &domain, evals, tree_indices.clone());
+    let result = verify_queries(
+        params,
+        &folding,
+        &lmcs,
+        &transcript,
+        &domain,
+        &initial_evals,
+        tree_indices,
+        None,
+    );
 
     assert!(
         matches!(result, Err(FriError::EvaluationMismatch { .. })),
@@ -248,11 +275,8 @@ fn test_fri_verify_wrong_beta() {
     let log_blowup: u8 = 2;
     let log_final_degree: u8 = 2;
 
-    let params = FriParams {
-        fold: FRI_FOLD_ARITY_2,
-        log_final_degree,
-        folding_pow_bits: 0, // No grinding to simplify test
-    };
+    let params = FriParams { fold: FRI_FOLD_ARITY_2, log_final_degree };
+    let folding = FoldingGrinding::uniform(0);
 
     // Create two independent provers with different evaluations.
     let evals1 =
@@ -268,12 +292,18 @@ fn test_fri_verify_wrong_beta() {
         .expect("indices are in range");
     let initial_evals = build_initial_evals(&evals1, &tree_indices);
     let (_prover_digest, transcript) =
-        prove_queries(&params, &lmcs, &domain, evals1, tree_indices.clone());
+        prove_queries(params, &folding, &lmcs, &domain, evals1, tree_indices.clone());
 
     // Prover 2: generate different transcript (different commitments = different betas).
     let mut prover2_channel = prover_channel();
-    let _ =
-        FriPolys::<Felt, QuadFelt, _>::new(&params, &lmcs, &domain, evals2, &mut prover2_channel);
+    let _ = FriPolys::<Felt, QuadFelt, _>::new(
+        params,
+        &folding,
+        &lmcs,
+        &domain,
+        evals2,
+        &mut prover2_channel,
+    );
     let (_, prover2_transcript) = prover2_channel.finalize();
     let other_commitment = prover2_transcript
         .commitments()
@@ -285,7 +315,8 @@ fn test_fri_verify_wrong_beta() {
     let mut wrong_challenger = test_challenger();
     wrong_challenger.observe(other_commitment);
     let result = verify_queries(
-        &params,
+        params,
+        &folding,
         &lmcs,
         &transcript,
         &domain,
@@ -314,11 +345,8 @@ fn test_fri_zero_rounds_final_poly_only() {
     let log_blowup: u8 = 0;
     let log_final_degree: u8 = log_poly_degree; // final degree >= domain size => zero rounds
 
-    let params = FriParams {
-        fold: FRI_FOLD_ARITY_2,
-        log_final_degree,
-        folding_pow_bits: 0,
-    };
+    let params = FriParams { fold: FRI_FOLD_ARITY_2, log_final_degree };
+    let folding = FoldingGrinding::uniform(0);
 
     let evals =
         random_lde_matrix::<QuadFelt>(&mut rng, log_poly_degree, log_blowup, 1, Felt::ONE).values;
@@ -329,11 +357,11 @@ fn test_fri_zero_rounds_final_poly_only() {
         .expect("indices are in range");
     let initial_evals = build_initial_evals(&evals, &tree_indices);
     let (prover_digest, transcript) =
-        prove_queries(&params, &lmcs, &domain, evals, tree_indices.clone());
+        prove_queries(params, &folding, &lmcs, &domain, evals, tree_indices.clone());
 
     let mut channel = verifier_channel(&transcript);
     let fri_transcript: FriProof<Felt, QuadFelt, _> =
-        FriProof::read_from_channel(&params, &domain, &mut channel)
+        FriProof::read_from_channel(params, &folding, &domain, &mut channel)
             .expect("transcript parsing should succeed");
 
     assert!(fri_transcript.rounds.is_empty(), "expected zero folding rounds");
@@ -343,9 +371,17 @@ fn test_fri_zero_rounds_final_poly_only() {
         "final polynomial should match domain size"
     );
 
-    let verifier_digest =
-        verify_queries(&params, &lmcs, &transcript, &domain, &initial_evals, tree_indices, None)
-            .expect("zero-round FRI should verify");
+    let verifier_digest = verify_queries(
+        params,
+        &folding,
+        &lmcs,
+        &transcript,
+        &domain,
+        &initial_evals,
+        tree_indices,
+        None,
+    )
+    .expect("zero-round FRI should verify");
     assert_eq!(prover_digest, verifier_digest);
 }
 
@@ -360,11 +396,8 @@ fn test_final_polynomial_correctness() {
     let log_blowup: u8 = 2;
     let log_final_degree: u8 = 3;
 
-    let params = FriParams {
-        fold: FRI_FOLD_ARITY_2,
-        log_final_degree,
-        folding_pow_bits: 0, // No grinding for this test
-    };
+    let params = FriParams { fold: FRI_FOLD_ARITY_2, log_final_degree };
+    let folding = FoldingGrinding::uniform(0);
 
     let poly_degree = 1usize << log_poly_degree;
     let final_degree = 1usize << log_final_degree;
@@ -387,13 +420,19 @@ fn test_final_polynomial_correctness() {
     let domain = canonical_domain::<Felt>(log_poly_degree, log_blowup);
 
     let mut prover_channel = prover_channel();
-    let _fri_polys =
-        FriPolys::<Felt, QuadFelt, _>::new(&params, &lmcs, &domain, evals, &mut prover_channel);
+    let _fri_polys = FriPolys::<Felt, QuadFelt, _>::new(
+        params,
+        &folding,
+        &lmcs,
+        &domain,
+        evals,
+        &mut prover_channel,
+    );
     let (_, transcript) = prover_channel.finalize();
 
     let mut v_channel = verifier_channel(&transcript);
     let fri_transcript: FriProof<Felt, QuadFelt, _> =
-        FriProof::read_from_channel(&params, &domain, &mut v_channel)
+        FriProof::read_from_channel(params, &folding, &domain, &mut v_channel)
             .expect("transcript parsing should succeed");
 
     assert_eq!(

@@ -41,7 +41,7 @@ pub mod ood_frames
 pub mod parameters
 pub mod public_inputs
 
-# Lifted STARK does not grind lookup challenges.
+# Auxiliary (lookup) grinding difficulty required by this verifier.
 const LOOKUP_POW_BITS = 0
 
 # Number of fixed boundary lookup fractions.

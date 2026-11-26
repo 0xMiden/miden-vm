@@ -6,6 +6,7 @@ use p3_field::{ExtensionField, Field, TwoAdicField};
 
 use crate::{
     domain::LiftedDomain,
+    grinding::PcsGrinding,
     lmcs::{Lmcs, LmcsError, tree_indices::TreeIndices},
     pcs::{
         deep::proof::DeepProof, fri::proof::FriProof, params::PcsParams, verifier::CommitmentGroup,
@@ -46,16 +47,12 @@ where
     L::F: TwoAdicField,
     EF: ExtensionField<L::F>,
 {
-    /// Parse a [`PcsProof`] from a verifier channel without validation.
-    ///
-    /// Composes [`DeepProof`], [`FriProof`], and per-query LMCS batch proofs.
-    /// Does not verify any claims; validation happens in
-    /// [`verify`](crate::VerifierInstance::verify).
-    /// Commitment widths must match the committed rows (including any alignment padding).
-    /// Each commitment carries its tree depth; groups below the query domain are parsed
-    /// using folded leaf indices.
+    /// Reads the DEEP and FRI proofs, checks their grinding witnesses, and reads the batch openings
+    /// at the sampled query indices. The caller must validate the domain and schedule first.
+    /// Tree depths determine how the query indices are projected to each commitment group.
     pub(crate) fn read_from_channel<Ch, const N: usize>(
-        params: &PcsParams,
+        params: PcsParams,
+        grinding: &PcsGrinding,
         lmcs: &L,
         commitments: &[CommitmentGroup<L::Commitment>],
         domain: &LiftedDomain<L::F>,
@@ -76,15 +73,16 @@ where
             .map(|group| (group.root.clone(), group.widths.clone()))
             .collect();
         let deep_proof = DeepProof::read_from_channel::<Ch>(
-            params.deep,
+            grinding.deep(),
             &deep_commitments,
             eval_points.len(),
             channel,
         )?;
 
-        let fri_proof = FriProof::read_from_channel(&params.fri, domain, channel)?;
+        let fri_proof =
+            FriProof::read_from_channel(params.fri, grinding.folding(), domain, channel)?;
 
-        let query_pow_witness = channel.grind(params.query_pow_bits())?;
+        let query_pow_witness = channel.grind(grinding.query())?;
 
         // Sample query indices (domain indices), matching the prover/verifier convention.
         let query_indices: Vec<usize> = (0..params.num_queries())

@@ -70,8 +70,8 @@ pub(crate) const FOLDING_COEFFICIENT: u64 = fixed::ceil_log2(2 * ((1 << LOG_FOLD
 
 /// Lookup grinding applied before the lookup challenges are sampled.
 ///
-/// Lifted STARK samples them directly after the main-trace commitment and exposes no
-/// lookup-grinding parameter.
+/// The deployed preset does not grind before the auxiliary challenges, which include the lookup
+/// challenges, and the recursive verifier accepts only zero difficulty there.
 pub const LOOKUP_POW_BITS: u32 = 0;
 
 /// The Eidos challenge-support bound less the lookup round's coefficient, in fixed point.

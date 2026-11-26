@@ -1,6 +1,7 @@
 //! Canonical STARK parameters and protocol version of the precompile relation.
 
-pub use miden_stark::pcs::PcsParams;
+use miden_stark::grinding::{FoldingGrinding, PcsGrinding};
+pub use miden_stark::{grinding::GrindingSchedule, pcs::PcsParams};
 pub const LOG_BLOWUP: u8 = 3;
 pub const LOG_FOLDING_ARITY: u8 = 2;
 /// Protocol version included in the PVM relation digest.
@@ -14,12 +15,23 @@ pub fn precompile_pcs_params() -> PcsParams {
         LOG_BLOWUP, // must be >= log_quotient_degree
         LOG_FOLDING_ARITY,
         7,  // log_final_degree
-        4,  // folding_pow_bits
-        12, // deep_pow_bits
         27, // num_queries
-        17, // query_pow_bits
     )
     .expect("invalid precompile PCS parameters")
+}
+
+/// Canonical grinding schedule of the precompile relation.
+///
+/// It grinds only before the PCS challenges, with one difficulty for every FRI fold, which is the
+/// schedule the recursive verifier supports.
+pub fn precompile_grinding() -> GrindingSchedule {
+    let pcs = PcsGrinding::new(
+        12, // deep_pow_bits
+        FoldingGrinding::uniform(4),
+        17, // query_pow_bits
+    )
+    .expect("invalid precompile grinding schedule");
+    GrindingSchedule::from_pcs(pcs)
 }
 
 #[cfg(test)]

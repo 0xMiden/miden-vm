@@ -84,10 +84,7 @@ pub fn fri_num_rounds<F: TwoAdicField>(params: &PcsParams, domain: &LiftedDomain
 /// # Panics
 ///
 /// Panics under the same condition as [`fri_num_rounds`].
-pub fn fri_final_poly_degree<F: TwoAdicField>(
-    params: &PcsParams,
-    domain: &LiftedDomain<F>,
-) -> usize {
+pub fn fri_final_poly_len<F: TwoAdicField>(params: &PcsParams, domain: &LiftedDomain<F>) -> usize {
     params.fri.final_poly_len(domain)
 }
 

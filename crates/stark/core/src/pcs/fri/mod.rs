@@ -31,7 +31,7 @@ pub(crate) mod verifier;
 use fold::FriFold;
 use p3_field::TwoAdicField;
 
-use crate::{domain::LiftedDomain, pcs::PcsParamsError};
+use crate::{domain::LiftedDomain, grinding::FoldingGrinding, pcs::PcsParamsError};
 
 /// FRI protocol parameters.
 ///
@@ -57,14 +57,11 @@ pub(crate) struct FriParams {
     /// Final polynomial coefficients are sent in descending degree order
     /// `[cₙ, ..., c₁, c₀]` for direct Horner evaluation by the verifier.
     pub(crate) log_final_degree: u8,
-
-    /// Grinding bits before each folding challenge.
-    pub(crate) folding_pow_bits: usize,
 }
 
 impl FriParams {
     pub(super) fn try_num_rounds<F: TwoAdicField>(
-        &self,
+        self,
         domain: &LiftedDomain<F>,
     ) -> Result<usize, PcsParamsError> {
         let log_trace_height = domain.log_trace_height();
@@ -78,14 +75,25 @@ impl FriParams {
     }
 
     /// Number of full folds for a validated domain.
-    pub fn num_rounds<F: TwoAdicField>(&self, domain: &LiftedDomain<F>) -> usize {
+    pub fn num_rounds<F: TwoAdicField>(self, domain: &LiftedDomain<F>) -> usize {
         self.try_num_rounds(domain)
             .expect("FRI parameters validated for this trace height")
     }
 
+    /// Difficulties for the active folds, after the PCS has validated this proof's domain.
+    pub(super) fn round_difficulties<'a, F: TwoAdicField>(
+        self,
+        domain: &LiftedDomain<F>,
+        folding: &'a FoldingGrinding,
+    ) -> impl ExactSizeIterator<Item = usize> + 'a {
+        (0..self.num_rounds(domain)).map(move |round| {
+            folding.bits(round).expect("validated FRI schedule covers the domain")
+        })
+    }
+
     /// Number of final polynomial coefficients after all full folds on a validated domain.
     #[inline]
-    pub fn final_poly_len<F: TwoAdicField>(&self, domain: &LiftedDomain<F>) -> usize {
+    pub fn final_poly_len<F: TwoAdicField>(self, domain: &LiftedDomain<F>) -> usize {
         let folded_bits = self.num_rounds(domain) * usize::from(self.fold.log_arity());
         1 << (usize::from(domain.log_trace_height()) - folded_bits)
     }

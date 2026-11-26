@@ -13,7 +13,7 @@ use miden_serde_utils::deserialize_schema_exact;
 use miden_stark::{
     PreprocessedValidationError, StarkConfig, VerifierInstance,
     air::Statement,
-    config::{blake3_256_config, keccak_config, observe_protocol_params},
+    config::{blake3_256_config, keccak_config, protocol_challenger},
     lmcs::Lmcs,
     proof::StarkProofData,
     security::ProofSecurityParameters,
@@ -58,9 +58,11 @@ pub fn verify(
     let num_kernel_procedures = claim.kernel().proc_hashes().len() as u32;
     match stark.hash_fn() {
         HashFunction::Blake3_256 => {
-            let config = blake3_256_config(pcs_params, config::RELATION_DIGEST);
+            let config = blake3_256_config(pcs_params, config::grinding(), config::RELATION_DIGEST);
             verify_stark_proof(
                 &config,
+                stark.hash_fn(),
+                num_kernel_procedures,
                 &public_values,
                 &aux_inputs,
                 proof_bytes,
@@ -68,9 +70,11 @@ pub fn verify(
             )
         },
         HashFunction::Eidos => {
-            let config = eidos_config(pcs_params, config::RELATION_DIGEST);
+            let config = eidos_config(pcs_params, config::grinding(), config::RELATION_DIGEST);
             verify_stark_proof(
                 &config,
+                stark.hash_fn(),
+                num_kernel_procedures,
                 &public_values,
                 &aux_inputs,
                 proof_bytes,
@@ -78,9 +82,11 @@ pub fn verify(
             )
         },
         HashFunction::Keccak => {
-            let config = keccak_config(pcs_params, config::RELATION_DIGEST);
+            let config = keccak_config(pcs_params, config::grinding(), config::RELATION_DIGEST);
             verify_stark_proof(
                 &config,
+                stark.hash_fn(),
+                num_kernel_procedures,
                 &public_values,
                 &aux_inputs,
                 proof_bytes,
@@ -88,30 +94,22 @@ pub fn verify(
             )
         },
     }
-    .map(|(log_max_height, alignment)| {
-        security::proof_security_parameters(
-            &pcs_params,
-            log_max_height,
-            num_kernel_procedures,
-            alignment,
-            stark.hash_fn(),
-        )
-    })
 }
 
-/// Verifies a multi-AIR STARK proof for the Miden VM statement, returning the proof's largest
-/// AIR log height and the LMCS's column alignment for grading.
+/// Verifies a multi-AIR STARK proof and derives its security parameters from the configuration.
 ///
 /// Pre-seeds the challenger with protocol parameters, AIR public values, and statement
 /// `aux_inputs` (program hash, final deferred root, and kernel-procedure digests). Then
 /// delegates to the lifted multi-AIR verifier.
 fn verify_stark_proof<SC>(
     config: &SC,
+    hash_fn: HashFunction,
+    num_kernel_procedures: u32,
     public_values: &[Felt],
     aux_inputs: &[Felt],
     proof_bytes: &[u8],
     preprocessed_commitment: PreprocessedCommitment<SC>,
-) -> Result<(u32, usize), VerificationError>
+) -> Result<ProofSecurityParameters, VerificationError>
 where
     SC: StarkConfig<Felt, QuadFelt>,
     PreprocessedCommitment<SC>: DeserializeOwned,
@@ -130,8 +128,7 @@ where
         proof_encoding_config,
     )?;
 
-    let mut challenger = config.challenger();
-    observe_protocol_params(config.pcs(), &mut challenger);
+    let challenger = protocol_challenger(config);
 
     // `air_inputs` are the public values read by the AIRs (stack i/o); `aux_inputs` are the
     // statement inputs read during observation/boundary correction. The lifted verifier absorbs
@@ -148,7 +145,14 @@ where
         .verify(&proof, challenger)?;
 
     let log_max_height = u32::from(proof.log_trace_heights().iter().copied().max().unwrap_or(0));
-    Ok((log_max_height, config.lmcs().alignment()))
+    Ok(security::proof_security_parameters(
+        config.pcs(),
+        config.grinding(),
+        log_max_height,
+        num_kernel_procedures,
+        config.lmcs().alignment(),
+        hash_fn,
+    ))
 }
 
 /// Errors that can occur during low-level STARK proof verification.

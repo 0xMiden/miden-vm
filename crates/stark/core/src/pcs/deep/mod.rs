@@ -62,16 +62,6 @@ use proof::OpenedValues;
 
 use crate::transcript::{TranscriptError, VerifierChannel};
 
-/// DEEP quotient parameters.
-///
-/// Controls proof-of-work grinding for DEEP challenge sampling.
-/// Column alignment is handled at the LMCS layer and by padding evaluations.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct DeepParams {
-    /// Grinding bits before DEEP challenge sampling.
-    pub(crate) deep_pow_bits: usize,
-}
-
 /// Read OOD evaluation matrices from a verifier channel.
 ///
 /// The prover sends one flat slice per evaluation point containing all matrices'

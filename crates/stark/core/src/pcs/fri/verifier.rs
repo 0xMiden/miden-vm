@@ -24,6 +24,7 @@ use thiserror::Error;
 
 use crate::{
     domain::{Coset, LiftedDomain, TwoAdicSubgroup},
+    grinding::FoldingGrinding,
     lmcs::{Lmcs, LmcsError, tree_indices::TreeIndices},
     pcs::fri::FriParams,
     transcript::{TranscriptError, VerifierChannel},
@@ -67,7 +68,8 @@ where
 {
     /// Create oracle by reading from a verifier channel.
     pub fn new<Ch>(
-        params: &FriParams,
+        params: FriParams,
+        folding: &FoldingGrinding,
         domain: &LiftedDomain<F>,
         channel: &mut Ch,
     ) -> Result<Self, FriError>
@@ -75,13 +77,13 @@ where
         Ch: VerifierChannel<F = F, Commitment = L::Commitment>,
     {
         let subgroup = *domain.lde_coset().subgroup();
-        let num_rounds = params.num_rounds(domain);
-        let mut rounds = Vec::with_capacity(num_rounds);
+        let difficulties = params.round_difficulties(domain, folding);
+        let mut rounds = Vec::with_capacity(difficulties.len());
 
-        for _ in 0..num_rounds {
+        for bits in difficulties {
             let commitment = channel.receive_commitment()?.clone();
 
-            channel.grind(params.folding_pow_bits)?;
+            channel.grind(bits)?;
 
             let beta: EF = channel.sample_algebra_element();
             rounds.push(FriRoundOracle { commitment, beta });
@@ -107,7 +109,7 @@ where
     pub fn test_low_degree<Ch>(
         &self,
         lmcs: &L,
-        params: &FriParams,
+        params: FriParams,
         mut evals: BTreeMap<usize, EF>,
         mut tree_indices: TreeIndices,
         channel: &mut Ch,

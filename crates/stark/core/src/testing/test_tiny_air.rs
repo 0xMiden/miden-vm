@@ -290,6 +290,23 @@ fn malformed_transcript_is_rejected() {
         .verify(&output.proof, test_challenger())
         .expect("baseline proof should verify");
 
+    // This AIR sends two auxiliary-value coefficients between the first two grinding slots.
+    for index in [0, 3, 4] {
+        let mut bad_proof = output.proof.clone();
+        let (mut fields, commitments) = bad_proof.transcript.into_parts();
+        assert_eq!(fields[index], Felt::ZERO);
+        fields[index] = Felt::ONE;
+        bad_proof.transcript = TranscriptData::new(fields, commitments);
+        for err in [
+            baseline_statement.verify(&bad_proof, test_challenger()).err().unwrap(),
+            crate::proof::StarkProof::from_data(&baseline_statement, &bad_proof, test_challenger())
+                .err()
+                .unwrap(),
+        ] {
+            assert!(matches!(err, VerifierError::Transcript(TranscriptError::InvalidGrinding)));
+        }
+    }
+
     // Extra field element should cause rejection
     let mut bad_proof = output.proof;
     let (mut fields, commitments) = bad_proof.transcript.into_parts();
@@ -342,6 +359,128 @@ fn malformed_log_trace_heights_is_rejected() {
         .verify(&bad_proof, test_challenger())
         .expect_err("log_h + log_blowup exceeding two-adicity should fail verification");
     assert!(matches!(err, VerifierError::Domain(DomainError::LdeOrderTooLarge { .. })));
+}
+
+#[test]
+fn grinding_roundtrips_and_rejects_changed_settings() {
+    use crate::{
+        grinding::{FoldingGrinding, GrindingSchedule, PcsGrinding},
+        pcs::PcsParams,
+        proof::StarkProof,
+    };
+
+    let schedule = |auxiliary, composition, ood, folding| {
+        let pcs = PcsGrinding::new(1, folding, 1).unwrap();
+        GrindingSchedule::new(auxiliary, composition, ood, pcs).unwrap()
+    };
+    let explicit = |bits: &[u8]| FoldingGrinding::per_round(bits).unwrap();
+    for (height, log_arity, num_folds, folding) in [
+        (4, 2, 0, explicit(&[])),
+        (32, 1, 3, FoldingGrinding::uniform(2)),
+        // The fourth entry is inactive.
+        (256, 2, 3, explicit(&[2, 0, 1, 31])),
+        (64, 3, 2, explicit(&[2, 0])),
+    ] {
+        let mut config = test_config();
+        config.grinding = schedule(1, 2, 3, folding);
+        config.pcs = PcsParams::new(3, log_arity, 2, 4).unwrap();
+        let input = tiny_prover_statement(
+            vec![TinyAir::new([])],
+            vec![trace_of_height(height)],
+            vec![(0, vec![Felt::from_u64(START)])],
+        )
+        .unwrap();
+        let (output, statement) = ProverInstance::new(&config, input, None)
+            .unwrap()
+            .prove(test_challenger())
+            .unwrap();
+        let instance = VerifierInstance::new(&config, &statement, None).unwrap();
+        assert_eq!(instance.verify(&output.proof, test_challenger()).unwrap(), output.digest);
+        let (_, digest) =
+            StarkProof::from_data(&instance, &output.proof, test_challenger()).unwrap();
+        assert_eq!(digest, output.digest);
+
+        // Keep the initial challenger fixed, so only the changed difficulty separates the
+        // configurations. Verification then fails at that site's witness check, or later because
+        // only a positive difficulty absorbs the witness and the transcripts diverge.
+        for site in 0..3 + num_folds {
+            let mut wrong = config.clone();
+            wrong.grinding = match site {
+                0 => schedule(0, 2, 3, folding),
+                1 => schedule(1, 0, 3, folding),
+                2 => schedule(1, 2, 0, folding),
+                round => {
+                    let mut bits =
+                        (0..num_folds).map(|i| folding.bits(i).unwrap() as u8).collect::<Vec<_>>();
+                    bits[round - 3] = if bits[round - 3] == 0 { 1 } else { 0 };
+                    schedule(1, 2, 3, explicit(&bits))
+                },
+            };
+            let instance = VerifierInstance::new(&wrong, &statement, None).unwrap();
+            assert!(instance.verify(&output.proof, test_challenger()).is_err(), "site {site}");
+            // Parsing checks the wire format and witnesses. It can succeed under a different
+            // transcript if the opening lengths still match.
+            if let Ok((_, digest)) =
+                StarkProof::from_data(&instance, &output.proof, test_challenger())
+            {
+                assert_ne!(digest, output.digest, "site {site}");
+            }
+        }
+    }
+}
+
+#[test]
+fn grinding_schedule_must_cover_the_proof() {
+    use crate::{
+        ProverError,
+        grinding::{FoldingGrinding, GrindingSchedule, PcsGrinding},
+        pcs::{PcsParams, PcsParamsError},
+        proof::StarkProof,
+    };
+
+    let mut config = test_config();
+    config.pcs = PcsParams::new(3, 2, 2, 4).unwrap();
+    let input = || {
+        tiny_prover_statement(
+            vec![TinyAir::new([])],
+            vec![trace_of_height(256)],
+            vec![(0, vec![Felt::from_u64(START)])],
+        )
+        .unwrap()
+    };
+    let (output, statement) = ProverInstance::new(&config, input(), None)
+        .unwrap()
+        .prove(test_challenger())
+        .unwrap();
+    let short = FoldingGrinding::per_round(&[0; 2]).unwrap();
+    config.grinding = GrindingSchedule::from_pcs(PcsGrinding::new(0, short, 0).unwrap());
+    let err = ProverInstance::new(&config, input(), None)
+        .unwrap()
+        .prove(test_challenger())
+        .err()
+        .unwrap();
+    assert!(matches!(
+        err,
+        ProverError::Parameters(PcsParamsError::GrindingScheduleTooShort {
+            provided: 2,
+            required: 3
+        })
+    ));
+    let instance = VerifierInstance::new(&config, &statement, None).unwrap();
+    for err in [
+        instance.verify(&output.proof, test_challenger()).err().unwrap(),
+        StarkProof::from_data(&instance, &output.proof, test_challenger())
+            .err()
+            .unwrap(),
+    ] {
+        assert!(matches!(
+            err,
+            VerifierError::Parameters(PcsParamsError::GrindingScheduleTooShort {
+                provided: 2,
+                required: 3
+            })
+        ));
+    }
 }
 
 // ---------------------------------------------------------------------------

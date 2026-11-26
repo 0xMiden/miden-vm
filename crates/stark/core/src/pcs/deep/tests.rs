@@ -34,7 +34,7 @@ fn deep_quotient_end_to_end() {
     let lde_height = 1 << log_lde_height as usize;
     let max_domain: LiftedDomain<Felt> = canonical_domain(log_lde_height - log_blowup, log_blowup);
 
-    let params = DeepParams { deep_pow_bits: 1 };
+    let pow_bits = 1;
     // Two random opening points
     let z1: QuadFelt = rng.sample(StandardUniform);
     let z2: QuadFelt = rng.sample(StandardUniform);
@@ -59,7 +59,7 @@ fn deep_quotient_end_to_end() {
     let mut prover_channel = prover_channel_with_commitment(&commitment);
     let trace_trees: &[&_] = &[&tree];
     let deep_poly = DeepPoly::from_trees::<BaseLmcs, _, 2, _>(
-        params,
+        pow_bits,
         &max_domain,
         trace_trees,
         [z1, z2],
@@ -82,7 +82,7 @@ fn deep_quotient_end_to_end() {
     // Step 4: Verifier constructs DeepOracle with same transcript state
     let mut verifier_channel = verifier_channel_with_commitment(&transcript, &commitment);
     let (deep_oracle, _evals) =
-        DeepOracle::new(params, &[z1, z2], commitments, &max_domain, &mut verifier_channel)
+        DeepOracle::new(pow_bits, &[z1, z2], commitments, &max_domain, &mut verifier_channel)
             .expect("DeepOracle construction should succeed");
 
     // Step 5: Verify at multiple query tree indices (proofs are read from transcript)
@@ -109,7 +109,7 @@ fn deep_quotient_end_to_end() {
     let reparse_commitments = vec![(commitment, tree.aligned_widths())];
     let mut reparse_channel = verifier_channel_with_commitment(&transcript, &commitment);
     DeepProof::<Felt, QuadFelt>::read_from_channel(
-        params,
+        pow_bits,
         &reparse_commitments,
         2, // num_eval_points
         &mut reparse_channel,

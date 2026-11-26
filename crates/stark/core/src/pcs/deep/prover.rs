@@ -11,7 +11,7 @@ use tracing::trace_span;
 use crate::{
     domain::{Coset, LiftedDomain},
     lmcs::{Lmcs, LmcsTree, row_list::RowList},
-    pcs::deep::{DeepParams, interpolate::PointQuotients},
+    pcs::deep::interpolate::PointQuotients,
     transcript::ProverChannel,
     util::align::aligned_widths,
 };
@@ -52,7 +52,7 @@ impl<EF> DeepPoly<EF> {
     ///   virtually lifted to the max domain during batched evaluation.
     /// - At least one trace tree must have height `domain.lde_height()`.
     pub fn from_trees<L, M, const N: usize, Ch>(
-        params: DeepParams,
+        pow_bits: usize,
         domain: &LiftedDomain<L::F>,
         trace_trees: &[&L::Tree<M>],
         eval_points: [EF; N],
@@ -90,8 +90,13 @@ impl<EF> DeepPoly<EF> {
         // DEEP assembly reads only the point quotients, not the domain points themselves.
         drop(coset_points);
 
-        let (deep_poly, _evals) =
-            Self::from_evals::<L, M, N, Ch>(params, trace_trees, batched_evals, &quotient, channel);
+        let (deep_poly, _evals) = Self::from_evals::<L, M, N, Ch>(
+            pow_bits,
+            trace_trees,
+            batched_evals,
+            &quotient,
+            channel,
+        );
         deep_poly
     }
 
@@ -115,7 +120,7 @@ impl<EF> DeepPoly<EF> {
     /// Implementation note: we fuse a sign change into the per-column coefficient stream
     /// so reduction and quotient assembly can share a single traversal over the domain.
     pub fn from_evals<L, M, const N: usize, Ch>(
-        params: DeepParams,
+        pow_bits: usize,
         trace_trees: &[&L::Tree<M>],
         batched_evals: RowList<FieldArray<EF, N>>,
         quotient: &PointQuotients<L::F, EF, N>,
@@ -156,9 +161,8 @@ impl<EF> DeepPoly<EF> {
         }
 
         // 2. Grind for proof-of-work witness
-        let _pow_witness =
-            trace_span!(target: "miden::vm::prove", "DEEP grind", bits = params.deep_pow_bits)
-                .in_scope(|| channel.grind(params.deep_pow_bits));
+        let _pow_witness = trace_span!(target: "miden::vm::prove", "DEEP grind", bits = pow_bits)
+            .in_scope(|| channel.grind(pow_bits));
 
         // 3. Sample DEEP challenges
         let challenge_columns: EF = channel.sample_algebra_element();

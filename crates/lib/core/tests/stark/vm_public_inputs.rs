@@ -20,7 +20,7 @@ use super::{AND8_LOOKUP_LOG_HEIGHT, COPY_ADVICE_TO_MEM, vm_layout_const};
 use crate::helpers::{read_memory_felt, read_memory_word, stark_constant};
 
 fn and8_preprocessed_commitment() -> [Felt; WORD_SIZE] {
-    let config = eidos_config(config::pcs_params(), config::RELATION_DIGEST);
+    let config = eidos_config(config::pcs_params(), config::grinding(), config::RELATION_DIGEST);
     let statement = Statement::<Felt, QuadFelt, MidenMultiAir>::new(
         MidenMultiAir::new(),
         vec![(0, vec![Felt::ZERO; miden_air::vm::NUM_PUBLIC_VALUES])],
@@ -59,6 +59,7 @@ fn public_input_transcript_matches_rust_challenger() {
     advice_stack.extend_from_slice(&main_trace_commitment);
 
     let params = config::pcs_params();
+    let grinding = config::grinding();
     let source = format!(
         "
         use miden::core::sys::vm
@@ -98,9 +99,9 @@ fn public_input_transcript_matches_rust_challenger() {
         end
         ",
         num_queries = params.num_queries(),
-        query_pow_bits = params.query_pow_bits(),
-        deep_pow_bits = params.deep_pow_bits(),
-        folding_pow_bits = params.folding_pow_bits(),
+        query_pow_bits = grinding.pcs().query(),
+        deep_pow_bits = grinding.pcs().deep(),
+        folding_pow_bits = grinding.pcs().folding().uniform_bits().expect("uniform FRI grinding"),
         ch0 = claim_hash[0],
         ch1 = claim_hash[1],
         ch2 = claim_hash[2],
@@ -111,9 +112,8 @@ fn public_input_transcript_matches_rust_challenger() {
     let (output, _host) = test.execute_for_output().expect("execution failed");
 
     // Rust mirror over the identical observation stream.
-    let config = eidos_config(params, config::RELATION_DIGEST);
-    let mut challenger = config.challenger();
-    miden_stark::config::observe_protocol_params(config.pcs(), &mut challenger);
+    let config = eidos_config(params, config::grinding(), config::RELATION_DIGEST);
+    let mut challenger = miden_stark::config::protocol_challenger(&config);
     for element in and8_preprocessed_commitment() {
         challenger.observe(element);
     }
@@ -149,6 +149,7 @@ fn eidos_init_seed_matches_rust_challenger() {
     const SQUEEZED_WORD_PTR: u32 = 1000;
 
     let params = config::pcs_params();
+    let grinding = config::grinding();
     let source = format!(
         "
         use miden::core::sys::vm
@@ -170,19 +171,18 @@ fn eidos_init_seed_matches_rust_challenger() {
         end
         ",
         num_queries = params.num_queries(),
-        query_pow_bits = params.query_pow_bits(),
-        deep_pow_bits = params.deep_pow_bits(),
-        folding_pow_bits = params.folding_pow_bits(),
+        query_pow_bits = grinding.pcs().query(),
+        deep_pow_bits = grinding.pcs().deep(),
+        folding_pow_bits = grinding.pcs().folding().uniform_bits().expect("uniform FRI grinding"),
     );
 
     let shape = [10_u64, 11, 12];
     let test = build_test!(source.as_str(), &[], &shape);
     let (output, _host) = test.execute_for_output().expect("execution failed");
 
-    let config = eidos_config(params, config::RELATION_DIGEST);
-    let mut challenger = config.challenger();
-    miden_stark::config::observe_protocol_params(config.pcs(), &mut challenger);
-    // `init_seed` also stages the trusted preprocessed-trace commitment onto the buffered stream.
+    let config = eidos_config(params, config::grinding(), config::RELATION_DIGEST);
+    let mut challenger = miden_stark::config::protocol_challenger(&config);
+    // `init_seed` absorbs the trusted preprocessed-trace commitment next.
     for element in and8_preprocessed_commitment() {
         challenger.observe(element);
     }
@@ -217,7 +217,7 @@ fn eidos_relation_digest_seed_matches_rust_challenger() {
     let test = build_test!(source, &[], &shape);
     let (output, _host) = test.execute_for_output().expect("execution failed");
 
-    let config = eidos_config(config::pcs_params(), config::RELATION_DIGEST);
+    let config = eidos_config(config::pcs_params(), config::grinding(), config::RELATION_DIGEST);
     let mut challenger = config.challenger();
     let expected_word = Word::new(array::from_fn(|_| challenger.sample_algebra_element()));
 
