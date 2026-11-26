@@ -31,7 +31,7 @@ pub(crate) mod verifier;
 use fold::FriFold;
 use p3_field::TwoAdicField;
 
-use crate::domain::LiftedDomain;
+use crate::{domain::LiftedDomain, pcs::PcsParamsError};
 
 /// FRI protocol parameters.
 ///
@@ -42,11 +42,8 @@ use crate::domain::LiftedDomain;
 /// number of rounds and therefore the number of Merkle commitments; if too large, the final
 /// polynomial's coefficients dominate the proof size.
 ///
-/// The LDE blowup factor is **not** stored here — it is a structural property of the codeword
-/// being tested and is read from the [`LiftedDomain`](crate::domain::LiftedDomain) passed to
-/// [`num_rounds`](Self::num_rounds), [`final_poly_degree`](Self::final_poly_degree),
-/// [`FriPolys::new`](prover::FriPolys::new), and
-/// [`FriOracle::new`](verifier::FriOracle::new).
+/// The trace height in [`LiftedDomain`] gives the initial coefficient bound. Each full fold
+/// divides that bound and the evaluation domain size by the same arity.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FriParams {
     /// The FRI folding strategy.
@@ -54,9 +51,9 @@ pub(crate) struct FriParams {
     /// Determines the folding arity (2, 4, or 8).
     pub(crate) fold: FriFold,
 
-    /// Log₂ of the final polynomial degree.
+    /// Log₂ of the maximum number of final polynomial coefficients.
     ///
-    /// Folding stops when degree reaches `2^log_final_degree`.
+    /// Folding stops when the coefficient bound is at most `2^log_final_degree`.
     /// Final polynomial coefficients are sent in descending degree order
     /// `[cₙ, ..., c₁, c₀]` for direct Horner evaluation by the verifier.
     pub(crate) log_final_degree: u8,
@@ -66,52 +63,31 @@ pub(crate) struct FriParams {
 }
 
 impl FriParams {
-    /// Compute the number of folding rounds for an LDE codeword evaluated on `domain`.
-    ///
-    /// Each round reduces the domain by `2^log_folding_factor`. We fold until the domain
-    /// size reaches `2^(log_final_degree + log_blowup)`, at which point the polynomial
-    /// degree is at most `2^log_final_degree`.
-    ///
-    /// Uses `div_ceil` to round up, ensuring we always reach the target degree even if
-    /// the domain size doesn't divide evenly by the folding factor. `PcsParams::new`
-    /// rejects parameter sets whose target final domain is too small to be reachable by
-    /// fixed-arity folding for all valid domains.
-    #[inline]
-    pub fn num_rounds<F: TwoAdicField>(&self, domain: &LiftedDomain<F>) -> usize {
-        // Maximum domain size needed to accommodate a degree-`2^log_final_degree` polynomial
-        // after folding `num_rounds` times.
-        let log_max_final_size = u16::from(self.log_final_degree) + u16::from(domain.log_blowup());
-        // Number of domain squarings required to reach a domain of size at most
-        // `log_max_final_size`. `saturating_sub` covers the degenerate "LDE already at or
-        // below target" case.
-        let num_steps = u16::from(domain.log_lde_height()).saturating_sub(log_max_final_size);
-        // Divide the number of steps by the folding factor to get the number of rounds.
-        // Round up so the final domain is ≤ `2^log_max_final_size` even when the
-        // folding factor doesn't divide `num_steps` evenly. The last round may
-        // overshoot, leaving the actual final degree strictly below the bound —
-        // see [`final_poly_degree`](Self::final_poly_degree).
-        num_steps.div_ceil(u16::from(self.fold.log_arity())) as usize
+    pub(super) fn try_num_rounds<F: TwoAdicField>(
+        &self,
+        domain: &LiftedDomain<F>,
+    ) -> Result<usize, PcsParamsError> {
+        let log_trace_height = domain.log_trace_height();
+        self.fold
+            .num_rounds(u32::from(log_trace_height), u32::from(self.log_final_degree))
+            .ok_or(PcsParamsError::FoldingExceedsDegree {
+                log_trace_height,
+                log_folding_arity: self.fold.log_arity(),
+                log_final_degree: self.log_final_degree,
+            })
     }
 
-    /// Compute the final polynomial degree after folding the codeword evaluated on `domain`.
-    ///
-    /// After `num_rounds` folding rounds, the LDE domain shrinks from
-    /// `2^domain.log_lde_height()` to `2^(log_lde_height − num_rounds × log_folding_factor)`.
-    /// The polynomial degree is then `domain_size / blowup`.
-    ///
-    /// Due to `div_ceil` in `num_rounds`, the actual final degree may be smaller than
-    /// `2^log_final_degree` when the folding doesn't divide evenly.
+    /// Number of full folds for a validated domain.
+    pub fn num_rounds<F: TwoAdicField>(&self, domain: &LiftedDomain<F>) -> usize {
+        self.try_num_rounds(domain)
+            .expect("FRI parameters validated for this trace height")
+    }
+
+    /// Number of final polynomial coefficients after all full folds on a validated domain.
     #[inline]
-    pub fn final_poly_degree<F: TwoAdicField>(&self, domain: &LiftedDomain<F>) -> usize {
-        let num_rounds = self.num_rounds(domain);
-        // log of the final domain size: starting LDE shrunk by num_rounds folds of
-        // factor 2^log_arity.
-        let log_final_domain_size = (domain.log_lde_height() as usize)
-            .saturating_sub(num_rounds * self.fold.log_arity() as usize);
-        let log_final_poly_degree =
-            log_final_domain_size.saturating_sub(domain.log_blowup() as usize);
-        // Poly degree = final domain size / blowup.
-        1 << log_final_poly_degree
+    pub fn final_poly_len<F: TwoAdicField>(&self, domain: &LiftedDomain<F>) -> usize {
+        let folded_bits = self.num_rounds(domain) * usize::from(self.fold.log_arity());
+        1 << (usize::from(domain.log_trace_height()) - folded_bits)
     }
 }
 

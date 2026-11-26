@@ -154,6 +154,8 @@ where
 #[derive(Debug, Error)]
 pub enum VerifierError {
     #[error(transparent)]
+    Parameters(#[from] crate::pcs::PcsParamsError),
+    #[error(transparent)]
     Instance(#[from] InstanceError),
     #[error(transparent)]
     Shape(#[from] ShapeError),
@@ -264,6 +266,7 @@ where
     let log_blowup = config.pcs().log_blowup();
     let log_max_trace_height = trace_order.max_log_height();
     let max_lde_domain = LiftedDomain::<F>::try_canonical(log_max_trace_height, log_blowup)?;
+    config.pcs().validate_domain(&max_lde_domain)?;
     let instance_domains: Vec<_> = trace_order
         .log_heights_proof()
         .iter()

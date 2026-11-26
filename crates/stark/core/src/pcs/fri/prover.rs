@@ -108,8 +108,8 @@ where
         let mut folded_trees = Vec::new();
 
         debug_assert_eq!(evals.len(), subgroup.size(), "evals length must match subgroup size");
-        let final_poly_degree = params.final_poly_degree(domain);
-        let final_domain_size = final_poly_degree << log_blowup;
+        let final_poly_len = params.final_poly_len(domain);
+        let final_domain_size = final_poly_len << log_blowup;
 
         // ─────────────────────────────────────────────────────────────────────────
         // Precompute s_inv for all cosets
@@ -215,18 +215,17 @@ where
         // Extract final polynomial coefficients
         // ─────────────────────────────────────────────────────────────────────────
         // The remaining evaluations are on a domain of size `final_domain_size`.
-        // The polynomial has degree < `final_poly_degree` where
-        // `final_poly_degree = final_domain_size / blowup`. We extract its coefficients:
-        // 1. Take the first `final_poly_degree` evaluations (others are redundant due to blowup)
+        // The remaining polynomial has at most `final_poly_len` coefficients:
+        // 1. Take the first `final_poly_len` evaluations (others are redundant due to blowup)
         // 2. Convert from bit-reversed to standard order
         // 3. Apply inverse DFT to get coefficients
         // 4. Reverse to descending degree order for direct Horner evaluation
         //
-        // The polynomial has degree < final_poly_degree, so it is determined by that many
-        // evaluations. In bit-reversed order, the first final_poly_degree entries form a
+        // The polynomial has degree < final_poly_len, so it is determined by that many
+        // evaluations. In bit-reversed order, the first final_poly_len entries form a
         // valid sub-coset (the "squaring prefix" property), so iDFT on them recovers the
         // polynomial exactly.
-        folded_evals.truncate(final_poly_degree);
+        folded_evals.truncate(final_poly_len);
         reverse_slice_index_bits(&mut folded_evals);
 
         let mut final_poly = debug_span!(target: "miden::vm::prove", "idft final poly")

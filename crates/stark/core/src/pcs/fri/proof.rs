@@ -60,8 +60,8 @@ where
             rounds.push(FriRoundProof { commitment, pow_witness, beta });
         }
 
-        let final_degree = params.final_poly_degree(domain);
-        let final_poly = channel.receive_algebra_slice(final_degree)?;
+        let final_poly_len = params.final_poly_len(domain);
+        let final_poly = channel.receive_algebra_slice(final_poly_len)?;
 
         Ok(Self { rounds, final_poly })
     }

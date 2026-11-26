@@ -2,9 +2,12 @@
 
 use thiserror::Error;
 
-use crate::pcs::{
-    deep::DeepParams,
-    fri::{FriParams, fold::FriFold},
+use crate::{
+    domain::LiftedDomain,
+    pcs::{
+        deep::DeepParams,
+        fri::{FriParams, fold::FriFold},
+    },
 };
 
 /// Errors from invalid PCS parameter combinations.
@@ -17,20 +20,21 @@ pub enum PcsParamsError {
     #[error("num_queries must be > 0")]
     ZeroQueries,
     #[error(
-        "log_final_degree + log_blowup must be at least log_folding_arity - 1 \
-         (got {log_final_degree} + {log_blowup} < {min_target})"
+        "cannot fold from 2^{log_trace_height} to at most 2^{log_final_degree} coefficients \
+         with full folds of arity 2^{log_folding_arity}"
     )]
-    FinalDegreeUnreachable {
+    FoldingExceedsDegree {
+        log_trace_height: u8,
+        log_folding_arity: u8,
         log_final_degree: u8,
-        log_blowup: u8,
-        min_target: u8,
     },
 }
 
 /// Complete PCS parameters combining DEEP and FRI parameters.
 ///
-/// Constructed via [`PcsParams::new`], which validates all parameters.
-/// Internal sub-parameters are accessible to crate-internal code only.
+/// Proving, verification, and proof parsing check the geometry against the proof's trace height.
+/// Full folds must reach the remainder cap while keeping the coefficient bound at least one.
+/// Use [`Self::supports_every_trace_height`] to check this condition for all heights.
 #[derive(Clone, Copy, Debug)]
 pub struct PcsParams {
     /// Log₂ of the LDE blowup factor (LDE domain size / trace size).
@@ -56,12 +60,8 @@ impl PcsParams {
     /// - [`PcsParamsError::InvalidFoldingArity`] if `log_folding_arity` is not 1, 2, or 3.
     /// - [`PcsParamsError::ZeroBlowup`] if `log_blowup` is 0.
     /// - [`PcsParamsError::ZeroQueries`] if `num_queries` is 0.
-    /// - [`PcsParamsError::FinalDegreeUnreachable`] if the final target domain is too small to be
-    ///   reachable by fixed-arity FRI folding for all valid domains.
     ///
-    /// Field-relative bound checking (`log_final_degree + log_blowup ≤ F::TWO_ADICITY`)
-    /// is deferred to `TwoAdicSubgroup::new` at the point a
-    /// concrete domain is constructed; `PcsParams` itself is field-agnostic.
+    /// Domain construction checks that the LDE size fits the field's two-adicity.
     pub fn new(
         log_blowup: u8,
         log_folding_arity: u8,
@@ -80,15 +80,6 @@ impl PcsParams {
             return Err(PcsParamsError::ZeroQueries);
         }
 
-        let min_target = fold.log_arity() - 1;
-        if log_final_degree.saturating_add(log_blowup) < min_target {
-            return Err(PcsParamsError::FinalDegreeUnreachable {
-                log_final_degree,
-                log_blowup,
-                min_target,
-            });
-        }
-
         Ok(Self {
             log_blowup,
             deep: DeepParams { deep_pow_bits },
@@ -96,6 +87,23 @@ impl PcsParams {
             num_queries,
             query_pow_bits,
         })
+    }
+
+    /// Returns whether full folds reach the remainder cap at every trace height.
+    ///
+    /// This holds exactly when `log_final_degree >= log_folding_arity - 1`. Otherwise some trace
+    /// heights fail proof validation with [`PcsParamsError::FoldingExceedsDegree`].
+    pub fn supports_every_trace_height(&self) -> bool {
+        // `FriFold` admits only log arities 1 to 3, so the subtraction cannot underflow.
+        self.fri.log_final_degree >= self.fri.fold.log_arity() - 1
+    }
+
+    /// Checks that full FRI folds respect the coefficient bound at this trace height.
+    pub(crate) fn validate_domain<F: p3_field::TwoAdicField>(
+        &self,
+        domain: &LiftedDomain<F>,
+    ) -> Result<(), PcsParamsError> {
+        self.fri.try_num_rounds(domain).map(|_| ())
     }
 
     /// Log₂ of the blowup factor.
@@ -134,7 +142,7 @@ impl PcsParams {
         self.fri.fold.log_arity()
     }
 
-    /// Log₂ of the final polynomial degree bound.
+    /// Log₂ of the maximum number of final polynomial coefficients.
     #[inline]
     pub fn log_final_degree(&self) -> u8 {
         self.fri.log_final_degree
@@ -143,27 +151,34 @@ impl PcsParams {
 
 #[cfg(test)]
 mod tests {
+    use miden_core::Felt;
+
     use super::*;
 
     #[test]
-    fn rejects_final_target_too_small_for_fixed_arity_folding() {
-        let err = PcsParams::new(1, 3, 0, 0, 0, 1, 0).unwrap_err();
-        assert!(matches!(
-            err,
-            PcsParamsError::FinalDegreeUnreachable {
-                log_final_degree: 0,
-                log_blowup: 1,
-                min_target: 2,
+    fn fold_budget_is_checked_at_each_trace_height() {
+        let params = PcsParams::new(1, 3, 0, 0, 0, 1, 0).unwrap();
+        // Arity-eight folds consume three bits of the coefficient bound per round.
+        for (log_height, valid) in [(6, true), (7, false), (8, false), (9, true)] {
+            let domain = LiftedDomain::<Felt>::try_canonical(log_height, 1).unwrap();
+            let result = params.validate_domain(&domain);
+            if valid {
+                result.unwrap();
+            } else {
+                assert!(
+                    matches!(result, Err(PcsParamsError::FoldingExceedsDegree { .. })),
+                    "log height {log_height}: {result:?}"
+                );
             }
-        ));
+        }
     }
 
     #[test]
-    fn accepts_minimum_universally_reachable_final_target() {
-        let params = PcsParams::new(1, 3, 1, 0, 0, 1, 0)
-            .expect("final target log size equals log_folding_arity - 1");
-        assert_eq!(params.log_blowup(), 1);
-        assert_eq!(params.log_folding_arity(), 3);
-        assert_eq!(params.log_final_degree(), 1);
+    fn supports_every_trace_height_at_the_remainder_boundary() {
+        assert!(!PcsParams::new(1, 3, 0, 0, 0, 1, 0).unwrap().supports_every_trace_height());
+        assert!(PcsParams::new(1, 3, 2, 0, 0, 1, 0).unwrap().supports_every_trace_height());
+        assert!(PcsParams::new(3, 2, 1, 0, 0, 1, 0).unwrap().supports_every_trace_height());
+        assert!(!PcsParams::new(3, 2, 0, 0, 0, 1, 0).unwrap().supports_every_trace_height());
+        assert!(PcsParams::new(1, 3, u8::MAX, 0, 0, 1, 0).unwrap().supports_every_trace_height());
     }
 }

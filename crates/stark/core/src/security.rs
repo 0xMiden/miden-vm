@@ -12,12 +12,14 @@ pub use p3_security::budget::{
 };
 use p3_security::{
     ErrorBits, GrindingSites, LowDegreeTest, StarkAirParams,
-    budget::report::{COLLISION_LABEL, LOOKUP_LABEL, OUT_OF_DOMAIN_LABEL, QUERY_LABEL},
+    budget::report::{
+        COLLISION_LABEL, FOLDING_LABEL, LOOKUP_LABEL, OUT_OF_DOMAIN_LABEL, QUERY_LABEL,
+    },
     fixed,
     fri::FriRegime,
 };
 
-use crate::pcs::PcsParams;
+use crate::pcs::{PcsParams, fri::fold::FriFold};
 
 /// Base field elements per challenge-field element.
 const EXTENSION_DEGREE: usize = <QuadFelt as BasedVectorSpace<Felt>>::DIMENSION;
@@ -37,7 +39,7 @@ pub(crate) const LOOKUP_POW_BITS: u32 = 0;
 pub struct ProofSecurityParameters {
     /// Protocol parameters bound by the proof transcript.
     pub protocol_params: ProtocolParams,
-    /// Log2 of the configured final FRI polynomial degree.
+    /// Log2 of the maximum number of final FRI polynomial coefficients.
     pub log_final_degree: u32,
     /// Instance shape derived from the proof and its commitment scheme.
     pub instance_shape: InstanceShape,
@@ -157,6 +159,11 @@ pub fn apply_lookup_correction(report: SecurityReport, correction: u64) -> Secur
 }
 
 impl ProofSecurityParameters {
+    fn num_rounds(&self) -> Option<usize> {
+        let fold = FriFold::new(u8::try_from(self.protocol_params.log_folding_arity).ok()?)?;
+        fold.num_rounds(self.instance_shape.log_max_height, self.log_final_degree)
+    }
+
     /// Computes the conjectured security report for the verified proof.
     ///
     /// The same estimator handles MVM and PVM proofs because the parameters include the protocol,
@@ -174,7 +181,14 @@ impl ProofSecurityParameters {
             self.air_shape.lookup.map_or(0, |lookup| lookup.fractions_per_row),
             self.instance_shape.log_max_height,
         );
-        apply_lookup_correction(report, correction)
+        let report = apply_lookup_correction(report, correction);
+        if self.num_rounds().is_none() {
+            return SecurityReport::new((*report.terms()).map(|term| match term.label {
+                FOLDING_LABEL => SecurityTerm::new(FOLDING_LABEL, 0),
+                _ => term,
+            }));
+        }
+        report
     }
 
     /// Returns the conjectured security level for the verified proof.
@@ -198,7 +212,9 @@ impl ProofSecurityParameters {
             stark::proven_security_report,
         };
 
-        let ProvenInputs { fri, air, shape, grinding, lookup_bits } = self.proven_inputs();
+        let rounds = self.num_rounds();
+        let ProvenInputs { fri, air, shape, grinding, lookup_bits } =
+            self.proven_inputs(rounds.unwrap_or(0));
         let lookup = |list_size: f64| {
             // `from_prob(L)` carries `-log2(L)` bits, so this subtracts the list-size loss.
             let bits = lookup_bits + ErrorBits::from_prob(list_size).bits();
@@ -208,14 +224,21 @@ impl ProofSecurityParameters {
             )]
         };
 
-        let unique = FriCandidate { fri, ldr: None };
+        let udr_error = match rounds {
+            Some(_) => p3_security::fri::proven_error_udr(&fri, &air, &shape),
+            None => ErrorBits::from_log2(0.0),
+        };
+        let unique = FriCandidate { fri, udr_error, ldr: None };
         let udr =
             proven_security_report(&unique, &air, &shape, &lookup(list_size_udr()), &grinding).udr;
+        if rounds.is_none() {
+            return ProvenSecurityReport { udr, ldr: None };
+        }
         let ldr = p3_security::fri::ldr_candidates(&fri, &air, &shape)
             .into_iter()
             .filter_map(|candidate| {
                 let list_size = list_size_ldr_m(fri.log_blowup, candidate.0);
-                let ldt = FriCandidate { fri, ldr: Some(candidate) };
+                let ldt = FriCandidate { ldr: Some(candidate), ..unique };
                 proven_security_report(&ldt, &air, &shape, &lookup(list_size), &grinding).ldr
             })
             .max_by(|a, b| a.security_bits().total_cmp(&b.security_bits()));
@@ -228,19 +251,17 @@ impl ProofSecurityParameters {
     }
 
     /// Plonky3 inputs shared by both proven regimes.
-    fn proven_inputs(&self) -> ProvenInputs {
+    fn proven_inputs(&self, num_rounds: usize) -> ProvenInputs {
         let params = &self.protocol_params;
         let log_height = self.instance_shape.log_max_height as usize;
         let log_blowup = params.log_blowup as usize;
         let log_arity = params.log_folding_arity as usize;
-        let num_rounds =
-            log_height.saturating_sub(self.log_final_degree as usize).div_ceil(log_arity);
         let fri = FriRegime {
             log_blowup,
             num_queries: params.num_queries as usize,
-            // Lifted FRI rounds up the number of fixed-arity folds. Use the actual final LDE
-            // size so Plonky3's floor division counts that last fold, including partial rounds.
-            log_final_poly_len: (log_height + log_blowup).saturating_sub(num_rounds * log_arity),
+            // Plonky3 counts folds from the final LDE size. The last full fold can leave
+            // fewer coefficients than the configured remainder cap.
+            log_final_poly_len: log_height - num_rounds * log_arity + log_blowup,
             max_log_arity: if num_rounds == 0 { 0 } else { log_arity },
             commit_pow_bits: params.folding_pow_bits as usize,
             query_pow_bits: params.query_pow_bits as usize,
@@ -301,6 +322,7 @@ struct ProvenInputs {
 #[derive(Clone, Copy)]
 struct FriCandidate {
     fri: FriRegime,
+    udr_error: ErrorBits,
     ldr: Option<(usize, ErrorBits)>,
 }
 
@@ -311,10 +333,10 @@ impl LowDegreeTest for FriCandidate {
 
     fn proven_error_udr(
         &self,
-        air: &StarkAirParams,
-        shape: &p3_security::InstanceShape,
+        _air: &StarkAirParams,
+        _shape: &p3_security::InstanceShape,
     ) -> ErrorBits {
-        p3_security::fri::proven_error_udr(&self.fri, air, shape)
+        self.udr_error
     }
 
     fn best_ldr(
@@ -327,5 +349,60 @@ impl LowDegreeTest for FriCandidate {
 
     fn conjectured_error(&self, shape: &p3_security::InstanceShape) -> ErrorBits {
         p3_security::fri::conjectured_error(&self.fri, shape)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folding_degree_bound_matches_the_pcs() {
+        use crate::{domain::LiftedDomain, pcs::PcsParamsError};
+
+        let pcs = PcsParams::new(3, 3, 1, 0, 0, 20, 0).unwrap();
+        let mut parameters = ProofSecurityParameters {
+            protocol_params: protocol_params(&pcs),
+            log_final_degree: u32::from(pcs.log_final_degree()),
+            instance_shape: InstanceShape {
+                log_max_height: 29,
+                field_bits: CHALLENGE_FIELD_BITS,
+                collision_resistance: 128,
+            },
+            hash_fn: HashFunction::Eidos,
+            air_shape: AirShape {
+                num_composed_constraints: 1024,
+                max_constraint_degree: 9,
+                num_quotient_chunks: 8,
+                max_combo: 2,
+                num_deep_terms: Some(1024),
+                lookup: Some(LookupShape {
+                    max_message_width: 6,
+                    fractions_per_row: 128,
+                }),
+            },
+            num_ood_points: 2,
+            num_lookup_boundary_terms: 0,
+        };
+
+        // At height 256, full folds reduce the coefficient bound to 32 and then 4.
+        // Neither fits the two-coefficient cap, and another arity-eight fold exceeds the bound.
+        for (log_height, final_coefficients) in [(7, Some(2)), (8, None), (9, Some(1))] {
+            let domain = LiftedDomain::<Felt>::try_canonical(log_height, pcs.log_blowup()).unwrap();
+            let validation = pcs.validate_domain(&domain);
+            parameters.instance_shape.log_max_height = u32::from(log_height);
+            let conjectured = parameters.conjectured_security_report().binding_term();
+            let (_, proven) = parameters.proven_security_report().binding();
+            if let Some(expected) = final_coefficients {
+                validation.unwrap();
+                assert_eq!(pcs.fri.final_poly_len(&domain), expected);
+                assert!(conjectured.bits > 0 && proven.bits.bits() > 0.0);
+            } else {
+                assert!(matches!(validation, Err(PcsParamsError::FoldingExceedsDegree { .. })));
+                assert_eq!(conjectured, SecurityTerm::new(FOLDING_LABEL, 0));
+                assert_eq!(proven.label, p3_security::report::LDT_LABEL);
+                assert_eq!(proven.bits, ErrorBits::from_log2(0.0));
+            }
+        }
     }
 }

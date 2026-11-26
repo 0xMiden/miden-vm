@@ -69,17 +69,26 @@ pub fn canonical_domain<F: TwoAdicField>(log_trace_height: u8, log_blowup: u8) -
 }
 
 /// Number of FRI folding rounds the verifier expects for a codeword on `domain` under `params`.
+///
+/// # Panics
+///
+/// Panics if full folds at this trace height would exceed its coefficient bound, which proof
+/// validation reports as [`PcsParamsError::FoldingExceedsDegree`](crate::pcs::PcsParamsError).
 pub fn fri_num_rounds<F: TwoAdicField>(params: &PcsParams, domain: &LiftedDomain<F>) -> usize {
     params.fri.num_rounds(domain)
 }
 
 /// Number of coefficients of the final FRI polynomial the verifier expects for a codeword on
 /// `domain` under `params`.
+///
+/// # Panics
+///
+/// Panics under the same condition as [`fri_num_rounds`].
 pub fn fri_final_poly_degree<F: TwoAdicField>(
     params: &PcsParams,
     domain: &LiftedDomain<F>,
 ) -> usize {
-    params.fri.final_poly_degree(domain)
+    params.fri.final_poly_len(domain)
 }
 
 /// Samples an OOD point and the next field element through the verifier's channel.

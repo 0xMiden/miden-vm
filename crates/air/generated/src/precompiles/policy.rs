@@ -21,3 +21,13 @@ pub fn precompile_pcs_params() -> PcsParams {
     )
     .expect("invalid precompile PCS parameters")
 }
+
+#[cfg(test)]
+mod tests {
+    /// A reusable preset must admit full FRI folds at every trace height, so no proof height
+    /// fails validation in production.
+    #[test]
+    fn pcs_preset_supports_every_trace_height() {
+        assert!(super::precompile_pcs_params().supports_every_trace_height());
+    }
+}

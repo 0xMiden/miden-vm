@@ -103,6 +103,13 @@ mod tests {
                                in crates/air/generated/src/vm/config.rs and update \
                                CURRENT_VM_VERIFIER_ROOT in core/src/proof.rs";
 
+    /// A reusable preset must admit full FRI folds at every trace height, so no proof height
+    /// fails validation in production.
+    #[test]
+    fn pcs_preset_supports_every_trace_height() {
+        assert!(super::pcs_params().supports_every_trace_height());
+    }
+
     /// Every authored AIR must fit within the degree admitted by the production PCS policy.
     #[test]
     fn handwritten_degrees_fit_the_pcs_policy() {

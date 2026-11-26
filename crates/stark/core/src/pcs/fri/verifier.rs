@@ -87,8 +87,8 @@ where
             rounds.push(FriRoundOracle { commitment, beta });
         }
 
-        let final_degree = params.final_poly_degree(domain);
-        let final_poly = channel.receive_algebra_slice(final_degree)?;
+        let final_poly_len = params.final_poly_len(domain);
+        let final_poly = channel.receive_algebra_slice(final_poly_len)?;
 
         Ok(Self { subgroup, rounds, final_poly })
     }
