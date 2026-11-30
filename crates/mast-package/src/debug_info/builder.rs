@@ -949,6 +949,23 @@ mod tests {
         assert_eq!(builder.debug_info.strings.len(), 2);
     }
 
+    #[test]
+    fn debug_info_mut_keeps_string_index_in_sync() {
+        let mut builder = PackageDebugInfoBuilder::default();
+        let file_idx = builder.add_file(Uri::new("/project/source.masm"), None);
+        let path_idx = builder[file_idx].path_idx;
+
+        builder.debug_info_mut().trim_file_paths(|_| Some(Arc::from("source.masm")));
+
+        assert_eq!(builder.get_string_index("/project/source.masm"), None);
+        assert_eq!(builder.get_string_index("source.masm"), Some(path_idx));
+        assert_eq!(builder.add_string("source.masm"), path_idx);
+
+        let absolute_path_idx = builder.add_string("/project/source.masm");
+        assert_ne!(absolute_path_idx, path_idx);
+        assert_eq!(builder.get_string(absolute_path_idx).unwrap().as_ref(), "/project/source.masm");
+    }
+
     fn add_test_function(
         builder: &mut PackageDebugInfoBuilder,
         name: &str,
@@ -1060,11 +1077,15 @@ mod tests {
         let mut builder = PackageDebugInfoBuilder::default();
         let original = builder.add_file(Uri::new("/work/a.masm"), None);
         let trimmed_path = builder.add_string("a.masm");
+        // Sharing the absolute path forces trimming to retarget the file row instead of
+        // replacing its path string in place.
+        assert!(builder.add_error_message(7, Arc::from("/work/a.masm")));
 
         builder
             .debug_info_mut()
             .trim_file_paths(|path| path.strip_prefix("/work/").map(Arc::from));
         assert_eq!(builder.get_file_index_by_path_index(trimmed_path), Some(original));
+        assert_eq!(builder.debug_info().error_message(7).as_deref(), Some("/work/a.masm"));
 
         // The original file row now points at the trimmed path, so re-adding the original file
         // must append a new row instead of returning the trimmed one.
