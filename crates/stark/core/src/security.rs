@@ -243,8 +243,20 @@ pub fn security_report_with_hash(
     }))
 }
 
-/// The first fold is already in the Plonky3 report. At fixed arity, a later fold has a smaller
-/// domain and can lower the bound only if it has less grinding than every preceding fold.
+/// Returns the security bits (Q16) of the FRI folding term in the conjectured report.
+///
+/// Each FRI fold samples a folding challenge, and a report term gives the security bits of one
+/// such sampling round. The proof is as weak as its weakest fold, so the folding term is the
+/// minimum over the active folds.
+///
+/// `first_fold` is the `FOLDING_LABEL` term of the Plonky3 report, which grades only the first
+/// fold, on the full LDE domain and at that fold's difficulty. At equal difficulty, a fold on a
+/// smaller domain earns at least as many bits, so for a uniform schedule `first_fold` is already
+/// the minimum. An explicit schedule can give a later fold less grinding. Each fold whose
+/// difficulty is below that of every earlier fold is therefore graded on its own input domain.
+///
+/// Returns zero if full folds cannot reach the remainder cap at this height or the schedule does
+/// not cover every fold, and `cap` if the proof has no folds.
 fn conjectured_folding_bits(
     params: &ProtocolParams,
     instance: &InstanceShape,
@@ -372,7 +384,7 @@ impl ProofSecurityParameters {
 
     /// Computes proven round-by-round security bounds in both decoding regimes.
     ///
-    /// Each list-decoding candidate is graded with the configured grinding at every active phase
+    /// Each list-decoding candidate is graded with the configured grinding at every grinding site
     /// before selecting the strongest complete bound. The report retains both decoding regimes
     /// and their binding terms. It assumes parameters returned by successful verification and
     /// retains the hash and Fiat-Shamir assumptions of the Plonky3 bounds. An unsupported domain
@@ -719,8 +731,9 @@ mod tests {
         params.hash_fn = HashFunction::Blake3_256;
         params.instance_shape.log_max_height = 10;
         params.protocol_params.log_final_degree = 3;
-        // Each entry is a parent trace log height before a fold. Arity 4 and 8 cross
-        // the remainder bound on the last fold. Give one fold zero bits and all others 31.
+        // Each entry is a parent trace log height before a fold. With arity 4 or 8, the last
+        // fold leaves fewer coefficients than the remainder cap. Give one fold zero bits and all
+        // others 31.
         for (log_arity, parents) in
             [(1, &[10, 9, 8, 7, 6, 5, 4][..]), (2, &[10, 8, 6, 4]), (3, &[10, 7, 4])]
         {

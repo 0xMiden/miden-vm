@@ -12,9 +12,9 @@ use miden_stark::security::{
     lookup_boundary_correction, security_report_with_hash,
 };
 
-/// Computes a reference level for a synthetic MVM descriptor using Eidos, zero grinding at the
-/// three outer sites, and one difficulty for all FRI folds. Tests compare this result with the
-/// MASM estimator over its supported descriptor range.
+/// Computes a reference level for a synthetic MVM descriptor using Eidos, zero auxiliary,
+/// composition, and OOD difficulties, and one difficulty for all FRI folds. Tests compare this
+/// result with the MASM estimator over its supported descriptor range.
 pub fn conjectured_security_level(
     num_queries: u32,
     query_pow_bits: u32,

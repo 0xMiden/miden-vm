@@ -111,10 +111,10 @@ geometry and grinding schedule before the statement.
 
 FRI grinding can be uniform or use an explicit schedule of at most 63 entries, starting at the
 first fold. The schedule must cover the proof's fold count, derived from its trace height,
-folding arity, and remainder cap. The transcript binds the schedule's mode, its length, and all
-entries. Only active folds require work and contribute to the security estimate. For an initial
-LDE domain of size `N` and folding arity `a`, entry `i` applies to a domain of size `N / a^i`,
-starting at `i = 0`.
+folding arity, and remainder cap. The transcript binds whether the schedule is explicit, its
+length, and all entries. Only active folds require work and contribute to the security estimate.
+For an initial LDE domain of size `N` and folding arity `a`, entry `i` applies to a domain of
+size `N / a^i`, starting at `i = 0`.
 
 The proof carries one base-field witness for each of these sampling steps. At difficulty zero,
 the witness must be zero and the challenger leaves it unabsorbed. At positive difficulty, the

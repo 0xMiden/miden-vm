@@ -38,7 +38,8 @@ impl GrindingSchedule {
     /// No grinding before any challenge.
     pub const NONE: Self = Self::from_pcs(PcsGrinding::NONE);
 
-    /// Creates a schedule from the three STARK difficulties and the PCS schedule.
+    /// Creates a schedule from the auxiliary, composition, and OOD difficulties and the PCS
+    /// schedule.
     ///
     /// # Errors
     ///

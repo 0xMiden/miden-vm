@@ -298,8 +298,9 @@ where
         let max_num_randomness =
             proof_ordered_airs.iter().map(|air| air.num_randomness()).max().unwrap_or(0);
 
-        // Check the outer witnesses to reproduce the verifier's challenges. The structured
-        // proof carries only the PCS witnesses, which the recursive verifier reads from advice.
+        // Check the auxiliary witness here, and the composition and OOD witnesses below, as the
+        // verifier does. A positive difficulty absorbs the witness, so skipping a check would
+        // change every later challenge. `StarkProof` keeps only the PCS witnesses.
         channel.grind(grinding.auxiliary())?;
         for _ in 0..max_num_randomness {
             let _: EF = channel.sample_algebra_element();

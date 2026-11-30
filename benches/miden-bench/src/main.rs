@@ -4,8 +4,10 @@
 //! proof size, and total time. Trace specifications are passed as positional
 //! arguments; all parameters have sensible defaults.
 //!
-//! In lifted mode Eidos uses the Miden transcript preamble. The other hash profiles use their
-//! synthetic AIR test challengers.
+//! `--mode lifted` (the default) runs the lifted STARK prover of `miden-stark`, and `--mode batch`
+//! runs Plonky3's batch-STARK. Under the lifted prover, the Eidos profile starts its transcript
+//! with `protocol_challenger`, as Miden proofs do. The Keccak and Blake3 profiles start from
+//! their test challengers, without that preamble.
 //!
 //! By default the output is concise (config header + proof size + total time).
 //! Pass `-v` for the full hierarchical tracing tree, or set `RUST_LOG` for

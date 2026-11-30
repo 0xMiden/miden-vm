@@ -290,7 +290,8 @@ fn malformed_transcript_is_rejected() {
         .verify(&output.proof, test_challenger())
         .expect("baseline proof should verify");
 
-    // This AIR sends two auxiliary-value coefficients between the first two grinding slots.
+    // Fields 0, 3 and 4 are the auxiliary, composition and OOD witnesses. This AIR's two
+    // auxiliary-value coefficients sit at 1 and 2.
     for index in [0, 3, 4] {
         let mut bad_proof = output.proof.clone();
         let (mut fields, commitments) = bad_proof.transcript.into_parts();

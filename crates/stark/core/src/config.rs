@@ -220,7 +220,8 @@ mod tests {
             testing::{airs::miden::DummyMidenAir, configs::goldilocks_poseidon2::TestMultiAir},
         };
 
-        // This trace needs two folds. Even the last entry of a 63-fold schedule is bound.
+        // This trace needs two folds. The transcript binds even the last entry of a 63-entry
+        // schedule.
         let config = |last_fold| {
             let pcs = PcsParams::new(3, 2, 2, 4).unwrap();
             let mut entries = [0; 63];

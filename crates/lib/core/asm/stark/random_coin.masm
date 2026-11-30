@@ -452,7 +452,8 @@ pub proc init_seed()
     # Absorb PCS parameters as one full Eidos block:
     # [nq, query_pow_bits, deep_pow_bits, folding_pow_bits,
     #  log_blowup, log_final_degree, fold_arity, 0].
-    # The final felt is the schedule mode; zero selects one FRI difficulty for every fold.
+    # The final felt is the explicit-schedule flag; zero selects one FRI difficulty for every
+    # fold.
     mem_load.FOLDING_POW_BITS_PTR
     mem_load.DEEP_POW_BITS_PTR
     mem_load.QUERY_POW_BITS_PTR
