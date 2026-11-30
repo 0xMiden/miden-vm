@@ -136,7 +136,7 @@ assert_matches  = { version = "1.5", default-features = false }
 blake3          = { version = "1.8", default-features = false }
 cc              = "1.2"
 chacha20poly1305 = { version = "0.11.0", default-features = false }
-curve25519-dalek = { version = "5.0.0", default-features = false }
+curve25519-dalek = { version = "5.1.0", default-features = false }
 der             = { version = "0.8", default-features = false }
 derive_more     = { version = "2.0", features = ["from"] }
 ed25519-dalek   = { version = "3.0.0", default-features = false }
