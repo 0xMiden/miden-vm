@@ -33,7 +33,18 @@ pub struct MemoryStorage {
     pub leaves: Map<u64, SmtLeaf>,
     pub subtrees: Map<NodeIndex, Subtree>,
     #[cfg(test)]
-    pub(crate) fail_apply: bool,
+    pub(in crate::merkle::smt::large) fail_on: Option<StorageOp>,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("injected {self:?} error")]
+pub(in crate::merkle::smt::large) enum StorageOp {
+    GetLeaf,
+    InsertValue,
+    SetLeaves,
+    SetSubtrees,
+    Apply,
 }
 
 impl MemoryStorage {
@@ -45,13 +56,21 @@ impl MemoryStorage {
             leaves: Map::new(),
             subtrees: Map::new(),
             #[cfg(test)]
-            fail_apply: false,
+            fail_on: None,
         }
     }
 
     /// Converts this storage into a read-only snapshot.
     pub fn into_snapshot(self) -> MemoryStorageSnapshot {
         MemoryStorageSnapshot(self)
+    }
+
+    #[cfg(test)]
+    fn check_failure(&self, op: StorageOp) -> StorageResult<()> {
+        if self.fail_on == Some(op) {
+            return Err(StorageError::Backend(op.into()));
+        }
+        Ok(())
     }
 }
 
@@ -74,6 +93,8 @@ impl SmtStorageReader for MemoryStorage {
 
     /// Retrieves a single leaf node.
     fn get_leaf(&self, index: u64) -> StorageResult<Option<SmtLeaf>> {
+        #[cfg(test)]
+        self.check_failure(StorageOp::GetLeaf)?;
         Ok(self.leaves.get(&index).cloned())
     }
 
@@ -170,6 +191,8 @@ impl SmtStorage for MemoryStorage {
     /// # Panics
     /// Panics in debug builds if `value` is `EMPTY_WORD`.
     fn insert_value(&mut self, index: u64, key: Word, value: Word) -> StorageResult<Option<Word>> {
+        #[cfg(test)]
+        self.check_failure(StorageOp::InsertValue)?;
         debug_assert_ne!(value, EMPTY_WORD);
 
         match self.leaves.get_mut(&index) {
@@ -208,6 +231,8 @@ impl SmtStorage for MemoryStorage {
     ///
     /// If a leaf at a given index already exists, it is overwritten.
     fn set_leaves(&mut self, leaves_map: Map<u64, SmtLeaf>) -> StorageResult<()> {
+        #[cfg(test)]
+        self.check_failure(StorageOp::SetLeaves)?;
         self.leaves.extend(leaves_map);
         Ok(())
     }
@@ -231,6 +256,8 @@ impl SmtStorage for MemoryStorage {
     /// If a subtree with a given root NodeIndex already exists, it is overwritten.
     /// Assumes `subtree.root_index().depth() >= IN_MEMORY_DEPTH` for all subtrees in the vector.
     fn set_subtrees(&mut self, subtrees_vec: Vec<Subtree>) -> StorageResult<()> {
+        #[cfg(test)]
+        self.check_failure(StorageOp::SetSubtrees)?;
         self.subtrees
             .extend(subtrees_vec.into_iter().map(|subtree| (subtree.root_index(), subtree)));
         Ok(())
@@ -289,9 +316,7 @@ impl SmtStorage for MemoryStorage {
     /// Returns [`StorageError::Unsupported`] if a subtree's storage and root indices differ.
     fn apply(&mut self, updates: StorageUpdates) -> StorageResult<()> {
         #[cfg(test)]
-        if self.fail_apply {
-            return Err(StorageError::Backend("injected write failure".into()));
-        }
+        self.check_failure(StorageOp::Apply)?;
 
         let StorageUpdateParts {
             leaf_updates,
