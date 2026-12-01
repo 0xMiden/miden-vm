@@ -3,7 +3,10 @@ use alloc::{collections::BTreeSet, vec::Vec};
 use assert_matches::assert_matches;
 use rand::{RngExt, prelude::IteratorRandom, rng};
 
-use super::{IN_MEMORY_DEPTH, LargeSmtError, MemoryStorage, SmtStorage, SmtStorageReader};
+use super::{
+    IN_MEMORY_DEPTH, LargeSmtError, MemoryStorage, SmtStorage, SmtStorageReader, StorageError,
+    storage::StorageOp,
+};
 use crate::{
     EMPTY_WORD, Felt, Map, ONE, Word,
     merkle::{
@@ -288,6 +291,46 @@ fn test_with_entries_rejects_non_empty_storage() {
 }
 
 #[test]
+fn with_entries_returns_storage_write_errors() {
+    // One key per bottom-level subtree. With more subtrees than the batch and channel can hold,
+    // the producer still has work when the writer rejects the first full batch.
+    let more_than_two_batches = 2 * super::construction::SUBTREE_BATCH_SIZE + 1;
+    for (op, count) in [
+        (StorageOp::SetLeaves, 1),
+        (StorageOp::SetSubtrees, 1),
+        (StorageOp::SetSubtrees, more_than_two_batches),
+    ] {
+        let entries = (0..count).map(|i| {
+            let key = Word::new([ONE, ONE, ONE, Felt::new_unchecked(i as u64 * COLS_PER_SUBTREE)]);
+            (key, key)
+        });
+        let storage = MemoryStorage {
+            fail_on: Some(op),
+            ..MemoryStorage::new()
+        };
+        assert_matches!(
+            LargeSmt::with_entries(storage, entries),
+            Err(LargeSmtError::Storage(StorageError::Backend(err)))
+                if err.downcast_ref::<StorageOp>() == Some(&op)
+        );
+    }
+}
+
+#[test]
+fn single_key_updates_return_storage_errors() {
+    use crate::merkle::smt::SparseMerkleTree;
+
+    let mut tree = LargeSmt::new(MemoryStorage::new()).unwrap();
+    let key = Word::new([ONE; Word::NUM_ELEMENTS]);
+    tree.storage.fail_on = Some(StorageOp::GetLeaf);
+    assert_matches!(tree.insert(key, EMPTY_WORD), Err(MerkleError::InternalError(_)));
+
+    tree.storage.fail_on = Some(StorageOp::InsertValue);
+    assert_matches!(tree.insert_value(key, key), Err(MerkleError::InternalError(_)));
+    assert!(tree.storage.leaves.is_empty());
+}
+
+#[test]
 fn failed_storage_write_leaves_tree_unchanged() {
     let key = |position| Word::new([ONE, ONE, ONE, Felt::new_unchecked(position)]);
     // Keep a sibling of the removed leaf and insert into two other branches of the cached tree.
@@ -307,7 +350,10 @@ fn failed_storage_write_leaves_tree_unchanged() {
         }
     };
 
-    tree.storage.fail_apply = true;
+    tree.storage.fail_on = Some(StorageOp::Apply);
+    assert_eq!(tree.insert(retained, retained).unwrap(), retained);
+    assert_matches!(tree.insert(removed, EMPTY_WORD), Err(MerkleError::InternalError(_)));
+    assert_unchanged(&tree);
     assert_matches!(tree.insert_batch(updates), Err(LargeSmtError::Storage(_)));
     assert_unchanged(&tree);
     assert_matches!(tree.apply_mutations(mutations.clone()), Err(LargeSmtError::Storage(_)));
@@ -318,7 +364,7 @@ fn failed_storage_write_leaves_tree_unchanged() {
     );
     assert_unchanged(&tree);
 
-    tree.storage.fail_apply = false;
+    tree.storage.fail_on = None;
     let reverse = tree.apply_mutations_with_reversion(mutations).unwrap();
     let expected =
         Smt::with_entries([(retained, retained), (first, first), (second, second)]).unwrap();

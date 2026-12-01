@@ -4,14 +4,14 @@ use core::mem;
 use p3_maybe_rayon::prelude::*;
 
 use super::{
-    CONSTRUCTION_SUBTREE_BATCH_SIZE, IN_MEMORY_DEPTH, LargeSmt, LargeSmtError, NUM_IN_MEMORY_NODES,
-    ROOT_MEMORY_INDEX, SMT_DEPTH, SmtStorage, SmtStorageReader, Subtree,
+    IN_MEMORY_DEPTH, LargeSmt, LargeSmtError, NUM_IN_MEMORY_NODES, ROOT_MEMORY_INDEX, SMT_DEPTH,
+    SmtStorage, SmtStorageReader, StorageResult, Subtree,
 };
 use crate::{
     EMPTY_WORD, Word,
     hash::eidos::Eidos,
     merkle::smt::{
-        EmptySubtreeRoots, InnerNode, MAX_LEAF_ENTRIES, Map, MerkleError, NodeIndex, Smt, SmtLeaf,
+        EmptySubtreeRoots, InnerNode, MAX_LEAF_ENTRIES, Map, NodeIndex, Smt, SmtLeaf,
         SparseMerkleTree, SparseMerkleTreeReader,
         full::concurrent::{
             PairComputations, SUBTREE_DEPTH, SubtreeLeaf, SubtreeLeavesIter, build_subtree,
@@ -19,6 +19,10 @@ use crate::{
         large::{LargeSmtResult, to_memory_index},
     },
 };
+
+/// Maximum subtrees per storage write. While the writer is busy, the channel can buffer another
+/// batch.
+pub(super) const SUBTREE_BATCH_SIZE: usize = 10_000;
 
 // CONSTRUCTION
 // ================================================================================================
@@ -225,14 +229,16 @@ impl<S: SmtStorage> LargeSmt<S> {
     /// Keys omitted from `entries` map to [`Self::EMPTY_VALUE`].
     ///
     /// # Errors
-    /// - Returns [`LargeSmtError::StorageNotEmpty`] if storage already contains leaves.
-    /// - Returns a storage error if reading the storage state fails.
+    /// - Propagates errors from [`Self::new`] when checking the initial storage state.
+    /// - Returns [`LargeSmtError::Storage`] if writing the leaves or subtrees fails.
     /// - Returns an error if the input contains a duplicate key or a leaf would exceed
     ///   [`MAX_LEAF_ENTRIES`](crate::merkle::smt::MAX_LEAF_ENTRIES).
     ///
+    /// After a write error, storage may still contain leaves and subtrees from earlier writes.
+    /// Retry construction with empty storage.
+    ///
     /// # Panics
-    /// Panics if writing the initial leaves or subtrees fails. Earlier writes may already have
-    /// reached storage.
+    /// `RocksDbStorage` panics if it cannot flush the database when dropped after an error.
     pub fn with_entries(
         storage: S,
         entries: impl IntoIterator<Item = (Word, Word)>,
@@ -247,19 +253,12 @@ impl<S: SmtStorage> LargeSmt<S> {
         Ok(tree)
     }
 
-    fn build_subtrees(&mut self, mut entries: Vec<(Word, Word)>) -> Result<(), MerkleError> {
+    fn build_subtrees(&mut self, mut entries: Vec<(Word, Word)>) -> LargeSmtResult<()> {
         entries.par_sort_unstable_by_key(|item| {
             let index = Self::key_to_leaf_index(&item.0);
             index.position()
         });
-        self.build_subtrees_from_sorted_entries(entries)?;
-        Ok(())
-    }
 
-    fn build_subtrees_from_sorted_entries(
-        &mut self,
-        entries: Vec<(Word, Word)>,
-    ) -> Result<(), MerkleError> {
         let PairComputations {
             leaves: mut leaf_subtrees,
             nodes: initial_leaves,
@@ -274,34 +273,29 @@ impl<S: SmtStorage> LargeSmt<S> {
         self.entry_count = initial_leaves.values().map(SmtLeaf::num_entries).sum();
 
         // Store the initial leaves
-        self.storage.set_leaves(initial_leaves).expect("Failed to store initial leaves");
+        self.storage.set_leaves(initial_leaves)?;
 
         // build deep (disk-backed) subtrees
-        leaf_subtrees = std::thread::scope(|scope| {
-            let (sender, receiver) = flume::bounded(CONSTRUCTION_SUBTREE_BATCH_SIZE);
+        std::thread::scope(|scope| {
+            let (sender, receiver) = flume::bounded(SUBTREE_BATCH_SIZE);
             let storage = &mut self.storage;
 
-            scope.spawn(move || -> Result<(), MerkleError> {
-                let mut subtrees: Vec<Subtree> =
-                    Vec::with_capacity(CONSTRUCTION_SUBTREE_BATCH_SIZE);
-                for subtree in receiver.iter() {
-                    subtrees.push(subtree);
-                    if subtrees.len() == CONSTRUCTION_SUBTREE_BATCH_SIZE {
-                        let subtrees_clone = mem::take(&mut subtrees);
-                        storage
-                            .set_subtrees(subtrees_clone)
-                            .expect("Writer thread failed to set subtrees");
+            let writer = scope.spawn(move || -> StorageResult<()> {
+                let mut subtrees = receiver.into_iter();
+                loop {
+                    let batch: Vec<_> = subtrees.by_ref().take(SUBTREE_BATCH_SIZE).collect();
+                    if batch.is_empty() {
+                        return Ok(());
                     }
+                    storage.set_subtrees(batch)?;
                 }
-                storage.set_subtrees(subtrees).expect("Writer thread failed to set subtrees");
-                Ok(())
             });
 
             for bottom_depth in (IN_MEMORY_DEPTH + SUBTREE_DEPTH..=SMT_DEPTH)
                 .step_by(SUBTREE_DEPTH as usize)
                 .rev()
             {
-                let mut subtree_roots: Vec<SubtreeLeaf> = leaf_subtrees
+                let subtree_roots = mem::take(&mut leaf_subtrees)
                     .into_par_iter()
                     .map(|subtree_leaves| {
                         debug_assert!(subtree_leaves.is_sorted());
@@ -315,17 +309,22 @@ impl<S: SmtStorage> LargeSmt<S> {
                         for (index, node) in nodes {
                             subtree.insert_inner_node(index, node);
                         }
-                        sender.send(subtree).expect("Flume channel disconnected unexpectedly");
-                        subtree_root
+                        sender.send(subtree).ok()?;
+                        Some(subtree_root)
                     })
-                    .collect();
+                    .collect::<Option<Vec<_>>>();
+                let Some(mut subtree_roots) = subtree_roots else {
+                    // The writer closed the channel. Its result carries the storage error.
+                    break;
+                };
                 leaf_subtrees = SubtreeLeavesIter::from_leaves(&mut subtree_roots).collect();
                 debug_assert!(!leaf_subtrees.is_empty());
             }
 
+            // Close the channel so the writer can finish its last batch before we join it.
             drop(sender);
-            leaf_subtrees
-        });
+            writer.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        })?;
 
         // build top of the tree (in-memory only, normal insert)
         for bottom_depth in (SUBTREE_DEPTH..=IN_MEMORY_DEPTH).step_by(SUBTREE_DEPTH as usize).rev()
