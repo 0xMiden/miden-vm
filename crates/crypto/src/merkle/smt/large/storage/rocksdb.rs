@@ -736,18 +736,18 @@ impl SmtStorage for RocksDbStorage {
         }))
     }
 
-    /// Stores a single subtree in RocksDB and optionally updates the in-memory-depth root cache.
+    /// Stores a single subtree in RocksDB.
     ///
-    /// The subtree is serialized and written to its corresponding column family.
-    /// If it’s an in-memory-depth subtree, the root node’s hash is also stored in the
-    /// dedicated `IN_MEM_DEPTH_CF` cache to support top-level reconstruction.
+    /// The subtree is serialized and written to its corresponding column family. At
+    /// `IN_MEMORY_DEPTH`, the same batch updates the root hash used to rebuild the top of the
+    /// tree. Storing a subtree without a root node removes its cached hash.
     ///
     /// # Parameters
     /// - `subtree`: A reference to the subtree to be stored.
     ///
     /// # Errors
     /// - [`StorageError::Unsupported`] if the root depth is unsupported or a required column family
-    ///   is missing. A top-level subtree must also contain its root node.
+    ///   is missing.
     /// - [`StorageError::Backend`] if the RocksDB write fails.
     fn set_subtree(&mut self, subtree: &Subtree) -> StorageResult<()> {
         let (column, key) = SubtreeColumn::address(subtree.root_index())?;
@@ -756,16 +756,8 @@ impl SmtStorage for RocksDbStorage {
         let value = subtree.to_vec();
         batch.put_cf(subtrees_cf, key, value);
 
-        // Also update in-memory-depth hash cache if this is an in-memory-depth subtree
-        if subtree.root_index().depth() == IN_MEMORY_DEPTH {
-            let root_hash = subtree
-                .get_inner_node(subtree.root_index())
-                .ok_or_else(|| StorageError::Unsupported("Subtree root node not found".into()))?
-                .hash();
-
-            let in_mem_depth_cf = self.cf_handle(IN_MEM_DEPTH_CF)?;
-            let hash_key = Self::index_db_key(subtree.root_index().position());
-            batch.put_cf(in_mem_depth_cf, hash_key, root_hash.to_bytes());
+        if let Some(update) = TopSubtreeRootUpdate::new(subtree.root_index(), Some(subtree)) {
+            update.write_to(&mut batch, self.cf_handle(IN_MEM_DEPTH_CF)?);
         }
 
         self.write_batch(batch)?;
@@ -798,11 +790,8 @@ impl SmtStorage for RocksDbStorage {
             let value = subtree.to_vec();
             batch.put_cf(subtrees_cf, key, value);
 
-            if subtree.root_index().depth() == IN_MEMORY_DEPTH
-                && let Some(root_node) = subtree.get_inner_node(subtree.root_index())
-            {
-                let hash_key = Self::index_db_key(subtree.root_index().position());
-                batch.put_cf(in_mem_depth_cf, hash_key, root_node.hash().to_bytes());
+            if let Some(update) = TopSubtreeRootUpdate::new(subtree.root_index(), Some(&subtree)) {
+                update.write_to(&mut batch, in_mem_depth_cf);
             }
         }
 
@@ -822,11 +811,8 @@ impl SmtStorage for RocksDbStorage {
         let mut batch = WriteBatch::default();
         batch.delete_cf(subtrees_cf, key);
 
-        // Also remove in-memory-depth hash cache if this is an in-memory-depth subtree
-        if index.depth() == IN_MEMORY_DEPTH {
-            let in_mem_depth_cf = self.cf_handle(IN_MEM_DEPTH_CF)?;
-            let hash_key = Self::index_db_key(index.position());
-            batch.delete_cf(in_mem_depth_cf, hash_key);
+        if let Some(update) = TopSubtreeRootUpdate::new(index, None) {
+            update.write_to(&mut batch, self.cf_handle(IN_MEM_DEPTH_CF)?);
         }
 
         self.write_batch(batch)?;
@@ -840,8 +826,7 @@ impl SmtStorage for RocksDbStorage {
     /// inserted into the Subtree, and the modified Subtree is written back to storage.
     ///
     /// # Errors
-    /// - [`StorageError::Unsupported`] if `index.depth()` is outside `IN_MEMORY_DEPTH..SMT_DEPTH`
-    ///   or the modified top-level subtree contains nodes but lacks its root node.
+    /// - [`StorageError::Unsupported`] if `index.depth()` is outside `IN_MEMORY_DEPTH..SMT_DEPTH`.
     /// - [`StorageError::Backend`] if a RocksDB operation fails.
     /// - [`StorageError::Subtree`] if the stored subtree cannot be decoded.
     fn set_inner_node(
@@ -865,8 +850,7 @@ impl SmtStorage for RocksDbStorage {
     /// is removed from storage.
     ///
     /// # Errors
-    /// - [`StorageError::Unsupported`] if `index.depth()` is outside `IN_MEMORY_DEPTH..SMT_DEPTH`
-    ///   or the modified top-level subtree contains nodes but lacks its root node.
+    /// - [`StorageError::Unsupported`] if `index.depth()` is outside `IN_MEMORY_DEPTH..SMT_DEPTH`.
     /// - [`StorageError::Backend`] if a RocksDB operation fails.
     /// - [`StorageError::Subtree`] if the stored subtree cannot be decoded.
     fn remove_inner_node(&mut self, index: NodeIndex) -> StorageResult<Option<InnerNode>> {
@@ -929,14 +913,11 @@ impl SmtStorage for RocksDbStorage {
             }
         }
 
-        // Helper for in-memory-depth operations
-        let is_in_mem_depth = |index: NodeIndex| index.depth() == IN_MEMORY_DEPTH;
-
-        // Parallel preparation of subtree operations
+        // Serialize subtrees and compute root hashes in parallel before building the batch.
         let subtree_ops: StorageResult<Vec<_>> = subtree_updates
             .into_par_iter()
             .map(|update| -> StorageResult<_> {
-                let (index, maybe_bytes, in_mem_depth_op) = match update {
+                let (index, subtree) = match update {
                     SubtreeUpdate::Store { index, subtree } => {
                         if subtree.root_index() != index {
                             return Err(StorageError::Unsupported(format!(
@@ -944,44 +925,26 @@ impl SmtStorage for RocksDbStorage {
                                 subtree.root_index()
                             )));
                         }
-                        let bytes = subtree.to_vec();
-                        let in_mem_depth_op = is_in_mem_depth(index)
-                            .then(|| subtree.get_inner_node(index))
-                            .flatten()
-                            .map(|root_node| {
-                                let hash_key = Self::index_db_key(index.position());
-                                (hash_key, Some(root_node.hash().to_bytes()))
-                            });
-                        (index, Some(bytes), in_mem_depth_op)
+                        (index, Some(subtree))
                     },
-                    SubtreeUpdate::Delete { index } => {
-                        let in_mem_depth_op = is_in_mem_depth(index).then(|| {
-                            let hash_key = Self::index_db_key(index.position());
-                            (hash_key, None)
-                        });
-                        (index, None, in_mem_depth_op)
-                    },
+                    SubtreeUpdate::Delete { index } => (index, None),
                 };
 
                 let (column, key) = SubtreeColumn::address(index)?;
-                let subtrees_cf = self.cf_handle(column)?;
-
-                Ok((subtrees_cf, key, maybe_bytes, in_mem_depth_op))
+                let cf = self.cf_handle(column)?;
+                let root_update = TopSubtreeRootUpdate::new(index, subtree.as_ref());
+                let bytes = subtree.as_ref().map(Subtree::to_vec);
+                Ok((cf, key, bytes, root_update))
             })
             .collect();
 
-        // Sequential batch building
-        for (subtrees_cf, key, maybe_bytes, in_mem_depth_op) in subtree_ops? {
-            match maybe_bytes {
-                Some(bytes) => batch.put_cf(subtrees_cf, key, bytes),
-                None => batch.delete_cf(subtrees_cf, key),
+        for (cf, key, bytes, root_update) in subtree_ops? {
+            match bytes {
+                Some(bytes) => batch.put_cf(cf, key, bytes),
+                None => batch.delete_cf(cf, key),
             }
-
-            if let Some((hash_key, maybe_hash_bytes)) = in_mem_depth_op {
-                match maybe_hash_bytes {
-                    Some(hash_bytes) => batch.put_cf(in_mem_depth_cf, hash_key, hash_bytes),
-                    None => batch.delete_cf(in_mem_depth_cf, hash_key),
-                }
+            if let Some(update) = root_update {
+                update.write_to(&mut batch, in_mem_depth_cf);
             }
         }
 
@@ -1383,8 +1346,38 @@ impl Default for RocksDbBloomFilterBitsPerKey {
     }
 }
 
-// SUBTREE DB KEY
+// SUBTREE STORAGE
 // --------------------------------------------------------------------------------------------
+
+/// A change to the cached root hashes used to rebuild the in-memory top of the tree.
+struct TopSubtreeRootUpdate {
+    key: [u8; 8],
+    hash: Option<Word>,
+}
+
+impl TopSubtreeRootUpdate {
+    /// Only subtrees at the in-memory boundary have cache entries. Deleting a subtree or
+    /// storing one without a root node removes its entry.
+    fn new(index: NodeIndex, subtree: Option<&Subtree>) -> Option<Self> {
+        if index.depth() != IN_MEMORY_DEPTH {
+            return None;
+        }
+        let hash = subtree
+            .and_then(|subtree| subtree.get_inner_node(index))
+            .map(|node| node.hash());
+        Some(Self {
+            key: RocksDbStorage::index_db_key(index.position()),
+            hash,
+        })
+    }
+
+    fn write_to(self, batch: &mut WriteBatch, cf: &rocksdb::ColumnFamily) {
+        match self.hash {
+            Some(hash) => batch.put_cf(cf, self.key, hash.as_bytes()),
+            None => batch.delete_cf(cf, self.key),
+        }
+    }
+}
 
 /// A RocksDB column family for subtrees rooted at a particular depth.
 #[derive(Clone, Copy)]

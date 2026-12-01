@@ -627,3 +627,32 @@ fn rocksdb_rejects_unsupported_subtree_depth_before_writing_batch() {
         assert_eq!((storage.leaf_count().unwrap(), storage.entry_count().unwrap()), (0, 0));
     }
 }
+
+#[test]
+fn rocksdb_top_subtree_roots_follow_subtree_writes() {
+    let dir = TempDir::new().unwrap();
+    let mut storage = RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
+    let root = NodeIndex::new(16, 3).unwrap();
+    let child = root.right_child();
+    let word = Word::new([ONE; 4]);
+    let node = InnerNode { left: word, right: word };
+    let mut subtree = Subtree::new(root);
+    subtree.insert_inner_node(root, node.clone());
+    subtree.insert_inner_node(child, node.clone());
+
+    storage.set_subtree(&subtree).unwrap();
+    assert_eq!(storage.get_top_subtree_roots().unwrap(), vec![(root.position(), node.hash())]);
+    assert_eq!(storage.remove_inner_node(root).unwrap(), Some(node.clone()));
+    assert!(storage.get_top_subtree_roots().unwrap().is_empty());
+    assert_eq!(storage.get_inner_node(child).unwrap(), Some(node));
+
+    storage.set_subtree(&subtree).unwrap();
+    storage.set_subtrees(vec![Subtree::new(root)]).unwrap();
+    assert!(storage.get_top_subtree_roots().unwrap().is_empty());
+
+    storage.set_subtree(&subtree).unwrap();
+    let mut updates = StorageUpdates::new();
+    updates.insert_subtree(Subtree::new(root));
+    storage.apply(updates).unwrap();
+    assert!(storage.get_top_subtree_roots().unwrap().is_empty());
+}

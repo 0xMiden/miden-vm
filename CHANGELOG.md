@@ -63,6 +63,7 @@
 - Fixed `RocksDbStorage::apply` to reject a batch that stores a subtree at an index other than its root.
 - Fixed `RocksDbStorage` and its snapshot reader to return `StorageError::Unsupported` for inner-node operations at leaf depth.
 - Fixed RocksDB subtree reads, writes, and removals to return `StorageError::Unsupported` for unsupported root depths.
+- Fixed RocksDB subtree writes to remove the cached root hash when a top-level subtree loses its root node.
 
 ## v0.36.7 (2026-12-03)
 
