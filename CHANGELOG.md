@@ -69,6 +69,7 @@
 - Fixed `LargeSmt` to reject a populated RocksDB store with a zero leaf count and to reject entry counts outside the bounds for the reported number of leaves.
 - Fixed `RocksDbStorage::set_leaves` to preserve the leaf and entry counts for rows outside the batch.
 - Fixed `RocksDbStorage::remove_leaf` to update the stored counts and preserve the row if removal fails.
+- Fixed `RocksDbStorage::insert_value` and `remove_value` to count stored keys correctly when replacing or removing a zero-valued entry.
 
 ## v0.36.7 (2026-12-03)
 

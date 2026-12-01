@@ -672,6 +672,58 @@ fn rocksdb_direct_leaf_writes_preserve_counts() {
 }
 
 #[test]
+fn rocksdb_single_key_edits_count_stored_entries() {
+    let dir = TempDir::new().unwrap();
+    let mut storage = RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
+    let [replaced, removed, inserted] =
+        [[1u32, 0, 0, 1], [2, 0, 0, 1], [1, 0, 0, 2]].map(Word::from);
+    let value = Word::new([ONE; 4]);
+
+    // Bulk storage can contain both zero-valued entries and explicit empty rows.
+    let leaf = SmtLeaf::new_multiple(vec![(replaced, EMPTY_WORD), (removed, EMPTY_WORD)]).unwrap();
+    storage.set_leaves([(1, leaf), (2, leaf_with_entries(2, 0))].into()).unwrap();
+
+    assert_eq!(storage.insert_value(1, replaced, value).unwrap(), Some(EMPTY_WORD));
+    assert_eq!(counts(&storage), (2, 2));
+    assert_eq!(storage.remove_value(1, removed).unwrap(), Some(EMPTY_WORD));
+    assert_eq!(counts(&storage), (2, 1));
+    assert_eq!(storage.insert_value(2, inserted, value).unwrap(), None);
+    assert_eq!(counts(&storage), (2, 2));
+    assert_eq!(storage.remove_value(1, replaced).unwrap(), Some(value));
+    assert_eq!(counts(&storage), (1, 1));
+    assert_eq!(storage.get_leaf(1).unwrap(), None);
+    assert_eq!(storage.get_leaf(2).unwrap(), Some(SmtLeaf::new_single(inserted, value)));
+}
+
+#[test]
+fn rocksdb_single_key_edits_preserve_rows_on_count_error() {
+    let dir = TempDir::new().unwrap();
+    let open = || RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
+    let key = Word::from([1u32, 0, 0, 1]);
+    let other = Word::from([2u32, 0, 0, 1]);
+    let value = Word::new([ONE; 4]);
+    let leaf = SmtLeaf::new_single(key, value);
+    open().set_leaves([(1, leaf.clone())].into()).unwrap();
+
+    set_raw_counts(dir.path(), 1, usize::MAX as u64);
+    {
+        let mut storage = open();
+        assert!(matches!(
+            storage.insert_value(1, other, value),
+            Err(StorageError::Unsupported(_))
+        ));
+        assert_eq!(storage.get_leaf(1).unwrap(), Some(leaf.clone()));
+        assert_eq!(counts(&storage), (1, usize::MAX));
+    }
+
+    set_raw_counts(dir.path(), 1, 0);
+    let mut storage = open();
+    assert!(matches!(storage.remove_value(1, key), Err(StorageError::Unsupported(_))));
+    assert_eq!(storage.get_leaf(1).unwrap(), Some(leaf));
+    assert_eq!(counts(&storage), (1, 0));
+}
+
+#[test]
 fn rocksdb_set_leaves_preserves_rows_on_count_error() {
     let dir = TempDir::new().unwrap();
     let open = || RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();

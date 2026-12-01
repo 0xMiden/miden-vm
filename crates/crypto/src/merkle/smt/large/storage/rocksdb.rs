@@ -313,6 +313,40 @@ impl RocksDbStorage {
         Ok(())
     }
 
+    /// Writes a single-key edit and its updated counts in one batch. `previous_entries` is
+    /// `None` for an absent row and `Some(0)` for a stored empty leaf.
+    fn write_leaf_change(
+        &mut self,
+        index: u64,
+        previous_entries: Option<usize>,
+        updated_leaf: Option<&SmtLeaf>,
+    ) -> StorageResult<()> {
+        let leaf_count = count_after_replacement(
+            "leaves",
+            self.leaf_count()?,
+            usize::from(previous_entries.is_some()),
+            usize::from(updated_leaf.is_some()),
+        )?;
+        let entry_count = count_after_replacement(
+            "entries",
+            self.entry_count()?,
+            previous_entries.unwrap_or(0),
+            updated_leaf.map_or(0, SmtLeaf::num_entries),
+        )?;
+
+        let cf = self.cf_handle(LEAVES_CF)?;
+        let metadata_cf = self.cf_handle(METADATA_CF)?;
+        let key = Self::index_db_key(index);
+        let mut batch = WriteBatch::default();
+        match updated_leaf {
+            Some(leaf) => batch.put_cf(cf, key, leaf.to_bytes()),
+            None => batch.delete_cf(cf, key),
+        }
+        batch.put_cf(metadata_cf, LEAF_COUNT_KEY, (leaf_count as u64).to_be_bytes());
+        batch.put_cf(metadata_cf, ENTRY_COUNT_KEY, (entry_count as u64).to_be_bytes());
+        self.write_batch(batch)
+    }
+
     fn write_options(&self) -> WriteOptions {
         let mut write_opts = WriteOptions::default();
         write_opts.set_sync(self.should_sync_writes());
@@ -608,7 +642,8 @@ impl SmtStorage for RocksDbStorage {
     }
 
     /// Inserts a key-value pair into the SMT leaf at the specified logical `index`.
-    /// Returns the previous value associated with `key`, if any.
+    /// Returns the previous value associated with `key`, if any. Replacing a stored value,
+    /// including `EMPTY_WORD`, preserves the entry count.
     ///
     /// This operation involves:
     /// 1. Retrieving the current leaf (if any) at `index`.
@@ -623,59 +658,21 @@ impl SmtStorage for RocksDbStorage {
     /// - [`StorageError::Leaf`] if adding a new key would exceed the leaf's capacity.
     /// - [`StorageError::Value`] if the stored leaf cannot be decoded.
     /// - [`StorageError::BadValueLen`] if either stored count has the wrong length.
-    /// - [`StorageError::Unsupported`] if a required column family is missing.
+    /// - [`StorageError::Unsupported`] if a required column family is missing, a stored count is
+    ///   too small to account for the old leaf, or a resulting count exceeds `usize::MAX`.
     /// - [`StorageError::Backend`] if a RocksDB read or write fails.
+    ///
+    /// # Panics
+    /// Panics in debug builds if `value` is `EMPTY_WORD`.
     fn insert_value(&mut self, index: u64, key: Word, value: Word) -> StorageResult<Option<Word>> {
         debug_assert_ne!(value, EMPTY_WORD);
 
-        let mut batch = WriteBatch::default();
-
-        // Fetch initial counts.
-        let mut current_leaf_count = self.leaf_count()?;
-        let mut current_entry_count = self.entry_count()?;
-
-        let leaves_cf = self.cf_handle(LEAVES_CF)?;
-        let db_key = Self::index_db_key(index);
-
-        let maybe_leaf = self.get_leaf(index)?;
-
-        let value_to_return: Option<Word> = match maybe_leaf {
-            Some(mut existing_leaf) => {
-                let old_value = existing_leaf.insert(key, value)?;
-                // Determine if the overall SMT entry_count needs to change.
-                // entry_count increases if:
-                //   1. The key was not present in this leaf before (`old_value` is `None`).
-                //   2. The key was present but held `EMPTY_WORD` (`old_value` is
-                //      `Some(EMPTY_WORD)`).
-                if old_value.is_none_or(|old_v| old_v == EMPTY_WORD) {
-                    current_entry_count += 1;
-                }
-                // current_leaf_count does not change because the leaf itself already existed.
-                batch.put_cf(leaves_cf, db_key, existing_leaf.to_bytes());
-                old_value
-            },
-            None => {
-                // Leaf at `index` does not exist, so create a new one.
-                let new_leaf = SmtLeaf::Single((key, value));
-                // A new leaf is created.
-                current_leaf_count += 1;
-                // This new leaf contains one new SMT entry.
-                current_entry_count += 1;
-                batch.put_cf(leaves_cf, db_key, new_leaf.to_bytes());
-                // No previous value, as the leaf (and thus the key in it) was new.
-                None
-            },
-        };
-
-        // Add updated metadata counts to the batch.
-        let metadata_cf = self.cf_handle(METADATA_CF)?;
-        batch.put_cf(metadata_cf, LEAF_COUNT_KEY, current_leaf_count.to_be_bytes());
-        batch.put_cf(metadata_cf, ENTRY_COUNT_KEY, current_entry_count.to_be_bytes());
-
-        // Atomically write all changes (leaf data and metadata counts).
-        self.write_batch(batch)?;
-
-        Ok(value_to_return)
+        let stored_leaf = self.get_leaf(index)?;
+        let previous_entries = stored_leaf.as_ref().map(SmtLeaf::num_entries);
+        let mut leaf = stored_leaf.unwrap_or_else(|| SmtLeaf::new_empty(key.into()));
+        let previous_value = leaf.insert(key, value)?;
+        self.write_leaf_change(index, previous_entries, Some(&leaf))?;
+        Ok(previous_value)
     }
 
     /// Removes a key-value pair from the SMT leaf at the specified logical `index`.
@@ -686,42 +683,29 @@ impl SmtStorage for RocksDbStorage {
     /// 3. Updating the leaf and entry counts in the metadata column family.
     /// 4. Writing all changes (leaf data/deletion, counts) to RocksDB in a single batch.
     ///
-    /// Returns `Ok(None)` if the leaf at `index` does not exist or the `key` is not found.
+    /// Returns `Ok(None)` without writing if the leaf or key is absent.
     ///
     /// Note: This only updates the leaf. Callers are responsible for recomputing and
     /// persisting the corresponding inner nodes.
     ///
     /// # Errors
-    /// - `StorageError::Backend`: If column families are missing or a RocksDB error occurs.
-    /// - `StorageError::DeserializationError`: If existing leaf data is corrupt.
+    /// - [`StorageError::Value`] if the stored leaf cannot be decoded.
+    /// - [`StorageError::BadValueLen`] if either stored count has the wrong length.
+    /// - [`StorageError::Unsupported`] if a required column family is missing or a stored count is
+    ///   too small to account for the leaf.
+    /// - [`StorageError::Backend`] if a RocksDB read or write fails.
     fn remove_value(&mut self, index: u64, key: Word) -> StorageResult<Option<Word>> {
         let Some(mut leaf) = self.get_leaf(index)? else {
             return Ok(None);
         };
 
-        let mut batch = WriteBatch::default();
-        let cf = self.cf_handle(LEAVES_CF)?;
-        let metadata_cf = self.cf_handle(METADATA_CF)?;
-        let db_key = Self::index_db_key(index);
-        let mut entry_count = self.entry_count()?;
-        let mut leaf_count = self.leaf_count()?;
-
-        let (current_value, is_empty) = leaf.remove(key);
-        if let Some(current_value) = current_value
-            && current_value != EMPTY_WORD
-        {
-            entry_count -= 1;
-        }
-        if is_empty {
-            leaf_count -= 1;
-            batch.delete_cf(cf, db_key);
-        } else {
-            batch.put_cf(cf, db_key, leaf.to_bytes());
-        }
-        batch.put_cf(metadata_cf, LEAF_COUNT_KEY, leaf_count.to_be_bytes());
-        batch.put_cf(metadata_cf, ENTRY_COUNT_KEY, entry_count.to_be_bytes());
-        self.write_batch(batch)?;
-        Ok(current_value)
+        let previous_entries = leaf.num_entries();
+        let (Some(previous_value), was_last_entry) = leaf.remove(key) else {
+            return Ok(None);
+        };
+        let remaining_leaf = (!was_last_entry).then_some(&leaf);
+        self.write_leaf_change(index, Some(previous_entries), remaining_leaf)?;
+        Ok(Some(previous_value))
     }
 
     /// Stores the supplied leaves and updates the global leaf and entry counts in the same batch.
