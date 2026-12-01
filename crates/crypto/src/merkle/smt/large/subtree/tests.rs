@@ -263,6 +263,26 @@ fn global_to_local_panics_on_invalid_depth() {
     Subtree::global_to_local(invalid_global_idx, base_idx);
 }
 
+/// The subtree root counts as the first of its `SUBTREE_DEPTH` levels.
+#[test]
+#[should_panic(expected = "is outside the subtree")]
+fn global_to_local_panics_below_the_subtree() {
+    let base_idx = NodeIndex::new(SUBTREE_DEPTH, 0).unwrap();
+    let below = NodeIndex::new(2 * SUBTREE_DEPTH, 0).unwrap();
+
+    Subtree::global_to_local(below, base_idx);
+}
+
+#[test]
+#[should_panic(expected = "is outside the subtree")]
+fn global_to_local_panics_in_another_subtree() {
+    let base_idx = NodeIndex::new(SUBTREE_DEPTH, 0).unwrap();
+    // The children of the neighbouring root at position 1 are at positions 2 and 3.
+    let neighbour = NodeIndex::new(SUBTREE_DEPTH + 1, 2).unwrap();
+
+    Subtree::global_to_local(neighbour, base_idx);
+}
+
 /// Tests finding subtree roots for nodes at various positions in the tree
 #[test]
 fn find_subtree_root_for_various_nodes() {

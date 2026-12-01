@@ -55,6 +55,7 @@
 - Fixed the persistent backend of `LargeSmtForest` to accept replacements in a full leaf and return `MerkleError::TooManyLeafEntries` when the final entry count exceeds its capacity ([#4286](https://github.com/0xMiden/miden-vm/pull/4286)).
 - Fixed `LargeSmt` to leave the tree unchanged if writing a batch or mutation set to storage fails ([#4286](https://github.com/0xMiden/miden-vm/pull/4286)).
 - Fixed `LargeSmt` to return `TooManyLeafEntries` when an insertion, batch, or mutation set would exceed a leaf's capacity ([#4286](https://github.com/0xMiden/miden-vm/pull/4286)).
+- Fixed `Subtree` lookups and mutations that could use the wrong node for an index outside the subtree. These calls now panic in all builds ([#4290](https://github.com/0xMiden/miden-vm/pull/4290)).
 
 ## v0.36.6 (2026-11-29)
 
