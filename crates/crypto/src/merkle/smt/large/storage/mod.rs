@@ -9,7 +9,7 @@ use crate::{
     Word,
     merkle::{
         NodeIndex,
-        smt::{InnerNode, Map, SmtLeaf, large::subtree::Subtree},
+        smt::{InnerNode, LeafIndex, Map, SmtLeaf, large::subtree::Subtree},
     },
 };
 
@@ -46,6 +46,9 @@ pub type BoxedFallibleLeafIterator<'a> =
 ///
 /// All methods are expected to handle potential storage errors by returning a
 /// `Result<_, StorageError>`.
+///
+/// A leaf's index must match its storage row, and every key in the leaf must map to that index.
+/// Leaf reads, including snapshot reads and iteration, return an error on a mismatch.
 ///
 /// Implementations used as [`SmtStorage::Reader`] must be point-in-time snapshots. This is required
 /// because `LargeSmt::reader()` copies the in-memory portion of the tree and pairs it with the
@@ -105,7 +108,7 @@ pub trait SmtStorageReader: 'static + fmt::Debug + Send + Sync {
     ///
     /// # Errors
     ///
-    /// - [`StorageError::Backend`] if the backing storage cannot be accessed during the query.
+    /// Returns an error if the leaf or any requested subtree cannot be read at its index.
     fn get_leaf_and_subtrees(
         &self,
         leaf_index: u64,
@@ -234,7 +237,8 @@ impl<T: SmtStorageReader + ?Sized> SmtStorageReader for Box<T> {
 /// Sparse Merkle Tree storage backend with full read and write capabilities.
 ///
 /// This trait extends [`SmtStorageReader`] with the mutation operations required to persist changes
-/// to the SMT.
+/// to the SMT. When a write supplies a key or leaf along with its storage index, the backend must
+/// reject a mismatched index before changing any rows or counts.
 ///
 /// All methods are expected to handle potential storage errors by returning a
 /// `Result<_, StorageError>`.
@@ -273,8 +277,7 @@ pub trait SmtStorage: SmtStorageReader {
     ///
     /// - If the `key` is found in the leaf at `index`, it is removed, and the old `Word` value is
     ///   returned.
-    /// - If the leaf at `index` does not exist, or if the `key` is not found within it, `Ok(None)`
-    ///   is returned.
+    /// - If `key` maps to `index` but the leaf or key is absent, returns `Ok(None)`.
     /// - If removing the entry causes the leaf to become empty, the behavior regarding the leaf
     ///   node itself (e.g., whether it's removed from storage) is implementation-dependent, but
     ///   counts should be updated.
@@ -416,6 +419,20 @@ impl<T: SmtStorage + ?Sized> SmtStorage for Box<T> {
     fn apply(&mut self, updates: StorageUpdates) -> StorageResult<()> {
         self.deref_mut().apply(updates)
     }
+}
+
+fn check_leaf(index: u64, leaf: &SmtLeaf) -> StorageResult<()> {
+    check_leaf_index(index, leaf.checked_index()?)
+}
+
+fn check_leaf_index(index: u64, leaf_index: LeafIndex<SMT_DEPTH>) -> StorageResult<()> {
+    if index != leaf_index.position() {
+        return Err(StorageError::Unsupported(format!(
+            "leaf index {} does not match storage index {index}",
+            leaf_index.position()
+        )));
+    }
+    Ok(())
 }
 
 /// Returns the root of the stored subtree containing the given inner node.

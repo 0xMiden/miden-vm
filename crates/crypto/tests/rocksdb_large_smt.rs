@@ -514,6 +514,73 @@ fn rocksdb_insert_value_at_leaf_capacity() {
 }
 
 #[test]
+fn storage_rejects_misaddressed_leaf_writes() {
+    fn check(storage: &mut impl SmtStorage) {
+        let leaf = leaf_with_entries(7, 1);
+        let (key, value) = leaf.entries()[0];
+        storage.insert_value(7, key, value).unwrap();
+        assert!(matches!(storage.insert_value(8, key, value), Err(StorageError::Unsupported(_))));
+        assert!(matches!(storage.remove_value(8, key), Err(StorageError::Unsupported(_))));
+
+        let leaves = [(7, leaf_with_entries(7, 2)), (8, leaf.clone())];
+        assert!(matches!(
+            storage.set_leaves(leaves.clone().into()),
+            Err(StorageError::Unsupported(_))
+        ));
+        // Supplying the count deltas lets RocksDB skip reading the old rows.
+        let updates = leaves.map(|(index, leaf)| (index, Some(leaf))).into();
+        let batch = StorageUpdates::from_parts(updates, [], 1, 2);
+        assert!(matches!(storage.apply(batch), Err(StorageError::Unsupported(_))));
+
+        // Looking only at the first key would accept this leaf under index 7.
+        let mixed = SmtLeaf::Multiple(vec![(key, value), (Word::from([1u32, 0, 0, 8]), value)]);
+        assert!(matches!(
+            storage.set_leaves([(7, mixed)].into()),
+            Err(StorageError::Leaf(SmtLeafError::InconsistentMultipleLeafKeys { .. }))
+        ));
+        assert_eq!(storage.get_leaves(&[7, 8]).unwrap(), [Some(leaf), None]);
+        assert_eq!(counts(storage), (1, 1));
+    }
+
+    check(&mut MemoryStorage::new());
+    let dir = TempDir::new().unwrap();
+    check(&mut open_storage(&dir));
+}
+
+#[test]
+fn storage_readers_reject_a_leaf_under_the_wrong_row_key() {
+    use miden_crypto::utils::Serializable;
+
+    fn check(reader: &impl SmtStorageReader) {
+        assert!(matches!(reader.get_leaf(8), Err(StorageError::Unsupported(_))));
+        assert!(matches!(reader.get_leaves(&[7, 8]), Err(StorageError::Unsupported(_))));
+        assert!(matches!(
+            reader.iter_leaves().unwrap().next().unwrap(),
+            Err(StorageError::Unsupported(_))
+        ));
+    }
+
+    let leaf = leaf_with_entries(7, 2);
+    let mut memory = MemoryStorage::new();
+    memory.leaves.insert(8, leaf.clone());
+    check(&memory);
+    check(&memory.reader().unwrap());
+
+    let dir = TempDir::new().unwrap();
+    open_storage(&dir).set_leaves([(8, leaf_with_entries(8, 2))].into()).unwrap();
+    {
+        let db = open_raw_db(dir.path());
+        db.put_cf(db.cf_handle(LEAVES_CF).unwrap(), 8u64.to_be_bytes(), leaf.to_bytes())
+            .unwrap();
+    }
+    let mut storage = open_storage(&dir);
+    check(&storage);
+    check(&storage.reader().unwrap());
+    assert!(matches!(storage.recompute_counts(), Err(StorageError::Unsupported(_))));
+    assert_eq!(counts(&storage), (1, 2));
+}
+
+#[test]
 fn rocksdb_apply_rejects_mismatched_subtree_without_writing() {
     let dir = TempDir::new().unwrap();
     let mut storage = open_storage(&dir);
@@ -609,8 +676,15 @@ fn rocksdb_batch_reads_preserve_order_and_snapshot() {
             .set_inner_node(index, InnerNode { left: value, right: EMPTY_WORD })
             .unwrap();
     }
+    let leaf = leaf_with_entries(7, 1);
+    storage.set_leaves([(7, leaf.clone())].into()).unwrap();
     let snapshot = storage.reader().unwrap();
+    storage.remove_leaf(7).unwrap();
     storage.remove_subtree(deep).unwrap();
+
+    let leaves = [7, 8, 7];
+    assert_eq!(storage.get_leaves(&leaves).unwrap(), [None, None, None]);
+    assert_eq!(snapshot.get_leaves(&leaves).unwrap(), [Some(leaf.clone()), None, Some(leaf)]);
 
     let indices = [deep, sibling, deep.sibling(), top, deep];
     let read = |reader: &dyn SmtStorageReader| {
