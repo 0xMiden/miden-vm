@@ -13,6 +13,7 @@ use miden_stark::{
     Preprocessed, ProverInstance, StarkConfig,
     air::{ProverStatement, Statement},
     config::{blake3_256_config, keccak_config, protocol_challenger},
+    grinding::GrindingSchedule,
     lmcs::Lmcs,
     proof::{StarkOutput, StarkProofData},
 };
@@ -38,6 +39,28 @@ pub fn prove(
     hash_fn: HashFunction,
     hash_lde_blocks: bool,
 ) -> Result<VmProof, ProvingError> {
+    prove_trace(trace, hash_fn, hash_lde_blocks, config::grinding())
+}
+
+/// Proves a completed VM trace with Eidos commitments and `grinding` in place of the preset
+/// schedule.
+///
+/// The deployed relation always proves with [`config::grinding`]. This exists to test verifiers
+/// against the other schedules they accept.
+#[cfg(feature = "testing")]
+pub fn prove_with_grinding(
+    trace: VmTrace,
+    grinding: GrindingSchedule,
+) -> Result<VmProof, ProvingError> {
+    prove_trace(trace, HashFunction::Eidos, false, grinding)
+}
+
+fn prove_trace(
+    trace: VmTrace,
+    hash_fn: HashFunction,
+    hash_lde_blocks: bool,
+    grinding: GrindingSchedule,
+) -> Result<VmProof, ProvingError> {
     let trace_len_summary = trace.trace_len_summary();
     let params = config::pcs_params();
     tracing::event!(
@@ -60,7 +83,7 @@ pub fn prove(
 
     let proof_bytes = match hash_fn {
         HashFunction::Blake3_256 => {
-            let mut config = blake3_256_config(params, config::grinding(), config::RELATION_DIGEST);
+            let mut config = blake3_256_config(params, grinding, config::RELATION_DIGEST);
             config.hash_lde_blocks = hash_lde_blocks;
             prove_stark(
                 &config,
@@ -73,7 +96,7 @@ pub fn prove(
             )
         },
         HashFunction::Keccak => {
-            let mut config = keccak_config(params, config::grinding(), config::RELATION_DIGEST);
+            let mut config = keccak_config(params, grinding, config::RELATION_DIGEST);
             config.hash_lde_blocks = hash_lde_blocks;
             prove_stark(
                 &config,
@@ -86,7 +109,7 @@ pub fn prove(
             )
         },
         HashFunction::Eidos => {
-            let mut config = eidos_config(params, config::grinding(), config::RELATION_DIGEST);
+            let mut config = eidos_config(params, grinding, config::RELATION_DIGEST);
             config.hash_lde_blocks = hash_lde_blocks;
             prove_stark(
                 &config,

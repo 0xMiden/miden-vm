@@ -37,10 +37,11 @@ use miden_stark::{
     StarkConfig, VerifierInstance,
     air::{LiftedAir, Statement},
     config::protocol_challenger,
+    grinding::GrindingSchedule,
     proof::{StarkProof, StarkProofData},
     recursive::advice::{
         AdviceError, MerkleAdvice, append_proof_payload, build_merkle_advice, package_for_request,
-        security_parameter_words,
+        packed_proof_parameters,
     },
 };
 use serde_wincode::SerdeCompat;
@@ -78,6 +79,31 @@ impl PvmRecursiveVerifierInputs {
         verifier_root: Word,
         proof: &PrecompileProof,
     ) -> Result<Self, PvmRecursiveVerifierInputsError> {
+        Self::build_request(verifier_root, proof, precompile_grinding())
+    }
+
+    /// Builds a proof package for a proof made with `grinding` instead of the preset schedule.
+    ///
+    /// The deployed relation always proves with the preset. This exists to test the recursive
+    /// verifier against the other schedules it accepts.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the proof cannot be converted into verifier advice.
+    #[cfg(feature = "testing")]
+    pub fn for_request_with_grinding(
+        verifier_root: Word,
+        proof: &PrecompileProof,
+        grinding: GrindingSchedule,
+    ) -> Result<Self, PvmRecursiveVerifierInputsError> {
+        Self::build_request(verifier_root, proof, grinding)
+    }
+
+    fn build_request(
+        verifier_root: Word,
+        proof: &PrecompileProof,
+        grinding: GrindingSchedule,
+    ) -> Result<Self, PvmRecursiveVerifierInputsError> {
         if proof.roots.len() > MAX_PRECOMPILE_ROOTS {
             return Err(PvmRecursiveVerifierInputsError::UnsupportedRootCount {
                 roots: proof.roots.len(),
@@ -87,7 +113,7 @@ impl PvmRecursiveVerifierInputs {
             .aggregate_root()
             .ok_or(PvmRecursiveVerifierInputsError::UnsupportedRootCount { roots: 0 })?;
         let claim = DeferredClaim::new(root);
-        let advice = build_verifier_advice(&proof.proof, claim)?;
+        let advice = build_verifier_advice(&proof.proof, claim, grinding)?;
         Ok(Self::package(verifier_root, claim, advice))
     }
 
@@ -153,6 +179,7 @@ impl From<AdviceError> for PvmRecursiveVerifierInputsError {
 fn build_verifier_advice(
     proof: &SerializedStarkProof,
     claim: DeferredClaim,
+    grinding: GrindingSchedule,
 ) -> Result<AdviceInputs, PvmRecursiveVerifierInputsError> {
     if proof.hash_fn() != HashFunction::Eidos {
         return Err(PvmRecursiveVerifierInputsError::UnsupportedHashFunction);
@@ -166,7 +193,7 @@ fn build_verifier_advice(
 
     let config = eidos_config(
         precompile_pcs_params(),
-        precompile_grinding(),
+        grinding,
         ace_constants::PVM_RELATION_DIGEST.map(Felt::new_unchecked),
     );
     let proof_encoding_config = wincode::config::Configuration::default()
@@ -228,7 +255,7 @@ fn build_advice(
         ));
     }
 
-    let mut advice_stack = security_parameter_words(config.pcs(), config.grinding())?.to_vec();
+    let mut advice_stack = packed_proof_parameters(config.pcs(), config.grinding())?.to_vec();
     advice_stack.extend(log_heights.iter().copied().map(Felt::from_u8));
     append_proof_payload(&mut advice_stack, stark)?;
 
@@ -371,8 +398,8 @@ mod tests {
         assert_eq!(
             digest,
             [
-                192, 64, 201, 32, 193, 144, 195, 170, 4, 82, 250, 237, 76, 132, 97, 149, 139, 28,
-                5, 188, 226, 50, 207, 19, 120, 4, 93, 85, 200, 211, 146, 49
+                47, 151, 75, 15, 195, 94, 105, 89, 141, 121, 78, 249, 141, 84, 103, 105, 204, 118,
+                73, 212, 254, 226, 31, 159, 155, 239, 160, 225, 209, 157, 33, 107
             ],
             "packaged PVM advice differs from the current fixture's encoding",
         );
