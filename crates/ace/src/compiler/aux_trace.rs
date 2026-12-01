@@ -31,7 +31,8 @@ pub struct MasmAuxTraceConfig<'a> {
 /// trace-length-weighted sum plus the relation's boundary correction is zero.
 ///
 /// At runtime, the caller must stage the relation's boundary inputs, validated canonical heights,
-/// and a map from AIR ids to proof positions. The challenger input buffer must be empty.
+/// and a map from AIR ids to proof positions. The challenger input buffer may hold pending felts,
+/// which the first sample absorbs.
 /// Counts outside `2..=MAX_ORDER_AIRS` are rejected.
 pub fn render_masm_aux_trace(config: &MasmAuxTraceConfig<'_>) -> Result<String, AceError> {
     let n = config.num_airs;

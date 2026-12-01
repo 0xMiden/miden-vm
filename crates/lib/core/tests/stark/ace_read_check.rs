@@ -33,11 +33,14 @@ pub(super) fn assert_proof_stream_read_sections(
     proof_stream: &[u64],
     claim: &[u64],
 ) {
-    const MAIN_OFFSET: usize = 11;
-    const AUX_COMMIT_OFFSET: usize = 15;
-    const AUX_VALUES_OFFSET: usize = 19;
+    // [stark_params, fri_grinding], D(4), three heights, main(4), auxiliary witness, aux(4),
+    // aux values(8), composition witness, quotient(4), OOD witness, DEEP alpha(2), then the OOD
+    // evaluations.
+    const MAIN_OFFSET: usize = 9;
+    const AUX_COMMIT_OFFSET: usize = 14;
+    const AUX_VALUES_OFFSET: usize = 18;
     const QUOTIENT_COMMIT_OFFSET: usize = 27;
-    const OOD_OFFSET: usize = 33;
+    const OOD_OFFSET: usize = 34;
     let ood_evaluations_ptr = stark_constant("OOD_EVALUATIONS_PTR");
     let aux_bus_boundary_ptr = vm_layout_const("AUX_BUS_BOUNDARY_PTR");
     let ood_felts = usize::try_from(aux_bus_boundary_ptr - ood_evaluations_ptr)

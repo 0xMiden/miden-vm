@@ -9,10 +9,11 @@
 //! Before calling `vm::verify_proof`, the consumer places this proof stream on top of the advice
 //! stack:
 //!
-//!   security params (nq, query_pow, deep_pow, folding_pow) ->
-//!   authenticated precompile root -> Miden AIR heights -> main commit -> aux commit ->
-//!   aux finals -> quotient commit -> deep alpha -> OOD evals ->
-//!   DEEP PoW witness -> FRI rounds -> FRI remainder -> query PoW witness
+//!   proof parameters (stark_params, fri_grinding) ->
+//!   authenticated precompile root -> Miden AIR heights -> main commit -> auxiliary PoW witness ->
+//!   aux commit -> aux finals -> composition PoW witness -> quotient commit -> OOD PoW witness ->
+//!   deep alpha -> OOD evals -> DEEP PoW witness -> FRI rounds -> FRI remainder ->
+//!   query PoW witness
 //!
 //! [`RecursiveVerifierInputs::for_request`] stores this stream in the advice map under the verifier
 //! and claim commitments. The consumer fetches it before calling `vm::verify_proof`. The consumer
@@ -40,10 +41,11 @@ use miden_stark::{
     PreprocessedValidationError, StarkConfig, VerifierInstance,
     air::Statement,
     config::protocol_challenger,
+    grinding::GrindingSchedule,
     proof::{StarkProof, StarkProofData},
     recursive::advice::{
         AdviceError, MerkleAdvice, append_proof_payload, build_merkle_advice, package_for_request,
-        security_parameter_words,
+        packed_proof_parameters,
     },
     verifier::VerifierError as CryptoVerifierError,
 };
@@ -86,7 +88,26 @@ impl RecursiveVerifierInputs {
         proof: &ExecutionProof,
         claim: &ExecutionClaim,
     ) -> Result<Self, RecursiveVerifierInputsError> {
-        Ok(build_verifier_inputs(proof, claim)?.into_request_package(verifier_root))
+        Ok(build_verifier_inputs(proof, claim, config::grinding())?
+            .into_request_package(verifier_root))
+    }
+
+    /// Builds a proof package for a proof made with `grinding` instead of the preset schedule.
+    ///
+    /// The deployed relation always proves with [`config::grinding`]. This exists to test the
+    /// recursive verifier against the other schedules it accepts.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the proof cannot be converted into verifier advice.
+    #[cfg(feature = "testing")]
+    pub fn for_request_with_grinding(
+        verifier_root: Word,
+        proof: &ExecutionProof,
+        claim: &ExecutionClaim,
+        grinding: GrindingSchedule,
+    ) -> Result<Self, RecursiveVerifierInputsError> {
+        Ok(build_verifier_inputs(proof, claim, grinding)?.into_request_package(verifier_root))
     }
 
     /// Returns the VM advice inputs.
@@ -116,6 +137,7 @@ impl RecursiveVerifierInputs {
 fn build_verifier_inputs(
     proof: &ExecutionProof,
     claim: &ExecutionClaim,
+    grinding: GrindingSchedule,
 ) -> Result<RecursiveVerifierInputs, RecursiveVerifierInputsError> {
     let vm = proof.vm();
     let stark = &vm.proof;
@@ -130,7 +152,8 @@ fn build_verifier_inputs(
     );
 
     let claim_commitment = claim.commitment();
-    let mut inputs = build_from_proof_bytes(stark.bytes(), &pub_inputs, claim_commitment)?;
+    let mut inputs =
+        build_from_proof_bytes(stark.bytes(), &pub_inputs, claim_commitment, grinding)?;
 
     // The MASM verifier authenticates this preimage against the caller-provided commitment.
     inputs.advice = core::mem::take(&mut inputs.advice)
@@ -182,8 +205,9 @@ fn build_from_proof_bytes(
     proof_bytes: &[u8],
     pub_inputs: &PublicInputs,
     claim_commitment: Word,
+    grinding: GrindingSchedule,
 ) -> Result<RecursiveVerifierInputs, RecursiveVerifierInputsError> {
-    let config = eidos_config(config::pcs_params(), config::grinding(), config::RELATION_DIGEST);
+    let config = eidos_config(config::pcs_params(), grinding, config::RELATION_DIGEST);
 
     let proof = deserialize_proof(proof_bytes)?;
 
@@ -259,7 +283,7 @@ fn build_advice(
     // The section order below mirrors the consumption-order list in the module doc; both are
     // pinned against the MASM verifier by the stark e2e differential tests.
 
-    let mut advice_stack = security_parameter_words(config.pcs(), config.grinding())?.to_vec();
+    let mut advice_stack = packed_proof_parameters(config.pcs(), config.grinding())?.to_vec();
 
     // Final deferred root, loaded by `public_inputs::stage_boundary_inputs`.
     advice_stack.extend_from_slice(pub_inputs.deferred_root().as_ref());
@@ -475,8 +499,8 @@ mod tests {
         assert_eq!(
             digest,
             [
-                60, 109, 91, 55, 108, 67, 144, 1, 137, 237, 54, 229, 27, 137, 225, 61, 182, 126,
-                26, 14, 239, 184, 104, 250, 185, 224, 236, 47, 108, 23, 126, 246
+                205, 148, 195, 223, 85, 230, 22, 17, 74, 162, 254, 32, 41, 56, 223, 106, 100, 120,
+                147, 251, 155, 8, 8, 208, 119, 231, 190, 12, 182, 14, 199, 156
             ],
         );
     }

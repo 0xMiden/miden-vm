@@ -55,8 +55,8 @@ use {
 #
 # The statement appends CLAIM_HASH followed by the deferred root (eight felts total) to the
 # buffered Fiat-Shamir stream. The generic verifier has already bound the relation digest,
-# protocol parameters and trusted preprocessed commitment, leaving an empty buffer. The statement
-# fills one compression block. The AIR count and canonical heights follow.
+# protocol parameters and trusted preprocessed commitment. The AIR count and canonical heights
+# follow the statement.
 # CLAIM_HASH binds the authenticated claim's program digest, kernel commitment and stack I/O;
 # raw stack values and kernel digests are used by the constraint checks without a separate
 # transcript observation.
@@ -88,10 +88,11 @@ const BUS_ID_LOG_DEFERRED_ROOT_PLUS_ONE         = 3   # LogDeferredRoot (2) + 1
 #!
 #! See the module banner for the memory layout and canonical Fiat-Shamir schedule.
 #!
-#! Precondition:  `init_seed` has observed the trusted preprocessed-trace commitment and left the
-#!                transcript buffer empty.
-#! Postcondition: the transcript buffer holds the AIR count and four heights (five felts). The
-#!                generic verifier observes the main commitment and flushes before sampling.
+#! Precondition:  `random_coin::init_seed` has observed the trusted preprocessed-trace
+#!                commitment.
+#! Postcondition: the challenger has observed the claim hash, deferred root, AIR count, and four
+#!                heights. The verifier then observes the main commitment and, when auxiliary
+#!                grinding is enabled, its witness before sampling.
 #!
 #! Input:  [...]
 #! Output: [...]

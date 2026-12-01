@@ -286,6 +286,20 @@ pub mod testing {
                 roots: self.roots,
             })
         }
+
+        /// Generates the Eidos STARK with `grinding` in place of the preset schedule.
+        ///
+        /// The deployed relation always proves with the preset. This exists to test verifiers
+        /// against the other schedules they accept.
+        pub fn prove_with_grinding(
+            self,
+            grinding: miden_stark::grinding::GrindingSchedule,
+        ) -> Result<PrecompileProof, PrecompileProvingError> {
+            Ok(PrecompileProof {
+                proof: self.traces.prove_eidos_with_grinding(grinding)?,
+                roots: self.roots,
+            })
+        }
     }
 }
 

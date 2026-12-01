@@ -11,6 +11,7 @@ use miden_core::{
 use miden_crypto::hash::eidos::EidosChallenger;
 use miden_processor::ExecutionOutput;
 use miden_stark::{
+    pcs::PcsParams,
     testing::{
         Coset, canonical_domain, fri_final_poly_len, fri_num_rounds, sample_ood_point_and_next,
     },
@@ -22,8 +23,11 @@ use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use rstest::rstest;
 
-use crate::helpers::{
-    masm_push_word, masm_store_felts, read_memory_felt, read_memory_word, stark_constant,
+use crate::{
+    helpers::{
+        masm_push_word, masm_store_felts, read_memory_felt, read_memory_word, stark_constant,
+    },
+    support::security::{NUM_QUERIES_MAX, NUM_QUERIES_MIN, POW_BITS_MAX},
 };
 
 type Challenger = EidosChallenger;
@@ -116,7 +120,6 @@ fn sample_bits<C: FieldChallenger<Felt>>(challenger: &mut C, bits: usize) -> usi
 enum Step {
     ObserveFelt(Felt),
     ObserveWord([Felt; 4]),
-    ObserveWordAndFlush([Felt; 4]),
     ReseedDirect([Felt; 4]),
     FoldingPow {
         commitment: [Felt; 4],
@@ -137,8 +140,7 @@ fn boundary_steps(rng: &mut ChaCha20Rng, state: [Felt; 4]) -> Vec<Step> {
     // Exercise each pending-input length, including a word that crosses a full rate.
     for prefix_len in 0..8 {
         steps.extend((0..prefix_len).map(|_| Step::ObserveFelt(random_felt(rng))));
-        steps.push(Step::ObserveWordAndFlush(random_word(rng)));
-        steps.push(Step::SampleFelt);
+        steps.extend([Step::ObserveWord(random_word(rng)), Step::Flush, Step::SampleFelt]);
     }
 
     steps.push(Step::ObserveWord(random_word(rng)));
@@ -179,24 +181,12 @@ fn steps_source(state: &[Felt; 4], steps: &[Step], combined_helpers: bool) -> St
     for step in steps {
         let line = match step {
             Step::ObserveFelt(x) => format!("push.{x} exec.random_coin::observe_felt"),
-            Step::ObserveWord(w) | Step::ObserveWordAndFlush(w) if !combined_helpers => {
-                let mut observe = w
-                    .iter()
-                    .map(|x| format!("push.{x} exec.random_coin::observe_felt\n"))
-                    .collect::<String>();
-                if matches!(step, Step::ObserveWordAndFlush(_)) {
-                    observe.push_str("exec.random_coin::flush_buffer");
-                }
-                observe
-            },
+            Step::ObserveWord(w) if !combined_helpers => w
+                .iter()
+                .map(|x| format!("push.{x} exec.random_coin::observe_felt\n"))
+                .collect::<String>(),
             Step::ObserveWord(w) => {
                 format!("{} exec.random_coin::observe_word", masm_push_word(&Word::from(*w)))
-            },
-            Step::ObserveWordAndFlush(w) => {
-                format!(
-                    "{} exec.random_coin::observe_word_and_flush_buffer",
-                    masm_push_word(&Word::from(*w))
-                )
             },
             Step::ReseedDirect(w) => {
                 format!("{} exec.random_coin::reseed_direct", masm_push_word(&Word::from(*w)))
@@ -252,7 +242,7 @@ fn replay_steps(challenger: &mut Challenger, steps: &[Step]) -> Vec<Felt> {
     for step in steps {
         match *step {
             Step::ObserveFelt(x) => challenger.observe(x),
-            Step::ObserveWord(w) | Step::ObserveWordAndFlush(w) | Step::ReseedDirect(w) => {
+            Step::ObserveWord(w) | Step::ReseedDirect(w) => {
                 w.into_iter().for_each(|x| challenger.observe(x))
             },
             Step::FoldingPow { commitment, witness, bits } => {
@@ -278,25 +268,30 @@ fn replay_steps(challenger: &mut Challenger, steps: &[Step]) -> Vec<Felt> {
 }
 
 fn assert_steps_match_native(state: [Felt; 4], steps: &[Step]) {
+    let outputs = [false, true].map(|combined| assert_mode_matches_native(state, steps, combined));
+    assert_eq!(outputs[0], outputs[1], "challenger state differs for steps {steps:?}");
+}
+
+/// Runs `steps` with the separate (`combined = false`) or combined folding helpers, checks every
+/// sample and the chaining value against the Rust challenger and the caller's stack against its
+/// input, and returns all persistent challenger cells.
+fn assert_mode_matches_native(state: [Felt; 4], steps: &[Step], combined: bool) -> Vec<Felt> {
     let mut challenger = challenger_with(state, 0);
     let expected = replay_steps(&mut challenger, steps);
     let caller: [u64; 16] = core::array::from_fn(|i| 501 + i as u64);
-    let outputs = [false, true].map(|combined| {
-        let (output, _) = build_test!(&steps_source(&state, steps, combined), &caller)
-            .execute_for_output()
-            .unwrap_or_else(|err| panic!("combined={combined}, steps={steps:?}: {err}"));
-        for (i, expected) in expected.iter().enumerate() {
-            assert_eq!(
-                read_memory_felt(&output, SAMPLES_PTR + i as u32),
-                *expected,
-                "combined={combined}, sample {i}, steps={steps:?}"
-            );
-        }
-        assert_random_coin_state(&output, &challenger, "transcript sequence");
-        assert_eq!(output.stack.get_num_elements(16), caller.map(Felt::new_unchecked));
-        read_state(&output)
-    });
-    assert_eq!(outputs[0], outputs[1], "challenger state differs for steps {steps:?}");
+    let (output, _) = build_test!(&steps_source(&state, steps, combined), &caller)
+        .execute_for_output()
+        .unwrap_or_else(|err| panic!("combined={combined}, steps={steps:?}: {err}"));
+    for (i, expected) in expected.iter().enumerate() {
+        assert_eq!(
+            read_memory_felt(&output, SAMPLES_PTR + i as u32),
+            *expected,
+            "combined={combined}, sample {i}, steps={steps:?}"
+        );
+    }
+    assert_random_coin_state(&output, &challenger, "transcript sequence");
+    assert_eq!(output.stack.get_num_elements(16), caller.map(Felt::new_unchecked));
+    read_state(&output)
 }
 
 #[test]
@@ -316,13 +311,11 @@ fn word_observations_match_scalar_and_native(
     let word = if flush { [13, 17, 19, 23] } else { [3, 5, 7, 11] }.map(Felt::from_u32);
     let mut steps: Vec<_> =
         (1..=prefix_len).map(|x| Step::ObserveFelt(Felt::from_u32(x))).collect();
-    steps.push(if flush {
-        Step::ObserveWordAndFlush(word)
-    } else {
-        Step::ObserveWord(word)
-    });
+    steps.push(Step::ObserveWord(word));
     // Preserve a buffered suffix after a standalone word observation.
-    if !flush {
+    if flush {
+        steps.push(Step::Flush);
+    } else {
         steps.extend([
             Step::ObserveFelt(Felt::from_u32(13)),
             Step::ObserveFelt(Felt::from_u32(17)),
@@ -343,6 +336,43 @@ fn folding_reseed_matches_native(#[values(0, 1)] bits: u8) {
             witness: Felt::ZERO,
             bits,
         }],
+    );
+}
+
+/// The separate folding helpers accept pending input, so the PoW witness can land in any slot of
+/// the absorb buffer, including the last one, whose block is compressed before the PoW sample.
+/// The combined helper requires an empty buffer.
+///
+/// Their fused PoW check must also leave every persistent challenger cell as the plain sequence of
+/// observations and samples does. The two runs are compared right after the folding challenge,
+/// the first point they share, so no later sample can overwrite a difference in the cache.
+#[rstest]
+fn folding_pow_with_pending_input_matches_native(#[values(0, 1, 2, 3, 4, 5, 6, 7)] pending: u32) {
+    let state = [131, 127, 113, 109].map(Felt::from_u32);
+    let commitment = [23, 29, 31, 41].map(Felt::from_u32);
+    let prefix: Vec<_> = (1..=pending).map(|x| Step::ObserveFelt(Felt::from_u32(x))).collect();
+    let mut challenger = challenger_with(state, 0);
+    replay_steps(&mut challenger, &prefix);
+    commitment.into_iter().for_each(|x| challenger.observe(x));
+    let witness = challenger.grind(4);
+
+    let fused = [prefix.as_slice(), &[Step::FoldingPow { commitment, witness, bits: 4 }]].concat();
+    let plain = [
+        prefix.as_slice(),
+        &[
+            Step::ObserveWord(commitment),
+            Step::ObserveFelt(witness),
+            Step::SampleBits(4),
+            Step::SampleExt,
+        ],
+    ]
+    .concat();
+    // `reseed_with_felt` observes the commitment with `observe_word`, which the fixture uses for
+    // `ObserveWord` only with the combined helpers.
+    assert_eq!(
+        assert_mode_matches_native(state, &fused, false),
+        assert_mode_matches_native(state, &plain, true),
+        "fused and plain challenger states differ with {pending} pending felts"
     );
 }
 
@@ -593,67 +623,124 @@ fn ood_point_matches_the_rust_sampler_at_every_supported_height() {
 // TRANSCRIPT SEEDING AND DOMAIN PARAMETERS
 // ================================================================================================
 
+/// Validates the MVM preset's proof parameters, seeds the transcript through `init_seed` with a
+/// zero preprocessed commitment, then runs `extra`.
 fn init_seed_source(
     relation_digest: &[Felt; 4],
     log_height: u8,
     imports: &str,
     extra: &str,
 ) -> String {
-    let params = config::pcs_params();
-    let grinding = config::grinding();
-    let pcs = grinding.pcs();
+    let [stark_params, fri_grinding] = miden_stark::recursive::advice::packed_proof_parameters(
+        &config::pcs_params(),
+        &config::grinding(),
+    )
+    .expect("the MVM preset fits the recursive verifier");
     format!(
         "
         use miden::core::stark::random_coin
+        use miden::core::stark::utils
         {imports}
         use {{
-            DEEP_POW_BITS_PTR, FOLDING_POW_BITS_PTR, LOG_TRACE_LENGTH_PTR, NUM_QUERIES_PTR,
-            QUERY_POW_BITS_PTR, RELATION_DIGEST_PTR, PREPROCESSED_TRACE_COM_PTR
+            LOG_TRACE_LENGTH_PTR, PREPROCESSED_TRACE_COM_PTR, PROOF_FRI_GRINDING_PTR,
+            PROOF_STARK_PARAMS_PTR, RELATION_DIGEST_PTR
         }} from miden::core::stark::constants
         begin
-            push.{num_queries} mem_store.NUM_QUERIES_PTR
-            push.{query_pow_bits} mem_store.QUERY_POW_BITS_PTR
-            push.{deep_pow_bits} mem_store.DEEP_POW_BITS_PTR
-            push.{folding_pow_bits} mem_store.FOLDING_POW_BITS_PTR
+            push.{stark_params} mem_store.PROOF_STARK_PARAMS_PTR
+            push.{fri_grinding} mem_store.PROOF_FRI_GRINDING_PTR
             {digest} mem_storew_le.RELATION_DIGEST_PTR dropw
             push.{log_height} mem_store.LOG_TRACE_LENGTH_PTR
             padw mem_storew_le.PREPROCESSED_TRACE_COM_PTR dropw
+            exec.utils::validate_inputs
             exec.random_coin::init_seed
             {extra}
         end
         ",
-        num_queries = params.num_queries(),
-        query_pow_bits = pcs.query(),
-        deep_pow_bits = pcs.deep(),
-        folding_pow_bits = pcs.folding().uniform_bits().expect("uniform FRI grinding"),
         digest = masm_push_word(&Word::from(*relation_digest)),
     )
 }
 
-/// The first sampled word binds the relation, PCS parameters, and preprocessed commitment.
+/// `init_seed` absorbs the proof parameters as the native challenger does: for the deployed preset,
+/// for uniform and explicit fold schedules of every length, and at the accepted parameter
+/// boundaries.
 #[test]
-fn init_seed_matches_the_rust_transcript_seeding() {
-    let mut rng = ChaCha20Rng::seed_from_u64(2355);
-    let relation_digest = random_word(&mut rng);
-    let draws = (0..4)
-        .map(|i| format!("exec.random_coin::sample_felt mem_store.{}", SAMPLES_PTR + i))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let source = init_seed_source(&relation_digest, 10, "", &draws);
-    let (output, _) =
-        build_test!(&source, &[]).execute_for_output().expect("init_seed must execute");
+fn init_seed_binds_the_proof_parameters_like_the_native_challenger() {
+    use miden_stark::{
+        grinding::{FoldingGrinding, GrindingSchedule, PcsGrinding},
+        recursive::advice::packed_proof_parameters,
+    };
 
-    let config = eidos_config(config::pcs_params(), config::grinding(), relation_digest);
-    let mut challenger = miden_stark::config::protocol_challenger(&config);
-    for _ in 0..4 {
-        challenger.observe(Felt::ZERO);
+    let relation = Word::new([2, 3, 5, 7].map(Felt::from_u8));
+    let setup = Word::new([11, 13, 17, 19].map(Felt::from_u8));
+    let source = format!(
+        "use miden::core::stark::random_coin
+         use miden::core::stark::utils
+         use {{
+            LOG_TRACE_LENGTH_PTR, PREPROCESSED_TRACE_COM_PTR, RELATION_DIGEST_PTR
+         }} from miden::core::stark::constants
+         begin
+            exec.utils::load_proof_parameters
+            exec.utils::validate_inputs
+            {relation} mem_storew_le.RELATION_DIGEST_PTR dropw
+            {setup} mem_storew_le.PREPROCESSED_TRACE_COM_PTR dropw
+            push.10 mem_store.LOG_TRACE_LENGTH_PTR
+            exec.random_coin::init_seed
+            exec.random_coin::eidos_squeeze_word mem_storew_le.{SAMPLES_PTR} dropw
+         end",
+        relation = masm_push_word(&relation),
+        setup = masm_push_word(&setup),
+    );
+    // Distinct difficulties at the five other sites, so that a misplaced field changes a cell.
+    let schedule = |folding| {
+        GrindingSchedule::new(1, 2, 4, PcsGrinding::new(8, folding, 31).unwrap()).unwrap()
+    };
+    let queries = config::pcs_params().num_queries();
+    let mut cases = vec![
+        (queries, schedule(FoldingGrinding::uniform(3))),
+        (queries, schedule(FoldingGrinding::per_round(&[3, 0]).unwrap())),
+        (queries, config::grinding()),
+    ];
+    // Exercise every Eidos buffer position after the setup commitment.
+    let entries = [1, 2, 3, 7, 11, 9, 31, 19, 23, 29, 30];
+    for len in 0..=entries.len() {
+        cases.push((queries, schedule(FoldingGrinding::per_round(&entries[..len]).unwrap())));
     }
-    for i in 0..4 {
-        assert_eq!(
-            read_memory_felt(&output, SAMPLES_PTR + i),
-            challenger.sample_algebra_element::<Felt>(),
-            "sample {i} after init_seed"
-        );
+    // The accepted query-count and difficulty boundaries.
+    let max = POW_BITS_MAX as u8;
+    let pcs = PcsGrinding::new(max, FoldingGrinding::uniform(max), max).unwrap();
+    for queries in [NUM_QUERIES_MIN, NUM_QUERIES_MAX] {
+        cases.push((queries as usize, GrindingSchedule::new(max, max, max, pcs).unwrap()));
+    }
+    for (queries, schedule) in cases {
+        let params = PcsParams::new(3, 2, 7, queries).unwrap();
+        let [stark_params, fri_grinding] = packed_proof_parameters(&params, &schedule).unwrap();
+        let config = eidos_config(params, schedule, relation.into());
+        let mut native = miden_stark::config::protocol_challenger(&config);
+        native.observe_slice(setup.as_slice());
+        let expected: [Felt; 4] = core::array::from_fn(|_| native.sample_algebra_element::<Felt>());
+        let advice = [stark_params.as_canonical_u64(), fri_grinding.as_canonical_u64()];
+        let (output, _) = build_test!(&source, &[], &advice).execute_for_output().unwrap();
+        assert_eq!(read_memory_word(&output, SAMPLES_PTR), Word::new(expected), "{schedule:?}");
+
+        // `validate_inputs` stores the decoded fields under their names. The first case gives the
+        // eight fields distinct values, so a misplaced name or word store changes some cell there.
+        let [stark_params_bits, fri_grinding_bits] = advice;
+        let slots = fri_grinding_bits & ((1 << 55) - 1);
+        let tag = stark_params_bits >> 56;
+        let decoded = [
+            ("FOLD_SCHEDULE_PTR", slots as usize),
+            ("QUERY_POW_BITS_PTR", schedule.pcs().query()),
+            ("DEEP_POW_BITS_PTR", schedule.pcs().deep()),
+            ("FOLD_SCHEDULE_TAG_PTR", tag as usize),
+            ("OOD_POW_BITS_PTR", schedule.ood()),
+            ("COMPOSITION_POW_BITS_PTR", schedule.composition()),
+            ("AUXILIARY_POW_BITS_PTR", schedule.auxiliary()),
+            ("NUM_QUERIES_PTR", queries),
+        ];
+        for (name, value) in decoded {
+            let stored = read_memory_felt(&output, stark_constant(name)).as_canonical_u64();
+            assert_eq!(stored, value as u64, "{name} for {schedule:?}");
+        }
     }
 }
 

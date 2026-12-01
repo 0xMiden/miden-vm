@@ -45,9 +45,6 @@ pub mod ood_frames
 pub mod parameters
 pub mod public_inputs
 
-# Auxiliary (lookup) grinding difficulty required by this verifier.
-const LOOKUP_POW_BITS = 0
-
 # Inclusive upper bound used by the PVM shape checks.
 const LOG_HEIGHT_MAX = 29
 
@@ -159,17 +156,18 @@ proc store_relation_digest()
     dropw
 end
 
-#! Builds the common security descriptor from the four transcript-bound proof parameters returned
-#! by the generic STARK verifier and the PVM relation data.
+#! Builds the common security descriptor from the two proof-parameter felts returned by the
+#! generic STARK verifier and the PVM relation data.
 #!
 #! The relation fields are fixed except for the maximum trace height, which the proof transcript
 #! binds. `FIXED_LOOKUP_ERROR_TERMS` counts the fixed boundary fractions.
 #!
-#! Inputs:  [num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits, ...]
-#! Outputs: [lookup_pow_bits, num_composed_constraints, max_constraint_degree, num_deep_terms,
-#!          max_message_width, num_lookup_boundary_terms, lookup_fractions_per_row,
-#!          log_max_height, num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits, ...]
+#! Inputs:  [stark_params, fri_grinding, ...]
+#! Outputs: [stark_params, fri_grinding, num_composed_constraints, max_constraint_degree,
+#!          num_deep_terms, max_message_width, num_lookup_boundary_terms,
+#!          lookup_fractions_per_row, log_max_height, 0, 0, 0, ...]
 proc build_security_descriptor(parameters: types::StackProofParameters) -> types::StackSecurityDescriptor
+    push.0.0.0
     mem_load.LOG_TRACE_LENGTH_PTR
     push.LOOKUP_FRACTIONS_PER_ROW
     push.FIXED_LOOKUP_ERROR_TERMS
@@ -177,7 +175,7 @@ proc build_security_descriptor(parameters: types::StackProofParameters) -> types
     push.NUM_DEEP_TERMS
     push.MAX_CONSTRAINT_DEGREE
     push.NUM_COMPOSED_CONSTRAINTS
-    push.LOOKUP_POW_BITS
+    movup.11 movup.11
 end
 
 proc store_preprocessed_commitment
@@ -219,8 +217,9 @@ end
 #! descriptor.
 #!
 #! The deferred root is the relation's four public base-field values, supplied by the caller as the
-#! obligation being settled. The advice stream provides the proof data, four security parameters,
-#! and AIR heights. The proof must satisfy the PVM relation with that root as its public input.
+#! obligation being settled. The advice stream provides the two proof-parameter felts, the AIR
+#! heights, and the proof data. The proof must satisfy the PVM relation with that root as its
+#! public input.
 #!
 #! For a batch proof, the recursive program must establish that `D` includes every deferred root
 #! it needs to settle. Compute `D` from the roots returned by the execution verifiers, or check that
@@ -239,23 +238,24 @@ end
 #! root. A change to the proof format or to any value supplied by the verifier still changes this
 #! procedure.
 #!
-#! This verifier accepts 7..=150 queries, 0..=31 query/DEEP/folding grinding bits, fixed zero
-#! lookup grinding, and AIR log trace heights from each relation-specific minimum through 29; the
-#! fixed BytePairLut height makes the returned maximum log height 16..=29.
+#! This verifier accepts 7..=150 queries, difficulties of 0..=31 bits at every grinding site, a
+#! uniform or explicit FRI schedule that covers the proof's folds in at most eleven entries, and
+#! AIR log trace heights from each relation-specific minimum through 29; the fixed BytePairLut
+#! height makes the returned maximum log height 16..=29.
 #!
 #! Fails if the advice does not encode a supported PVM proof, or if any transcript, opening,
 #! commitment, constraint, or public-root check fails.
 #!
-#! `security_descriptor(12)` denotes the twelve output fields listed below, with `lookup_pow_bits`
+#! `security_descriptor(12)` denotes the twelve output fields listed below, with `stark_params`
 #! at the top of the stack.
 #!
 #! Verification runs in an isolated execution context, preserving caller memory and stack elements
 #! below D.
 #!
 #! Inputs:  [D(4), ...]
-#! Outputs: [lookup_pow_bits, num_composed_constraints, max_constraint_degree, num_deep_terms,
-#!           max_message_width, num_lookup_boundary_terms, lookup_fractions_per_row,
-#!           log_max_height, num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits, ...]
+#! Outputs: [stark_params, fri_grinding, num_composed_constraints, max_constraint_degree,
+#!           num_deep_terms, max_message_width, num_lookup_boundary_terms,
+#!           lookup_fractions_per_row, log_max_height, 0, 0, 0, ...]
 #!
 #! Invocation: exec
 pub proc verify_proof(deferred_root: types::Digest) -> types::StackSecurityDescriptor
@@ -284,7 +284,7 @@ end
 proc verify_proof_inner(deferred_root: types::Digest) -> types::StackSecurityDescriptor
     # --- Prepare PVM verifier state --------------------------------------------------------------
 
-    exec.utils::load_security_params
+    exec.utils::load_proof_parameters
     # => [D(4), pad(12)]
 
     # Consuming D leaves scratch at the VM's minimum stack depth of 16.
@@ -305,7 +305,7 @@ proc verify_proof_inner(deferred_root: types::Digest) -> types::StackSecurityDes
     # => [D0(4), D1(4), D2(4), D3(4), D4(4), scratch(16)]
 
     exec.verifier::verify
-    # => [num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits, scratch(16)]
+    # => [stark_params, fri_grinding, scratch(16)]
 
     # --- Return result ---------------------------------------------------------------------------
 
