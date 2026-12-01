@@ -1,11 +1,11 @@
 use miden_crypto::{
     EMPTY_WORD, Felt, ONE, Word, ZERO,
     merkle::{
-        InnerNodeInfo,
+        InnerNodeInfo, NodeIndex,
         smt::{
-            LargeSmt, LargeSmtError, LargeSmtResult, MAX_LEAF_ENTRIES, RocksDbConfig,
+            InnerNode, LargeSmt, LargeSmtError, LargeSmtResult, MAX_LEAF_ENTRIES, RocksDbConfig,
             RocksDbSnapshotStorage, RocksDbStorage, SmtLeaf, SmtLeafError, SmtStorage,
-            SmtStorageReader, StorageError,
+            SmtStorageReader, StorageError, StorageUpdates, Subtree, SubtreeUpdate,
         },
     },
 };
@@ -516,4 +516,33 @@ fn rocksdb_insert_value_at_leaf_capacity() {
     let replacement = Word::new([ONE, ZERO, ZERO, ZERO]);
     assert_eq!(storage.insert_value(0, key(0), replacement).unwrap(), Some(value));
     assert_eq!(storage.get_leaf(0).unwrap().unwrap().get_value(&key(0)), Some(replacement));
+}
+
+#[test]
+fn rocksdb_apply_rejects_mismatched_subtree_without_writing() {
+    let dir = TempDir::new().unwrap();
+    let mut storage = RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
+    let root = NodeIndex::new(16, 0).unwrap();
+    let word = Word::new([ONE; 4]);
+    let node = InnerNode { left: word, right: word };
+    let mut subtree = Subtree::new(root);
+    subtree.insert_inner_node(root, node.clone());
+    storage.set_subtree(&subtree).unwrap();
+
+    let leaf = SmtLeaf::new_single(word, word);
+    let leaf_index = leaf.index().position();
+    let leaves = [(leaf_index, Some(leaf))].into();
+    let subtrees = [
+        SubtreeUpdate::Delete { index: root },
+        SubtreeUpdate::Store { index: root.sibling(), subtree },
+    ];
+    let updates = StorageUpdates::from_parts(leaves, subtrees, 1, 1);
+
+    let err = storage.apply(updates).unwrap_err();
+    assert!(matches!(err, StorageError::Unsupported(_)), "{err:?}");
+    assert!(storage.get_leaf(leaf_index).unwrap().is_none());
+    assert_eq!((storage.leaf_count().unwrap(), storage.entry_count().unwrap()), (0, 0));
+    assert_eq!(storage.get_top_subtree_roots().unwrap(), vec![(root.position(), node.hash())]);
+    assert_eq!(storage.get_inner_node(root).unwrap(), Some(node));
+    assert!(storage.get_subtree(root.sibling()).unwrap().is_none());
 }

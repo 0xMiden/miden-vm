@@ -960,15 +960,19 @@ impl SmtStorage for RocksDbStorage {
     /// This is the primary method for persisting changes to the SMT. It constructs a single
     /// RocksDB `WriteBatch` containing all specified changes:
     /// - Leaf updates/deletions in `LEAVES_CF`.
-    /// - Subtree updates/deletions in `SUBTREE_24_CF`, `SUBTREE_32_CF`, `SUBTREE_40_CF`,
-    ///   `SUBTREE_48_CF`, `SUBTREE_56_CF`.
+    /// - Subtree updates/deletions in `SUBTREE_16_CF`, `SUBTREE_24_CF`, `SUBTREE_32_CF`,
+    ///   `SUBTREE_40_CF`, `SUBTREE_48_CF`, and `SUBTREE_56_CF`.
+    /// - Updates to cached top-level subtree roots in `IN_MEM_DEPTH_CF`.
     /// - Updates to leaf and entry counts in `METADATA_CF` based on `leaf_count_delta` and
     ///   `entry_count_delta`.
     ///
     /// All operations in the batch are applied atomically by RocksDB.
     ///
     /// # Errors
-    /// - `StorageError::Backend`: If any column family is missing or a RocksDB write error occurs.
+    /// - [`StorageError::Unsupported`] if a subtree's storage and root indices differ or a required
+    ///   column family is missing.
+    /// - [`StorageError::BadValueLen`] if a stored count has the wrong length.
+    /// - [`StorageError::Backend`] if a RocksDB read or write fails.
     fn apply(&mut self, updates: StorageUpdates) -> StorageResult<()> {
         use p3_maybe_rayon::prelude::*;
 
@@ -1003,6 +1007,12 @@ impl SmtStorage for RocksDbStorage {
             .map(|update| -> StorageResult<_> {
                 let (index, maybe_bytes, in_mem_depth_op) = match update {
                     SubtreeUpdate::Store { index, subtree } => {
+                        if subtree.root_index() != index {
+                            return Err(StorageError::Unsupported(format!(
+                                "subtree rooted at {:?} cannot be stored at {index:?}",
+                                subtree.root_index()
+                            )));
+                        }
                         let bytes = subtree.to_vec();
                         let in_mem_depth_op = is_in_mem_depth(index)
                             .then(|| subtree.get_inner_node(index))
