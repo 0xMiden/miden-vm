@@ -351,6 +351,8 @@ mod tests {
         assert!(exists);
     }
 
+    /// The pinned roots are MAST digests. An assert message is not part of a digest, so this test
+    /// does not see a changed message; the tests that match messages do.
     #[test]
     fn proof_compatibility_roots_match_the_embedded_core_library() {
         let core_lib = CoreLibrary::default();

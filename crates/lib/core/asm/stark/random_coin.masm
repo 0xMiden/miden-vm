@@ -18,6 +18,8 @@
 
 use {
     AUX_RAND_ELEM_PTR,
+    AUXILIARY_POW_BITS_PTR,
+    COMPOSITION_POW_BITS_PTR,
     CONSTRAINT_COMPOSITION_COEFS_PTR,
     DEEP_ALPHA_ADVICE_PTR,
     DEEP_COMPOSITION_COEFS_PTR,
@@ -25,6 +27,7 @@ use {
     DEEP_POW_BITS_PTR,
     DOMAIN_OFFSET_INV_PTR,
     DOMAIN_OFFSET_PTR,
+    FOLD_SCHEDULE_PTR,
     FOLDING_POW_BITS_PTR,
     FRI_FOLD_ARITY,
     FRI_QUERIES_ADDRESS_PTR,
@@ -36,6 +39,7 @@ use {
     LOG_TRACE_LENGTH_PTR,
     NUM_QUERIES_PTR,
     OOD_POINT_PTR,
+    OOD_POW_BITS_PTR,
     PREPROCESSED_TRACE_COM_PTR,
     QUERY_POW_BITS_PTR,
     RANDOM_COIN_COUNTER_PTR,
@@ -57,6 +61,7 @@ use {
 
 use miden::core::stark::types
 use miden::core::crypto::hashes::eidos
+use miden::core::stark::proof_parameters
 use miden::core::stark::utils
 
 # Eidos transcript-local root labels. These helper procs are available for typed
@@ -277,13 +282,7 @@ pub proc eidos_refill_output_word()
         drop
         mem_load.RANDOM_COIN_INPUT_LENGTH_PTR
         dup push.8 u32lt assert.err="eidos_refill_output_word: buffer_len exceeds block width"
-        add.1
-        padw mem_loadw_le.RANDOM_COIN_CV_PTR
-        movup.4 movup.4 add movdn.3
-        padw mem_loadw_le.RANDOM_COIN_INPUT_BUF_HI_PTR
-        dupw mem_loadw_le.RANDOM_COIN_INPUT_BUF_PTR
-        push.1 mem_store.RANDOM_COIN_COUNTER_PTR
-        compress dropw padw
+        exec.eidos_squeeze_absorbed
     else
         dup add.1 mem_store.RANDOM_COIN_COUNTER_PTR
         padw mem_loadw_le.RANDOM_COIN_CV_PTR
@@ -291,16 +290,40 @@ pub proc eidos_refill_output_word()
         movup.4 push.0.0.0 movup.3 padw swapw
         compress swapw
     end
-    # Both branches leave a zero word above the discarded rate word and the new CV.
-    # => [zero(4), scratch(4), cv(4), ...]
+    # Both branches leave a zero word above the discarded rate word and the new CV, as
+    # `eidos_store_squeeze` expects.
+    exec.eidos_store_squeeze dropw
+    push.4 mem_store.RANDOM_COIN_OUTPUT_LENGTH_PTR
+end
+
+#! Compresses the absorb buffer with the first squeeze tag, 1 + `buffer_len`, and starts the
+#! squeeze counter at one.
+#!
+#! Input:  [buffer_len, ...] with buffer_len < 8
+#! Output: [zero(4), discarded(4), cv(4), ...] where cv is the new chaining value
+proc eidos_squeeze_absorbed(buffer_len: u8) -> (word, word, word)
+    add.1
+    padw mem_loadw_le.RANDOM_COIN_CV_PTR
+    movup.4 movup.4 add movdn.3
+    padw mem_loadw_le.RANDOM_COIN_INPUT_BUF_HI_PTR
+    dupw mem_loadw_le.RANDOM_COIN_INPUT_BUF_PTR
+    push.1 mem_store.RANDOM_COIN_COUNTER_PTR
+    compress dropw padw
+end
+
+#! Clears the absorb buffer and stores a squeezed chaining value as both the chaining value and
+#! the output word. The caller records how many output felts remain unread.
+#!
+#! Input:  [zero(4), discarded(4), cv(4), ...]
+#! Output: [cv(4), ...]
+proc eidos_store_squeeze(zero: word, discarded: word, cv: word) -> word
     mem_storew_le.RANDOM_COIN_INPUT_BUF_PTR
     mem_storew_le.RANDOM_COIN_INPUT_BUF_HI_PTR
     mem_store.RANDOM_COIN_INPUT_LENGTH_PTR
-    # => [zero(3), scratch(4), cv(4), ...]
+    # => [zero(3), discarded(4), cv(4), ...]
     drop drop drop dropw
     mem_storew_le.RANDOM_COIN_CV_PTR
-    mem_storew_le.RANDOM_COIN_OUTPUT_WORD_PTR dropw
-    push.4 mem_store.RANDOM_COIN_OUTPUT_LENGTH_PTR
+    mem_storew_le.RANDOM_COIN_OUTPUT_WORD_PTR
 end
 
 #! Sample one base field element from the Eidos transcript.
@@ -350,6 +373,31 @@ pub proc eidos_sample_bits(bits: u8) -> u32
     u32and
     swap
     drop
+end
+
+#! Observes one felt and samples 0..=31 low bits from the next field sample, as
+#! `eidos_observe_felt` followed by `eidos_sample_bits`.
+#!
+#! The observation resets the squeeze counter, empties the output cache, and leaves fewer than
+#! eight felts buffered, so `eidos_sample_bits` would refill the cache through the first squeeze.
+#! This procedure takes the sample from the squeezed word directly instead.
+#!
+#! Input:  [value, bits, ...]
+#! Output: [sampled_bits, ...]
+proc eidos_observe_felt_and_sample_bits(value: felt, bits: u8) -> u32
+    exec.eidos_observe_felt
+    # The mask 2^bits - 1. Requiring 2^bits to be a u32 rejects requests above 31 bits.
+    pow2
+    u32assert u32overflowing_sub.1 assertz
+    mem_load.RANDOM_COIN_INPUT_LENGTH_PTR
+    exec.eidos_squeeze_absorbed
+    exec.eidos_store_squeeze
+    # Consume the first squeezed felt; the other three stay cached.
+    push.3 mem_store.RANDOM_COIN_OUTPUT_LENGTH_PTR
+    movdn.3 drop drop drop
+    # => [sample, mask, ...]
+    u32split swap drop
+    u32and
 end
 
 #! Return the next full Eidos output word.
@@ -415,24 +463,120 @@ pub proc flush_buffer()
     end
 end
 
-#! Observe one word and flush the resulting transcript prefix before sampling.
+#! Absorbs the validated proof parameters, as `miden_stark::config::protocol_challenger` does.
 #!
-#! Input: [word, ...]
+#! Reads the decoded parameters that `utils::validate_inputs` stored and absorbs twelve felts:
+#!
+#! 1. the number of queries;
+#! 2. the query difficulty;
+#! 3. the DEEP difficulty;
+#! 4. the uniform fold difficulty, or zero for an explicit schedule;
+#! 5. the log blowup;
+#! 6. the log final degree;
+#! 7. the fold arity;
+#! 8. zero for a uniform schedule, or one for an explicit schedule;
+#! 9. the auxiliary difficulty;
+#! 10. the constraint-composition difficulty;
+#! 11. the OOD difficulty;
+#! 12. the number of explicit entries, which is zero for a uniform schedule.
+#!
+#! An explicit schedule then contributes one felt per entry, in fold order.
+#!
+#! Requires an empty absorb buffer.
+#!
+#! Input: [...]
 #! Output: [...]
-pub proc observe_word_and_flush_buffer(value: word)
-    exec.eidos_observe_word
-    exec.eidos_refill_output_word
+proc observe_proof_parameters
+    padw mem_loadw_le.OOD_POW_BITS_PTR
+    padw mem_loadw_le.FOLD_SCHEDULE_PTR
+    # => [fold_slots, query_pow, deep_pow, tag, ood_pow, composition_pow, auxiliary_pow,
+    #     num_queries, ...]
+
+    # Tag zero is a uniform schedule. Tag n + 1 is an explicit schedule of n entries.
+    dup.3 eq.0
+    if.true
+        # ---- Uniform: `fold_slots` is the difficulty of every fold ----
+
+        # Order felts 1 through 4, then felts 9 through 12. The tag is zero here, so it also
+        # serves as the schedule length of felt 12.
+        movup.7 swap movdn.3
+        # => [num_queries, query_pow, deep_pow, difficulty, 0, ood_pow, composition_pow,
+        #     auxiliary_pow, ...]
+        swapw reversew swapw
+        # => [num_queries, query_pow, deep_pow, difficulty, auxiliary_pow, composition_pow,
+        #     ood_pow, 0, ...]
+
+        # Insert felts 5 through 8, with flag zero, and absorb felts 1 through 8 as one block.
+        push.0.FRI_FOLD_ARITY.LOG_FINAL_DEGREE.LOG_BLOWUP_FACTOR
+        swapw
+        # => [num_queries, query_pow, deep_pow, difficulty, log_blowup, log_final_degree, arity,
+        #     0, auxiliary_pow, composition_pow, ood_pow, 0, ...]
+        exec.eidos_absorb_block
+        # => [auxiliary_pow, composition_pow, ood_pow, 0, ...]
+
+        # Absorb felts 9 through 12.
+        exec.eidos_observe_word
+        # => [...]
+    else
+        # ---- Explicit: `fold_slots` holds the n = tag - 1 fold difficulties ----
+
+        # Set n and the fold slots aside for the entry loop.
+        dup.3 sub.1
+        movdn.8 movdn.8
+        # => [query_pow, deep_pow, tag, ood_pow, composition_pow, auxiliary_pow, num_queries, n,
+        #     fold_slots, ...]
+
+        # Order felts 1 through 4, with zero as the uniform difficulty, then felts 9 through 12.
+        movup.6 movup.3 drop
+        push.0 movdn.3
+        # => [num_queries, query_pow, deep_pow, 0, ood_pow, composition_pow, auxiliary_pow, n,
+        #     fold_slots, ...]
+        swapw swap.2 swapw
+        # => [num_queries, query_pow, deep_pow, 0, auxiliary_pow, composition_pow, ood_pow, n,
+        #     fold_slots, ...]
+
+        # Insert felts 5 through 8, with flag one, and absorb felts 1 through 8 as one block.
+        push.1.FRI_FOLD_ARITY.LOG_FINAL_DEGREE.LOG_BLOWUP_FACTOR
+        swapw
+        # => [num_queries, query_pow, deep_pow, 0, log_blowup, log_final_degree, arity, 1,
+        #     auxiliary_pow, composition_pow, ood_pow, n, fold_slots, ...]
+        exec.eidos_absorb_block
+        # => [auxiliary_pow, composition_pow, ood_pow, n, fold_slots, ...]
+
+        # Absorb felts 9 through 12, keeping a copy of n as the loop counter.
+        dup.3 movdn.5
+        exec.eidos_observe_word
+        # => [fold_slots, n, ...]
+
+        # Absorb the n entries, first fold first. The declared length includes any trailing zero
+        # difficulties.
+        swap
+        dup neq.0
+        while.true
+            # => [remaining, cursor, ...]
+            sub.1 swap
+            exec.proof_parameters::next_fold
+            exec.eidos_observe_felt
+            # => [cursor', remaining - 1, ...]
+            swap
+            dup neq.0
+        end
+        # => [0, cursor', ...]
+        drop drop
+    end
 end
 
 #! Initializes the Eidos Fiat-Shamir transcript, then derives trace domain parameters.
 #!
-#! The instance-specific wrapper stores the relation digest in memory before calling the generic
-#! verifier.
+#! Absorbs the relation digest, the proof parameters, and the trusted preprocessed-trace
+#! commitment, in that order. The instance-specific wrapper stores the relation digest in memory
+#! before calling the generic verifier.
 #!
 #! The blowup factor is fixed to 8.
 #!
-#! Precondition: num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits, relation digest,
-#! and trace-height metadata must already be stored in memory before calling this procedure.
+#! Precondition: the proof parameters validated by `utils::validate_inputs`, the relation digest,
+#! the preprocessed-trace commitment, and trace-height metadata must already be stored in memory
+#! before calling this procedure.
 #!
 #! Input: [...]
 #! Output: [...]
@@ -443,33 +587,14 @@ pub proc init_seed()
     dropw
     #=> [...]
 
-    # ---- Relation digest + PCS params ----
+    # ---- Relation digest + proof parameters ----
 
     push.EIDOS_TRANSCRIPT_INIT_CV_3.EIDOS_TRANSCRIPT_INIT_CV_2.EIDOS_TRANSCRIPT_INIT_CV_1.EIDOS_TRANSCRIPT_INIT_CV_0
     padw mem_loadw_le.RELATION_DIGEST_PTR
     exec.eidos_init_challenger
 
-    # Absorb PCS parameters as one full Eidos block:
-    # [nq, query_pow_bits, deep_pow_bits, folding_pow_bits,
-    #  log_blowup, log_final_degree, fold_arity, 0].
-    # The final felt is the explicit-schedule flag; zero selects one FRI difficulty for every
-    # fold.
-    mem_load.FOLDING_POW_BITS_PTR
-    mem_load.DEEP_POW_BITS_PTR
-    mem_load.QUERY_POW_BITS_PTR
-    mem_load.NUM_QUERIES_PTR
-
-    push.0
-    push.FRI_FOLD_ARITY
-    push.LOG_FINAL_DEGREE
-    push.LOG_BLOWUP_FACTOR
-    swapw
-    exec.eidos_absorb_block
+    exec.observe_proof_parameters
     #=> [...]
-
-    # Bind [auxiliary difficulty, composition difficulty, OOD difficulty, explicit schedule
-    # length]. All four are zero for the recursive verifier's supported settings.
-    padw exec.eidos_observe_word
 
     # Bind the trusted preprocessed-trace commitment before statement-owned inputs.
     padw mem_loadw_le.PREPROCESSED_TRACE_COM_PTR
@@ -574,9 +699,9 @@ end
 
 #! Verify per-round FRI folding proof-of-work and sample one extension field element.
 #!
-#! Reads the folding PoW bit count from memory (set by load_security_params). For a nonzero bit
-#! count, observes the staged witness and requires the sampled low bits to be zero. A zero bit
-#! count requires a zero witness and skips both its observation and the PoW sample.
+#! Reads the current fold's difficulty from memory, as set by the FRI layer loop. For a nonzero
+#! difficulty, observes the staged witness and requires the sampled low bits to be zero. A zero
+#! difficulty requires a zero witness and skips both its observation and the PoW sample.
 #!
 #! Must be called immediately after `reseed_with_felt`; the witness is staged at `TMP3_PTR`.
 #!
@@ -584,11 +709,10 @@ end
 #! Output: [a0, a1, ...]
 pub proc sample_folding_pow_and_ext() -> types::QuadFelt
     mem_load.FOLDING_POW_BITS_PTR
-    dup push.0 neq
+    dup neq.0
     if.true
         mem_load.TMP3_PTR
-        exec.eidos_observe_felt
-        exec.eidos_sample_bits
+        exec.eidos_observe_felt_and_sample_bits
         assertz.err="per-round FRI folding grinding check failed"
     else
         drop
@@ -603,7 +727,7 @@ end
 #!
 #! For nonzero folding PoW this specializes the sequence:
 #! `reseed_with_felt; sample_folding_pow_and_ext`.
-#! The absorb buffer must be empty when the folding PoW bit count is nonzero.
+#! The absorb buffer must be empty when the fold difficulty is nonzero.
 #!
 #! Input: [pow_witness, commitment, ...]
 #! Output: [alpha0, alpha1, ...]
@@ -612,7 +736,7 @@ pub proc reseed_with_folding_pow_and_ext(
     commitment: types::Digest,
 ) -> types::QuadFelt
     mem_load.FOLDING_POW_BITS_PTR
-    dup push.0 neq
+    dup neq.0
     if.true
         mem_load.RANDOM_COIN_INPUT_LENGTH_PTR
         assertz.err="reseed_with_folding_pow_and_ext: buffer must be empty"
@@ -891,19 +1015,17 @@ end
 #! sampled bits are zero.
 #! When pow_bits == 0, consumes the witness (must be zero) without affecting the transcript.
 #!
-#! Used by check_query_pow (query phase) and check_deep_pow (DEEP phase).
-#! FRI folding PoW uses a separate path (sample_folding_pow_and_ext) because the
-#! witness is bundled with the commitment reseed.
+#! Used before the auxiliary, constraint-composition, OOD, DEEP, and query challenges. FRI folding
+#! PoW uses a separate path (sample_folding_pow_and_ext) because the witness is bundled with the
+#! commitment reseed.
 #!
 #! Input: [pow_bits, ...]
 #! Output: [...]
 proc check_pow(pow_bits: u8)
-    dup
-    push.0 neq
+    dup neq.0
     if.true
         adv_push
-        exec.eidos_observe_felt
-        exec.eidos_sample_bits
+        exec.eidos_observe_felt_and_sample_bits
         assertz.err="proof-of-work check failed"
     else
         # Consume witness to keep advice layout, but do not affect transcript.
@@ -911,6 +1033,53 @@ proc check_pow(pow_bits: u8)
         assertz.err="proof-of-work nonce must be zero when grinding factor is zero"
         drop
     end
+end
+
+#! Check the auxiliary proof-of-work.
+#!
+#! Called after observing the main-trace commitment, before sampling the auxiliary (LogUp)
+#! challenges.
+#!
+#! Input: [...]
+#! Output: [...]
+pub proc check_auxiliary_pow()
+    mem_load.AUXILIARY_POW_BITS_PTR
+    exec.check_pow
+end
+
+#! Check the constraint-composition proof-of-work.
+#!
+#! Called after observing the auxiliary commitment and values, before sampling the
+#! constraint-composition challenges.
+#!
+#! Input: [...]
+#! Output: [...]
+pub proc check_composition_pow()
+    mem_load.COMPOSITION_POW_BITS_PTR
+    exec.check_pow
+end
+
+#! Check the constraint-composition PoW and then sample the constraint-composition challenges.
+pub proc check_composition_pow_and_generate_constraint_composition_coefficients()
+    exec.check_composition_pow
+    exec.generate_constraint_composition_coefficients
+end
+
+#! Check the OOD proof-of-work.
+#!
+#! Called after observing the quotient commitment, before sampling the OOD point.
+#!
+#! Input: [...]
+#! Output: [...]
+pub proc check_ood_pow()
+    mem_load.OOD_POW_BITS_PTR
+    exec.check_pow
+end
+
+#! Check the OOD PoW and then sample the OOD point.
+pub proc check_ood_pow_and_generate_z_zN()
+    exec.check_ood_pow
+    exec.generate_z_zN
 end
 
 #! Check the DEEP proof-of-work.

@@ -37,6 +37,7 @@ const GENERIC_REGIONS: &[(&str, i64, u64)] = &[
     ("LOG_LDE_DOMAIN_SIZE_PTR", 0, 1),
     ("LDE_DOMAIN_GENERATOR_PTR", 0, 1),
     ("NUM_QUERIES_PTR", 0, 1),
+    ("Unused after the LDE domain info", 0, 1),
     ("REMAINDER_POLY_SIZE_PTR", 0, 1),
     ("NUM_FRI_LAYERS_PTR", 0, 1),
     ("REMAINDER_POLY_ADDRESS_PTR", 0, 1),
@@ -73,12 +74,20 @@ const GENERIC_REGIONS: &[(&str, i64, u64)] = &[
     ("RANDOM_COIN_OUTPUT_LENGTH_PTR", 0, 1),
     ("Word-alignment padding before commitments", 0, 2),
     ("LOG_AIR_TRACE_LENGTHS_PTR", 0, 16),
-    ("Unused after AIR heights", 0, 4),
+    ("PROOF_STARK_PARAMS_PTR", 0, 1),
+    ("PROOF_FRI_GRINDING_PTR", 0, 1),
+    ("AUXILIARY_POW_BITS_PTR", 0, 1),
+    ("COMPOSITION_POW_BITS_PTR", 0, 1),
+    ("Unused after the proof-parameter felts", 0, 4),
     ("RELATION_DIGEST_PTR", 0, 4),
     ("Unused after the relation digest", 0, 4),
     ("PREPROCESSED_TRACE_COM_PTR", 0, 4),
     ("RANDOM_COIN_COUNTER_PTR", 0, 1),
-    ("Unused before proof-order maps", 0, 10),
+    ("OOD_POW_BITS_PTR", 0, 1),
+    ("Unused after the random-coin state", 0, 2),
+    ("PROOF_PARAMETER_WORDS_PTR", 0, 8),
+    ("FOLD_SCHEDULE_PTR", 0, 1),
+    ("FOLD_SCHEDULE_TAG_PTR", 0, 1),
     ("PROOF_ORDER_POSITIONS_PTR", 0, 16),
     ("PROOF_ORDER_IDS_PTR", 0, 16),
     ("OOD_SCATTER_TABLE_PTR", 0, 324),
@@ -91,9 +100,22 @@ const GENERIC_REGIONS: &[(&str, i64, u64)] = &[
     ),
 ];
 
-// These declarations name fields inside LDE_DOMAIN_INFO_PTR rather than distinct storage.
-const GENERIC_ALIASES: &[&str] =
-    &["LDE_DOMAIN_SIZE_PTR", "LOG_LDE_DOMAIN_SIZE_PTR", "LDE_DOMAIN_GENERATOR_PTR"];
+// `(alias, container, offset)`: these declarations name the felt at a fixed offset of a word
+// allocation rather than distinct storage. The proof-parameter offsets follow the output order of
+// `proof_parameters::decode`, whose two words `utils::validate_inputs` stores.
+const GENERIC_ALIASES: &[(&str, &str, u64)] = &[
+    ("LDE_DOMAIN_SIZE_PTR", "LDE_DOMAIN_INFO_PTR", 0),
+    ("LOG_LDE_DOMAIN_SIZE_PTR", "LDE_DOMAIN_INFO_PTR", 1),
+    ("LDE_DOMAIN_GENERATOR_PTR", "LDE_DOMAIN_INFO_PTR", 2),
+    ("FOLD_SCHEDULE_PTR", "PROOF_PARAMETER_WORDS_PTR", 0),
+    ("QUERY_POW_BITS_PTR", "PROOF_PARAMETER_WORDS_PTR", 1),
+    ("DEEP_POW_BITS_PTR", "PROOF_PARAMETER_WORDS_PTR", 2),
+    ("FOLD_SCHEDULE_TAG_PTR", "PROOF_PARAMETER_WORDS_PTR", 3),
+    ("OOD_POW_BITS_PTR", "PROOF_PARAMETER_WORDS_PTR", 4),
+    ("COMPOSITION_POW_BITS_PTR", "PROOF_PARAMETER_WORDS_PTR", 5),
+    ("AUXILIARY_POW_BITS_PTR", "PROOF_PARAMETER_WORDS_PTR", 6),
+    ("NUM_QUERIES_PTR", "PROOF_PARAMETER_WORDS_PTR", 7),
+];
 
 const GENERIC_FRAME_START: u64 = 3_223_322_624;
 const VM_PUBLIC_INPUT_FELTS: u64 =
@@ -724,7 +746,7 @@ fn verifier_memory_layout_is_complete_dense_and_disjoint() {
 
     let canonical_generic_regions: Vec<_> = generic_regions
         .iter()
-        .filter(|region| !GENERIC_ALIASES.contains(&region.name.as_str()))
+        .filter(|region| GENERIC_ALIASES.iter().all(|(alias, ..)| *alias != region.name))
         .collect();
     for name in ["LOG_AIR_TRACE_LENGTHS_PTR", "PROOF_ORDER_POSITIONS_PTR", "PROOF_ORDER_IDS_PTR"] {
         let allocation = generic_regions.iter().find(|r| r.name == name).unwrap();
@@ -798,18 +820,22 @@ fn verifier_memory_layout_is_complete_dense_and_disjoint() {
         }
     }
 
-    let lde_info = generic_regions
-        .iter()
-        .find(|region| region.name == "LDE_DOMAIN_INFO_PTR")
-        .expect("LDE domain info region is declared");
-    for alias in GENERIC_ALIASES {
-        let region = generic_regions
-            .iter()
-            .find(|region| region.name == *alias)
-            .unwrap_or_else(|| panic!("missing generic alias: {alias}"));
+    for (alias, container, offset) in GENERIC_ALIASES {
+        let find = |name: &str| {
+            generic_regions
+                .iter()
+                .find(|region| region.name == name)
+                .unwrap_or_else(|| panic!("missing generic region: {name}"))
+        };
+        let (region, container_region) = (find(alias), find(container));
         assert!(
-            lde_info.lo <= region.lo && region.hi <= lde_info.hi,
-            "{alias} must remain inside LDE_DOMAIN_INFO_PTR"
+            container_region.lo <= region.lo && region.hi <= container_region.hi,
+            "{alias} must remain inside {container}"
+        );
+        assert_eq!(
+            region.lo - container_region.lo,
+            *offset,
+            "{alias} must name the felt at offset {offset} of {container}"
         );
     }
 

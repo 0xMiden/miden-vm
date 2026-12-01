@@ -39,26 +39,6 @@ fn execute_load_air_context(
     output
 }
 
-fn validate_inputs_source(
-    num_queries: u64,
-    query_pow_bits: u64,
-    deep_pow_bits: u64,
-    folding_pow_bits: u64,
-) -> String {
-    format!(
-        "use miden::core::stark::utils
-         use {{DEEP_POW_BITS_PTR, FOLDING_POW_BITS_PTR}} from miden::core::stark::constants
-         use {{NUM_QUERIES_PTR, QUERY_POW_BITS_PTR}} from miden::core::stark::constants
-         begin
-             push.{num_queries} mem_store.NUM_QUERIES_PTR
-             push.{query_pow_bits} mem_store.QUERY_POW_BITS_PTR
-             push.{deep_pow_bits} mem_store.DEEP_POW_BITS_PTR
-             push.{folding_pow_bits} mem_store.FOLDING_POW_BITS_PTR
-             exec.utils::validate_inputs
-         end"
-    )
-}
-
 #[rstest]
 #[case::core_upper([LOG_HEIGHT_MAX + 1, 10, 10])]
 #[case::core_lower([MVM_LOG_HEIGHT_MIN - 1, 10, 10])]
@@ -94,76 +74,67 @@ fn load_air_context_stores_shape_and_max_height() {
     assert_eq!(read_memory(&output, stark_constant("LOG_TRACE_LENGTH_PTR")), 16);
 }
 
+/// Runs `utils::validate_inputs` on the two proof-parameter felts given as advice.
+const VALIDATE_INPUTS: &str = "use miden::core::stark::utils
+    begin exec.utils::load_proof_parameters exec.utils::validate_inputs end";
+
 #[test]
-fn validate_inputs_accepts_num_query_boundaries() {
+fn validate_inputs_accepts_query_count_and_difficulty_boundaries() {
+    let difficulties = POW_BITS_MAX * ((1 << 24) | (1 << 32) | (1 << 40) | (1 << 48));
+    let fri_grinding = POW_BITS_MAX | (POW_BITS_MAX << 55);
     for num_queries in [NUM_QUERIES_MIN, NUM_QUERIES_MAX] {
-        let source = validate_inputs_source(num_queries, 0, 0, 16);
-        build_test!(&source, &[])
+        let stark_params = 3 | (num_queries << 8) | difficulties;
+        build_test!(VALIDATE_INPUTS, &[], &[stark_params, fri_grinding])
             .execute()
             .unwrap_or_else(|err| panic!("num_queries={num_queries} must be accepted: {err}"));
     }
 }
 
 #[test]
-fn validate_inputs_rejects_num_queries_outside_boundaries() {
-    for (num_queries, message) in [
-        (NUM_QUERIES_MIN - 1, "num_queries must be at least 7"),
-        (NUM_QUERIES_MAX + 1, "num_queries must be at most 150"),
+fn validate_inputs_rejects_noncanonical_or_unsupported_parameters() {
+    let base = 3 | (27 << 8);
+    let above = POW_BITS_MAX + 1;
+    for (stark_params, fri_grinding, reason) in [
+        (4 | (27 << 8), 0, "unsupported recursive verification blowup"),
+        (3 | ((NUM_QUERIES_MIN - 1) << 8), 0, "query count below verifier minimum"),
+        (3 | ((NUM_QUERIES_MAX + 1) << 8), 0, "query count exceeds verifier limit"),
+        (base | (above << 24), 0, "invalid auxiliary difficulty"),
+        (base | (above << 32), 0, "invalid composition difficulty"),
+        (base | (above << 40), 0, "invalid OOD difficulty"),
+        (base | (above << 48), 0, "invalid DEEP difficulty"),
+        (base | (13 << 56), 0, "invalid FRI schedule tag"),
+        (base, 1 << 60, "reserved fri_grinding bits must be zero"),
+        (base, 1 << 5, "unused FRI fold slots must be zero"),
+        (base | (2 << 56), 1 << 5, "unused FRI fold slots must be zero"),
     ] {
-        let source = validate_inputs_source(num_queries, 0, 0, 16);
-        let test = build_test!(&source, &[]);
-        expect_assert_error_code_from_msg!(test, message);
+        let test = build_test!(VALIDATE_INPUTS, &[], &[stark_params, fri_grinding]);
+        expect_assert_error_code_from_msg!(test, reason);
     }
 }
 
 #[test]
-fn validate_inputs_pow_bit_bounds() {
-    for (name, valid, invalid, message) in [
-        (
-            "query_pow_bits",
-            [POW_BITS_MAX, 0, 0],
-            [POW_BITS_MAX + 1, 0, 0],
-            "query_pow_bits must be less than 32",
-        ),
-        (
-            "deep_pow_bits",
-            [0, POW_BITS_MAX, 0],
-            [0, POW_BITS_MAX + 1, 0],
-            "deep_pow_bits must be less than 32",
-        ),
-        (
-            "folding_pow_bits",
-            [0, 0, POW_BITS_MAX],
-            [0, 0, POW_BITS_MAX + 1],
-            "folding_pow_bits must be less than 32",
-        ),
-    ] {
-        let [query, deep, folding] = valid;
-        let source = validate_inputs_source(27, query, deep, folding);
-        build_test!(&source, &[])
-            .execute()
-            .unwrap_or_else(|err| panic!("{name}={POW_BITS_MAX} must be accepted: {err}"));
-
-        let [query, deep, folding] = invalid;
-        let source = validate_inputs_source(27, query, deep, folding);
-        let test = build_test!(&source, &[]);
-        expect_assert_error_code_from_msg!(test, message);
-    }
-}
-
-#[test]
-fn validate_inputs_processor_rejects_non_u32_security_parameters() {
-    let non_u32 = u64::from(u32::MAX) + 1;
-    for [num_queries, query, deep, folding] in [
-        [non_u32, 0, 0, 0],
-        [27, non_u32, 0, 0],
-        [27, 0, non_u32, 0],
-        [27, 0, 0, non_u32],
-    ] {
-        let source = validate_inputs_source(num_queries, query, deep, folding);
-        let test = build_test!(&source, &[]);
-        assert!(test.execute().is_err(), "a non-u32 security parameter must be rejected");
-    }
+fn explicit_fold_schedule_must_cover_every_fold() {
+    // The one-entry schedule of tag 2, whose entry is zero, against `layers` FRI layers.
+    let source = |layers: u64| {
+        format!(
+            "
+            use miden::core::pcs::fri::helper
+            use {{FOLD_SCHEDULE_TAG_PTR, NUM_FRI_LAYERS_PTR}} from miden::core::stark::constants
+            begin
+                push.{layers} mem_store.NUM_FRI_LAYERS_PTR
+                push.2 mem_store.FOLD_SCHEDULE_TAG_PTR
+                exec.helper::load_fri_layer_commitments
+            end
+            "
+        )
+    };
+    // One layer is covered: the loop reads its commitment and its zero witness.
+    let (covered, uncovered) = (source(1), source(2));
+    build_test!(covered.as_str(), &[], &[1, 2, 3, 4, 0])
+        .execute()
+        .expect("a schedule with one entry per layer must be accepted");
+    let test = build_test!(uncovered.as_str(), &[]);
+    expect_assert_error_code_from_msg!(test, "FRI schedule does not cover every fold");
 }
 
 #[test]

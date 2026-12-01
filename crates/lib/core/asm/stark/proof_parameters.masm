@@ -1,0 +1,170 @@
+#! The encoding of the recursive verifier's two proof-parameter felts.
+#!
+#! `miden_stark::recursive::advice::packed_proof_parameters` encodes the PCS geometry and grinding
+#! schedule of a blowup-eight, fold-four proof with a 128-coefficient remainder cap.
+#!
+#! The `stark_params` felt holds its fields in bytes, least-significant byte first:
+#!
+#! - byte 0: the log blowup, always three;
+#! - bytes 1 and 2: the query count, low byte first;
+#! - byte 3: the auxiliary difficulty;
+#! - byte 4: the constraint-composition difficulty;
+#! - byte 5: the OOD difficulty;
+#! - byte 6: the DEEP difficulty;
+#! - byte 7: the fold-schedule tag.
+#!
+#! The `fri_grinding` felt holds:
+#!
+#! - bits 0 through 54: eleven five-bit fold slots, first fold in the low bits;
+#! - bits 55 through 59: the query difficulty;
+#! - bits 60 through 63: zero.
+#!
+#! Tag zero gives every fold the difficulty in slot zero. Tag n + 1 is an explicit schedule whose
+#! n entries occupy the first n slots. Every other slot is zero.
+#!
+#! `decode` owns these encoding rules for the verifier and the security estimators. Each caller
+#! adds its own bounds: the verifier requires at least `NUM_QUERIES_MIN` queries, and every caller
+#! requires an explicit schedule to cover each fold of the proof.
+
+use {
+    LOG_BLOWUP_FACTOR,
+    NUM_QUERIES_MAX,
+    POW_BITS_MAX,
+} from miden::core::stark::constants
+
+# Radices that split a u32 limb into the fields of `stark_params`.
+const BYTE_RADIX = 256 # 2^8
+const QUERY_COUNT_RADIX = 65536 # 2^16
+const U32_RADIX = 4294967296 # 2^32
+
+# The fold slots of `fri_grinding`. At blowup eight a trace has at most 2^29 rows, so
+# fold-by-four reaches the remainder in at most eleven rounds.
+const FOLD_SLOTS = 11
+const SLOT_BITS = 5
+const SLOT_RADIX = 32 # 2^SLOT_BITS
+# A high u32 limb moves to bit 27 of a cursor whose low limb was divided by SLOT_RADIX.
+const SLOT_HIGH_LIMB_RADIX = 134217728 # 2^27
+# Fold slots occupy bits 0 through 54, so 23 of their bits lie in the high u32 limb.
+const SLOT_HIGH_LIMB_LIMIT = 8388608 # 2^23
+# The query difficulty starts at bit 55, or bit 23 of the high u32 limb.
+const QUERY_RADIX_HI = 8388608 # 2^23
+
+# Exclusive bounds, so each range check is one u32lt.
+const NUM_QUERIES_LIMIT = NUM_QUERIES_MAX + 1
+const POW_BITS_LIMIT = POW_BITS_MAX + 1
+const TAG_LIMIT = FOLD_SLOTS + 2
+
+#! Decodes the two proof-parameter felts and checks their encoding rules.
+#!
+#! The log blowup must be three, the query count at most `NUM_QUERIES_MAX`, every difficulty at
+#! most `POW_BITS_MAX`, and the schedule tag at most twelve. Bits 60 through 63 of the
+#! `fri_grinding` felt and every fold slot outside the schedule must be zero. The query count may
+#! be below `NUM_QUERIES_MIN`, and the schedule may have fewer entries than a proof has folds.
+#! `utils::validate_inputs` requires the minimum query count; `load_fri_layer_commitments` and
+#! the security estimators require an explicit schedule to cover every fold.
+#!
+#! Inputs:  [stark_params, fri_grinding, ...]
+#! Outputs: [fold_slots, query_pow, deep_pow, tag, ood_pow, composition_pow, auxiliary_pow,
+#!           num_queries, ...]
+pub proc decode(stark_params: felt, fri_grinding: felt) -> (felt, u8, u8, u8, u8, u8, u8, u16)
+    # ---- stark_params: the low u32 limb holds bytes 0 through 3 ----
+
+    # Byte 0 is the log blowup.
+    u32split
+    u32divmod.BYTE_RADIX
+    eq.LOG_BLOWUP_FACTOR assert.err="unsupported recursive verification blowup"
+    # => [lo >> 8, hi, fri_grinding, ...]
+
+    # Bytes 1 and 2 are the query count, and byte 3 is the auxiliary difficulty.
+    u32divmod.QUERY_COUNT_RADIX
+    # => [num_queries, auxiliary_pow, hi, fri_grinding, ...]
+    dup u32lt.NUM_QUERIES_LIMIT assert.err="query count exceeds verifier limit"
+    swap
+    dup u32lt.POW_BITS_LIMIT assert.err="invalid auxiliary difficulty"
+    # => [auxiliary_pow, num_queries, hi, fri_grinding, ...]
+
+    # ---- stark_params: the high u32 limb holds bytes 4 through 7 ----
+
+    # Byte 4 is the constraint-composition difficulty.
+    movup.2
+    u32divmod.BYTE_RADIX
+    dup u32lt.POW_BITS_LIMIT assert.err="invalid composition difficulty"
+    # => [composition_pow, hi >> 8, auxiliary_pow, num_queries, fri_grinding, ...]
+
+    # Byte 5 is the OOD difficulty.
+    swap
+    u32divmod.BYTE_RADIX
+    dup u32lt.POW_BITS_LIMIT assert.err="invalid OOD difficulty"
+    # => [ood_pow, hi >> 16, composition_pow, auxiliary_pow, num_queries, fri_grinding, ...]
+
+    # Byte 6 is the DEEP difficulty, and byte 7 is the schedule tag.
+    swap
+    u32divmod.BYTE_RADIX
+    dup u32lt.POW_BITS_LIMIT assert.err="invalid DEEP difficulty"
+    dup.1 u32lt.TAG_LIMIT assert.err="invalid FRI schedule tag"
+    # => [deep_pow, tag, ood_pow, composition_pow, auxiliary_pow, num_queries, fri_grinding, ...]
+
+    # ---- fri_grinding ----
+
+    # Split the high u32 limb at its bit 23, which is bit 55 of the felt. The fold slots lie
+    # below that bit, and the query difficulty starts at it.
+    movup.6
+    u32split
+    swap
+    u32divmod.QUERY_RADIX_HI
+    # => [slots_hi, query_and_reserved, slots_lo, deep_pow, tag, ...]
+
+    # A query difficulty of at most 31 also leaves bits 60 through 63 zero.
+    swap
+    dup u32lt.POW_BITS_LIMIT assert.err="reserved fri_grinding bits must be zero"
+    # => [query_pow, slots_hi, slots_lo, deep_pow, tag, ...]
+
+    # Every fold slot outside the schedule must be zero.
+    dup.4 eq.0
+    if.true
+        # A uniform schedule uses slot zero only.
+        swap
+        assertz.err="unused FRI fold slots must be zero"
+        swap
+        dup u32lt.SLOT_RADIX assert.err="unused FRI fold slots must be zero"
+        # => [fold_slots, query_pow, deep_pow, tag, ...]
+    else
+        # Rebuild the slots S from their two limbs.
+        swap mul.U32_RADIX
+        movup.2 add
+        # => [S, query_pow, deep_pow, tag, ...]
+
+        # Tag n + 1 uses the first n slots, so S must be below B = 2^(5n). For S < B,
+        # B - 1 - S is below 2^55; otherwise it wraps to at least p - 2^55, whose high limb
+        # exceeds 2^23.
+        dup.3 sub.1 mul.SLOT_BITS pow2
+        sub.1 dup.1 sub
+        # => [B - 1 - S, S, query_pow, deep_pow, tag, ...]
+        u32split drop
+        u32lt.SLOT_HIGH_LIMB_LIMIT assert.err="unused FRI fold slots must be zero"
+        # => [fold_slots, query_pow, deep_pow, tag, ...]
+    end
+    # => [fold_slots, query_pow, deep_pow, tag, ood_pow, composition_pow, auxiliary_pow,
+    #     num_queries, ...]
+end
+
+#! Removes the next fold's difficulty from a fold-schedule cursor.
+#!
+#! The cursor holds five-bit fold slots, next fold in the low bits, and is below 2^55.
+#!
+#! Inputs:  [cursor, ...]
+#! Outputs: [difficulty, cursor', ...]
+pub proc next_fold(cursor: felt) -> (u8, felt)
+    # The next difficulty is the low five bits of the low limb.
+    u32split
+    u32divmod.SLOT_RADIX
+    # => [difficulty, lo >> 5, hi, ...]
+
+    # The remaining cursor is (hi << 27) + (lo >> 5).
+    movup.2 mul.SLOT_HIGH_LIMB_RADIX
+    movup.2 add
+    # => [cursor', difficulty, ...]
+
+    swap
+    # => [difficulty, cursor', ...]
+end

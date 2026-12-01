@@ -14,6 +14,8 @@
 
 - [BREAKING] Pass a `GrindingSchedule` when constructing STARK configs or deriving proof security parameters. Custom configs implement `StarkConfig::grinding()`. Replace `observe_protocol_params` with `protocol_challenger(&config)` to initialize Miden transcripts. Miden's `security::ProtocolParams` now holds `log_final_degree`, moved from `ProofSecurityParameters`, adds `composition_pow_bits`, and replaces `folding_pow_bits` with `folding_grinding` ([#4278](https://github.com/0xMiden/miden-vm/pull/4278)).
 
+- [BREAKING] The MVM and PVM recursive verifiers accept grinding before every challenge and explicit FRI schedules, and their security descriptors start with the two packed proof-parameter felts. `packed_proof_parameters` replaces `security_parameter_words`, `utils::load_proof_parameters` replaces `load_security_params`, and `random_coin::observe_word_and_flush_buffer` is removed. The MVM and PVM verifier roots changed.
+
 - [BREAKING] Replaced Miette with local diagnostic types in `miden-utils-diagnostics`. Use the existing Miden `Report` re-export, implement `Diagnostic` for custom error metadata, and use `diagnostic!` for messages with labels. The renderer emits plain text ([#4246](https://github.com/0xMiden/miden-vm/pull/4246)).
 - Consolidated Word conversion, Word ordering and String/Arc serialization tests using Proptest ([#4252](https://github.com/0xMiden/miden-vm/pull/4252)).
 
