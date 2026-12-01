@@ -17,7 +17,7 @@ use crate::{
     merkle::{
         NodeIndex,
         smt::{
-            InnerNode, Map, SmtLeaf,
+            InnerNode, Map, SMT_DEPTH, SmtLeaf,
             large::{IN_MEMORY_DEPTH, LargeSmt, subtree::Subtree},
             persistent_hash::ensure_hash_scheme,
         },
@@ -524,20 +524,15 @@ impl SmtStorageReader for RocksDbStorage {
 
     /// Retrieves a single inner node (non-leaf node) from within a Subtree.
     ///
-    /// This method is intended for accessing nodes at depths greater than or equal to
-    /// `IN_MEMORY_DEPTH`. It first finds the appropriate Subtree containing the `index`, then
-    /// delegates to `Subtree::get_inner_node()`.
+    /// Finds the subtree containing `index` and delegates to `Subtree::get_inner_node()`.
+    /// Stored inner nodes occupy depths `IN_MEMORY_DEPTH..SMT_DEPTH`.
     ///
     /// # Errors
-    /// - `StorageError::Backend`: If `index.depth() < IN_MEMORY_DEPTH`, or if RocksDB errors occur.
-    /// - `StorageError::Value`: If the containing Subtree data is corrupt.
+    /// - [`StorageError::Unsupported`] if `index.depth()` is outside `IN_MEMORY_DEPTH..SMT_DEPTH`.
+    /// - [`StorageError::Backend`] if a RocksDB operation fails.
+    /// - [`StorageError::Subtree`] if the stored subtree cannot be decoded.
     fn get_inner_node(&self, index: NodeIndex) -> StorageResult<Option<InnerNode>> {
-        if index.depth() < IN_MEMORY_DEPTH {
-            return Err(StorageError::Unsupported(
-                "Cannot get inner node from upper part of the tree".into(),
-            ));
-        }
-        let subtree_root_index = Subtree::find_subtree_root(index);
+        let subtree_root_index = subtree_root_for_inner_node(index)?;
         Ok(self
             .get_subtree(subtree_root_index)?
             .and_then(|subtree| subtree.get_inner_node(index)))
@@ -896,25 +891,21 @@ impl SmtStorage for RocksDbStorage {
 
     /// Sets or updates a single inner node (non-leaf node) within a Subtree.
     ///
-    /// This method is intended for `index.depth() >= IN_MEMORY_DEPTH`.
+    /// `index.depth()` must be in `IN_MEMORY_DEPTH..SMT_DEPTH`.
     /// If the target Subtree does not exist, it is created. The `node` is then
     /// inserted into the Subtree, and the modified Subtree is written back to storage.
     ///
     /// # Errors
-    /// - `StorageError::Backend`: If `index.depth() < IN_MEMORY_DEPTH`, or if RocksDB errors occur.
-    /// - `StorageError::Value`: If existing Subtree data is corrupt.
+    /// - [`StorageError::Unsupported`] if `index.depth()` is outside `IN_MEMORY_DEPTH..SMT_DEPTH`
+    ///   or the modified top-level subtree contains nodes but lacks its root node.
+    /// - [`StorageError::Backend`] if a RocksDB operation fails.
+    /// - [`StorageError::Subtree`] if the stored subtree cannot be decoded.
     fn set_inner_node(
         &mut self,
         index: NodeIndex,
         node: InnerNode,
     ) -> StorageResult<Option<InnerNode>> {
-        if index.depth() < IN_MEMORY_DEPTH {
-            return Err(StorageError::Unsupported(
-                "Cannot set inner node in upper part of the tree".into(),
-            ));
-        }
-
-        let subtree_root_index = Subtree::find_subtree_root(index);
+        let subtree_root_index = subtree_root_for_inner_node(index)?;
         let mut subtree = self
             .get_subtree(subtree_root_index)?
             .unwrap_or_else(|| Subtree::new(subtree_root_index));
@@ -925,21 +916,17 @@ impl SmtStorage for RocksDbStorage {
 
     /// Removes a single inner node (non-leaf node) from within a Subtree.
     ///
-    /// This method is intended for `index.depth() >= IN_MEMORY_DEPTH`.
+    /// `index.depth()` must be in `IN_MEMORY_DEPTH..SMT_DEPTH`.
     /// If the Subtree becomes empty after removing the node, the Subtree itself
     /// is removed from storage.
     ///
     /// # Errors
-    /// - `StorageError::Backend`: If `index.depth() < IN_MEMORY_DEPTH`, or if RocksDB errors occur.
-    /// - `StorageError::Value`: If existing Subtree data is corrupt.
+    /// - [`StorageError::Unsupported`] if `index.depth()` is outside `IN_MEMORY_DEPTH..SMT_DEPTH`
+    ///   or the modified top-level subtree contains nodes but lacks its root node.
+    /// - [`StorageError::Backend`] if a RocksDB operation fails.
+    /// - [`StorageError::Subtree`] if the stored subtree cannot be decoded.
     fn remove_inner_node(&mut self, index: NodeIndex) -> StorageResult<Option<InnerNode>> {
-        if index.depth() < IN_MEMORY_DEPTH {
-            return Err(StorageError::Unsupported(
-                "Cannot remove inner node from upper part of the tree".into(),
-            ));
-        }
-
-        let subtree_root_index = Subtree::find_subtree_root(index);
+        let subtree_root_index = subtree_root_for_inner_node(index)?;
         self.get_subtree(subtree_root_index)
             .and_then(|maybe_subtree| match maybe_subtree {
                 Some(mut subtree) => {
@@ -1566,6 +1553,17 @@ fn subtree_root_from_key_bytes(key_bytes: &[u8], depth: u8) -> StorageResult<Nod
     Ok(NodeIndex::new_unchecked(depth, value))
 }
 
+/// Returns the root of the stored subtree containing the given inner node.
+fn subtree_root_for_inner_node(index: NodeIndex) -> StorageResult<NodeIndex> {
+    let depth = index.depth();
+    if !(IN_MEMORY_DEPTH..SMT_DEPTH).contains(&depth) {
+        return Err(StorageError::Unsupported(format!(
+            "inner node depth {depth} is outside the storage range {IN_MEMORY_DEPTH}..{SMT_DEPTH}"
+        )));
+    }
+    Ok(Subtree::find_subtree_root(index))
+}
+
 /// Helper that maps an SMT depth to its column family.
 #[inline(always)]
 fn cf_for_depth(depth: u8) -> &'static str {
@@ -1793,12 +1791,7 @@ impl SmtStorageReader for RocksDbSnapshotStorage {
 
     /// Retrieves a single inner node from within a snapshot subtree.
     fn get_inner_node(&self, index: NodeIndex) -> StorageResult<Option<InnerNode>> {
-        if index.depth() < IN_MEMORY_DEPTH {
-            return Err(StorageError::Unsupported(
-                "Cannot get inner node from upper part of the tree".into(),
-            ));
-        }
-        let subtree_root_index = Subtree::find_subtree_root(index);
+        let subtree_root_index = subtree_root_for_inner_node(index)?;
         Ok(self
             .get_subtree(subtree_root_index)?
             .and_then(|subtree| subtree.get_inner_node(index)))
@@ -1905,7 +1898,7 @@ impl Iterator for RocksDbSnapshotSubtreeIterator<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::merkle::smt::{EmptySubtreeRoots, SMT_DEPTH, persistent_hash::HASH_SCHEME_KEY};
+    use crate::merkle::smt::{EmptySubtreeRoots, persistent_hash::HASH_SCHEME_KEY};
 
     fn open_raw_db(path: &std::path::Path) -> DB {
         let options = Options::default();

@@ -61,6 +61,7 @@
 - Fixed `Subtree` lookups and mutations that could use the wrong node for an index outside the subtree. These calls now panic in all builds ([#4290](https://github.com/0xMiden/miden-vm/pull/4290)).
 - Fixed `RocksDbStorage::insert_value` to return `StorageError::Leaf` when a new key would exceed the leaf's capacity.
 - Fixed `RocksDbStorage::apply` to reject a batch that stores a subtree at an index other than its root.
+- Fixed `RocksDbStorage` and its snapshot reader to return `StorageError::Unsupported` for inner-node operations at leaf depth.
 
 ## v0.36.7 (2026-12-03)
 

@@ -4,7 +4,7 @@ use miden_crypto::{
         InnerNodeInfo, NodeIndex,
         smt::{
             InnerNode, LargeSmt, LargeSmtError, LargeSmtResult, MAX_LEAF_ENTRIES, RocksDbConfig,
-            RocksDbSnapshotStorage, RocksDbStorage, SmtLeaf, SmtLeafError, SmtStorage,
+            RocksDbSnapshotStorage, RocksDbStorage, SMT_DEPTH, SmtLeaf, SmtLeafError, SmtStorage,
             SmtStorageReader, StorageError, StorageUpdates, Subtree, SubtreeUpdate,
         },
     },
@@ -545,4 +545,34 @@ fn rocksdb_apply_rejects_mismatched_subtree_without_writing() {
     assert_eq!(storage.get_top_subtree_roots().unwrap(), vec![(root.position(), node.hash())]);
     assert_eq!(storage.get_inner_node(root).unwrap(), Some(node));
     assert!(storage.get_subtree(root.sibling()).unwrap().is_none());
+}
+
+#[test]
+fn rocksdb_inner_node_depth_bounds() {
+    let dir = TempDir::new().unwrap();
+    let mut storage = RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
+    let node = InnerNode {
+        left: Word::new([ONE; 4]),
+        right: EMPTY_WORD,
+    };
+
+    for depth in [16, SMT_DEPTH - 1] {
+        let index = NodeIndex::new(depth, 0).unwrap();
+        assert_eq!(storage.set_inner_node(index, node.clone()).unwrap(), None);
+        assert_eq!(storage.get_inner_node(index).unwrap(), Some(node.clone()));
+        assert_eq!(storage.reader().unwrap().get_inner_node(index).unwrap(), Some(node.clone()));
+        assert_eq!(storage.remove_inner_node(index).unwrap(), Some(node.clone()));
+    }
+
+    let snapshot = storage.reader().unwrap();
+    let unsupported = |result: Result<Option<InnerNode>, StorageError>| {
+        assert!(matches!(result, Err(StorageError::Unsupported(_))), "got {result:?}");
+    };
+    for depth in [15, SMT_DEPTH] {
+        let index = NodeIndex::new(depth, 0).unwrap();
+        unsupported(storage.get_inner_node(index));
+        unsupported(snapshot.get_inner_node(index));
+        unsupported(storage.set_inner_node(index, node.clone()));
+        unsupported(storage.remove_inner_node(index));
+    }
 }
