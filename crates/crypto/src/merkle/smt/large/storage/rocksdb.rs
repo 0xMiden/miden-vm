@@ -58,6 +58,10 @@ const ENTRY_COUNT_KEY: &[u8] = b"entry_count";
 
 /// A RocksDB-backed persistent storage implementation for a Sparse Merkle Tree (SMT).
 ///
+/// Serialize writes across handles to the same database. Cloned handles share the stored leaves
+/// and counts, and a writer may read both before committing its batch. Use [`SmtStorage::reader`]
+/// for a consistent snapshot across reads.
+///
 /// Implements the `SmtStorage` trait, providing durable storage for SMT components
 /// including leaves, subtrees (for deeper parts of the tree), and metadata like the SMT root
 /// and counts. It leverages RocksDB column families to organize data:
@@ -240,6 +244,44 @@ impl RocksDbStorage {
         };
         ensure_hash_scheme(&storage.db)?;
         Ok(storage)
+    }
+
+    /// Recomputes the leaf and entry counts from the stored leaves and returns
+    /// `(leaf_count, entry_count)`.
+    ///
+    /// Keep other writers idle until the recount finishes. The scan reads every leaf and
+    /// replaces both counts in one batch after the scan succeeds.
+    ///
+    /// # Errors
+    /// - [`StorageError::BadKeyLen`] or [`StorageError::Value`] if a leaf key or value cannot be
+    ///   decoded.
+    /// - [`StorageError::Unsupported`] if a required column family is missing, the entry count
+    ///   exceeds `usize::MAX`, or a stored leaf is empty. For an empty leaf, remove the row at the
+    ///   reported index with [`SmtStorage::remove_leaf`] before retrying.
+    /// - [`StorageError::Backend`] if a RocksDB read or write fails.
+    pub fn recompute_counts(&mut self) -> StorageResult<(usize, usize)> {
+        let (mut leaf_count, mut entry_count) = (0usize, 0usize);
+        for row in self.iter_leaves()? {
+            let (index, leaf) = row?;
+            let entries = leaf.num_entries();
+            if entries == 0 {
+                return Err(StorageError::Unsupported(format!(
+                    "remove the empty leaf at index {index} before recomputing counts"
+                )));
+            }
+            entry_count = entry_count.checked_add(entries).ok_or_else(|| {
+                StorageError::Unsupported("entry count exceeds usize::MAX".into())
+            })?;
+            // Each counted leaf contributes an entry, so leaf_count cannot exceed entry_count.
+            leaf_count += 1;
+        }
+
+        let metadata_cf = self.cf_handle(METADATA_CF)?;
+        let mut batch = WriteBatch::default();
+        batch.put_cf(metadata_cf, LEAF_COUNT_KEY, (leaf_count as u64).to_be_bytes());
+        batch.put_cf(metadata_cf, ENTRY_COUNT_KEY, (entry_count as u64).to_be_bytes());
+        self.write_batch(batch)?;
+        Ok((leaf_count, entry_count))
     }
 
     /// Syncs the RocksDB database to disk.

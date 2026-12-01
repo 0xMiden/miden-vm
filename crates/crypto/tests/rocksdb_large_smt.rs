@@ -59,6 +59,13 @@ fn open_raw_db(path: &std::path::Path) -> DB {
     DB::open_cf(&opts, path, ROCKSDB_CFS).expect("failed to open raw RocksDB handle")
 }
 
+fn set_raw_counts(path: &std::path::Path, leaf_count: u64, entry_count: u64) {
+    let db = open_raw_db(path);
+    let cf = db.cf_handle("metadata").expect("metadata column family missing");
+    db.put_cf(cf, b"leaf_count", leaf_count.to_be_bytes()).unwrap();
+    db.put_cf(cf, b"entry_count", entry_count.to_be_bytes()).unwrap();
+}
+
 fn corrupt_leaf_value(path: &std::path::Path, leaf_index: u64) {
     let db = open_raw_db(path);
     let cf = db.cf_handle(LEAVES_CF).expect("leaves column family missing");
@@ -655,4 +662,61 @@ fn rocksdb_top_subtree_roots_follow_subtree_writes() {
     updates.insert_subtree(Subtree::new(root));
     storage.apply(updates).unwrap();
     assert!(storage.get_top_subtree_roots().unwrap().is_empty());
+}
+
+#[test]
+fn rocksdb_recomputes_and_persists_leaf_and_entry_counts() {
+    let dir = TempDir::new().unwrap();
+    let open = || RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
+    let keys = [[1u32, 0, 0, 1], [2, 0, 0, 1], [3, 0, 0, 2]].map(Word::from);
+    let value = Word::new([ONE; 4]);
+    let tree = LargeSmt::with_entries(open(), keys.map(|key| (key, value))).unwrap();
+    let root = tree.root();
+    drop(tree);
+    set_raw_counts(dir.path(), 7, 1);
+
+    let mut storage = open();
+    assert_eq!(storage.recompute_counts().unwrap(), (2, 3));
+    drop(storage);
+
+    let tree = LargeSmt::load_with_root(open(), root).unwrap();
+    assert_eq!((tree.num_leaves(), tree.num_entries()), (2, 3));
+}
+
+#[test]
+fn rocksdb_recount_preserves_counts_on_a_leaf_decode_error() {
+    let dir = TempDir::new().unwrap();
+    let open = || RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
+    let mut storage = open();
+    let word = Word::new([ONE; 4]);
+    let leaf = SmtLeaf::new_single(word, word);
+    let index = leaf.index().position();
+    storage.set_leaves([(index, leaf)].into()).unwrap();
+    drop(storage);
+    corrupt_leaf_value(dir.path(), index);
+
+    let mut storage = open();
+    assert!(matches!(storage.recompute_counts(), Err(StorageError::Value(_))));
+    assert_eq!((storage.leaf_count().unwrap(), storage.entry_count().unwrap()), (1, 1));
+}
+
+#[test]
+fn rocksdb_recount_preserves_counts_on_an_empty_leaf_row() {
+    use miden_crypto::merkle::smt::LeafIndex;
+
+    let dir = TempDir::new().unwrap();
+    let mut storage = RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
+    let word = Word::new([ONE; 4]);
+    let valid = SmtLeaf::new_single(word, word);
+    let empty = SmtLeaf::new_empty(LeafIndex::new(17).unwrap());
+    let leaves = [(valid.index().position(), Some(valid)), (17, Some(empty))].into();
+    // The recount visits the valid leaf before the empty row. Neither count may be committed.
+    storage.apply(StorageUpdates::from_parts(leaves, [], 0, 0)).unwrap();
+
+    let err = storage.recompute_counts().unwrap_err();
+    assert!(matches!(err, StorageError::Unsupported(message) if message.contains("index 17")));
+    assert_eq!((storage.leaf_count().unwrap(), storage.entry_count().unwrap()), (0, 0));
+
+    storage.remove_leaf(17).unwrap();
+    assert_eq!(storage.recompute_counts().unwrap(), (1, 1));
 }
