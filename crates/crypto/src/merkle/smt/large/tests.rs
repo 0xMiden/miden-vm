@@ -235,6 +235,24 @@ fn test_with_entries_rejects_non_empty_storage() {
 }
 
 #[test]
+fn memory_storage_rejects_invalid_inner_node_depths() {
+    use super::StorageError;
+    use crate::merkle::{NodeIndex, smt::InnerNode};
+
+    let mut storage = MemoryStorage::new();
+    for depth in [IN_MEMORY_DEPTH - 1, SMT_DEPTH] {
+        let index = NodeIndex::new(depth, 0).unwrap();
+        assert_matches!(storage.get_inner_node(index), Err(StorageError::Unsupported(_)));
+        assert_matches!(
+            storage.set_inner_node(index, InnerNode::default()),
+            Err(StorageError::Unsupported(_))
+        );
+        assert!(storage.subtrees.is_empty());
+        assert_matches!(storage.remove_inner_node(index), Err(StorageError::Unsupported(_)));
+    }
+}
+
+#[test]
 fn test_empty_smt() {
     let storage = MemoryStorage::new();
     let large_smt = LargeSmt::<_>::new(storage).expect("Failed to create empty SMT");
