@@ -761,6 +761,7 @@ impl<const DEPTH: u8, K: Eq + Hash, V> MutationSet<DEPTH, K, V> {
     }
 }
 
+#[inline]
 fn leaf_insert_error(error: SmtLeafError) -> MerkleError {
     match error {
         SmtLeafError::TooManyLeafEntries { actual } => MerkleError::TooManyLeafEntries { actual },
