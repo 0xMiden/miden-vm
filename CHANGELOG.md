@@ -57,6 +57,7 @@
 - Updated `curve25519-dalek` to 5.1.0 to fix an AVX-512 scalar multiplication bug ([RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620), [#4280](https://github.com/0xMiden/miden-vm/pull/4280)).
 - Fixed path trimming keeping absolute source paths in packages, so builds from different checkout folders now produce the same package bytes ([#4258](https://github.com/0xMiden/miden-vm/pull/4258)).
 - Fixed `LargeSmt::with_entries` to return `LargeSmtError::StorageNotEmpty` when storage already contains leaves.
+- Fixed `PartialMerkleTree::print` to visit only stored nodes, including in trees of depth 64.
 
 ## v1.0.0-rc.1 (2026-11-14)
 
