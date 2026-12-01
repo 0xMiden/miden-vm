@@ -386,11 +386,12 @@ impl SmtStorageReader for RocksDbStorage {
         })
     }
 
-    /// Retrieves a single SMT leaf node by its logical `index` from the `LEAVES_CF` column family.
+    /// Retrieves the leaf at `index`, or returns `None` if the row is absent.
     ///
     /// # Errors
-    /// - `StorageError::Backend`: If the leaves column family is missing or a RocksDB error occurs.
-    /// - `StorageError::DeserializationError`: If the retrieved leaf data is corrupt.
+    /// - [`StorageError::Unsupported`] if the leaves column family is missing.
+    /// - [`StorageError::Backend`] if a RocksDB read fails.
+    /// - [`StorageError::Value`] if the stored leaf cannot be decoded.
     fn get_leaf(&self, index: u64) -> StorageResult<Option<SmtLeaf>> {
         let cf = self.cf_handle(LEAVES_CF)?;
         let key = Self::index_db_key(index);
@@ -775,31 +776,49 @@ impl SmtStorage for RocksDbStorage {
         Ok(())
     }
 
-    /// Removes a single SMT leaf node by its logical `index` from the `LEAVES_CF` column family.
+    /// Removes and returns the leaf at `index`, or returns `None` if the row is absent.
+    /// The row deletion and the updated leaf and entry counts are written in the same batch.
+    /// Callers are responsible for recomputing and persisting the corresponding inner nodes.
     ///
-    /// Important: This method currently *does not* update the global leaf and entry counts
-    /// in the metadata. Callers are responsible for managing these counts separately
-    /// if using this method directly, or preferably use `apply` or `remove_value` which handle
-    /// counts.
-    ///
-    /// Note: This only removes the leaf. Callers are responsible for recomputing and
-    /// persisting the corresponding inner nodes.
+    /// If an empty row blocks [`Self::recompute_counts`], remove it and retry the recount.
+    /// Removal of an empty row also works when the stored counts are missing or malformed.
     ///
     /// # Errors
-    /// - `StorageError::Backend`: If the leaves column family is missing or a RocksDB error occurs.
-    /// - `StorageError::DeserializationError`: If the retrieved (to be returned) leaf data is
-    ///   corrupt.
+    /// - [`StorageError::Value`] if the stored leaf cannot be decoded.
+    /// - [`StorageError::BadValueLen`] if a count needed to remove a nonempty leaf is malformed.
+    /// - [`StorageError::Unsupported`] if a required column family is missing or a stored count is
+    ///   too small to account for a nonempty leaf.
+    /// - [`StorageError::Backend`] if a RocksDB read or write fails.
     fn remove_leaf(&mut self, index: u64) -> StorageResult<Option<SmtLeaf>> {
-        let key = Self::index_db_key(index);
-        let cf = self.cf_handle(LEAVES_CF)?;
-        let old_bytes = self.db.get_cf(cf, key)?;
+        let Some(leaf) = self.get_leaf(index)? else {
+            return Ok(None);
+        };
+        let metadata_cf = self.cf_handle(METADATA_CF)?;
         let mut batch = WriteBatch::default();
-        batch.delete_cf(cf, key);
+
+        let removed_entries = leaf.num_entries();
+        if removed_entries > 0 {
+            let remaining_leaves = count_after_replacement("leaves", self.leaf_count()?, 1, 0)?;
+            let remaining_entries =
+                count_after_replacement("entries", self.entry_count()?, removed_entries, 0)?;
+            batch.put_cf(metadata_cf, LEAF_COUNT_KEY, (remaining_leaves as u64).to_be_bytes());
+            batch.put_cf(metadata_cf, ENTRY_COUNT_KEY, (remaining_entries as u64).to_be_bytes());
+        } else {
+            // A recount stops at an empty row. Decrement a positive leaf count and leave a zero,
+            // missing, or malformed count for the recount to repair.
+            let remaining_leaves = match self.leaf_count() {
+                Ok(count) => count.checked_sub(1),
+                Err(StorageError::BadValueLen { .. }) => None,
+                Err(err) => return Err(err),
+            };
+            if let Some(count) = remaining_leaves {
+                batch.put_cf(metadata_cf, LEAF_COUNT_KEY, (count as u64).to_be_bytes());
+            }
+        }
+
+        batch.delete_cf(self.cf_handle(LEAVES_CF)?, Self::index_db_key(index));
         self.write_batch(batch)?;
-        Ok(old_bytes.map(|bytes| {
-            SmtLeaf::read_from_bytes_with_budget(&bytes, bytes.len())
-                .expect("failed to deserialize leaf")
-        }))
+        Ok(Some(leaf))
     }
 
     /// Stores a single subtree in RocksDB.
