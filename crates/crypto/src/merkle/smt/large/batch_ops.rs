@@ -5,8 +5,8 @@ use num::Integer;
 use p3_maybe_rayon::prelude::*;
 
 use super::{
-    IN_MEMORY_DEPTH, LargeSmt, LargeSmtError, LargeSmtResult, LoadedLeaves, MutatedLeaves,
-    SMT_DEPTH, SmtStorage, StorageUpdates, Subtree, SubtreeUpdate,
+    IN_MEMORY_DEPTH, LargeSmt, LargeSmtError, LargeSmtResult, SMT_DEPTH, SmtStorage,
+    StorageUpdates, Subtree, SubtreeUpdate,
 };
 use crate::{
     Word,
@@ -14,15 +14,24 @@ use crate::{
         EmptySubtreeRoots, LeafIndex, Map, MerkleError, MutationSet, NodeIndex, NodeMutation,
         NodeMutations, SmtLeaf, SparseMerkleTree, SparseMerkleTreeReader,
         full::concurrent::{
-            SUBTREE_DEPTH, SubtreeLeaf, SubtreeLeavesIter, fetch_sibling_pair,
-            process_sorted_pairs_to_leaves,
+            MutatedSubtreeLeaves, SUBTREE_DEPTH, SubtreeLeaf, SubtreeLeavesIter,
+            fetch_sibling_pair, process_sorted_pairs_to_leaves,
         },
-        removals_first, sort_removals_first,
+        leaf_insert_error, removals_first, sort_removals_first,
     },
 };
 
 // TYPES
 // ================================================================================================
+
+struct MutatedLeaves {
+    /// Leaf positions and hashes grouped by the subtree to rebuild.
+    subtree_leaves: MutatedSubtreeLeaves,
+    leaves_by_index: Map<u64, SmtLeaf>,
+    new_pairs: Map<Word, Word>,
+    leaf_count_delta: isize,
+    entry_count_delta: isize,
+}
 
 /// Prepared mutations loaded from storage, ready to be applied.
 struct PreparedMutations {
@@ -97,114 +106,68 @@ impl<S: SmtStorage> LargeSmt<S> {
         Ok((in_memory_mutations, root, subtree_update))
     }
 
-    /// Helper function to load leaves from storage for a set of key-value pairs.
-    /// Returns the deduplicated leaf indices and a map of loaded leaves.
+    /// Loads each leaf referenced by key-value pairs sorted by leaf index.
     fn load_leaves_for_pairs(
         &self,
         sorted_kv_pairs: &[(Word, Word)],
-    ) -> LargeSmtResult<LoadedLeaves> {
-        // Collect the unique leaf indices. If the input is truly sorted, then we can dedup
-        // directly.
+    ) -> LargeSmtResult<Map<u64, Option<SmtLeaf>>> {
         let mut leaf_indices: Vec<u64> = sorted_kv_pairs
             .iter()
             .map(|(key, _)| Self::key_to_leaf_index(key).position())
             .collect();
         leaf_indices.dedup();
 
-        // Get leaves from storage
-        let leaves_from_storage = self.storage.get_leaves(&leaf_indices)?;
-
-        // Map leaf indices to their corresponding leaves
-        let leaf_map: Map<u64, Option<SmtLeaf>> = leaf_indices
-            .iter()
-            .zip(leaves_from_storage)
-            .map(|(index, maybe_leaf)| (*index, maybe_leaf))
-            .collect();
-
-        Ok((leaf_indices, leaf_map))
+        let leaves = self.storage.get_leaves(&leaf_indices)?;
+        Ok(leaf_indices.into_iter().zip(leaves).collect())
     }
 
-    /// Computes leaves from a set of key-value pairs and current leaf values.
-    ///
-    /// Returns: (leaves for tree building, map of mutated leaf nodes, changed key-value pairs,
-    /// leaf_delta, entry_delta)
-    fn sorted_pairs_to_mutated_leaves_with_preloaded_leaves(
+    /// Computes the changed leaves, key-value pairs, and count deltas using the loaded leaves.
+    /// The input pairs must be sorted by leaf index.
+    fn compute_leaf_mutations(
         &self,
         pairs: Vec<(Word, Word)>,
         leaf_map: &Map<u64, Option<SmtLeaf>>,
-    ) -> MutatedLeaves {
-        // Map to track new key-value pairs for mutated leaves
+    ) -> Result<MutatedLeaves, MerkleError> {
         let mut new_pairs = Map::new();
         let mut leaf_count_delta = 0isize;
         let mut entry_count_delta = 0isize;
 
         let accumulator = process_sorted_pairs_to_leaves(pairs, |mut leaf_pairs| {
-            sort_removals_first(&mut leaf_pairs, &LargeSmt::<S>::EMPTY_VALUE);
+            sort_removals_first(&mut leaf_pairs, &Self::EMPTY_VALUE);
             let leaf_index = LeafIndex::<SMT_DEPTH>::from(leaf_pairs[0].0);
-            let old_leaf_opt = leaf_map.get(&leaf_index.position()).and_then(|opt| opt.as_ref());
-            let old_entry_count = old_leaf_opt.map(|leaf| leaf.entries().len()).unwrap_or(0);
+            let stored_leaf = leaf_map.get(&leaf_index.position()).and_then(Option::as_ref);
+            let old_entry_count = stored_leaf.map_or(0, SmtLeaf::num_entries);
 
-            let mut leaf = old_leaf_opt
-                .cloned()
-                .unwrap_or_else(|| SmtLeaf::new_empty(leaf_pairs[0].0.into()));
+            let mut leaf = stored_leaf.cloned().unwrap_or_else(|| SmtLeaf::new_empty(leaf_index));
 
             let mut leaf_changed = false;
             for (key, value) in leaf_pairs {
                 let old_value = leaf.get_value(&key).expect("key belongs to the leaf");
 
                 if value != old_value {
-                    // Update the leaf and track the new key-value pair
                     leaf = self
                         .construct_prospective_leaf(leaf, &key, &value)
-                        .expect("Failed to construct prospective leaf");
+                        .map_err(leaf_insert_error)?;
                     new_pairs.insert(key, value);
                     leaf_changed = true;
                 }
             }
 
-            if leaf_changed {
-                // Calculate deltas
-                let new_entry_count = leaf.entries().len();
-
-                match (&leaf, old_leaf_opt) {
-                    (SmtLeaf::Empty(_), Some(_)) => {
-                        // Leaf was deleted
-                        leaf_count_delta -= 1;
-                        entry_count_delta -= old_entry_count as isize;
-                    },
-                    (SmtLeaf::Empty(_), None) => {
-                        // Was empty, still empty (shouldn't happen with leaf_changed=true)
-                        unreachable!("Leaf was empty, but leaf_changed=true");
-                    },
-                    (_, None) => {
-                        // New leaf created
-                        leaf_count_delta += 1;
-                        entry_count_delta += new_entry_count as isize;
-                    },
-                    (_, Some(_)) => {
-                        // Leaf updated (not empty)
-                        entry_count_delta += new_entry_count as isize - old_entry_count as isize;
-                    },
-                }
-
-                // Only return the leaf if it actually changed
-                Ok(Some(leaf))
-            } else {
-                // Return None if leaf hasn't changed
-                Ok(None)
+            if !leaf_changed {
+                return Ok(None);
             }
-        });
-        // The closure is the only possible source of errors.
-        // Since it never returns an error - only `Ok(Some(_))` or `Ok(None)` - we can safely assume
-        // `accumulator` is always `Ok(_)`.
-        let accumulator = accumulator.expect("process_sorted_pairs_to_leaves never fails");
-        (
-            accumulator.leaves,
-            accumulator.nodes,
+
+            leaf_count_delta += isize::from(!leaf.is_empty()) - isize::from(stored_leaf.is_some());
+            entry_count_delta += leaf.num_entries() as isize - old_entry_count as isize;
+            Ok(Some(leaf))
+        })?;
+        Ok(MutatedLeaves {
+            subtree_leaves: accumulator.leaves,
+            leaves_by_index: accumulator.nodes,
             new_pairs,
             leaf_count_delta,
             entry_count_delta,
-        )
+        })
     }
 
     /// Computes the node mutations and the root of a subtree
@@ -281,10 +244,11 @@ impl<S: SmtStorage> LargeSmt<S> {
     ///
     /// # Errors
     /// - [`MerkleError::DuplicateValuesForIndex`] if the batch contains a duplicate key.
-    /// - [`LargeSmtError::Storage`] if a storage operation fails. The tree is unchanged.
+    /// - [`MerkleError::TooManyLeafEntries`] if a leaf would exceed
+    ///   [`MAX_LEAF_ENTRIES`](crate::merkle::smt::MAX_LEAF_ENTRIES).
+    /// - [`LargeSmtError::Storage`] if a storage operation fails.
     ///
-    /// # Panics
-    /// Panics if a leaf would exceed [`MAX_LEAF_ENTRIES`](crate::merkle::smt::MAX_LEAF_ENTRIES).
+    /// The tree is unchanged on error. Merkle errors are wrapped in [`LargeSmtError::Merkle`].
     ///
     /// # Example
     /// ```no_run
@@ -360,12 +324,14 @@ impl<S: SmtStorage> LargeSmt<S> {
         // After sorting, check for duplicate keys which are adjacent after the sort.
         Self::check_for_duplicate_keys(&sorted_kv_pairs)?;
 
-        // Load leaves from storage
-        let (_leaf_indices, leaf_map) = self.load_leaves_for_pairs(&sorted_kv_pairs)?;
-
-        // Process leaves in parallel to get mutated leaves for tree building AND deltas
-        let (mut leaves, mutated_leaf_nodes, _new_pairs, leaf_count_delta, entry_count_delta) =
-            self.sorted_pairs_to_mutated_leaves_with_preloaded_leaves(sorted_kv_pairs, &leaf_map);
+        let leaf_map = self.load_leaves_for_pairs(&sorted_kv_pairs)?;
+        let MutatedLeaves {
+            subtree_leaves: mut leaves,
+            leaves_by_index,
+            leaf_count_delta,
+            entry_count_delta,
+            ..
+        } = self.compute_leaf_mutations(sorted_kv_pairs, &leaf_map)?;
 
         // Early return if no mutations
         if leaves.is_empty() {
@@ -408,7 +374,7 @@ impl<S: SmtStorage> LargeSmt<S> {
         // Build leaf updates for storage (convert Empty to None for deletion)
         let mut leaf_update_map = leaf_map;
 
-        for (idx, mutated_leaf) in mutated_leaf_nodes {
+        for (idx, mutated_leaf) in leaves_by_index {
             let leaf_opt = match mutated_leaf {
                 // Delete from storage
                 SmtLeaf::Empty(_) => None,
@@ -482,19 +448,7 @@ impl<S: SmtStorage> LargeSmt<S> {
         let mut sorted_kv_pairs: Vec<_> = new_pairs.iter().map(|(k, v)| (*k, *v)).collect();
         sorted_kv_pairs.par_sort_unstable_by_key(|(key, _)| *key);
 
-        // Collect the unique leaf indices, relying on the global sort order given by the above
-        // sort.
-        let mut leaf_indices: Vec<u64> = sorted_kv_pairs
-            .iter()
-            .map(|(key, _)| LargeSmt::<S>::key_to_leaf_index(key).position())
-            .collect();
-        leaf_indices.dedup();
-
-        // Get leaves from storage
-        let leaves = self.storage.get_leaves(&leaf_indices)?;
-
-        // Map leaf indices to their corresponding leaves
-        let leaf_map: Map<u64, Option<SmtLeaf>> = leaf_indices.into_iter().zip(leaves).collect();
+        let leaf_map = self.load_leaves_for_pairs(&sorted_kv_pairs)?;
 
         Ok(PreparedMutations {
             old_root,
@@ -517,9 +471,38 @@ impl<S: SmtStorage> LargeSmt<S> {
             mut leaf_map,
         } = prepared;
 
-        let mut in_memory_mutations = Vec::new();
+        let mut leaf_count_delta = 0isize;
+        let mut entry_count_delta = 0isize;
+
+        // Reject an oversized leaf before rebuilding the affected subtrees.
+        for (key, value) in removals_first(new_pairs, &Self::EMPTY_VALUE) {
+            let idx = Self::key_to_leaf_index(&key).position();
+            let entry = leaf_map.entry(idx).or_insert(None);
+
+            if value == Self::EMPTY_VALUE {
+                if let Some(leaf) = entry {
+                    let (old_value, is_empty) = leaf.remove(key);
+                    if old_value.is_some() {
+                        entry_count_delta -= 1;
+                        if is_empty {
+                            *entry = None;
+                            leaf_count_delta -= 1;
+                        }
+                    }
+                }
+            } else if let Some(leaf) = entry {
+                if leaf.insert(key, value).map_err(leaf_insert_error)?.is_none() {
+                    entry_count_delta += 1;
+                }
+            } else {
+                *entry = Some(SmtLeaf::new_single(key, value));
+                entry_count_delta += 1;
+                leaf_count_delta += 1;
+            }
+        }
 
         // Mutations for each stored subtree are contiguous.
+        let mut in_memory_mutations = Vec::new();
         let mut current_subtree_root: Option<NodeIndex> = None;
         let mut current_batch: Vec<(NodeIndex, NodeMutation)> = Vec::new();
 
@@ -564,50 +547,6 @@ impl<S: SmtStorage> LargeSmt<S> {
             }
         }
 
-        // Process leaf mutations
-        let mut leaf_count_delta = 0isize;
-        let mut entry_count_delta = 0isize;
-
-        for (key, value) in removals_first(new_pairs, &Self::EMPTY_VALUE) {
-            let idx = LargeSmt::<S>::key_to_leaf_index(&key).position();
-            let entry = leaf_map.entry(idx).or_insert(None);
-
-            // New value is empty, handle deletion
-            if value == LargeSmt::<S>::EMPTY_VALUE {
-                if let Some(leaf) = entry {
-                    // Leaf exists, handle deletion
-                    let (old_value, is_empty) = leaf.remove(key);
-                    if old_value.is_some() {
-                        // Key had previous value, decrement entry count
-                        entry_count_delta -= 1;
-                        if is_empty {
-                            // Leaf is now empty, remove it and decrement leaf count
-                            *entry = None;
-                            leaf_count_delta -= 1;
-                        }
-                    }
-                }
-            } else {
-                // New value is not empty, handle update or create
-                match entry {
-                    Some(leaf) => {
-                        // Leaf exists, handle update
-                        if leaf.insert(key, value).expect("Failed to insert value").is_none() {
-                            // Key had no previous value, increment entry count
-                            entry_count_delta += 1;
-                        }
-                    },
-                    None => {
-                        // Leaf does not exist, create it
-                        *entry = Some(SmtLeaf::Single((key, value)));
-                        // Increment both entry and leaf count
-                        entry_count_delta += 1;
-                        leaf_count_delta += 1;
-                    },
-                }
-            }
-        }
-
         let updates = StorageUpdates::from_parts(
             leaf_map,
             loaded_subtrees.into_iter().map(|(index, subtree_opt)| match subtree_opt {
@@ -644,25 +583,30 @@ impl<S: SmtStorage> LargeSmt<S> {
         Ok(())
     }
 
-    /// Computes what changes are necessary to insert the specified key-value pairs into this Merkle
-    /// tree, allowing for validation before applying those changes.
+    /// Computes a [`MutationSet`] for the given key-value pairs without modifying the tree.
     ///
-    /// This method returns a [`MutationSet`], which contains all the information for inserting
-    /// `kv_pairs` into this Merkle tree already calculated, including the new root hash, which can
-    /// be queried with [`MutationSet::root()`]. Once a mutation set is returned,
-    /// [`LargeSmt::apply_mutations()`] can be called in order to commit these changes to the Merkle
-    /// tree, or [`drop()`] to discard them.
+    /// Use [`EMPTY_WORD`](crate::EMPTY_WORD) as the value to remove a key. Inspect the proposed
+    /// root with [`MutationSet::root`] and apply the changes with [`Self::apply_mutations`].
+    ///
+    /// # Errors
+    /// - [`MerkleError::DuplicateValuesForIndex`] if the batch contains a duplicate key.
+    /// - [`MerkleError::TooManyLeafEntries`] if a leaf would exceed
+    ///   [`MAX_LEAF_ENTRIES`](crate::merkle::smt::MAX_LEAF_ENTRIES).
+    /// - [`LargeSmtError::Storage`] if reading from storage fails.
     ///
     /// # Example
     /// ```
-    /// # use miden_crypto::{Felt, Word};
-    /// # use miden_crypto::merkle::{EmptySubtreeRoots, smt::{LargeSmt, MemoryStorage, SMT_DEPTH}};
+    /// # use miden_crypto::{EMPTY_WORD, Word, merkle::smt::{LargeSmt, MemoryStorage}};
     /// let mut smt = LargeSmt::new(MemoryStorage::new()).unwrap();
-    /// let pair = (Word::default(), Word::default());
-    /// let mutations = smt.compute_mutations(vec![pair]).expect("compute_mutations ok");
-    /// assert_eq!(mutations.root(), *EmptySubtreeRoots::entry(SMT_DEPTH, 0));
-    /// smt.apply_mutations(mutations);
-    /// assert_eq!(smt.root(), *EmptySubtreeRoots::entry(SMT_DEPTH, 0));
+    /// let key = Word::from([1u32, 2, 3, 4]);
+    /// let value = Word::from([5u32, 6, 7, 8]);
+    /// let mutations = smt.compute_mutations([(key, value)]).unwrap();
+    /// let new_root = mutations.root();
+    /// assert_eq!(smt.get_value(&key), EMPTY_WORD);
+    ///
+    /// smt.apply_mutations(mutations).unwrap();
+    /// assert_eq!(smt.root(), new_root);
+    /// assert_eq!(smt.get_value(&key), value);
     /// ```
     pub fn compute_mutations(
         &self,
@@ -678,12 +622,11 @@ impl<S: SmtStorage> LargeSmt<S> {
         // After sorting, check for duplicate keys which are adjacent after the sort.
         Self::check_for_duplicate_keys(&sorted_kv_pairs)?;
 
-        // Load leaves from storage using helper
-        let (_leaf_indices, leaf_map) = self.load_leaves_for_pairs(&sorted_kv_pairs)?;
+        let leaf_map = self.load_leaves_for_pairs(&sorted_kv_pairs)?;
 
-        // Convert sorted pairs into mutated leaves and capture any new pairs
-        let (mut leaves, _mutated_leaf_nodes, new_pairs, _leaf_count_delta, _entry_count_delta) =
-            self.sorted_pairs_to_mutated_leaves_with_preloaded_leaves(sorted_kv_pairs, &leaf_map);
+        let MutatedLeaves {
+            subtree_leaves: mut leaves, new_pairs, ..
+        } = self.compute_leaf_mutations(sorted_kv_pairs, &leaf_map)?;
 
         // If no mutations, return an empty mutation set
         let old_root = SparseMerkleTreeReader::<SMT_DEPTH>::root(self);
@@ -761,17 +704,18 @@ impl<S: SmtStorage> LargeSmt<S> {
     ///
     /// # Errors
     /// - [`MerkleError::ConflictingRoots`] if the mutation set's old root differs from the current
-    ///   tree root. The error is wrapped in [`LargeSmtError::Merkle`].
+    ///   tree root.
+    /// - [`MerkleError::TooManyLeafEntries`] if a leaf would exceed
+    ///   [`MAX_LEAF_ENTRIES`](crate::merkle::smt::MAX_LEAF_ENTRIES).
     /// - [`LargeSmtError::Storage`] if a storage operation fails.
     ///
-    /// A storage error leaves the tree unchanged.
+    /// The tree is unchanged on error. Merkle errors are wrapped in [`LargeSmtError::Merkle`].
     pub fn apply_mutations(
         &mut self,
         mutations: MutationSet<SMT_DEPTH, Word, Word>,
     ) -> LargeSmtResult<()> {
         let prepared = self.prepare_mutations(mutations)?;
-        self.apply_prepared_mutations(prepared)?;
-        Ok(())
+        self.apply_prepared_mutations(prepared)
     }
 
     /// Applies the prospective mutations computed with [`LargeSmt::compute_mutations()`] to this

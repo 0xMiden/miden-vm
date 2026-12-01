@@ -7,7 +7,7 @@ use super::{IN_MEMORY_DEPTH, LargeSmtError, MemoryStorage, SmtStorage, SmtStorag
 use crate::{
     EMPTY_WORD, Felt, Map, ONE, Word,
     merkle::{
-        InnerNodeInfo,
+        InnerNodeInfo, MerkleError,
         smt::{
             LargeSmt, LeafIndex, MAX_LEAF_ENTRIES, SMT_DEPTH, SmtLeaf,
             full::{Smt, concurrent::COLS_PER_SUBTREE},
@@ -223,6 +223,59 @@ fn test_apply_mutations_replaces_entry_in_full_leaf() {
     assert_eq!(tree.get_leaf(&removed), old_leaf);
     assert_eq!(tree.num_entries(), MAX_LEAF_ENTRIES);
     assert_eq!(tree.num_leaves(), 1);
+}
+
+#[test]
+fn test_compute_mutations_and_insert_batch_reject_leaf_overflow() {
+    let (mut tree, batch) = tree_with_nearly_full_leaf();
+    let root = tree.root();
+    let proof = tree.open(&batch[0].0);
+
+    assert_leaf_overflow(tree.compute_mutations(batch).unwrap_err());
+    assert_leaf_overflow(tree.insert_batch(batch).unwrap_err());
+    assert_eq!(tree.root(), root);
+    assert_eq!(tree.open(&batch[0].0), proof);
+    assert_eq!(tree.num_entries(), MAX_LEAF_ENTRIES - 1);
+    assert_eq!(tree.num_leaves(), 1);
+}
+
+#[test]
+fn test_apply_mutations_leaves_tree_unchanged_on_leaf_overflow() {
+    let (mut tree, [first, second]) = tree_with_nearly_full_leaf();
+    let root = tree.root();
+    let proof = tree.open(&first.0);
+
+    // Fill the last slot with a valid mutation set, then add one more entry to that same leaf.
+    let mut overflowing = tree.compute_mutations([first]).unwrap();
+    overflowing.new_pairs.insert(second.0, second.1);
+
+    let assert_unchanged = |tree: &LargeSmt<MemoryStorage>| {
+        assert_eq!(tree.root(), root);
+        assert_eq!(tree.open(&first.0), proof);
+        assert_eq!(tree.num_entries(), MAX_LEAF_ENTRIES - 1);
+        assert_eq!(tree.num_leaves(), 1);
+    };
+
+    assert_leaf_overflow(tree.apply_mutations(overflowing.clone()).unwrap_err());
+    assert_unchanged(&tree);
+    assert_leaf_overflow(tree.apply_mutations_with_reversion(overflowing).unwrap_err());
+    assert_unchanged(&tree);
+}
+
+fn tree_with_nearly_full_leaf() -> (LargeSmt<MemoryStorage>, [(Word, Word); 2]) {
+    let key = |i: usize| Word::new([ONE, ONE, Felt::new_unchecked(i as u64), ONE]);
+    let value = Word::new([ONE; Word::NUM_ELEMENTS]);
+    let entries = (2..=MAX_LEAF_ENTRIES).map(|i| (key(i), value));
+    let tree = LargeSmt::with_entries(MemoryStorage::new(), entries).unwrap();
+    (tree, [(key(0), value), (key(1), value)])
+}
+
+fn assert_leaf_overflow(error: LargeSmtError) {
+    assert_matches!(
+        error,
+        LargeSmtError::Merkle(MerkleError::TooManyLeafEntries { actual })
+            if actual == MAX_LEAF_ENTRIES + 1
+    );
 }
 
 #[test]
@@ -678,6 +731,8 @@ fn test_insert_batch_empty_tree() {
     let new_root = smt.insert_batch(entries.clone()).unwrap();
     use crate::merkle::EmptySubtreeRoots;
     assert_ne!(new_root, *EmptySubtreeRoots::entry(SMT_DEPTH, 0));
+    assert_eq!(smt.num_leaves(), 1);
+    assert_eq!(smt.num_entries(), 2);
 
     // Verify values were inserted
     for (key, value) in entries {
