@@ -3,9 +3,10 @@ use miden_crypto::{
     merkle::{
         InnerNodeInfo, NodeIndex,
         smt::{
-            InnerNode, LargeSmt, LargeSmtError, LargeSmtResult, MAX_LEAF_ENTRIES, RocksDbConfig,
-            RocksDbSnapshotStorage, RocksDbStorage, SMT_DEPTH, SmtLeaf, SmtLeafError, SmtStorage,
-            SmtStorageReader, StorageError, StorageUpdates, Subtree, SubtreeUpdate,
+            InnerNode, LargeSmt, LargeSmtError, LargeSmtResult, MAX_LEAF_ENTRIES, MemoryStorage,
+            RocksDbConfig, RocksDbSnapshotStorage, RocksDbStorage, SMT_DEPTH, SmtLeaf,
+            SmtLeafError, SmtStorage, SmtStorageReader, StorageError, StorageUpdates, Subtree,
+            SubtreeUpdate,
         },
     },
 };
@@ -26,6 +27,7 @@ const ROCKSDB_CFS: [&str; 9] = [
     "metadata",
 ];
 
+/// Keep the directory guard alive until the storage has flushed on drop.
 fn setup_storage() -> (RocksDbStorage, TempDir) {
     let temp_dir = tempfile::Builder::new()
         .prefix("test_smt_rocksdb_")
@@ -809,6 +811,78 @@ fn rocksdb_top_subtree_roots_follow_subtree_writes() {
     updates.insert_subtree(Subtree::new(root));
     storage.apply(updates).unwrap();
     assert!(storage.get_top_subtree_roots().unwrap().is_empty());
+}
+
+#[test]
+fn rocksdb_incremental_batch_counts_match_stored_leaves() {
+    let dir = TempDir::new().unwrap();
+    let open = || RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
+    let mut storage = open();
+    let mut memory = MemoryStorage::new();
+
+    let mut first = StorageUpdates::new();
+    first.insert_leaf(1, leaf_with_entries(1, 2));
+    first.insert_leaf(2, leaf_with_entries(2, 1));
+    first.insert_leaf(3, leaf_with_entries(3, 0));
+
+    let mut second = StorageUpdates::new();
+    second.insert_leaf(1, leaf_with_entries(1, 1));
+    second.remove_leaf(2);
+    second.remove_leaf(9);
+
+    for batch in [first, second] {
+        memory.apply(batch.clone()).unwrap();
+        storage.apply(batch).unwrap();
+        assert_eq!(counts(&storage), (memory.leaf_count().unwrap(), memory.entry_count().unwrap()));
+    }
+
+    drop(storage);
+    let storage = open();
+    assert_eq!(counts(&storage), (2, 1));
+    assert_eq!(storage.get_leaves(&[1, 2, 3]).unwrap(), memory.get_leaves(&[1, 2, 3]).unwrap());
+}
+
+#[test]
+fn rocksdb_reads_replaced_leaves_only_when_deriving_counts() {
+    let dir = TempDir::new().unwrap();
+    let open = || RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
+    open().set_leaves([(1, leaf_with_entries(1, 1))].into()).unwrap();
+    corrupt_leaf_value(dir.path(), 1);
+
+    let mut storage = open();
+    let mut batch = StorageUpdates::new();
+    batch.remove_leaf(1);
+    batch.insert_leaf(2, leaf_with_entries(2, 1));
+    assert!(matches!(storage.apply(batch.clone()), Err(StorageError::Value(_))));
+    assert!(matches!(storage.get_leaf(1), Err(StorageError::Value(_))));
+    assert_eq!(storage.get_leaf(2).unwrap(), None);
+    assert_eq!(counts(&storage), (1, 1));
+
+    // Moving a one-entry leaf changes neither count. Both deltas are now supplied.
+    batch.set_leaf_count_delta(0);
+    storage.apply(batch).unwrap();
+    assert_eq!(storage.get_leaf(1).unwrap(), None);
+    assert_eq!(storage.get_leaf(2).unwrap(), Some(leaf_with_entries(2, 1)));
+    assert_eq!(counts(&storage), (1, 1));
+}
+
+#[test]
+fn rocksdb_rejects_unrepresentable_batch_counts_before_writing() {
+    let dir = TempDir::new().unwrap();
+    let open = || RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
+    let leaf = leaf_with_entries(1, 1);
+    open().set_leaves([(1, leaf.clone())].into()).unwrap();
+
+    let remove = StorageUpdates::from_parts([(1, None)].into(), [], -1, -1);
+    let insert = StorageUpdates::from_parts([(2, Some(leaf_with_entries(2, 1)))].into(), [], 1, 1);
+    for (stored, batch) in [(0, remove), (usize::MAX, insert)] {
+        set_raw_counts(dir.path(), 1, stored as u64);
+        let mut storage = open();
+        assert!(matches!(storage.apply(batch), Err(StorageError::Unsupported(_))));
+        assert_eq!(counts(&storage), (1, stored));
+        assert_eq!(storage.get_leaf(1).unwrap().as_ref(), Some(&leaf));
+        assert_eq!(storage.get_leaf(2).unwrap(), None);
+    }
 }
 
 #[test]

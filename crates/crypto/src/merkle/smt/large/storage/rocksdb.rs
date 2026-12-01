@@ -313,6 +313,40 @@ impl RocksDbStorage {
         Ok(())
     }
 
+    /// Counts the rows and entries that will remain after replacing the leaves at `indices`.
+    /// Removed rows contribute to the old counts only and are omitted from `new_leaves`.
+    fn counts_after_replacing_leaves<'a>(
+        &self,
+        indices: impl Iterator<Item = u64>,
+        new_leaves: impl Iterator<Item = &'a SmtLeaf>,
+    ) -> StorageResult<(usize, usize)> {
+        let (mut added_leaves, mut added_entries) = (0, 0);
+        for leaf in new_leaves {
+            added_leaves += 1;
+            added_entries += leaf.num_entries();
+        }
+        // Bulk construction starts with an empty store, so there are no previous leaves to read.
+        if !self.has_leaves()? {
+            return Ok((added_leaves, added_entries));
+        }
+
+        let (mut removed_leaves, mut removed_entries) = (0, 0);
+        let indices: Vec<_> = indices.collect();
+        for leaf in self.get_leaves(&indices)?.into_iter().flatten() {
+            removed_leaves += 1;
+            removed_entries += leaf.num_entries();
+        }
+        Ok((
+            count_after_replacement("leaves", self.leaf_count()?, removed_leaves, added_leaves)?,
+            count_after_replacement(
+                "entries",
+                self.entry_count()?,
+                removed_entries,
+                added_entries,
+            )?,
+        ))
+    }
+
     /// Writes a single-key edit and its updated counts in one batch. `previous_entries` is
     /// `None` for an absent row and `Some(0)` for a stored empty leaf.
     fn write_leaf_change(
@@ -724,27 +758,8 @@ impl SmtStorage for RocksDbStorage {
             return Ok(());
         }
 
-        let mut leaf_count = leaves.len();
-        let mut entry_count = leaves.values().map(SmtLeaf::num_entries).sum();
-        // Bulk construction starts with an empty store, so there are no previous leaves to read.
-        if self.has_leaves()? {
-            let indices: Vec<_> = leaves.keys().copied().collect();
-            let mut replaced_leaves = 0;
-            let mut replaced_entries = 0;
-            for leaf in self.get_leaves(&indices)?.into_iter().flatten() {
-                replaced_leaves += 1;
-                replaced_entries += leaf.num_entries();
-            }
-
-            leaf_count =
-                count_after_replacement("leaves", self.leaf_count()?, replaced_leaves, leaf_count)?;
-            entry_count = count_after_replacement(
-                "entries",
-                self.entry_count()?,
-                replaced_entries,
-                entry_count,
-            )?;
-        }
+        let (leaf_count, entry_count) =
+            self.counts_after_replacing_leaves(leaves.keys().copied(), leaves.values())?;
 
         let cf = self.cf_handle(LEAVES_CF)?;
         let mut batch = WriteBatch::default();
@@ -947,14 +962,16 @@ impl SmtStorage for RocksDbStorage {
     /// - Subtree updates/deletions in `SUBTREE_16_CF`, `SUBTREE_24_CF`, `SUBTREE_32_CF`,
     ///   `SUBTREE_40_CF`, `SUBTREE_48_CF`, and `SUBTREE_56_CF`.
     /// - Updates to cached top-level subtree roots in `IN_MEM_DEPTH_CF`.
-    /// - Updates to leaf and entry counts in `METADATA_CF` based on `leaf_count_delta` and
-    ///   `entry_count_delta`.
+    /// - Updates to leaf and entry counts in `METADATA_CF`. When the batch supplies no deltas, the
+    ///   counts are derived from the leaf rows it replaces.
     ///
     /// All operations in the batch are applied atomically by RocksDB.
     ///
     /// # Errors
     /// - [`StorageError::Unsupported`] if a subtree's storage and root indices differ, its root
-    ///   depth is unsupported, or a required column family is missing.
+    ///   depth is unsupported, a required column family is missing, or the count update would
+    ///   underflow or overflow.
+    /// - [`StorageError::Value`] if a previous leaf needed to derive counts cannot be decoded.
     /// - [`StorageError::BadValueLen`] if a stored count has the wrong length.
     /// - [`StorageError::Backend`] if a RocksDB read or write fails.
     fn apply(&mut self, updates: StorageUpdates) -> StorageResult<()> {
@@ -966,21 +983,8 @@ impl SmtStorage for RocksDbStorage {
         let metadata_cf = self.cf_handle(METADATA_CF)?;
         let in_mem_depth_cf = self.cf_handle(IN_MEM_DEPTH_CF)?;
 
-        let StorageUpdateParts {
-            leaf_updates,
-            subtree_updates,
-            leaf_count_delta,
-            entry_count_delta,
-        } = updates.into_parts();
-
-        // Process leaf updates
-        for (index, maybe_leaf) in leaf_updates {
-            let key = Self::index_db_key(index);
-            match maybe_leaf {
-                Some(leaf) => batch.put_cf(leaves_cf, key, leaf.to_bytes()),
-                None => batch.delete_cf(leaves_cf, key),
-            }
-        }
+        let count_deltas = updates.supplied_count_deltas();
+        let StorageUpdateParts { leaf_updates, subtree_updates, .. } = updates.into_parts();
 
         // Serialize subtrees and compute root hashes in parallel before building the batch.
         let subtree_ops: StorageResult<Vec<_>> = subtree_updates
@@ -1017,15 +1021,30 @@ impl SmtStorage for RocksDbStorage {
             }
         }
 
-        if leaf_count_delta != 0 || entry_count_delta != 0 {
-            let current_leaf_count = self.leaf_count()?;
-            let current_entry_count = self.entry_count()?;
+        let counts = match count_deltas {
+            Some((0, 0)) => None,
+            Some((leaf_delta, entry_delta)) => Some((
+                count_after_delta("leaves", self.leaf_count()?, leaf_delta)?,
+                count_after_delta("entries", self.entry_count()?, entry_delta)?,
+            )),
+            None if leaf_updates.is_empty() => None,
+            None => Some(self.counts_after_replacing_leaves(
+                leaf_updates.keys().copied(),
+                leaf_updates.values().flatten(),
+            )?),
+        };
 
-            let new_leaf_count = current_leaf_count.saturating_add_signed(leaf_count_delta);
-            let new_entry_count = current_entry_count.saturating_add_signed(entry_count_delta);
+        for (index, maybe_leaf) in leaf_updates {
+            let key = Self::index_db_key(index);
+            match maybe_leaf {
+                Some(leaf) => batch.put_cf(leaves_cf, key, leaf.to_bytes()),
+                None => batch.delete_cf(leaves_cf, key),
+            }
+        }
 
-            batch.put_cf(metadata_cf, LEAF_COUNT_KEY, new_leaf_count.to_be_bytes());
-            batch.put_cf(metadata_cf, ENTRY_COUNT_KEY, new_entry_count.to_be_bytes());
+        if let Some((leaves, entries)) = counts {
+            batch.put_cf(metadata_cf, LEAF_COUNT_KEY, (leaves as u64).to_be_bytes());
+            batch.put_cf(metadata_cf, ENTRY_COUNT_KEY, (entries as u64).to_be_bytes());
         }
 
         self.write_batch(batch)?;
@@ -1508,6 +1527,14 @@ impl AsRef<[u8]> for KeyBytes {
 
 // HELPERS
 // --------------------------------------------------------------------------------------------
+
+fn count_after_delta(kind: &str, stored: usize, delta: isize) -> StorageResult<usize> {
+    stored.checked_add_signed(delta).ok_or_else(|| {
+        StorageError::Unsupported(format!(
+            "cannot apply delta {delta} to a stored total of {stored} {kind}"
+        ))
+    })
+}
 
 fn count_after_replacement(
     kind: &str,

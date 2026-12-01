@@ -70,6 +70,7 @@
 - Fixed `RocksDbStorage::set_leaves` to preserve the leaf and entry counts for rows outside the batch.
 - Fixed `RocksDbStorage::remove_leaf` to update the stored counts and preserve the row if removal fails.
 - Fixed `RocksDbStorage::insert_value` and `remove_value` to count stored keys correctly when replacing or removing a zero-valued entry.
+- Fixed `RocksDbStorage::apply` to derive leaf and entry counts for incremental batches and reject count underflow or overflow before writing.
 
 ## v0.36.7 (2026-12-03)
 
