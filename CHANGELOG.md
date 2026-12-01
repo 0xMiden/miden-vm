@@ -48,6 +48,14 @@
 - Fixed `Smt::compute_mutations` and `LargeSmt` batch updates to handle replacements in a full leaf. `Smt` leaves the tree unchanged if applying a mutation set returns an error ([#4266](https://github.com/0xMiden/miden-vm/pull/4266)).
 - [BREAKING] Removed `SourceManager::source` and `SourceManager::source_slice` because an update could invalidate the returned slices. Borrow text from the `Arc<SourceFile>` returned by `SourceManager::get` ([#4267](https://github.com/0xMiden/miden-vm/pull/4267)).
 
+## v0.36.6 (2026-11-29)
+
+#### Fixes
+
+- Updated `crypto-bigint` to 0.7.11 and `ctutils` to 0.4.8 in the release and fuzz lockfiles, replacing yanked `crypto-bigint` 0.7.6 ([#4281](https://github.com/0xMiden/miden-vm/pull/4281)).
+- Updated `curve25519-dalek` to 5.1.0 to fix an AVX-512 scalar multiplication bug ([RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620), [#4280](https://github.com/0xMiden/miden-vm/pull/4280)).
+- Fixed path trimming keeping absolute source paths in packages, so builds from different checkout folders now produce the same package bytes ([#4258](https://github.com/0xMiden/miden-vm/pull/4258)).
+
 ## v1.0.0-rc.1 (2026-11-14)
 
 #### Features
@@ -183,7 +191,6 @@
 - `smt::get` returns the empty word for an absent key whose leaf holds a single pair for a different key, instead of failing an assertion ([#3979](https://github.com/0xMiden/miden-vm/pull/3979)).
 - [BREAKING] Closed a constraint gap in `MRUPDATE` by requiring the old and new Merkle paths to use the same sibling at each level. Existing VM proofs are incompatible with the updated verifier ([#4002](https://github.com/0xMiden/miden-vm/pull/4002)).
 - [BREAKING] Closed a constraint gap in loop control flow by requiring `REPEAT`, like `LOOP`, to enter the body before the loop's `END`. Existing VM proofs are incompatible with the updated verifier ([#4002](https://github.com/0xMiden/miden-vm/pull/4002)).
-
 ## v0.36.5 (2026-11-18)
 
 #### Changes
