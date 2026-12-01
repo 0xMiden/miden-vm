@@ -9,6 +9,7 @@ use miden_crypto::{
             SubtreeUpdate,
         },
     },
+    utils::Serializable,
 };
 use rocksdb::{DB, IteratorMode, Options};
 use tempfile::TempDir;
@@ -64,6 +65,13 @@ fn corrupt_leaf_value(path: &std::path::Path, leaf_index: u64) {
     let cf = db.cf_handle(LEAVES_CF).expect("leaves column family missing");
     db.put_cf(cf, leaf_index.to_be_bytes(), b"not a valid leaf")
         .expect("failed to corrupt leaf value");
+}
+
+/// Writes a leaf row directly. The storage API removes empty leaves; older versions stored them.
+fn write_raw_leaf(path: &std::path::Path, leaf_index: u64, leaf: &SmtLeaf) {
+    let db = open_raw_db(path);
+    let cf = db.cf_handle(LEAVES_CF).expect("leaves column family missing");
+    db.put_cf(cf, leaf_index.to_be_bytes(), leaf.to_bytes()).unwrap();
 }
 
 fn corrupt_first_subtree_value(path: &std::path::Path) {
@@ -679,10 +687,15 @@ fn rocksdb_direct_leaf_writes_preserve_counts() {
     assert_eq!(counts(&storage), (3, 4));
     assert_eq!(storage.get_leaf(1).unwrap(), Some(leaf_with_entries(1, 1)));
 
+    // An empty leaf removes the row instead of storing a leaf with no entries.
+    storage.set_leaves([(2, leaf_with_entries(2, 0))].into()).unwrap();
+    assert_eq!(storage.get_leaf(2).unwrap(), None);
+    assert_eq!(counts(&storage), (2, 3));
+
     assert_eq!(storage.remove_leaf(3).unwrap(), Some(leaf_with_entries(3, 2)));
-    assert_eq!(counts(&storage), (2, 2));
+    assert_eq!(counts(&storage), (1, 1));
     assert_eq!(storage.remove_leaf(3).unwrap(), None);
-    assert_eq!(counts(&storage), (2, 2));
+    assert_eq!(counts(&storage), (1, 1));
 }
 
 #[test]
@@ -693,14 +706,14 @@ fn rocksdb_single_key_edits_count_stored_entries() {
         [[1u32, 0, 0, 1], [2, 0, 0, 1], [1, 0, 0, 2]].map(Word::from);
     let value = Word::new([ONE; 4]);
 
-    // Bulk storage can contain both zero-valued entries and explicit empty rows.
+    // Bulk storage can contain zero-valued entries.
     let leaf = SmtLeaf::new_multiple(vec![(replaced, EMPTY_WORD), (removed, EMPTY_WORD)]).unwrap();
-    storage.set_leaves([(1, leaf), (2, leaf_with_entries(2, 0))].into()).unwrap();
+    storage.set_leaves([(1, leaf)].into()).unwrap();
 
     assert_eq!(storage.insert_value(1, replaced, value).unwrap(), Some(EMPTY_WORD));
-    assert_eq!(counts(&storage), (2, 2));
+    assert_eq!(counts(&storage), (1, 2));
     assert_eq!(storage.remove_value(1, removed).unwrap(), Some(EMPTY_WORD));
-    assert_eq!(counts(&storage), (2, 1));
+    assert_eq!(counts(&storage), (1, 1));
     assert_eq!(storage.insert_value(2, inserted, value).unwrap(), None);
     assert_eq!(counts(&storage), (2, 2));
     assert_eq!(storage.remove_value(1, replaced).unwrap(), Some(value));
@@ -778,9 +791,8 @@ fn rocksdb_remove_leaf_allows_count_repair_after_an_empty_row() {
     let dir = TempDir::new().unwrap();
     let empty = leaf_with_entries(2, 0);
     let valid = leaf_with_entries(1, 2);
-    open_storage(&dir)
-        .set_leaves([(1, valid.clone()), (2, empty.clone())].into())
-        .unwrap();
+    open_storage(&dir).set_leaves([(1, valid.clone())].into()).unwrap();
+    write_raw_leaf(dir.path(), 2, &empty);
     {
         let db = open_raw_db(dir.path());
         let cf = db.cf_handle("metadata").unwrap();
@@ -832,11 +844,12 @@ fn rocksdb_incremental_batch_counts_match_stored_leaves() {
     let mut first = StorageUpdates::new();
     first.insert_leaf(1, leaf_with_entries(1, 2));
     first.insert_leaf(2, leaf_with_entries(2, 1));
+    // An empty leaf is a removal, whether or not a row exists at its index.
     first.insert_leaf(3, leaf_with_entries(3, 0));
 
     let mut second = StorageUpdates::new();
     second.insert_leaf(1, leaf_with_entries(1, 1));
-    second.remove_leaf(2);
+    second.insert_leaf(2, leaf_with_entries(2, 0));
     second.remove_leaf(9);
 
     for batch in [first, second] {
@@ -847,7 +860,7 @@ fn rocksdb_incremental_batch_counts_match_stored_leaves() {
 
     drop(storage);
     let storage = open_storage(&dir);
-    assert_eq!(counts(&storage), (2, 1));
+    assert_eq!(counts(&storage), (1, 1));
     assert_eq!(storage.get_leaves(&[1, 2, 3]).unwrap(), memory.get_leaves(&[1, 2, 3]).unwrap());
 }
 
@@ -931,13 +944,14 @@ fn rocksdb_recount_preserves_counts_on_an_empty_leaf_row() {
     use miden_crypto::merkle::smt::LeafIndex;
 
     let dir = TempDir::new().unwrap();
-    let mut storage = open_storage(&dir);
+    drop(open_storage(&dir));
     let word = Word::new([ONE; 4]);
     let valid = SmtLeaf::new_single(word, word);
     let empty = SmtLeaf::new_empty(LeafIndex::new(17).unwrap());
-    let leaves = [(valid.index().position(), Some(valid)), (17, Some(empty))].into();
     // The recount visits the valid leaf before the empty row. Neither count may be committed.
-    storage.apply(StorageUpdates::from_parts(leaves, [], 0, 0)).unwrap();
+    write_raw_leaf(dir.path(), valid.index().position(), &valid);
+    write_raw_leaf(dir.path(), 17, &empty);
+    let mut storage = open_storage(&dir);
 
     assert!(matches!(
         LargeSmt::load(storage.clone()),

@@ -293,7 +293,8 @@ pub trait SmtStorage: SmtStorageReader {
     ///
     /// For each entry in the `leaves` map, if a leaf at the given index already exists,
     /// it should be overwritten with the new `SmtLeaf` data.
-    /// If it does not exist, a new leaf is stored.
+    /// If it does not exist, a new leaf is stored. A leaf with no entries removes the leaf at its
+    /// index instead, so that storage keeps no empty leaves.
     ///
     /// Note: This only updates the leaves. Callers are responsible for recomputing and
     /// persisting the corresponding inner nodes.

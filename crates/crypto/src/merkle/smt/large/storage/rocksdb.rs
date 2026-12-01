@@ -677,20 +677,11 @@ impl SmtStorage for RocksDbStorage {
             return Ok(());
         }
 
-        let (leaf_count, entry_count) =
-            self.counts_after_replacing_leaves(leaves.keys().copied(), leaves.values())?;
-
-        let cf = self.cf_handle(LEAVES_CF)?;
-        let mut batch = WriteBatch::default();
-        for (idx, leaf) in leaves {
-            let key = Self::index_db_key(idx);
-            let value = leaf.to_bytes();
-            batch.put_cf(cf, key, &value);
+        let mut updates = StorageUpdates::new();
+        for (index, leaf) in leaves {
+            updates.insert_leaf(index, leaf);
         }
-        let metadata_cf = self.cf_handle(METADATA_CF)?;
-        put_counts(&mut batch, metadata_cf, leaf_count, entry_count);
-        self.write_batch(batch)?;
-        Ok(())
+        self.apply(updates)
     }
 
     /// Removes and returns the leaf at `index`, or returns `None` if the row is absent.
@@ -1525,7 +1516,6 @@ fn read_subtrees(
     let bucket_results: StorageResult<Vec<_>> = depth_buckets
         .into_par_iter()
         .enumerate()
-        .rev()
         .filter(|(_, bucket)| !bucket.is_empty())
         .map(|(bucket_index, bucket)| -> StorageResult<Vec<(usize, Option<Subtree>)>> {
             let column = SubtreeColumn::ALL[bucket_index];

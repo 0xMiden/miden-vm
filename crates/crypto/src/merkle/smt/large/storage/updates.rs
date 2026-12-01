@@ -82,8 +82,9 @@ impl StorageUpdates {
 
     /// Creates a batch with precomputed changes to the leaf and entry counts.
     ///
-    /// The deltas must equal the net changes in stored leaf rows and key-value entries. RocksDB
-    /// uses the supplied values, including zero, without reading the previous leaves.
+    /// A leaf with no entries removes the leaf at its index. The deltas must equal the net changes
+    /// in stored leaf rows and key-value entries. RocksDB uses the supplied values, including
+    /// zero, without reading the previous leaves.
     pub fn from_parts(
         leaf_updates: Map<u64, Option<SmtLeaf>>,
         subtree_updates: impl IntoIterator<Item = SubtreeUpdate>,
@@ -91,17 +92,20 @@ impl StorageUpdates {
         entry_count_delta: isize,
     ) -> Self {
         Self {
-            leaf_updates,
+            leaf_updates: leaf_updates
+                .into_iter()
+                .map(|(index, leaf)| (index, leaf.and_then(nonempty_leaf)))
+                .collect(),
             subtree_updates: subtree_updates.into_iter().collect(),
             count_deltas: Some((leaf_count_delta, entry_count_delta)),
         }
     }
 
-    /// Adds a leaf insertion/update to the batch.
+    /// Adds a leaf insertion/update to the batch. A leaf with no entries is added as a removal.
     ///
     /// If a leaf at the same index was previously added to this batch, it will be replaced.
     pub fn insert_leaf(&mut self, index: u64, leaf: SmtLeaf) {
-        self.leaf_updates.insert(index, Some(leaf));
+        self.leaf_updates.insert(index, nonempty_leaf(leaf));
     }
 
     /// Adds a leaf removal to the batch.
@@ -214,4 +218,10 @@ impl StorageUpdates {
             entry_count_delta,
         }
     }
+}
+
+/// Returns `None` for a leaf with no entries. Storage removes such a leaf instead of keeping an
+/// empty row, which loading and count recomputation would reject.
+pub(super) fn nonempty_leaf(leaf: SmtLeaf) -> Option<SmtLeaf> {
+    (leaf.num_entries() > 0).then_some(leaf)
 }

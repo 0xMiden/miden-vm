@@ -60,7 +60,7 @@
 - Fixed `LargeSmt` to leave the tree unchanged if writing a batch or mutation set to storage fails ([#4286](https://github.com/0xMiden/miden-vm/pull/4286)).
 - Fixed `LargeSmt` to return `TooManyLeafEntries` when an insertion, batch, or mutation set would exceed a leaf's capacity ([#4286](https://github.com/0xMiden/miden-vm/pull/4286)).
 - Fixed `Subtree` lookups and mutations that could use the wrong node for an index outside the subtree. These calls now panic in all builds ([#4290](https://github.com/0xMiden/miden-vm/pull/4290)).
-- Fixed RocksDB leaf and entry counts for partial bulk writes, leaf removals, single-key edits involving stored zero values, and incremental batches. `RocksDbStorage::apply` rejects count underflow and overflow before writing ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
+- Fixed RocksDB leaf and entry counts for partial bulk writes, leaf removals, single-key edits involving stored zero values, and incremental batches. Storage writes treat a leaf with no entries as a removal. `RocksDbStorage::apply` rejects count underflow and overflow before writing ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
 - Fixed `RocksDbStorage::insert_value` to return `StorageError::Leaf` when a new key would exceed the leaf's capacity ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
 - Fixed `RocksDbStorage::apply` to reject a batch that stores a subtree at an index other than its root ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
 - Fixed RocksDB inner-node operations at leaf depth and subtree operations at unsupported root depths to return `StorageError::Unsupported` ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
