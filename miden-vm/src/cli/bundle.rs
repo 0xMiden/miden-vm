@@ -54,14 +54,11 @@ impl BundleCmd {
         }
 
         // write the masp output
-        let output_file = match &self.output {
-            Some(output) => output,
-            None => {
-                let parent =
-                    &self.root.parent().ok_or("Invalid output path").map_err(Report::msg)?;
-                &parent.join("out").with_extension(Package::EXTENSION)
-            },
-        };
+        let output_file = self.output.clone().unwrap_or_else(|| {
+            let mut out_file = self.root.clone();
+            out_file.set_extension(Package::EXTENSION);
+            out_file
+        });
 
         if self.kernel {
             assembler.link_package(CoreLibrary::default().package(), Linkage::Dynamic)?;

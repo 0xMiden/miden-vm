@@ -892,6 +892,31 @@ fn cli_bundle_output() {
     assert!(output_file.exists());
 }
 
+#[test]
+fn cli_bundle_default_output_derives_from_root_file_name() {
+    let working_dir = TempDir::new().unwrap();
+    fs::copy(
+        fixture("tests/integration/cli/data/lib/mod.masm"),
+        working_dir.path().join("foo.masm"),
+    )
+    .unwrap();
+    fs::copy(
+        fixture("tests/integration/cli/data/lib/mod.masm"),
+        working_dir.path().join("bar.masm"),
+    )
+    .unwrap();
+
+    for root in ["foo.masm", "bar.masm"] {
+        let mut cmd = bin_under_test(working_dir.path());
+        cmd.arg("bundle").arg(root).arg("--namespace").arg("lib");
+        cmd.assert().success();
+    }
+
+    assert!(working_dir.path().join("foo.masp").exists());
+    assert!(working_dir.path().join("bar.masp").exists());
+    assert!(!working_dir.path().join("out.masp").exists());
+}
+
 // First compile a library to a .masp file, then run a program that uses it.
 #[test]
 fn cli_run_with_lib() {
