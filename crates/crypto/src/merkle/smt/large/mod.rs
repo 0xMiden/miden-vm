@@ -346,10 +346,6 @@ impl<S: SmtStorageReader> LargeSmt<S> {
     /// The root of an empty tree.
     pub const EMPTY_ROOT: Word = *EmptySubtreeRoots::entry(SMT_DEPTH, 0);
 
-    /// Subtree depths for the subtrees stored in storage.
-    #[cfg(feature = "rocksdb")]
-    pub(crate) const SUBTREE_DEPTHS: [u8; 6] = [56, 48, 40, 32, 24, 16];
-
     // PUBLIC ACCESSORS
     // --------------------------------------------------------------------------------------------
 

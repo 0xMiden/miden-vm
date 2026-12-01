@@ -576,3 +576,54 @@ fn rocksdb_inner_node_depth_bounds() {
         unsupported(storage.remove_inner_node(index));
     }
 }
+
+#[test]
+fn rocksdb_rejects_unsupported_subtree_depths() {
+    let dir = TempDir::new().unwrap();
+    let mut storage = RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
+    let snapshot = storage.reader().unwrap();
+    let unsupported = |result: Result<(), StorageError>| {
+        assert!(matches!(result, Err(StorageError::Unsupported(_))), "got {result:?}");
+    };
+
+    for depth in [8, 20, SMT_DEPTH] {
+        let index = NodeIndex::new(depth, 0).unwrap();
+        unsupported(storage.get_subtree(index).map(drop));
+        unsupported(snapshot.get_subtree(index).map(drop));
+        unsupported(storage.get_subtrees(&[index]).map(drop));
+        unsupported(snapshot.get_subtrees(&[index]).map(drop));
+        unsupported(storage.set_subtree(&Subtree::new(index)));
+        unsupported(storage.remove_subtree(index));
+    }
+}
+
+#[test]
+fn rocksdb_rejects_unsupported_subtree_depth_before_writing_batch() {
+    let dir = TempDir::new().unwrap();
+    let mut storage = RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
+    let root = NodeIndex::new(16, 0).unwrap();
+    let invalid = NodeIndex::new(20, 0).unwrap();
+    let word = Word::new([ONE; 4]);
+    let mut valid = Subtree::new(root);
+    valid.insert_inner_node(root, InnerNode { left: word, right: word });
+    let err = storage.set_subtrees(vec![valid, Subtree::new(invalid)]).unwrap_err();
+    assert!(matches!(err, StorageError::Unsupported(_)), "{err:?}");
+    assert!(storage.get_subtree(root).unwrap().is_none());
+    assert!(storage.get_top_subtree_roots().unwrap().is_empty());
+
+    for update in [
+        SubtreeUpdate::Store {
+            index: invalid,
+            subtree: Subtree::new(invalid),
+        },
+        SubtreeUpdate::Delete { index: invalid },
+    ] {
+        let leaf = SmtLeaf::new_single(word, word);
+        let index = leaf.index().position();
+        let updates = StorageUpdates::from_parts([(index, Some(leaf))].into(), [update], 1, 1);
+        let err = storage.apply(updates).unwrap_err();
+        assert!(matches!(err, StorageError::Unsupported(_)), "{err:?}");
+        assert!(storage.get_leaf(index).unwrap().is_none());
+        assert_eq!((storage.leaf_count().unwrap(), storage.entry_count().unwrap()), (0, 0));
+    }
+}
