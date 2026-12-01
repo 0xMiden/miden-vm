@@ -235,6 +235,48 @@ fn test_with_entries_rejects_non_empty_storage() {
 }
 
 #[test]
+fn failed_storage_write_leaves_tree_unchanged() {
+    let key = |position| Word::new([ONE, ONE, ONE, Felt::new_unchecked(position)]);
+    // Keep a sibling of the removed leaf and insert into two other branches of the cached tree.
+    let [removed, retained, first, second] = [0, 1, 1 << 56, 1 << 60].map(key);
+    let entries = [(removed, removed), (retained, retained)];
+    let updates = [(removed, EMPTY_WORD), (first, first), (second, second)];
+    let mut tree = LargeSmt::with_entries(MemoryStorage::new(), entries).unwrap();
+    let original = tree.reader().unwrap();
+    let mutations = tree.compute_mutations(updates).unwrap();
+
+    let assert_unchanged = |tree: &LargeSmt<MemoryStorage>| {
+        assert_eq!(tree.root(), original.root());
+        assert_eq!(tree.num_leaves(), original.num_leaves());
+        assert_eq!(tree.num_entries(), original.num_entries());
+        for key in [removed, retained, first, second] {
+            assert_eq!(tree.open(&key), original.open(&key));
+        }
+    };
+
+    tree.storage.fail_apply = true;
+    assert_matches!(tree.insert_batch(updates), Err(LargeSmtError::Storage(_)));
+    assert_unchanged(&tree);
+    assert_matches!(tree.apply_mutations(mutations.clone()), Err(LargeSmtError::Storage(_)));
+    assert_unchanged(&tree);
+    assert_matches!(
+        tree.apply_mutations_with_reversion(mutations.clone()),
+        Err(LargeSmtError::Storage(_))
+    );
+    assert_unchanged(&tree);
+
+    tree.storage.fail_apply = false;
+    let reverse = tree.apply_mutations_with_reversion(mutations).unwrap();
+    let expected =
+        Smt::with_entries([(retained, retained), (first, first), (second, second)]).unwrap();
+    assert_eq!(tree.root(), expected.root());
+    assert_eq!(tree.num_leaves(), 3);
+    assert_eq!(tree.num_entries(), 3);
+    tree.apply_mutations(reverse).unwrap();
+    assert_unchanged(&tree);
+}
+
+#[test]
 fn memory_storage_rejects_mismatched_subtree_without_writing() {
     use super::{StorageError, StorageUpdates, Subtree, SubtreeUpdate};
     use crate::merkle::{NodeIndex, smt::InnerNode};

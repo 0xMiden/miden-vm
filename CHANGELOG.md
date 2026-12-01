@@ -61,6 +61,7 @@
 - Fixed `MemoryStorage` to return `StorageError::Unsupported` when reading, writing, or removing an inner node at leaf depth.
 - Fixed `MemoryStorage::apply` to reject a batch if a subtree's storage index differs from its root index.
 - Fixed the persistent backend of `LargeSmtForest` to accept replacements in a full leaf and return `MerkleError::TooManyLeafEntries` when the final entry count exceeds its capacity.
+- Fixed `LargeSmt` to leave the tree unchanged if writing a batch or mutation set to storage fails.
 
 ## v1.0.0-rc.1 (2026-11-14)
 

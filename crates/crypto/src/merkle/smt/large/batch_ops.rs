@@ -6,7 +6,7 @@ use p3_maybe_rayon::prelude::*;
 
 use super::{
     IN_MEMORY_DEPTH, LargeSmt, LargeSmtError, LargeSmtResult, LoadedLeaves, MutatedLeaves,
-    ROOT_MEMORY_INDEX, SMT_DEPTH, SmtStorage, StorageUpdates, Subtree, SubtreeUpdate,
+    SMT_DEPTH, SmtStorage, StorageUpdates, Subtree, SubtreeUpdate,
 };
 use crate::{
     Word,
@@ -72,7 +72,6 @@ impl<S: SmtStorage> LargeSmt<S> {
         );
 
         let (in_memory_mutations, subtree_update) = if subtree_root_depth < IN_MEMORY_DEPTH {
-            // In-memory nodes: return mutations for direct application
             (mutations, None)
         } else {
             // Storage nodes: apply mutations to loaded subtree and determine storage action
@@ -273,22 +272,19 @@ impl<S: SmtStorage> LargeSmt<S> {
         (node_mutations, root_leaf)
     }
 
-    /// Inserts multiple key-value pairs into the tree in a single batch operation.
+    /// Applies a batch of key-value updates and returns the new root.
     ///
-    /// This is the recommended method for bulk insertions, updates, and deletions. It efficiently
-    /// processes all changes by loading each subtree and leaf only once, applying all mutations
-    /// in-place, and leveraging parallel hashing throughout.
+    /// This is the recommended method for bulk updates. It loads each affected subtree and leaf
+    /// once and hashes independent subtrees in parallel.
     ///
     /// To delete entries, pass [`EMPTY_WORD`](crate::EMPTY_WORD) as the value.
     ///
-    /// # Returns
-    /// Returns the new root hash of the tree after applying all changes.
-    ///
     /// # Errors
-    /// Returns an error if:
-    /// - Any leaf would exceed [`MAX_LEAF_ENTRIES`](crate::merkle::smt::MAX_LEAF_ENTRIES) (1024
-    ///   entries)
-    /// - Storage operations fail
+    /// - [`MerkleError::DuplicateValuesForIndex`] if the batch contains a duplicate key.
+    /// - [`LargeSmtError::Storage`] if a storage operation fails. The tree is unchanged.
+    ///
+    /// # Panics
+    /// Panics if a leaf would exceed [`MAX_LEAF_ENTRIES`](crate::merkle::smt::MAX_LEAF_ENTRIES).
     ///
     /// # Example
     /// ```no_run
@@ -376,23 +372,12 @@ impl<S: SmtStorage> LargeSmt<S> {
             return Ok(self.root());
         }
 
-        // Pre-allocate capacity for subtree updates.
-        let mut subtree_updates: Vec<SubtreeUpdate> = Vec::with_capacity(leaves.len());
+        let mut in_memory_mutations = Vec::new();
+        let mut subtree_updates = Vec::with_capacity(leaves.len());
 
-        // Process each depth level in reverse, stepping by the subtree depth
         for subtree_root_depth in
             (0..=SMT_DEPTH - SUBTREE_DEPTH).step_by(SUBTREE_DEPTH as usize).rev()
         {
-            // Build mutations and apply them to loaded subtrees
-            let subtree_count = leaves.len();
-            let is_in_memory = subtree_root_depth < IN_MEMORY_DEPTH;
-            let mutations_capacity = if is_in_memory {
-                subtree_count * SUBTREE_DEPTH as usize
-            } else {
-                0
-            };
-            let updates_capacity = if is_in_memory { 0 } else { subtree_count };
-
             let processed_subtrees = leaves
                 .into_par_iter()
                 .map(|subtree_leaves| {
@@ -400,36 +385,25 @@ impl<S: SmtStorage> LargeSmt<S> {
                 })
                 .collect::<LargeSmtResult<Vec<_>>>()?;
 
-            let mut in_memory_mutations = Vec::with_capacity(mutations_capacity);
-            let mut subtree_roots = Vec::with_capacity(subtree_count);
-            let mut modified_subtrees = Vec::with_capacity(updates_capacity);
+            if subtree_root_depth < IN_MEMORY_DEPTH {
+                in_memory_mutations.reserve(processed_subtrees.len() * SUBTREE_DEPTH as usize);
+            }
+            let mut subtree_roots = Vec::with_capacity(processed_subtrees.len());
             for (mem_muts, root, subtree_update) in processed_subtrees {
                 in_memory_mutations.extend(mem_muts);
                 subtree_roots.push(root);
                 if let Some(update) = subtree_update {
-                    modified_subtrees.push(update);
+                    subtree_updates.push(update);
                 }
             }
 
-            // Apply in-memory mutations
-            for (index, mutation) in in_memory_mutations {
-                match mutation {
-                    NodeMutation::Removal => self.remove_inner_node(index),
-                    NodeMutation::Addition(node) => self.insert_inner_node(index, node),
-                };
-            }
-
-            // Collect modified subtrees directly into the updates vector.
-            subtree_updates.extend(modified_subtrees);
-
-            // Prepare leaves for the next depth level
+            // Pass the new roots up so the next level can be hashed before the cache changes.
             leaves = SubtreeLeavesIter::from_leaves(&mut subtree_roots).collect();
 
             debug_assert!(!leaves.is_empty());
         }
 
         let new_root = leaves[0][0].hash;
-        self.in_memory_nodes_mut()[ROOT_MEMORY_INDEX] = new_root;
 
         // Build leaf updates for storage (convert Empty to None for deletion)
         let mut leaf_update_map = leaf_map;
@@ -443,19 +417,13 @@ impl<S: SmtStorage> LargeSmt<S> {
             leaf_update_map.insert(idx, leaf_opt);
         }
 
-        // Atomic update to storage
         let updates = StorageUpdates::from_parts(
             leaf_update_map,
             subtree_updates,
             leaf_count_delta,
             entry_count_delta,
         );
-        self.storage.apply(updates)?;
-
-        // Update cached counts
-        self.leaf_count = self.leaf_count.saturating_add_signed(leaf_count_delta);
-        self.entry_count = self.entry_count.saturating_add_signed(entry_count_delta);
-
+        self.commit_updates(updates, in_memory_mutations, new_root)?;
         Ok(new_root)
     }
 
@@ -538,13 +506,8 @@ impl<S: SmtStorage> LargeSmt<S> {
         })
     }
 
-    /// Applies prepared mutations to the tree, updating storage.
-    ///
-    /// Note: This and [`insert_batch()`](Self::insert_batch) are the only two methods that
-    /// persist changes to storage.
+    /// Applies prepared leaf and node updates to the tree.
     fn apply_prepared_mutations(&mut self, prepared: PreparedMutations) -> LargeSmtResult<()> {
-        use NodeMutation::*;
-
         let PreparedMutations {
             old_root: _,
             new_root,
@@ -554,25 +517,15 @@ impl<S: SmtStorage> LargeSmt<S> {
             mut leaf_map,
         } = prepared;
 
-        // Update the root in memory
-        self.in_memory_nodes_mut()[ROOT_MEMORY_INDEX] = new_root;
+        let mut in_memory_mutations = Vec::new();
 
-        // Process node mutations - group by subtree and apply in batch
-        // Since mutations are sorted by subtree root, we can process them in groups
+        // Mutations for each stored subtree are contiguous.
         let mut current_subtree_root: Option<NodeIndex> = None;
         let mut current_batch: Vec<(NodeIndex, NodeMutation)> = Vec::new();
 
         for (index, mutation) in sorted_node_mutations {
             if index.depth() < IN_MEMORY_DEPTH {
-                // In-memory mutations are applied directly
-                match mutation {
-                    Removal => {
-                        SparseMerkleTree::<SMT_DEPTH>::remove_inner_node(self, index);
-                    },
-                    Addition(node) => {
-                        SparseMerkleTree::<SMT_DEPTH>::insert_inner_node(self, index, node);
-                    },
-                };
+                in_memory_mutations.push((index, mutation));
             } else {
                 let subtree_root_index = Subtree::find_subtree_root(index);
 
@@ -664,12 +617,30 @@ impl<S: SmtStorage> LargeSmt<S> {
             leaf_count_delta,
             entry_count_delta,
         );
+        self.commit_updates(updates, in_memory_mutations, new_root)
+    }
+
+    /// Writes the batch to storage before updating the cached upper nodes, root, and counts.
+    fn commit_updates(
+        &mut self,
+        updates: StorageUpdates,
+        in_memory_mutations: Vec<(NodeIndex, NodeMutation)>,
+        new_root: Word,
+    ) -> LargeSmtResult<()> {
+        let leaf_count_delta = updates.leaf_count_delta();
+        let entry_count_delta = updates.entry_count_delta();
         self.storage.apply(updates)?;
 
-        // Update cached counts
+        for (index, mutation) in in_memory_mutations {
+            debug_assert!(index.depth() < IN_MEMORY_DEPTH);
+            match mutation {
+                NodeMutation::Removal => self.remove_inner_node(index),
+                NodeMutation::Addition(node) => self.insert_inner_node(index, node),
+            };
+        }
+        self.set_root(new_root);
         self.leaf_count = self.leaf_count.saturating_add_signed(leaf_count_delta);
         self.entry_count = self.entry_count.saturating_add_signed(entry_count_delta);
-
         Ok(())
     }
 
@@ -792,6 +763,8 @@ impl<S: SmtStorage> LargeSmt<S> {
     /// - [`MerkleError::ConflictingRoots`] if the mutation set's old root differs from the current
     ///   tree root. The error is wrapped in [`LargeSmtError::Merkle`].
     /// - [`LargeSmtError::Storage`] if a storage operation fails.
+    ///
+    /// A storage error leaves the tree unchanged.
     pub fn apply_mutations(
         &mut self,
         mutations: MutationSet<SMT_DEPTH, Word, Word>,
@@ -807,7 +780,7 @@ impl<S: SmtStorage> LargeSmt<S> {
     /// Applying the reverse set to the updated tree reverts the changes.
     ///
     /// # Errors
-    /// See [`Self::apply_mutations()`] for the errors this method can return.
+    /// See [`Self::apply_mutations()`] for errors and their effect on the tree.
     pub fn apply_mutations_with_reversion(
         &mut self,
         mutations: MutationSet<SMT_DEPTH, Word, Word>,

@@ -32,6 +32,8 @@ use crate::{
 pub struct MemoryStorage {
     pub leaves: Map<u64, SmtLeaf>,
     pub subtrees: Map<NodeIndex, Subtree>,
+    #[cfg(test)]
+    pub(crate) fail_apply: bool,
 }
 
 impl MemoryStorage {
@@ -39,7 +41,12 @@ impl MemoryStorage {
     ///
     /// Initializes empty maps for leaves and subtrees.
     pub fn new() -> Self {
-        Self { leaves: Map::new(), subtrees: Map::new() }
+        Self {
+            leaves: Map::new(),
+            subtrees: Map::new(),
+            #[cfg(test)]
+            fail_apply: false,
+        }
     }
 
     /// Converts this storage into a read-only snapshot.
@@ -281,6 +288,11 @@ impl SmtStorage for MemoryStorage {
     /// # Errors
     /// Returns [`StorageError::Unsupported`] if a subtree's storage and root indices differ.
     fn apply(&mut self, updates: StorageUpdates) -> StorageResult<()> {
+        #[cfg(test)]
+        if self.fail_apply {
+            return Err(StorageError::Backend("injected write failure".into()));
+        }
+
         let StorageUpdateParts {
             leaf_updates,
             subtree_updates,
