@@ -58,7 +58,9 @@ impl<S: SmtStorageReader> LargeSmt<S> {
     /// [`Self::load_with_root()`].
     ///
     /// # Errors
-    /// Returns an error if fetching data from storage fails.
+    /// - Returns [`LargeSmtError::InconsistentStorage`] if storage reports leaves but no top-level
+    ///   subtree roots.
+    /// - Returns a storage error if reading from the backend fails.
     ///
     /// # Example
     /// ```no_run
@@ -78,13 +80,13 @@ impl<S: SmtStorageReader> LargeSmt<S> {
     /// This method reconstructs the in-memory top of the tree from the cached in-memory-depth
     /// subtree hashes, computes the root, and validates it against `expected_root`.
     ///
-    /// Use this method when reloading a tree to ensure the storage contains the expected
-    /// data and hasn't been corrupted or tampered with.
+    /// Pass a trusted root when reloading a tree. The comparison covers the cached subtree
+    /// hashes. Verifying individual leaf and subtree records requires reading those records.
     ///
     /// # Errors
     /// - Returns [`LargeSmtError::RootMismatch`] if the reconstructed root does not match
     ///   `expected_root`.
-    /// - Returns a storage error if fetching data from storage fails.
+    /// - Propagates storage and consistency errors from [`Self::load`].
     ///
     /// # Example
     /// ```no_run
@@ -149,6 +151,11 @@ impl<S: SmtStorageReader> LargeSmt<S> {
 
         // Get the tops of subtrees from storage; these become the leaves of the in-memory tree
         let in_memory_tree_leaves = storage.get_top_subtree_roots()?;
+        if in_memory_tree_leaves.is_empty() {
+            return Err(LargeSmtError::InconsistentStorage(
+                "storage has leaves but no subtree roots at the in-memory depth".into(),
+            ));
+        }
 
         // Convert in-memory top of tree leaves to SubtreeLeaf
         let mut leaf_subtrees: Vec<SubtreeLeaf> = in_memory_tree_leaves

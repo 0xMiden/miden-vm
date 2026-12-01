@@ -950,6 +950,16 @@ fn test_flat_layout_children_relationship() {
     }
 }
 
+#[test]
+fn load_rejects_leaves_without_top_subtree_roots() {
+    let mut storage = MemoryStorage::new();
+    let word = Word::new([ONE; 4]);
+    let leaf = SmtLeaf::new_single(word, word);
+    storage.set_leaves([(leaf.index().position(), leaf)].into()).unwrap();
+
+    assert!(matches!(LargeSmt::load(storage), Err(LargeSmtError::InconsistentStorage(_))));
+}
+
 /// Verifies that a snapshot produced by `MemoryStorage::reader()` returns correct top subtree
 /// roots from `get_top_subtree_roots()`, and that loading a `LargeSmt` from that snapshot
 /// reconstructs the same root as the original tree.

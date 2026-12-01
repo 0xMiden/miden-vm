@@ -64,6 +64,7 @@
 - Fixed `RocksDbStorage` and its snapshot reader to return `StorageError::Unsupported` for inner-node operations at leaf depth.
 - Fixed RocksDB subtree reads, writes, and removals to return `StorageError::Unsupported` for unsupported root depths.
 - Fixed RocksDB subtree writes to remove the cached root hash when a top-level subtree loses its root node.
+- [BREAKING] Added `LargeSmtError::InconsistentStorage`. `LargeSmt::load` and `load_with_root` return it when storage reports leaves but no top-level subtree roots.
 
 ## v0.36.7 (2026-12-03)
 
