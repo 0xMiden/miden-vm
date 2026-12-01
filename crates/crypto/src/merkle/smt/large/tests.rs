@@ -235,6 +235,33 @@ fn test_with_entries_rejects_non_empty_storage() {
 }
 
 #[test]
+fn memory_storage_rejects_mismatched_subtree_without_writing() {
+    use super::{StorageError, StorageUpdates, Subtree, SubtreeUpdate};
+    use crate::merkle::{NodeIndex, smt::InnerNode};
+
+    let mut storage = MemoryStorage::new();
+    let root = NodeIndex::new(IN_MEMORY_DEPTH, 0).unwrap();
+    let key = Word::new([ONE; Word::NUM_ELEMENTS]);
+    let node = InnerNode { left: key, right: key };
+    let mut subtree = Subtree::new(root);
+    subtree.insert_inner_node(root, node.clone());
+    storage.set_subtree(&subtree).unwrap();
+
+    let leaf = SmtLeaf::new_single(key, key);
+    let leaves = Map::from_iter([(leaf.index().position(), Some(leaf))]);
+    let subtrees = [
+        SubtreeUpdate::Delete { index: root },
+        SubtreeUpdate::Store { index: root.sibling(), subtree },
+    ];
+    let updates = StorageUpdates::from_parts(leaves, subtrees, 1, 1);
+
+    assert_matches!(storage.apply(updates), Err(StorageError::Unsupported(_)));
+    assert!(storage.leaves.is_empty());
+    assert_eq!(storage.get_inner_node(root).unwrap(), Some(node));
+    assert!(!storage.subtrees.contains_key(&root.sibling()));
+}
+
+#[test]
 fn memory_storage_rejects_invalid_inner_node_depths() {
     use super::StorageError;
     use crate::merkle::{NodeIndex, smt::InnerNode};

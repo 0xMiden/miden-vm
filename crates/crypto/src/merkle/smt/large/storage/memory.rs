@@ -1,8 +1,8 @@
 use alloc::{boxed::Box, vec::Vec};
 
 use super::{
-    SmtStorage, SmtStorageReader, StorageResult, StorageUpdateParts, StorageUpdates, SubtreeUpdate,
-    subtree_root_for_inner_node,
+    SmtStorage, SmtStorageReader, StorageError, StorageResult, StorageUpdateParts, StorageUpdates,
+    SubtreeUpdate, subtree_root_for_inner_node,
 };
 use crate::{
     EMPTY_WORD, Map, MapEntry, Word,
@@ -276,11 +276,10 @@ impl SmtStorage for MemoryStorage {
         Ok(inner_node)
     }
 
-    /// Applies a set of updates atomically to the storage.
+    /// Applies the leaf and subtree updates atomically.
     ///
-    /// This method handles updates to:
-    /// - Leaves: Inserts new or updated leaves, removes specified leaves.
-    /// - Subtrees: Inserts new or updated subtrees, removes specified subtrees.
+    /// # Errors
+    /// Returns [`StorageError::Unsupported`] if a subtree's storage and root indices differ.
     fn apply(&mut self, updates: StorageUpdates) -> StorageResult<()> {
         let StorageUpdateParts {
             leaf_updates,
@@ -288,6 +287,18 @@ impl SmtStorage for MemoryStorage {
             leaf_count_delta: _,
             entry_count_delta: _,
         } = updates.into_parts();
+
+        // Check all subtree root indices before writing to either map.
+        for update in &subtree_updates {
+            if let SubtreeUpdate::Store { index, subtree } = update
+                && subtree.root_index() != *index
+            {
+                return Err(StorageError::Unsupported(format!(
+                    "subtree rooted at {:?} cannot be stored at {index:?}",
+                    subtree.root_index()
+                )));
+            }
+        }
 
         for (index, leaf_opt) in leaf_updates {
             if let Some(leaf) = leaf_opt {
