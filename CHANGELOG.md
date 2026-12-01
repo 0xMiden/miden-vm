@@ -60,6 +60,7 @@
 - Fixed `PartialMerkleTree::print` to visit only stored nodes, including in trees of depth 64.
 - Fixed `MemoryStorage` to return `StorageError::Unsupported` when reading, writing, or removing an inner node at leaf depth.
 - Fixed `MemoryStorage::apply` to reject a batch if a subtree's storage index differs from its root index.
+- Fixed the persistent backend of `LargeSmtForest` to accept replacements in a full leaf and return `MerkleError::TooManyLeafEntries` when the final entry count exceeds its capacity.
 
 ## v1.0.0-rc.1 (2026-11-14)
 

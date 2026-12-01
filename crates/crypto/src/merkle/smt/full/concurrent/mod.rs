@@ -8,7 +8,9 @@ use super::{
     EmptySubtreeRoots, InnerNode, InnerNodes, Leaves, MerkleError, MutationSet, NodeIndex,
     SMT_DEPTH, Smt, SmtLeaf, SparseMerkleTreeReader, Word,
 };
-use crate::merkle::smt::{Map, NodeMutation, NodeMutations, SmtLeafError, sort_removals_first};
+use crate::merkle::smt::{
+    Map, NodeMutation, NodeMutations, SmtLeafError, leaf_insert_error, sort_removals_first,
+};
 
 #[cfg(test)]
 mod tests;
@@ -321,14 +323,9 @@ impl Smt {
 
                 if value != old_value {
                     // Update the leaf and track the new key-value pair
-                    leaf = self.construct_prospective_leaf(leaf, &key, &value).map_err(
-                        |e| match e {
-                            SmtLeafError::TooManyLeafEntries { actual } => {
-                                MerkleError::TooManyLeafEntries { actual }
-                            },
-                            other => panic!("unexpected SmtLeaf::insert error: {other:?}"),
-                        },
-                    )?;
+                    leaf = self
+                        .construct_prospective_leaf(leaf, &key, &value)
+                        .map_err(leaf_insert_error)?;
                     new_pairs.insert(key, value);
                     leaf_changed = true;
                 }

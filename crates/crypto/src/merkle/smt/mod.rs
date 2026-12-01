@@ -198,13 +198,9 @@ pub(crate) trait SparseMerkleTreeReader<const DEPTH: u8> {
             let old_leaf =
                 new_leaves.remove(&leaf_index.position()).unwrap_or_else(|| self.get_leaf(&key));
 
-            let new_leaf =
-                self.construct_prospective_leaf(old_leaf, &key, &value).map_err(|e| match e {
-                    SmtLeafError::TooManyLeafEntries { actual } => {
-                        MerkleError::TooManyLeafEntries { actual }
-                    },
-                    other => panic!("unexpected SmtLeaf::insert error: {other:?}"),
-                })?;
+            let new_leaf = self
+                .construct_prospective_leaf(old_leaf, &key, &value)
+                .map_err(leaf_insert_error)?;
 
             let mut new_child_hash = Self::hash_leaf(&new_leaf);
             new_leaves.insert(leaf_index.position(), new_leaf);
@@ -762,6 +758,13 @@ impl<const DEPTH: u8, K: Eq + Hash, V> MutationSet<DEPTH, K, V> {
             new_pairs: new_pairs.into_iter().collect(),
             new_root,
         }
+    }
+}
+
+fn leaf_insert_error(error: SmtLeafError) -> MerkleError {
+    match error {
+        SmtLeafError::TooManyLeafEntries { actual } => MerkleError::TooManyLeafEntries { actual },
+        other => MerkleError::InternalError(other.to_string()),
     }
 }
 
