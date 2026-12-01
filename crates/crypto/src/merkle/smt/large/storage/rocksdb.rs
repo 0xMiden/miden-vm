@@ -10,14 +10,14 @@ use rocksdb::{
 
 use super::{
     SmtStorage, SmtStorageReader, StorageError, StorageResult, StorageUpdateParts, StorageUpdates,
-    SubtreeUpdate,
+    SubtreeUpdate, subtree_root_for_inner_node,
 };
 use crate::{
     EMPTY_WORD, Word,
     merkle::{
         NodeIndex,
         smt::{
-            InnerNode, Map, SMT_DEPTH, SmtLeaf,
+            InnerNode, Map, SmtLeaf,
             large::{IN_MEMORY_DEPTH, subtree::Subtree},
             persistent_hash::ensure_hash_scheme,
         },
@@ -1603,17 +1603,6 @@ fn subtree_root_from_key_bytes(
     Ok(NodeIndex::new_unchecked(depth, value))
 }
 
-/// Returns the root of the stored subtree containing the given inner node.
-fn subtree_root_for_inner_node(index: NodeIndex) -> StorageResult<NodeIndex> {
-    let depth = index.depth();
-    if !(IN_MEMORY_DEPTH..SMT_DEPTH).contains(&depth) {
-        return Err(StorageError::Unsupported(format!(
-            "inner node depth {depth} is outside the storage range {IN_MEMORY_DEPTH}..{SMT_DEPTH}"
-        )));
-    }
-    Ok(Subtree::find_subtree_root(index))
-}
-
 impl From<rocksdb::Error> for StorageError {
     fn from(e: rocksdb::Error) -> Self {
         StorageError::Backend(Box::new(e))
@@ -1862,7 +1851,7 @@ impl Iterator for RocksDbSnapshotSubtreeIterator<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::merkle::smt::{EmptySubtreeRoots, persistent_hash::HASH_SCHEME_KEY};
+    use crate::merkle::smt::{EmptySubtreeRoots, SMT_DEPTH, persistent_hash::HASH_SCHEME_KEY};
 
     fn open_raw_db(path: &std::path::Path) -> DB {
         let options = Options::default();
