@@ -74,7 +74,10 @@ pub trait SmtStorageReader: 'static + fmt::Debug + Send + Sync {
     /// will be `Some(SmtLeaf)` if found, or `None` if not found.
     fn get_leaves(&self, indices: &[u64]) -> StorageResult<Vec<Option<SmtLeaf>>>;
 
-    /// Returns true if the storage has any leaves.
+    /// Returns true if storage contains at least one leaf.
+    ///
+    /// Tree initialization uses this result to check the leaf count. Backends that cache the
+    /// count must check for stored leaves independently.
     ///
     /// # Errors
     /// Returns `StorageError` if the storage read operation fails.

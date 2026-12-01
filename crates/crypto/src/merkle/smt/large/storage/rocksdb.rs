@@ -425,12 +425,13 @@ impl SmtStorageReader for RocksDbStorage {
             .collect()
     }
 
-    /// Returns true if the storage has any leaves.
+    /// Returns true if the storage contains a leaf row, even if the stored count is stale.
     ///
     /// # Errors
     /// Returns `StorageError` if the storage read operation fails.
     fn has_leaves(&self) -> StorageResult<bool> {
-        Ok(self.leaf_count()? > 0)
+        let cf = self.cf_handle(LEAVES_CF)?;
+        has_leaf_row(self.db.raw_iterator_cf(cf))
     }
 
     /// Retrieves the subtree rooted at `index`, or `None` if it is absent.
@@ -1482,6 +1483,12 @@ impl AsRef<[u8]> for KeyBytes {
 // HELPERS
 // --------------------------------------------------------------------------------------------
 
+fn has_leaf_row(mut iter: rocksdb::DBRawIterator<'_>) -> StorageResult<bool> {
+    iter.seek_to_first();
+    iter.status()?;
+    Ok(iter.valid())
+}
+
 /// Deserializes an index (u64) from a RocksDB key byte slice.
 /// Expects `key_bytes` to be exactly 8 bytes long.
 ///
@@ -1687,9 +1694,10 @@ impl SmtStorageReader for RocksDbSnapshotStorage {
             .collect()
     }
 
-    /// Returns true if the snapshot has any leaves.
+    /// Returns true if the snapshot contains a leaf row, even if the stored count is stale.
     fn has_leaves(&self) -> StorageResult<bool> {
-        Ok(self.leaf_count()? > 0)
+        let cf = self.cf_handle(LEAVES_CF)?;
+        has_leaf_row(self.inner.snapshot.raw_iterator_cf(cf))
     }
 
     /// Retrieves a single SMT Subtree by its root `NodeIndex` from the snapshot.

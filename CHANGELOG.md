@@ -66,6 +66,7 @@
 - Fixed RocksDB subtree reads, writes, and removals to return `StorageError::Unsupported` for unsupported root depths.
 - Fixed RocksDB subtree writes to remove the cached root hash when a top-level subtree loses its root node.
 - [BREAKING] Added `LargeSmtError::InconsistentStorage`. `LargeSmt::load` and `load_with_root` return it when storage reports leaves but no top-level subtree roots.
+- Fixed `LargeSmt` to reject a populated RocksDB store with a zero leaf count and to reject entry counts outside the bounds for the reported number of leaves.
 
 ## v0.36.7 (2026-12-03)
 

@@ -713,10 +713,67 @@ fn rocksdb_recount_preserves_counts_on_an_empty_leaf_row() {
     // The recount visits the valid leaf before the empty row. Neither count may be committed.
     storage.apply(StorageUpdates::from_parts(leaves, [], 0, 0)).unwrap();
 
+    assert!(matches!(
+        LargeSmt::load(storage.clone()),
+        Err(LargeSmtError::InconsistentStorage(_))
+    ));
     let err = storage.recompute_counts().unwrap_err();
     assert!(matches!(err, StorageError::Unsupported(message) if message.contains("index 17")));
     assert_eq!((storage.leaf_count().unwrap(), storage.entry_count().unwrap()), (0, 0));
 
     storage.remove_leaf(17).unwrap();
     assert_eq!(storage.recompute_counts().unwrap(), (1, 1));
+}
+
+#[test]
+fn rocksdb_stale_counts_do_not_hide_stored_leaves() {
+    let dir = TempDir::new().unwrap();
+    let open = || RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
+    let storage = open();
+    let empty_snapshot = storage.reader().unwrap();
+    let tree = LargeSmt::with_entries(storage, generate_entries(1)).unwrap();
+    let root = tree.root();
+    assert!(!empty_snapshot.has_leaves().unwrap());
+    drop((empty_snapshot, tree));
+
+    set_raw_counts(dir.path(), 0, 0);
+    let mut storage = open();
+    let snapshot = storage.reader().unwrap();
+    assert!(storage.has_leaves().unwrap());
+    assert!(snapshot.has_leaves().unwrap());
+    assert!(matches!(LargeSmt::new(storage.clone()), Err(LargeSmtError::StorageNotEmpty)));
+    assert!(LargeSmt::with_entries(storage.clone(), []).is_err());
+    assert!(matches!(
+        LargeSmt::load_with_root(storage.clone(), root),
+        Err(LargeSmtError::InconsistentStorage(_))
+    ));
+
+    assert_eq!(storage.recompute_counts().unwrap(), (1, 1));
+    let tree = LargeSmt::load_with_root(storage, root).unwrap();
+    assert_eq!((tree.num_leaves(), tree.num_entries()), (1, 1));
+    assert!(matches!(LargeSmt::load(snapshot), Err(LargeSmtError::InconsistentStorage(_))));
+}
+
+#[test]
+fn rocksdb_load_rejects_impossible_counts() {
+    let dir = TempDir::new().unwrap();
+    let open = || RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
+    drop(open());
+    for (leaves, entries) in [(1, 1), (0, 1)] {
+        set_raw_counts(dir.path(), leaves, entries);
+        let storage = open();
+        assert!(!storage.has_leaves().unwrap());
+        assert!(matches!(
+            LargeSmt::new(storage.clone()),
+            Err(LargeSmtError::InconsistentStorage(_))
+        ));
+        assert!(matches!(LargeSmt::load(storage), Err(LargeSmtError::InconsistentStorage(_))));
+    }
+
+    set_raw_counts(dir.path(), 0, 0);
+    drop(LargeSmt::with_entries(open(), generate_entries(1)).unwrap());
+    for entries in [0, MAX_LEAF_ENTRIES as u64 + 1] {
+        set_raw_counts(dir.path(), 1, entries);
+        assert!(matches!(LargeSmt::load(open()), Err(LargeSmtError::InconsistentStorage(_))));
+    }
 }
