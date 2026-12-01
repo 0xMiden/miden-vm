@@ -10,7 +10,7 @@ use rocksdb::{
 
 use super::{
     SmtStorage, SmtStorageReader, StorageError, StorageResult, StorageUpdateParts, StorageUpdates,
-    SubtreeUpdate, subtree_root_for_inner_node,
+    SubtreeUpdate, check_leaf, check_leaf_index, subtree_root_for_inner_node,
 };
 use crate::{
     EMPTY_WORD, Word,
@@ -246,8 +246,9 @@ impl RocksDbStorage {
     /// - [`StorageError::BadKeyLen`] or [`StorageError::Value`] if a leaf key or value cannot be
     ///   decoded.
     /// - [`StorageError::Unsupported`] if a required column family is missing, the entry count
-    ///   exceeds `usize::MAX`, or a stored leaf is empty. For an empty leaf, remove the row at the
-    ///   reported index with [`SmtStorage::remove_leaf`] before retrying.
+    ///   exceeds `usize::MAX`, or a leaf is empty or stored under the wrong index. For an empty
+    ///   leaf at its correct index, remove the row with [`SmtStorage::remove_leaf`] before
+    ///   retrying.
     /// - [`StorageError::Backend`] if a RocksDB read or write fails.
     pub fn recompute_counts(&mut self) -> StorageResult<(usize, usize)> {
         let (mut leaf_count, mut entry_count) = (0usize, 0usize);
@@ -429,42 +430,26 @@ impl SmtStorageReader for RocksDbStorage {
     /// Retrieves the leaf at `index`, or returns `None` if the row is absent.
     ///
     /// # Errors
-    /// - [`StorageError::Unsupported`] if the leaves column family is missing.
+    /// - [`StorageError::Unsupported`] if the leaves column family is missing or a leaf is stored
+    ///   under the wrong index.
     /// - [`StorageError::Backend`] if a RocksDB read fails.
     /// - [`StorageError::Value`] if the stored leaf cannot be decoded.
     fn get_leaf(&self, index: u64) -> StorageResult<Option<SmtLeaf>> {
         let cf = self.cf_handle(LEAVES_CF)?;
         let key = Self::index_db_key(index);
-        match self.db.get_cf(cf, key)? {
-            Some(bytes) => {
-                let leaf = SmtLeaf::read_from_bytes_with_budget(&bytes, bytes.len())?;
-                Ok(Some(leaf))
-            },
-            None => Ok(None),
-        }
+        let bytes = self.db.get_cf(cf, key)?;
+        bytes.map(|bytes| decode_leaf(index, &bytes)).transpose()
     }
 
-    /// Retrieves multiple SMT leaf nodes by their logical `indices` using RocksDB's `multi_get_cf`.
+    /// Returns one leaf per requested index, in input order, with `None` for each missing row.
     ///
     /// # Errors
-    /// - [`StorageError::Unsupported`] if the leaves column family is missing.
+    /// - [`StorageError::Unsupported`] if the leaves column family is missing or a leaf is stored
+    ///   under the wrong index.
     /// - [`StorageError::Backend`] if a RocksDB read fails.
     /// - [`StorageError::Value`] if any retrieved leaf data is corrupt.
     fn get_leaves(&self, indices: &[u64]) -> StorageResult<Vec<Option<SmtLeaf>>> {
-        let cf = self.cf_handle(LEAVES_CF)?;
-        let db_keys: Vec<[u8; 8]> = indices.iter().map(|&idx| Self::index_db_key(idx)).collect();
-        let results = self.db.multi_get_cf(db_keys.iter().map(|k| (cf, k.as_ref())));
-
-        results
-            .into_iter()
-            .map(|result| match result {
-                Ok(Some(bytes)) => {
-                    Ok(Some(SmtLeaf::read_from_bytes_with_budget(&bytes, bytes.len())?))
-                },
-                Ok(None) => Ok(None),
-                Err(e) => Err(e.into()),
-            })
-            .collect()
+        read_leaves(&self.db, indices, &ReadOptions::default())
     }
 
     /// Returns true if the storage contains a leaf row, even if the stored count is stale.
@@ -530,8 +515,7 @@ impl SmtStorageReader for RocksDbStorage {
     /// are returned as iterator items.
     ///
     /// # Errors
-    /// - `StorageError::Backend`: If the leaves column family is missing or a RocksDB error occurs
-    ///   during iterator creation.
+    /// Returns [`StorageError::Unsupported`] if the leaves column family is missing.
     fn iter_leaves(
         &self,
     ) -> StorageResult<Box<dyn Iterator<Item = StorageResult<(u64, SmtLeaf)>> + '_>> {
@@ -611,14 +595,15 @@ impl SmtStorage for RocksDbStorage {
     /// - [`StorageError::Leaf`] if adding a new key would exceed the leaf's capacity.
     /// - [`StorageError::Value`] if the stored leaf cannot be decoded.
     /// - [`StorageError::BadValueLen`] if either stored count has the wrong length.
-    /// - [`StorageError::Unsupported`] if a required column family is missing, a stored count is
-    ///   too small to account for the old leaf, or a resulting count exceeds `usize::MAX`.
+    /// - [`StorageError::Unsupported`] if the key or stored leaf belongs to another index, a
+    ///   required column family is missing, or adjusting the counts would underflow or overflow.
     /// - [`StorageError::Backend`] if a RocksDB read or write fails.
     ///
     /// # Panics
     /// Panics in debug builds if `value` is `EMPTY_WORD`.
     fn insert_value(&mut self, index: u64, key: Word, value: Word) -> StorageResult<Option<Word>> {
         debug_assert_ne!(value, EMPTY_WORD);
+        check_leaf_index(index, key.into())?;
 
         let stored_leaf = self.get_leaf(index)?;
         let previous_entries = stored_leaf.as_ref().map(SmtLeaf::num_entries);
@@ -644,10 +629,11 @@ impl SmtStorage for RocksDbStorage {
     /// # Errors
     /// - [`StorageError::Value`] if the stored leaf cannot be decoded.
     /// - [`StorageError::BadValueLen`] if either stored count has the wrong length.
-    /// - [`StorageError::Unsupported`] if a required column family is missing or a stored count is
-    ///   too small to account for the leaf.
+    /// - [`StorageError::Unsupported`] if the key or stored leaf belongs to another index, a
+    ///   required column family is missing, or a stored count is too small to account for the leaf.
     /// - [`StorageError::Backend`] if a RocksDB read or write fails.
     fn remove_value(&mut self, index: u64, key: Word) -> StorageResult<Option<Word>> {
+        check_leaf_index(index, key.into())?;
         let Some(mut leaf) = self.get_leaf(index)? else {
             return Ok(None);
         };
@@ -669,8 +655,9 @@ impl SmtStorage for RocksDbStorage {
     /// # Errors
     /// - [`StorageError::Value`] if a leaf being replaced cannot be decoded.
     /// - [`StorageError::BadValueLen`] if a stored count has the wrong length.
-    /// - [`StorageError::Unsupported`] if a required column family is missing, a stored count is
-    ///   smaller than the contribution being replaced, or a resulting count exceeds `usize::MAX`.
+    /// - [`StorageError::Unsupported`] if a leaf belongs to another index, a required column family
+    ///   is missing, or adjusting the counts would underflow or overflow.
+    /// - [`StorageError::Leaf`] if a supplied multiple-entry leaf is invalid.
     /// - [`StorageError::Backend`] if a RocksDB read or write fails.
     fn set_leaves(&mut self, leaves: Map<u64, SmtLeaf>) -> StorageResult<()> {
         if leaves.is_empty() {
@@ -679,6 +666,7 @@ impl SmtStorage for RocksDbStorage {
 
         let mut updates = StorageUpdates::new();
         for (index, leaf) in leaves {
+            check_leaf(index, &leaf)?;
             updates.insert_leaf(index, leaf);
         }
         self.apply(updates)
@@ -688,14 +676,14 @@ impl SmtStorage for RocksDbStorage {
     /// The row deletion and the updated leaf and entry counts are written in the same batch.
     /// Callers are responsible for recomputing and persisting the corresponding inner nodes.
     ///
-    /// If an empty row blocks [`Self::recompute_counts`], remove it and retry the recount.
-    /// Removal of an empty row also works when the stored counts are missing or malformed.
+    /// If an empty leaf at its correct index blocks [`Self::recompute_counts`], remove it and retry
+    /// the recount. Removal also works when the stored counts are missing or malformed.
     ///
     /// # Errors
     /// - [`StorageError::Value`] if the stored leaf cannot be decoded.
     /// - [`StorageError::BadValueLen`] if a count needed to remove a nonempty leaf is malformed.
-    /// - [`StorageError::Unsupported`] if a required column family is missing or a stored count is
-    ///   too small to account for a nonempty leaf.
+    /// - [`StorageError::Unsupported`] if the leaf belongs to another index, a required column
+    ///   family is missing, or a stored count is too small to account for a nonempty leaf.
     /// - [`StorageError::Backend`] if a RocksDB read or write fails.
     fn remove_leaf(&mut self, index: u64) -> StorageResult<Option<SmtLeaf>> {
         let Some(leaf) = self.get_leaf(index)? else {
@@ -875,9 +863,10 @@ impl SmtStorage for RocksDbStorage {
     /// All operations in the batch are applied atomically by RocksDB.
     ///
     /// # Errors
-    /// - [`StorageError::Unsupported`] if a subtree's storage and root indices differ, its root
-    ///   depth is unsupported, a required column family is missing, or the count update would
-    ///   underflow or overflow.
+    /// - [`StorageError::Unsupported`] if a leaf or subtree belongs to another index, the subtree
+    ///   depth is unsupported, a required column family is missing, or adjusting the counts would
+    ///   overflow or underflow.
+    /// - [`StorageError::Leaf`] if a supplied multiple-entry leaf is invalid.
     /// - [`StorageError::Value`] if a previous leaf needed to derive counts cannot be decoded.
     /// - [`StorageError::BadValueLen`] if a stored count has the wrong length.
     /// - [`StorageError::Backend`] if a RocksDB read or write fails.
@@ -944,7 +933,10 @@ impl SmtStorage for RocksDbStorage {
         for (index, maybe_leaf) in leaf_updates {
             let key = Self::index_db_key(index);
             match maybe_leaf {
-                Some(leaf) => batch.put_cf(leaves_cf, key, leaf.to_bytes()),
+                Some(leaf) => {
+                    check_leaf(index, &leaf)?;
+                    batch.put_cf(leaves_cf, key, leaf.to_bytes());
+                },
                 None => batch.delete_cf(leaves_cf, key),
             }
         }
@@ -989,11 +981,9 @@ impl Iterator for RocksDbDirectLeafIterator<'_> {
 
     fn next(&mut self) -> Option<Self::Item> {
         self.iter.next().map(|result| {
-            result.map_err(StorageError::from).and_then(|(key_bytes, value_bytes)| {
-                let leaf_idx = index_from_key_bytes(&key_bytes)?;
-                let leaf = SmtLeaf::read_from_bytes_with_budget(&value_bytes, value_bytes.len())?;
-                Ok((leaf_idx, leaf))
-            })
+            let (key, value) = result?;
+            let index = index_from_key_bytes(&key)?;
+            Ok((index, decode_leaf(index, &value)?))
         })
     }
 }
@@ -1469,6 +1459,12 @@ fn has_leaf_row(mut iter: rocksdb::DBRawIterator<'_>) -> StorageResult<bool> {
     Ok(iter.valid())
 }
 
+fn decode_leaf(index: u64, bytes: &[u8]) -> StorageResult<SmtLeaf> {
+    let leaf = SmtLeaf::read_from_bytes_with_budget(bytes, bytes.len())?;
+    check_leaf_index(index, leaf.index())?;
+    Ok(leaf)
+}
+
 /// Deserializes an index (u64) from a RocksDB key byte slice.
 /// Expects `key_bytes` to be exactly 8 bytes long.
 ///
@@ -1495,6 +1491,21 @@ fn read_count(what: &'static str, bytes: &[u8]) -> StorageResult<usize> {
         found: bytes.len(),
     })?;
     Ok(usize::from_be_bytes(arr))
+}
+
+fn read_leaves(
+    db: &DB,
+    indices: &[u64],
+    options: &ReadOptions,
+) -> StorageResult<Vec<Option<SmtLeaf>>> {
+    let cf = column_family(db, LEAVES_CF)?;
+    let keys = indices.iter().map(|&index| (cf, RocksDbStorage::index_db_key(index)));
+    let rows = db.multi_get_cf_opt(keys, options);
+    indices
+        .iter()
+        .zip(rows)
+        .map(|(&index, row)| row?.map(|bytes| decode_leaf(index, &bytes)).transpose())
+        .collect()
 }
 
 /// Groups subtree reads by column family and restores the requested order.
@@ -1687,32 +1698,15 @@ impl SmtStorageReader for RocksDbSnapshotStorage {
     fn get_leaf(&self, index: u64) -> StorageResult<Option<SmtLeaf>> {
         let cf = self.cf_handle(LEAVES_CF)?;
         let key = RocksDbStorage::index_db_key(index);
-        match self.inner.snapshot.get_cf(cf, key)? {
-            Some(bytes) => {
-                let leaf = SmtLeaf::read_from_bytes_with_budget(&bytes, bytes.len())?;
-                Ok(Some(leaf))
-            },
-            None => Ok(None),
-        }
+        let bytes = self.inner.snapshot.get_cf(cf, key)?;
+        bytes.map(|bytes| decode_leaf(index, &bytes)).transpose()
     }
 
     /// Retrieves multiple SMT leaf nodes by their logical `indices` from the snapshot.
     fn get_leaves(&self, indices: &[u64]) -> StorageResult<Vec<Option<SmtLeaf>>> {
-        let cf = self.cf_handle(LEAVES_CF)?;
-        let db_keys: Vec<[u8; 8]> =
-            indices.iter().map(|&idx| RocksDbStorage::index_db_key(idx)).collect();
-        let results = self.inner.snapshot.multi_get_cf(db_keys.iter().map(|k| (cf, k.as_ref())));
-
-        results
-            .into_iter()
-            .map(|result| match result {
-                Ok(Some(bytes)) => {
-                    Ok(Some(SmtLeaf::read_from_bytes_with_budget(&bytes, bytes.len())?))
-                },
-                Ok(None) => Ok(None),
-                Err(e) => Err(e.into()),
-            })
-            .collect()
+        let mut options = ReadOptions::default();
+        options.set_snapshot(&self.inner.snapshot);
+        read_leaves(&self.inner.db, indices, &options)
     }
 
     /// Returns true if the snapshot contains a leaf row, even if the stored count is stale.

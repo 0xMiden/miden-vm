@@ -32,12 +32,11 @@ impl SmtLeaf {
     // CONSTRUCTORS
     // ---------------------------------------------------------------------------------------------
 
-    /// Returns a new leaf with the specified entries
+    /// Creates a leaf at `leaf_index`. An empty `entries` vector produces an empty leaf.
     ///
     /// # Errors
-    ///   - Returns an error if 2 keys in `entries` map to a different leaf index
-    ///   - Returns an error if 1 or more keys in `entries` map to a leaf index different from
-    ///     `leaf_index`
+    /// Returns an error if any key maps to a different index. Multiple entries must also meet the
+    /// size and ordering requirements of [`Self::new_multiple`].
     pub fn new(
         entries: Vec<(Word, Word)>,
         leaf_index: LeafIndex<SMT_DEPTH>,
@@ -59,13 +58,11 @@ impl SmtLeaf {
                 Ok(Self::new_single(key, value))
             },
             _ => {
-                let leaf = Self::new_multiple(entries)?;
-
-                // `new_multiple()` checked that all keys map to the same leaf index. We still need
-                // to ensure that leaf index is `leaf_index`.
-                if leaf.index() != leaf_index {
+                let leaf = Self::Multiple(entries);
+                let leaf_index_from_keys = leaf.checked_index()?;
+                if leaf_index_from_keys != leaf_index {
                     Err(SmtLeafError::InconsistentMultipleLeafIndices {
-                        leaf_index_from_keys: leaf.index(),
+                        leaf_index_from_keys,
                         leaf_index_supplied: leaf_index,
                     })
                 } else {
@@ -86,54 +83,16 @@ impl SmtLeaf {
         Self::Single((key, value))
     }
 
-    /// Returns a new multiple leaf with the specified entries. The leaf index is derived from the
-    /// entries' keys. Entries must be sorted by key in strictly increasing order, which is the
-    /// form that `SmtLeaf::insert` and `SmtLeaf::remove` maintain.
+    /// Creates a leaf with two or more entries at the same index. Keys must be in strictly
+    /// increasing order so insertion and removal can use binary search.
     ///
     /// # Errors
-    ///   - Returns an error if 2 keys in `entries` map to a different leaf index
-    ///   - Returns an error if the keys are not sorted in strictly increasing order (this also
-    ///     rejects repeated keys)
-    ///   - Returns an error if the number of entries exceeds [`MAX_LEAF_ENTRIES`]
+    /// Returns an error if there are fewer than two entries or more than [`MAX_LEAF_ENTRIES`],
+    /// if the keys map to different indices, or if a key is repeated or out of order.
     pub fn new_multiple(entries: Vec<(Word, Word)>) -> Result<Self, SmtLeafError> {
-        if entries.len() < 2 {
-            return Err(SmtLeafError::MultipleLeafRequiresTwoEntries(entries.len()));
-        }
-
-        if entries.len() > MAX_LEAF_ENTRIES {
-            return Err(SmtLeafError::TooManyLeafEntries { actual: entries.len() });
-        }
-
-        // Check that all keys map to the same leaf index and are strictly increasing, since
-        // `insert()` and `remove()` binary-search the entries.
-        {
-            let mut keys = entries.iter().map(|(key, _)| key);
-
-            let first_key = *keys.next().expect("ensured at least 2 entries");
-            let first_leaf_index: LeafIndex<SMT_DEPTH> = first_key.into();
-            let mut previous_key = first_key;
-
-            for &next_key in keys {
-                let next_leaf_index: LeafIndex<SMT_DEPTH> = next_key.into();
-
-                if next_leaf_index != first_leaf_index {
-                    return Err(SmtLeafError::InconsistentMultipleLeafKeys {
-                        key_1: first_key,
-                        key_2: next_key,
-                    });
-                }
-
-                if next_key <= previous_key {
-                    return Err(SmtLeafError::UnsortedMultipleLeafKeys {
-                        previous: previous_key,
-                        next: next_key,
-                    });
-                }
-                previous_key = next_key;
-            }
-        }
-
-        Ok(Self::Multiple(entries))
+        let leaf = Self::Multiple(entries);
+        leaf.checked_index()?;
+        Ok(leaf)
     }
 
     // PUBLIC ACCESSORS
@@ -173,16 +132,16 @@ impl SmtLeaf {
         matches!(self, Self::Empty(_))
     }
 
-    /// Returns the leaf's index in the [`super::Smt`]
+    /// Returns the leaf's index in the [`super::Smt`]. For a multiple-entry leaf, the first key
+    /// determines the index.
+    ///
+    /// # Panics
+    /// Panics if a caller constructs [`Self::Multiple`] with an empty vector.
     pub fn index(&self) -> LeafIndex<SMT_DEPTH> {
         match self {
             SmtLeaf::Empty(leaf_index) => *leaf_index,
             SmtLeaf::Single((key, _)) => (*key).into(),
-            SmtLeaf::Multiple(entries) => {
-                // Note: All keys are guaranteed to have the same leaf index
-                let (first_key, _) = entries[0];
-                first_key.into()
-            },
+            SmtLeaf::Multiple(entries) => entries[0].0.into(),
         }
     }
 
@@ -272,6 +231,45 @@ impl SmtLeaf {
 
     // HELPERS
     // ---------------------------------------------------------------------------------------------
+
+    /// Returns the leaf index after checking the entry count, key order, and common index of a
+    /// multiple-entry leaf.
+    pub(in crate::merkle::smt) fn checked_index(
+        &self,
+    ) -> Result<LeafIndex<SMT_DEPTH>, SmtLeafError> {
+        let Self::Multiple(entries) = self else {
+            return Ok(self.index());
+        };
+        if entries.len() < 2 {
+            return Err(SmtLeafError::MultipleLeafRequiresTwoEntries(entries.len()));
+        }
+
+        if entries.len() > MAX_LEAF_ENTRIES {
+            return Err(SmtLeafError::TooManyLeafEntries { actual: entries.len() });
+        }
+
+        let first_key = entries[0].0;
+        let first_leaf_index: LeafIndex<SMT_DEPTH> = first_key.into();
+        let mut previous_key = first_key;
+
+        for &(next_key, _) in &entries[1..] {
+            if LeafIndex::from(next_key) != first_leaf_index {
+                return Err(SmtLeafError::InconsistentMultipleLeafKeys {
+                    key_1: first_key,
+                    key_2: next_key,
+                });
+            }
+
+            if next_key <= previous_key {
+                return Err(SmtLeafError::UnsortedMultipleLeafKeys {
+                    previous: previous_key,
+                    next: next_key,
+                });
+            }
+            previous_key = next_key;
+        }
+        Ok(first_leaf_index)
+    }
 
     /// Inserts key-value pair into the leaf; returns the previous value associated with `key`, if
     /// any.
