@@ -406,8 +406,9 @@ impl SmtStorageReader for RocksDbStorage {
     /// Retrieves multiple SMT leaf nodes by their logical `indices` using RocksDB's `multi_get_cf`.
     ///
     /// # Errors
-    /// - `StorageError::Backend`: If the leaves column family is missing or a RocksDB error occurs.
-    /// - `StorageError::DeserializationError`: If any retrieved leaf data is corrupt.
+    /// - [`StorageError::Unsupported`] if the leaves column family is missing.
+    /// - [`StorageError::Backend`] if a RocksDB read fails.
+    /// - [`StorageError::Value`] if any retrieved leaf data is corrupt.
     fn get_leaves(&self, indices: &[u64]) -> StorageResult<Vec<Option<SmtLeaf>>> {
         let cf = self.cf_handle(LEAVES_CF)?;
         let db_keys: Vec<[u8; 8]> = indices.iter().map(|&idx| Self::index_db_key(idx)).collect();
@@ -722,23 +723,45 @@ impl SmtStorage for RocksDbStorage {
         Ok(current_value)
     }
 
-    /// Sets or updates multiple SMT leaf nodes in the `LEAVES_CF` column family.
+    /// Stores the supplied leaves and updates the global leaf and entry counts in the same batch.
+    /// Rows at other indices retain their contribution to both counts.
     ///
-    /// This method performs a batch write to RocksDB. It also updates the global
-    /// leaf and entry counts in the `METADATA_CF` based on the provided `leaves` map,
-    /// overwriting any previous counts.
-    ///
-    /// Note: This method assumes the provided `leaves` map represents the entirety
-    /// of leaves to be stored or that counts are being explicitly reset.
-    /// Note: This only updates the leaves. Callers are responsible for recomputing and
-    /// persisting the corresponding inner nodes.
+    /// Callers are responsible for recomputing and persisting the corresponding inner nodes.
     ///
     /// # Errors
-    /// - `StorageError::Backend`: If column families are missing or a RocksDB error occurs.
+    /// - [`StorageError::Value`] if a leaf being replaced cannot be decoded.
+    /// - [`StorageError::BadValueLen`] if a stored count has the wrong length.
+    /// - [`StorageError::Unsupported`] if a required column family is missing, a stored count is
+    ///   smaller than the contribution being replaced, or a resulting count exceeds `usize::MAX`.
+    /// - [`StorageError::Backend`] if a RocksDB read or write fails.
     fn set_leaves(&mut self, leaves: Map<u64, SmtLeaf>) -> StorageResult<()> {
+        if leaves.is_empty() {
+            return Ok(());
+        }
+
+        let mut leaf_count = leaves.len();
+        let mut entry_count = leaves.values().map(SmtLeaf::num_entries).sum();
+        // Bulk construction starts with an empty store, so there are no previous leaves to read.
+        if self.has_leaves()? {
+            let indices: Vec<_> = leaves.keys().copied().collect();
+            let mut replaced_leaves = 0;
+            let mut replaced_entries = 0;
+            for leaf in self.get_leaves(&indices)?.into_iter().flatten() {
+                replaced_leaves += 1;
+                replaced_entries += leaf.num_entries();
+            }
+
+            leaf_count =
+                count_after_replacement("leaves", self.leaf_count()?, replaced_leaves, leaf_count)?;
+            entry_count = count_after_replacement(
+                "entries",
+                self.entry_count()?,
+                replaced_entries,
+                entry_count,
+            )?;
+        }
+
         let cf = self.cf_handle(LEAVES_CF)?;
-        let leaf_count: usize = leaves.len();
-        let entry_count: usize = leaves.values().map(|leaf| leaf.entries().len()).sum();
         let mut batch = WriteBatch::default();
         for (idx, leaf) in leaves {
             let key = Self::index_db_key(idx);
@@ -746,8 +769,8 @@ impl SmtStorage for RocksDbStorage {
             batch.put_cf(cf, key, &value);
         }
         let metadata_cf = self.cf_handle(METADATA_CF)?;
-        batch.put_cf(metadata_cf, LEAF_COUNT_KEY, leaf_count.to_be_bytes());
-        batch.put_cf(metadata_cf, ENTRY_COUNT_KEY, entry_count.to_be_bytes());
+        batch.put_cf(metadata_cf, LEAF_COUNT_KEY, (leaf_count as u64).to_be_bytes());
+        batch.put_cf(metadata_cf, ENTRY_COUNT_KEY, (entry_count as u64).to_be_bytes());
         self.write_batch(batch)?;
         Ok(())
     }
@@ -1482,6 +1505,22 @@ impl AsRef<[u8]> for KeyBytes {
 
 // HELPERS
 // --------------------------------------------------------------------------------------------
+
+fn count_after_replacement(
+    kind: &str,
+    stored: usize,
+    removed: usize,
+    added: usize,
+) -> StorageResult<usize> {
+    stored
+        .checked_sub(removed)
+        .and_then(|rest| rest.checked_add(added))
+        .ok_or_else(|| {
+            StorageError::Unsupported(format!(
+                "cannot replace {removed} {kind} with {added} in a stored total of {stored}"
+            ))
+        })
+}
 
 fn has_leaf_row(mut iter: rocksdb::DBRawIterator<'_>) -> StorageResult<bool> {
     iter.seek_to_first();

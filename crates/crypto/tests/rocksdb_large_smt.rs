@@ -635,6 +635,55 @@ fn rocksdb_rejects_unsupported_subtree_depth_before_writing_batch() {
     }
 }
 
+fn leaf_with_entries(index: u32, count: u32) -> SmtLeaf {
+    use miden_crypto::merkle::smt::LeafIndex;
+
+    let entries = (0..count)
+        .map(|i| (Word::from([i, 0, 0, index]), Word::new([ONE; 4])))
+        .collect();
+    SmtLeaf::new(entries, LeafIndex::new(u64::from(index)).unwrap()).unwrap()
+}
+
+fn counts(storage: &RocksDbStorage) -> (usize, usize) {
+    (storage.leaf_count().unwrap(), storage.entry_count().unwrap())
+}
+
+#[test]
+fn rocksdb_direct_leaf_writes_preserve_counts() {
+    let dir = TempDir::new().unwrap();
+    let mut storage = RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
+    storage
+        .set_leaves([(1, leaf_with_entries(1, 1)), (2, leaf_with_entries(2, 3))].into())
+        .unwrap();
+    assert_eq!(counts(&storage), (2, 4));
+
+    storage
+        .set_leaves([(2, leaf_with_entries(2, 1)), (3, leaf_with_entries(3, 1))].into())
+        .unwrap();
+    assert_eq!(counts(&storage), (3, 3));
+    storage.set_leaves(Default::default()).unwrap();
+    assert_eq!(counts(&storage), (3, 3));
+    assert_eq!(storage.get_leaf(1).unwrap(), Some(leaf_with_entries(1, 1)));
+}
+
+#[test]
+fn rocksdb_set_leaves_preserves_rows_on_count_error() {
+    let dir = TempDir::new().unwrap();
+    let open = || RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
+    open().set_leaves([(1, leaf_with_entries(1, 2))].into()).unwrap();
+
+    // The first store reports too few entries to replace two. The second cannot count another leaf.
+    for (leaves, entries) in [(1, 1), (usize::MAX, 2)] {
+        set_raw_counts(dir.path(), leaves as u64, entries as u64);
+        let mut storage = open();
+        let updates = [(1, leaf_with_entries(1, 1)), (2, leaf_with_entries(2, 1))].into();
+        assert!(matches!(storage.set_leaves(updates), Err(StorageError::Unsupported(_))));
+        assert_eq!(storage.get_leaf(1).unwrap(), Some(leaf_with_entries(1, 2)));
+        assert_eq!(storage.get_leaf(2).unwrap(), None);
+        assert_eq!(counts(&storage), (leaves, entries));
+    }
+}
+
 #[test]
 fn rocksdb_top_subtree_roots_follow_subtree_writes() {
     let dir = TempDir::new().unwrap();
