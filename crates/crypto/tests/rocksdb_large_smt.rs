@@ -3,8 +3,9 @@ use miden_crypto::{
     merkle::{
         InnerNodeInfo,
         smt::{
-            LargeSmt, LargeSmtError, LargeSmtResult, RocksDbConfig, RocksDbSnapshotStorage,
-            RocksDbStorage, SmtStorageReader, StorageError,
+            LargeSmt, LargeSmtError, LargeSmtResult, MAX_LEAF_ENTRIES, RocksDbConfig,
+            RocksDbSnapshotStorage, RocksDbStorage, SmtLeaf, SmtLeafError, SmtStorage,
+            SmtStorageReader, StorageError,
         },
     },
 };
@@ -490,4 +491,29 @@ fn rocksdb_inner_nodes_match_full_smt() {
 
     assert_eq!(control_nodes.len(), rocksdb_nodes.len());
     assert_eq!(control_nodes, rocksdb_nodes);
+}
+
+#[test]
+fn rocksdb_insert_value_at_leaf_capacity() {
+    let dir = TempDir::new().unwrap();
+    let mut storage = RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
+    let key = |i| Word::new([Felt::new_unchecked(i), ZERO, ZERO, ZERO]);
+    let value = Word::new([ONE; 4]);
+    let entries = (0..MAX_LEAF_ENTRIES as u64).map(|i| (key(i), value)).collect();
+    let full_leaf = SmtLeaf::new_multiple(entries).unwrap();
+    storage.set_leaves([(0, full_leaf.clone())].into()).unwrap();
+
+    let result = storage.insert_value(0, key(MAX_LEAF_ENTRIES as u64), value);
+    assert!(matches!(
+        result,
+        Err(StorageError::Leaf(SmtLeafError::TooManyLeafEntries { actual }))
+            if actual == MAX_LEAF_ENTRIES + 1
+    ));
+    assert_eq!(storage.get_leaf(0).unwrap(), Some(full_leaf));
+    assert_eq!(storage.leaf_count().unwrap(), 1);
+    assert_eq!(storage.entry_count().unwrap(), MAX_LEAF_ENTRIES);
+
+    let replacement = Word::new([ONE, ZERO, ZERO, ZERO]);
+    assert_eq!(storage.insert_value(0, key(0), replacement).unwrap(), Some(value));
+    assert_eq!(storage.get_leaf(0).unwrap().unwrap().get_value(&key(0)), Some(replacement));
 }

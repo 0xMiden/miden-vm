@@ -626,10 +626,11 @@ impl SmtStorage for RocksDbStorage {
     }
 
     /// Inserts a key-value pair into the SMT leaf at the specified logical `index`.
+    /// Returns the previous value associated with `key`, if any.
     ///
     /// This operation involves:
     /// 1. Retrieving the current leaf (if any) at `index`.
-    /// 2. Inserting the new key-value pair into the leaf.
+    /// 2. Inserting the key or replacing its existing value.
     /// 3. Updating the leaf and entry counts in the metadata column family.
     /// 4. Writing all changes (leaf data, counts) to RocksDB in a single batch.
     ///
@@ -637,8 +638,11 @@ impl SmtStorage for RocksDbStorage {
     /// persisting the corresponding inner nodes.
     ///
     /// # Errors
-    /// - `StorageError::Backend`: If column families are missing or a RocksDB error occurs.
-    /// - `StorageError::DeserializationError`: If existing leaf data is corrupt.
+    /// - [`StorageError::Leaf`] if adding a new key would exceed the leaf's capacity.
+    /// - [`StorageError::Value`] if the stored leaf cannot be decoded.
+    /// - [`StorageError::BadValueLen`] if either stored count has the wrong length.
+    /// - [`StorageError::Unsupported`] if a required column family is missing.
+    /// - [`StorageError::Backend`] if a RocksDB read or write fails.
     fn insert_value(&mut self, index: u64, key: Word, value: Word) -> StorageResult<Option<Word>> {
         debug_assert_ne!(value, EMPTY_WORD);
 
@@ -655,7 +659,7 @@ impl SmtStorage for RocksDbStorage {
 
         let value_to_return: Option<Word> = match maybe_leaf {
             Some(mut existing_leaf) => {
-                let old_value = existing_leaf.insert(key, value).expect("Failed to insert value");
+                let old_value = existing_leaf.insert(key, value)?;
                 // Determine if the overall SMT entry_count needs to change.
                 // entry_count increases if:
                 //   1. The key was not present in this leaf before (`old_value` is `None`).

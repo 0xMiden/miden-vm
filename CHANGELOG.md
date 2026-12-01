@@ -59,6 +59,7 @@
 - Fixed `LargeSmt` to leave the tree unchanged if writing a batch or mutation set to storage fails ([#4286](https://github.com/0xMiden/miden-vm/pull/4286)).
 - Fixed `LargeSmt` to return `TooManyLeafEntries` when an insertion, batch, or mutation set would exceed a leaf's capacity ([#4286](https://github.com/0xMiden/miden-vm/pull/4286)).
 - Fixed `Subtree` lookups and mutations that could use the wrong node for an index outside the subtree. These calls now panic in all builds ([#4290](https://github.com/0xMiden/miden-vm/pull/4290)).
+- Fixed `RocksDbStorage::insert_value` to return `StorageError::Leaf` when a new key would exceed the leaf's capacity.
 
 ## v0.36.7 (2026-12-03)
 

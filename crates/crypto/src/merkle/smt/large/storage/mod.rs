@@ -262,7 +262,8 @@ pub trait SmtStorage: SmtStorageReader {
     ///
     /// # Errors
     /// Returns `StorageError` if the storage operation fails (e.g., backend database error,
-    /// insufficient space, serialization failures).
+    /// insufficient space, serialization failures). Adding a new key to a full leaf returns
+    /// [`StorageError::Leaf`].
     fn insert_value(&mut self, index: u64, key: Word, value: Word) -> StorageResult<Option<Word>>;
 
     /// Removes a key-value pair from the SMT leaf at the specified logical `index`.
