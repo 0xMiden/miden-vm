@@ -37,8 +37,9 @@ struct MutatedLeaves {
 struct PreparedMutations {
     old_root: Word,
     new_root: Word,
-    sorted_node_mutations: Vec<(NodeIndex, NodeMutation)>,
-    loaded_subtrees: Map<NodeIndex, Option<Subtree>>,
+    in_memory_mutations: Vec<(NodeIndex, NodeMutation)>,
+    stored_mutations: Vec<(NodeIndex, NodeMutation)>,
+    loaded_subtrees: Map<NodeIndex, Subtree>,
     new_pairs: Map<Word, Word>,
     leaf_map: Map<u64, Option<SmtLeaf>>,
 }
@@ -415,33 +416,22 @@ impl<S: SmtStorage> LargeSmt<S> {
             }));
         }
 
-        // Sort mutations
-        let mut sorted_mutations: Vec<_> = Vec::from_iter(node_mutations);
-        sorted_mutations.par_sort_unstable_by_key(|(index, _)| Subtree::find_subtree_root(*index));
-
-        // Collect all unique subtree root indexes needed
-        let mut subtree_roots_indices: Vec<NodeIndex> = sorted_mutations
-            .iter()
-            .filter_map(|(index, _)| {
-                if index.depth() < IN_MEMORY_DEPTH {
-                    None
-                } else {
-                    Some(Subtree::find_subtree_root(*index))
-                }
-            })
-            .collect();
-        subtree_roots_indices.dedup();
-
-        // Read all subtrees at once
-        let subtrees_from_storage = self.storage.get_subtrees(&subtree_roots_indices)?;
-
-        // Map the subtrees
-        let loaded_subtrees: Map<NodeIndex, Option<Subtree>> = subtree_roots_indices
+        let (in_memory_mutations, mut stored_mutations): (Vec<_>, Vec<_>) = node_mutations
             .into_iter()
-            .zip(subtrees_from_storage)
-            .map(|(root_index, subtree_opt)| {
-                (root_index, Some(subtree_opt.unwrap_or_else(|| Subtree::new(root_index))))
-            })
+            .partition(|(index, _)| index.depth() < IN_MEMORY_DEPTH);
+        stored_mutations.par_sort_unstable_by_key(|(index, _)| Subtree::find_subtree_root(*index));
+
+        // Mutations for the same subtree are adjacent, so each root needs only one read.
+        let mut roots: Vec<_> = stored_mutations
+            .iter()
+            .map(|(index, _)| Subtree::find_subtree_root(*index))
+            .collect();
+        roots.dedup();
+        let subtrees = self.storage.get_subtrees(&roots)?;
+        let loaded_subtrees = roots
+            .into_iter()
+            .zip(subtrees)
+            .map(|(root, subtree)| (root, subtree.unwrap_or_else(|| Subtree::new(root))))
             .collect();
 
         // Collect and sort key-value pairs by their corresponding leaf index
@@ -453,7 +443,8 @@ impl<S: SmtStorage> LargeSmt<S> {
         Ok(PreparedMutations {
             old_root,
             new_root,
-            sorted_node_mutations: sorted_mutations,
+            in_memory_mutations,
+            stored_mutations,
             loaded_subtrees,
             new_pairs,
             leaf_map,
@@ -465,7 +456,8 @@ impl<S: SmtStorage> LargeSmt<S> {
         let PreparedMutations {
             old_root: _,
             new_root,
-            sorted_node_mutations,
+            in_memory_mutations,
+            stored_mutations,
             mut loaded_subtrees,
             new_pairs,
             mut leaf_map,
@@ -501,57 +493,26 @@ impl<S: SmtStorage> LargeSmt<S> {
             }
         }
 
-        // Mutations for each stored subtree are contiguous.
-        let mut in_memory_mutations = Vec::new();
-        let mut current_subtree_root: Option<NodeIndex> = None;
-        let mut current_batch: Vec<(NodeIndex, NodeMutation)> = Vec::new();
-
-        for (index, mutation) in sorted_node_mutations {
-            if index.depth() < IN_MEMORY_DEPTH {
-                in_memory_mutations.push((index, mutation));
-            } else {
-                let subtree_root_index = Subtree::find_subtree_root(index);
-
-                // If we've moved to a new subtree, flush the previous batch
-                if current_subtree_root != Some(subtree_root_index) {
-                    if let Some(prev_root) = current_subtree_root {
-                        let subtree = loaded_subtrees
-                            .get_mut(&prev_root)
-                            .expect("Subtree map entry must exist")
-                            .as_mut()
-                            .expect("Subtree must exist");
-                        subtree.apply_mutations(current_batch.iter().map(|(idx, m)| (idx, m)));
-                        current_batch.clear();
-                    }
-                    current_subtree_root = Some(subtree_root_index);
-                }
-
-                current_batch.push((index, mutation));
-            }
-        }
-
-        // Flush the final batch
-        if let Some(subtree_root) = current_subtree_root {
+        for batch in stored_mutations.chunk_by(|(a, _), (b, _)| {
+            Subtree::find_subtree_root(*a) == Subtree::find_subtree_root(*b)
+        }) {
+            let root = Subtree::find_subtree_root(batch[0].0);
             let subtree = loaded_subtrees
-                .get_mut(&subtree_root)
-                .expect("Subtree map entry must exist")
-                .as_mut()
-                .expect("Subtree must exist");
-            subtree.apply_mutations(current_batch.iter().map(|(idx, m)| (idx, m)));
+                .get_mut(&root)
+                .expect("every affected subtree has a prepared entry");
+            subtree.apply_mutations(batch.iter().map(|(index, mutation)| (index, mutation)));
         }
-
-        // Go through subtrees, see if any are empty, and if so remove them
-        for subtree in loaded_subtrees.values_mut() {
-            if subtree.as_ref().is_some_and(Subtree::is_empty) {
-                *subtree = None;
-            }
-        }
+        // Release the node buffer before the backend builds its write batch.
+        drop(stored_mutations);
 
         let updates = StorageUpdates::from_parts(
             leaf_map,
-            loaded_subtrees.into_iter().map(|(index, subtree_opt)| match subtree_opt {
-                Some(subtree) => SubtreeUpdate::Store { index, subtree },
-                None => SubtreeUpdate::Delete { index },
+            loaded_subtrees.into_iter().map(|(index, subtree)| {
+                if subtree.is_empty() {
+                    SubtreeUpdate::Delete { index }
+                } else {
+                    SubtreeUpdate::Store { index, subtree }
+                }
             }),
             leaf_count_delta,
             entry_count_delta,
@@ -739,8 +700,9 @@ impl<S: SmtStorage> LargeSmt<S> {
 
         // Collect reverse mutations: for each mutation, capture the old node state
         let reverse_mutations: NodeMutations = prepared
-            .sorted_node_mutations
+            .in_memory_mutations
             .iter()
+            .chain(&prepared.stored_mutations)
             .filter_map(|(index, mutation)| {
                 let old_node = if index.depth() < IN_MEMORY_DEPTH {
                     self.get_non_empty_inner_node(*index)
@@ -749,7 +711,6 @@ impl<S: SmtStorage> LargeSmt<S> {
                     prepared
                         .loaded_subtrees
                         .get(&subtree_root)
-                        .and_then(|opt| opt.as_ref())
                         .and_then(|subtree| subtree.get_inner_node(*index))
                 };
 
