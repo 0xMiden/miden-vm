@@ -1,8 +1,9 @@
 use alloc::{collections::BTreeSet, vec::Vec};
 
+use assert_matches::assert_matches;
 use rand::{RngExt, prelude::IteratorRandom, rng};
 
-use super::{IN_MEMORY_DEPTH, MemoryStorage, SmtStorage, SmtStorageReader};
+use super::{IN_MEMORY_DEPTH, LargeSmtError, MemoryStorage, SmtStorage, SmtStorageReader};
 use crate::{
     EMPTY_WORD, Felt, Map, ONE, Word,
     merkle::{
@@ -222,6 +223,15 @@ fn test_apply_mutations_replaces_entry_in_full_leaf() {
     assert_eq!(tree.get_leaf(&removed), old_leaf);
     assert_eq!(tree.num_entries(), MAX_LEAF_ENTRIES);
     assert_eq!(tree.num_leaves(), 1);
+}
+
+#[test]
+fn test_with_entries_rejects_non_empty_storage() {
+    let key = Word::new([ONE; Word::NUM_ELEMENTS]);
+    let tree = LargeSmt::with_entries(MemoryStorage::new(), [(key, key)]).unwrap();
+
+    let err = LargeSmt::with_entries(tree.storage, []).unwrap_err();
+    assert_matches!(err, LargeSmtError::StorageNotEmpty);
 }
 
 #[test]
