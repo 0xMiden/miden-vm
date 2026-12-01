@@ -62,15 +62,10 @@
 - Fixed `Subtree` lookups and mutations that could use the wrong node for an index outside the subtree. These calls now panic in all builds ([#4290](https://github.com/0xMiden/miden-vm/pull/4290)).
 - Fixed `RocksDbStorage::insert_value` to return `StorageError::Leaf` when a new key would exceed the leaf's capacity.
 - Fixed `RocksDbStorage::apply` to reject a batch that stores a subtree at an index other than its root.
-- Fixed `RocksDbStorage` and its snapshot reader to return `StorageError::Unsupported` for inner-node operations at leaf depth.
-- Fixed RocksDB subtree reads, writes, and removals to return `StorageError::Unsupported` for unsupported root depths.
 - Fixed RocksDB subtree writes to remove the cached root hash when a top-level subtree loses its root node.
-- [BREAKING] Added `LargeSmtError::InconsistentStorage`. `LargeSmt::load` and `load_with_root` return it when storage reports leaves but no top-level subtree roots.
-- Fixed `LargeSmt` to reject a populated RocksDB store with a zero leaf count and to reject entry counts outside the bounds for the reported number of leaves.
-- Fixed `RocksDbStorage::set_leaves` to preserve the leaf and entry counts for rows outside the batch.
-- Fixed `RocksDbStorage::remove_leaf` to update the stored counts and preserve the row if removal fails.
-- Fixed `RocksDbStorage::insert_value` and `remove_value` to count stored keys correctly when replacing or removing a zero-valued entry.
-- Fixed `RocksDbStorage::apply` to derive leaf and entry counts for incremental batches and reject count underflow or overflow before writing.
+- Fixed RocksDB leaf and entry counts for partial bulk writes, leaf removals, single-key edits involving stored zero values, and incremental batches. `RocksDbStorage::apply` rejects count underflow and overflow before writing.
+- Fixed RocksDB inner-node operations at leaf depth and subtree operations at unsupported root depths to return `StorageError::Unsupported`.
+- [BREAKING] Added `LargeSmtError::InconsistentStorage`. `LargeSmt::new` rejects nonzero counts in storage with no leaves. `load` and `load_with_root` check the stored counts against leaf presence and capacity, and require top-level subtree roots when leaves are present.
 
 ## v0.36.7 (2026-12-03)
 

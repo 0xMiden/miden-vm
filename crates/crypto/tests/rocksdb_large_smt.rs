@@ -27,18 +27,9 @@ const ROCKSDB_CFS: [&str; 9] = [
     "metadata",
 ];
 
-/// Keep the directory guard alive until the storage has flushed on drop.
-fn setup_storage() -> (RocksDbStorage, TempDir) {
-    let temp_dir = tempfile::Builder::new()
-        .prefix("test_smt_rocksdb_")
-        .tempdir()
-        .expect("Failed to create temporary directory for RocksDB test");
-
-    let db_path = temp_dir.path().to_path_buf();
-
-    let storage = RocksDbStorage::open(RocksDbConfig::new(db_path))
-        .expect("Failed to open RocksDbStorage in temporary directory");
-    (storage, temp_dir)
+/// Keep the directory alive until the last storage handle has flushed on drop.
+fn open_storage(dir: &TempDir) -> RocksDbStorage {
+    RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap()
 }
 
 fn generate_entries(pair_count: usize) -> Vec<(Word, Word)> {
@@ -91,10 +82,23 @@ fn corrupt_first_subtree_value(path: &std::path::Path) {
     panic!("expected at least one subtree entry");
 }
 
+fn leaf_with_entries(index: u32, count: u32) -> SmtLeaf {
+    use miden_crypto::merkle::smt::LeafIndex;
+
+    let entries = (0..count)
+        .map(|i| (Word::from([i, 0, 0, index]), Word::new([ONE; 4])))
+        .collect();
+    SmtLeaf::new(entries, LeafIndex::new(u64::from(index)).unwrap()).unwrap()
+}
+
+fn counts(storage: &impl SmtStorageReader) -> (usize, usize) {
+    (storage.leaf_count().unwrap(), storage.entry_count().unwrap())
+}
+
 #[test]
 fn rocksdb_sanity_insert_and_get() {
-    let (storage, _tmp) = setup_storage();
-    let mut smt = LargeSmt::<RocksDbStorage>::new(storage).unwrap();
+    let dir = TempDir::new().unwrap();
+    let mut smt = LargeSmt::new(open_storage(&dir)).unwrap();
 
     let key = Word::new([ONE, ONE, ONE, ONE]);
     let val = Word::new([ONE; Word::NUM_ELEMENTS]);
@@ -111,8 +115,8 @@ fn rocksdb_reader_is_detached_snapshot() {
     let entries = generate_entries(1000);
     let existing_key = entries[10].0;
     let existing_value = entries[10].1;
-    let (storage, _tmp) = setup_storage();
-    let mut smt = LargeSmt::<RocksDbStorage>::with_entries(storage, entries).unwrap();
+    let dir = TempDir::new().unwrap();
+    let mut smt = LargeSmt::with_entries(open_storage(&dir), entries).unwrap();
 
     let reader = smt.reader().unwrap();
     assert_snapshot_reader(&reader);
@@ -142,10 +146,9 @@ fn rocksdb_persistence_reopen() {
     let entries = generate_entries(1000);
     let (key, value) = entries[0];
 
-    let (initial_storage, temp_dir_guard) = setup_storage();
-    let db_path = temp_dir_guard.path().to_path_buf();
+    let dir = TempDir::new().unwrap();
 
-    let smt = LargeSmt::<RocksDbStorage>::with_entries(initial_storage, entries).unwrap();
+    let smt = LargeSmt::with_entries(open_storage(&dir), entries).unwrap();
     let root = smt.root();
 
     let mut inner_nodes: Vec<InnerNodeInfo> =
@@ -153,8 +156,7 @@ fn rocksdb_persistence_reopen() {
     inner_nodes.sort_by_key(|info| info.value);
     drop(smt);
 
-    let reopened_storage = RocksDbStorage::open(RocksDbConfig::new(db_path)).unwrap();
-    let smt = LargeSmt::<RocksDbStorage>::load(reopened_storage).unwrap();
+    let smt = LargeSmt::load(open_storage(&dir)).unwrap();
 
     let mut inner_nodes_2: Vec<InnerNodeInfo> =
         smt.inner_nodes().unwrap().collect::<Result<Vec<_>, _>>().unwrap();
@@ -170,10 +172,9 @@ fn rocksdb_persistence_reopen() {
 fn rocksdb_persistence_after_insertion() {
     let entries = generate_entries(1000);
 
-    let (initial_storage, temp_dir_guard) = setup_storage();
-    let db_path = temp_dir_guard.path().to_path_buf();
+    let dir = TempDir::new().unwrap();
 
-    let mut smt = LargeSmt::<RocksDbStorage>::with_entries(initial_storage, entries).unwrap();
+    let mut smt = LargeSmt::with_entries(open_storage(&dir), entries).unwrap();
     let initial_num_leaves = smt.num_leaves();
     let initial_num_entries = smt.num_entries();
     let key = Word::new([ONE, ONE, Felt::new_unchecked(20_000), Felt::new_unchecked(20_000)]);
@@ -197,8 +198,7 @@ fn rocksdb_persistence_after_insertion() {
     inner_nodes.sort_by_key(|info| info.value);
     drop(smt);
 
-    let reopened_storage = RocksDbStorage::open(RocksDbConfig::new(db_path)).unwrap();
-    let smt = LargeSmt::<RocksDbStorage>::load(reopened_storage).unwrap();
+    let smt = LargeSmt::load(open_storage(&dir)).unwrap();
 
     let mut inner_nodes_2: Vec<InnerNodeInfo> =
         smt.inner_nodes().unwrap().collect::<Result<Vec<_>, _>>().unwrap();
@@ -230,10 +230,9 @@ fn rocksdb_persistence_after_insert_batch_with_deletions() {
         Word::new([ONE, ONE, Felt::new_unchecked(20_000), Felt::new_unchecked(20_000 % 1000)]);
     let newly_inserted_value = Word::new([ONE, ONE, ONE, Felt::new_unchecked(20_000)]);
 
-    let (initial_storage, temp_dir_guard) = setup_storage();
-    let db_path = temp_dir_guard.path().to_path_buf();
+    let dir = TempDir::new().unwrap();
 
-    let mut smt = LargeSmt::<RocksDbStorage>::with_entries(initial_storage, entries).unwrap();
+    let mut smt = LargeSmt::with_entries(open_storage(&dir), entries).unwrap();
 
     // Create a batch that includes both insertions and deletions
     let mut batch_entries: Vec<(Word, Word)> = Vec::new();
@@ -274,8 +273,7 @@ fn rocksdb_persistence_after_insert_batch_with_deletions() {
     let num_entries = smt.num_entries();
     drop(smt);
 
-    let reopened_storage = RocksDbStorage::open(RocksDbConfig::new(db_path)).unwrap();
-    let smt = LargeSmt::<RocksDbStorage>::load(reopened_storage).unwrap();
+    let smt = LargeSmt::load(open_storage(&dir)).unwrap();
 
     let mut inner_nodes_2: Vec<InnerNodeInfo> =
         smt.inner_nodes().unwrap().collect::<Result<Vec<_>, _>>().unwrap();
@@ -298,16 +296,14 @@ fn rocksdb_persistence_after_insert_batch_with_deletions() {
 fn rocksdb_load_with_root_validates_correctly() {
     let entries = generate_entries(1000);
 
-    let (initial_storage, temp_dir_guard) = setup_storage();
-    let db_path = temp_dir_guard.path().to_path_buf();
+    let dir = TempDir::new().unwrap();
 
-    let smt = LargeSmt::<RocksDbStorage>::with_entries(initial_storage, entries).unwrap();
+    let smt = LargeSmt::with_entries(open_storage(&dir), entries).unwrap();
     let expected_root = smt.root();
     drop(smt);
 
     // Reopen with the correct expected root
-    let reopened_storage = RocksDbStorage::open(RocksDbConfig::new(db_path)).unwrap();
-    let smt = LargeSmt::load_with_root(reopened_storage, expected_root)
+    let smt = LargeSmt::load_with_root(open_storage(&dir), expected_root)
         .expect("Should successfully open with correct root");
 
     assert_eq!(smt.root(), expected_root);
@@ -317,10 +313,9 @@ fn rocksdb_load_with_root_validates_correctly() {
 fn rocksdb_load_with_root_mismatch_returns_error() {
     let entries = generate_entries(1000);
 
-    let (initial_storage, temp_dir_guard) = setup_storage();
-    let db_path = temp_dir_guard.path().to_path_buf();
+    let dir = TempDir::new().unwrap();
 
-    let smt = LargeSmt::<RocksDbStorage>::with_entries(initial_storage, entries).unwrap();
+    let smt = LargeSmt::with_entries(open_storage(&dir), entries).unwrap();
     let actual_root = smt.root();
     drop(smt);
 
@@ -328,8 +323,7 @@ fn rocksdb_load_with_root_mismatch_returns_error() {
     let wrong_root = Word::new([ONE; 4]);
     assert_ne!(wrong_root, actual_root, "Test requires different roots");
 
-    let reopened_storage = RocksDbStorage::open(RocksDbConfig::new(db_path)).unwrap();
-    let result = LargeSmt::load_with_root(reopened_storage, wrong_root);
+    let result = LargeSmt::load_with_root(open_storage(&dir), wrong_root);
 
     assert!(result.is_err(), "Should fail with wrong root");
     match result.unwrap_err() {
@@ -345,17 +339,15 @@ fn rocksdb_load_with_root_mismatch_returns_error() {
 fn rocksdb_load_skips_validation() {
     let entries = generate_entries(1000);
 
-    let (initial_storage, temp_dir_guard) = setup_storage();
-    let db_path = temp_dir_guard.path().to_path_buf();
+    let dir = TempDir::new().unwrap();
 
-    let smt = LargeSmt::<RocksDbStorage>::with_entries(initial_storage, entries).unwrap();
+    let smt = LargeSmt::with_entries(open_storage(&dir), entries).unwrap();
     let expected_root = smt.root();
     drop(smt);
 
     // load should succeed
-    let reopened_storage = RocksDbStorage::open(RocksDbConfig::new(db_path)).unwrap();
     let smt =
-        LargeSmt::load(reopened_storage).expect("Should successfully open without validation");
+        LargeSmt::load(open_storage(&dir)).expect("Should successfully open without validation");
 
     assert_eq!(smt.root(), expected_root);
 }
@@ -365,15 +357,14 @@ fn rocksdb_iter_leaves_returns_error_for_corrupt_leaf() {
     let entries = generate_entries(1);
     let leaf_index = entries[0].0[3].as_canonical_u64();
 
-    let (initial_storage, temp_dir_guard) = setup_storage();
-    let db_path = temp_dir_guard.path().to_path_buf();
+    let dir = TempDir::new().unwrap();
 
-    let smt = LargeSmt::<RocksDbStorage>::with_entries(initial_storage, entries).unwrap();
+    let smt = LargeSmt::with_entries(open_storage(&dir), entries).unwrap();
     drop(smt);
 
-    corrupt_leaf_value(&db_path, leaf_index);
+    corrupt_leaf_value(dir.path(), leaf_index);
 
-    let storage = RocksDbStorage::open(RocksDbConfig::new(db_path)).unwrap();
+    let storage = open_storage(&dir);
     let result = storage.iter_leaves().unwrap().collect::<Result<Vec<_>, StorageError>>();
 
     assert!(
@@ -386,15 +377,14 @@ fn rocksdb_iter_leaves_returns_error_for_corrupt_leaf() {
 fn rocksdb_iter_subtrees_returns_error_for_corrupt_subtree() {
     let entries = generate_entries(1000);
 
-    let (initial_storage, temp_dir_guard) = setup_storage();
-    let db_path = temp_dir_guard.path().to_path_buf();
+    let dir = TempDir::new().unwrap();
 
-    let smt = LargeSmt::<RocksDbStorage>::with_entries(initial_storage, entries).unwrap();
+    let smt = LargeSmt::with_entries(open_storage(&dir), entries).unwrap();
     drop(smt);
 
-    corrupt_first_subtree_value(&db_path);
+    corrupt_first_subtree_value(dir.path());
 
-    let storage = RocksDbStorage::open(RocksDbConfig::new(db_path)).unwrap();
+    let storage = open_storage(&dir);
     let result = storage.iter_subtrees().unwrap().collect::<Result<Vec<_>, StorageError>>();
 
     assert!(
@@ -407,16 +397,14 @@ fn rocksdb_iter_subtrees_returns_error_for_corrupt_subtree() {
 fn rocksdb_new_fails_on_non_empty_storage() {
     let entries = generate_entries(1000);
 
-    let (initial_storage, temp_dir_guard) = setup_storage();
-    let db_path = temp_dir_guard.path().to_path_buf();
+    let dir = TempDir::new().unwrap();
 
     // Create a tree with data
-    let smt = LargeSmt::<RocksDbStorage>::with_entries(initial_storage, entries).unwrap();
+    let smt = LargeSmt::with_entries(open_storage(&dir), entries).unwrap();
     drop(smt);
 
     // Reopen storage and try to use new() - should fail
-    let reopened_storage = RocksDbStorage::open(RocksDbConfig::new(db_path)).unwrap();
-    let result = LargeSmt::new(reopened_storage);
+    let result = LargeSmt::new(open_storage(&dir));
 
     assert!(result.is_err(), "new() should fail on non-empty storage");
     match result.unwrap_err() {
@@ -429,10 +417,9 @@ fn rocksdb_new_fails_on_non_empty_storage() {
 // Empty -> Single -> Multiple -> Single -> Empty
 #[test]
 fn rocksdb_entry_count_through_leaf_lifecycle() {
-    let (storage, temp_dir_guard) = setup_storage();
-    let db_path = temp_dir_guard.path().to_path_buf();
+    let dir = TempDir::new().unwrap();
 
-    let mut smt = LargeSmt::new(storage).unwrap();
+    let mut smt = LargeSmt::new(open_storage(&dir)).unwrap();
 
     // Two keys that map to the same leaf
     let key1 = Word::new([ZERO, ZERO, ZERO, ZERO]);
@@ -469,8 +456,7 @@ fn rocksdb_entry_count_through_leaf_lifecycle() {
 
     // Verify persistence through the lifecycle
     drop(smt);
-    let storage = RocksDbStorage::open(RocksDbConfig::new(&db_path)).unwrap();
-    let smt = LargeSmt::load(storage).unwrap();
+    let smt = LargeSmt::load(open_storage(&dir)).unwrap();
 
     assert_eq!(smt.num_entries(), 0, "persisted entry count should be 0");
     assert_eq!(smt.num_leaves(), 0, "persisted leaf count should be 0");
@@ -483,8 +469,8 @@ fn rocksdb_inner_nodes_match_full_smt() {
     let entries = generate_entries(1000);
     let control_smt = Smt::with_entries(entries.clone()).unwrap();
 
-    let (storage, _tmp) = setup_storage();
-    let large_smt = LargeSmt::<RocksDbStorage>::with_entries(storage, entries).unwrap();
+    let dir = TempDir::new().unwrap();
+    let large_smt = LargeSmt::with_entries(open_storage(&dir), entries).unwrap();
 
     let mut control_nodes: Vec<InnerNodeInfo> = control_smt.inner_nodes().collect();
     let mut rocksdb_nodes: Vec<InnerNodeInfo> = large_smt
@@ -505,7 +491,7 @@ fn rocksdb_inner_nodes_match_full_smt() {
 #[test]
 fn rocksdb_insert_value_at_leaf_capacity() {
     let dir = TempDir::new().unwrap();
-    let mut storage = RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
+    let mut storage = open_storage(&dir);
     let key = |i| Word::new([Felt::new_unchecked(i), ZERO, ZERO, ZERO]);
     let value = Word::new([ONE; 4]);
     let entries = (0..MAX_LEAF_ENTRIES as u64).map(|i| (key(i), value)).collect();
@@ -530,7 +516,7 @@ fn rocksdb_insert_value_at_leaf_capacity() {
 #[test]
 fn rocksdb_apply_rejects_mismatched_subtree_without_writing() {
     let dir = TempDir::new().unwrap();
-    let mut storage = RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
+    let mut storage = open_storage(&dir);
     let root = NodeIndex::new(16, 0).unwrap();
     let word = Word::new([ONE; 4]);
     let node = InnerNode { left: word, right: word };
@@ -550,7 +536,7 @@ fn rocksdb_apply_rejects_mismatched_subtree_without_writing() {
     let err = storage.apply(updates).unwrap_err();
     assert!(matches!(err, StorageError::Unsupported(_)), "{err:?}");
     assert!(storage.get_leaf(leaf_index).unwrap().is_none());
-    assert_eq!((storage.leaf_count().unwrap(), storage.entry_count().unwrap()), (0, 0));
+    assert_eq!(counts(&storage), (0, 0));
     assert_eq!(storage.get_top_subtree_roots().unwrap(), vec![(root.position(), node.hash())]);
     assert_eq!(storage.get_inner_node(root).unwrap(), Some(node));
     assert!(storage.get_subtree(root.sibling()).unwrap().is_none());
@@ -559,7 +545,7 @@ fn rocksdb_apply_rejects_mismatched_subtree_without_writing() {
 #[test]
 fn rocksdb_inner_node_depth_bounds() {
     let dir = TempDir::new().unwrap();
-    let mut storage = RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
+    let mut storage = open_storage(&dir);
     let node = InnerNode {
         left: Word::new([ONE; 4]),
         right: EMPTY_WORD,
@@ -589,7 +575,7 @@ fn rocksdb_inner_node_depth_bounds() {
 #[test]
 fn rocksdb_rejects_unsupported_subtree_depths() {
     let dir = TempDir::new().unwrap();
-    let mut storage = RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
+    let mut storage = open_storage(&dir);
     let snapshot = storage.reader().unwrap();
     let unsupported = |result: Result<(), StorageError>| {
         assert!(matches!(result, Err(StorageError::Unsupported(_))), "got {result:?}");
@@ -607,9 +593,48 @@ fn rocksdb_rejects_unsupported_subtree_depths() {
 }
 
 #[test]
+fn rocksdb_batch_reads_preserve_order_and_snapshot() {
+    let dir = TempDir::new().unwrap();
+    let mut storage = open_storage(&dir);
+    let top = NodeIndex::new(16, 1).unwrap();
+    let sibling = top.sibling();
+    let deep = NodeIndex::new(56, 2).unwrap();
+    let rows = [
+        (top, Word::from([1u32; 4])),
+        (sibling, Word::from([2u32; 4])),
+        (deep, Word::from([3u32; 4])),
+    ];
+    for (index, value) in rows {
+        storage
+            .set_inner_node(index, InnerNode { left: value, right: EMPTY_WORD })
+            .unwrap();
+    }
+    let snapshot = storage.reader().unwrap();
+    storage.remove_subtree(deep).unwrap();
+
+    let indices = [deep, sibling, deep.sibling(), top, deep];
+    let read = |reader: &dyn SmtStorageReader| {
+        reader
+            .get_subtrees(&indices)
+            .unwrap()
+            .into_iter()
+            .map(|subtree| {
+                subtree.map(|s| {
+                    let root = s.root_index();
+                    (root, s.get_inner_node(root).expect("stored subtree has a root node").left)
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let [top_row, sibling_row, deep_row] = rows.map(Some);
+    assert_eq!(read(&storage), [None, sibling_row, None, top_row, None]);
+    assert_eq!(read(&snapshot), [deep_row, sibling_row, None, top_row, deep_row]);
+}
+
+#[test]
 fn rocksdb_rejects_unsupported_subtree_depth_before_writing_batch() {
     let dir = TempDir::new().unwrap();
-    let mut storage = RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
+    let mut storage = open_storage(&dir);
     let root = NodeIndex::new(16, 0).unwrap();
     let invalid = NodeIndex::new(20, 0).unwrap();
     let word = Word::new([ONE; 4]);
@@ -633,27 +658,14 @@ fn rocksdb_rejects_unsupported_subtree_depth_before_writing_batch() {
         let err = storage.apply(updates).unwrap_err();
         assert!(matches!(err, StorageError::Unsupported(_)), "{err:?}");
         assert!(storage.get_leaf(index).unwrap().is_none());
-        assert_eq!((storage.leaf_count().unwrap(), storage.entry_count().unwrap()), (0, 0));
+        assert_eq!(counts(&storage), (0, 0));
     }
-}
-
-fn leaf_with_entries(index: u32, count: u32) -> SmtLeaf {
-    use miden_crypto::merkle::smt::LeafIndex;
-
-    let entries = (0..count)
-        .map(|i| (Word::from([i, 0, 0, index]), Word::new([ONE; 4])))
-        .collect();
-    SmtLeaf::new(entries, LeafIndex::new(u64::from(index)).unwrap()).unwrap()
-}
-
-fn counts(storage: &RocksDbStorage) -> (usize, usize) {
-    (storage.leaf_count().unwrap(), storage.entry_count().unwrap())
 }
 
 #[test]
 fn rocksdb_direct_leaf_writes_preserve_counts() {
     let dir = TempDir::new().unwrap();
-    let mut storage = RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
+    let mut storage = open_storage(&dir);
     storage
         .set_leaves([(1, leaf_with_entries(1, 1)), (2, leaf_with_entries(2, 4))].into())
         .unwrap();
@@ -676,7 +688,7 @@ fn rocksdb_direct_leaf_writes_preserve_counts() {
 #[test]
 fn rocksdb_single_key_edits_count_stored_entries() {
     let dir = TempDir::new().unwrap();
-    let mut storage = RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
+    let mut storage = open_storage(&dir);
     let [replaced, removed, inserted] =
         [[1u32, 0, 0, 1], [2, 0, 0, 1], [1, 0, 0, 2]].map(Word::from);
     let value = Word::new([ONE; 4]);
@@ -700,16 +712,15 @@ fn rocksdb_single_key_edits_count_stored_entries() {
 #[test]
 fn rocksdb_single_key_edits_preserve_rows_on_count_error() {
     let dir = TempDir::new().unwrap();
-    let open = || RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
     let key = Word::from([1u32, 0, 0, 1]);
     let other = Word::from([2u32, 0, 0, 1]);
     let value = Word::new([ONE; 4]);
     let leaf = SmtLeaf::new_single(key, value);
-    open().set_leaves([(1, leaf.clone())].into()).unwrap();
+    open_storage(&dir).set_leaves([(1, leaf.clone())].into()).unwrap();
 
     set_raw_counts(dir.path(), 1, usize::MAX as u64);
     {
-        let mut storage = open();
+        let mut storage = open_storage(&dir);
         assert!(matches!(
             storage.insert_value(1, other, value),
             Err(StorageError::Unsupported(_))
@@ -719,7 +730,7 @@ fn rocksdb_single_key_edits_preserve_rows_on_count_error() {
     }
 
     set_raw_counts(dir.path(), 1, 0);
-    let mut storage = open();
+    let mut storage = open_storage(&dir);
     assert!(matches!(storage.remove_value(1, key), Err(StorageError::Unsupported(_))));
     assert_eq!(storage.get_leaf(1).unwrap(), Some(leaf));
     assert_eq!(counts(&storage), (1, 0));
@@ -728,13 +739,12 @@ fn rocksdb_single_key_edits_preserve_rows_on_count_error() {
 #[test]
 fn rocksdb_set_leaves_preserves_rows_on_count_error() {
     let dir = TempDir::new().unwrap();
-    let open = || RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
-    open().set_leaves([(1, leaf_with_entries(1, 2))].into()).unwrap();
+    open_storage(&dir).set_leaves([(1, leaf_with_entries(1, 2))].into()).unwrap();
 
     // The first store reports too few entries to replace two. The second cannot count another leaf.
     for (leaves, entries) in [(1, 1), (usize::MAX, 2)] {
         set_raw_counts(dir.path(), leaves as u64, entries as u64);
-        let mut storage = open();
+        let mut storage = open_storage(&dir);
         let updates = [(1, leaf_with_entries(1, 1)), (2, leaf_with_entries(2, 1))].into();
         assert!(matches!(storage.set_leaves(updates), Err(StorageError::Unsupported(_))));
         assert_eq!(storage.get_leaf(1).unwrap(), Some(leaf_with_entries(1, 2)));
@@ -746,19 +756,18 @@ fn rocksdb_set_leaves_preserves_rows_on_count_error() {
 #[test]
 fn rocksdb_remove_leaf_preserves_data_on_error() {
     let dir = TempDir::new().unwrap();
-    let open = || RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
     let leaf = leaf_with_entries(1, 2);
-    open().set_leaves([(1, leaf.clone())].into()).unwrap();
+    open_storage(&dir).set_leaves([(1, leaf.clone())].into()).unwrap();
     set_raw_counts(dir.path(), 1, 1);
     {
-        let mut storage = open();
+        let mut storage = open_storage(&dir);
         assert!(matches!(storage.remove_leaf(1), Err(StorageError::Unsupported(_))));
         assert_eq!(storage.get_leaf(1).unwrap(), Some(leaf));
         assert_eq!(counts(&storage), (1, 1));
     }
 
     corrupt_leaf_value(dir.path(), 1);
-    let mut storage = open();
+    let mut storage = open_storage(&dir);
     assert!(matches!(storage.remove_leaf(1), Err(StorageError::Value(_))));
     assert!(matches!(storage.get_leaf(1), Err(StorageError::Value(_))));
     assert_eq!(counts(&storage), (1, 1));
@@ -767,17 +776,18 @@ fn rocksdb_remove_leaf_preserves_data_on_error() {
 #[test]
 fn rocksdb_remove_leaf_allows_count_repair_after_an_empty_row() {
     let dir = TempDir::new().unwrap();
-    let open = || RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
     let empty = leaf_with_entries(2, 0);
     let valid = leaf_with_entries(1, 2);
-    open().set_leaves([(1, valid.clone()), (2, empty.clone())].into()).unwrap();
+    open_storage(&dir)
+        .set_leaves([(1, valid.clone()), (2, empty.clone())].into())
+        .unwrap();
     {
         let db = open_raw_db(dir.path());
         let cf = db.cf_handle("metadata").unwrap();
         db.put_cf(cf, b"leaf_count", b"?").unwrap();
     }
 
-    let mut storage = open();
+    let mut storage = open_storage(&dir);
     assert!(matches!(storage.remove_leaf(1), Err(StorageError::BadValueLen { .. })));
     assert_eq!(storage.get_leaf(1).unwrap(), Some(valid));
     assert_eq!(storage.remove_leaf(2).unwrap(), Some(empty));
@@ -787,7 +797,7 @@ fn rocksdb_remove_leaf_allows_count_repair_after_an_empty_row() {
 #[test]
 fn rocksdb_top_subtree_roots_follow_subtree_writes() {
     let dir = TempDir::new().unwrap();
-    let mut storage = RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
+    let mut storage = open_storage(&dir);
     let root = NodeIndex::new(16, 3).unwrap();
     let child = root.right_child();
     let word = Word::new([ONE; 4]);
@@ -816,8 +826,7 @@ fn rocksdb_top_subtree_roots_follow_subtree_writes() {
 #[test]
 fn rocksdb_incremental_batch_counts_match_stored_leaves() {
     let dir = TempDir::new().unwrap();
-    let open = || RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
-    let mut storage = open();
+    let mut storage = open_storage(&dir);
     let mut memory = MemoryStorage::new();
 
     let mut first = StorageUpdates::new();
@@ -833,11 +842,11 @@ fn rocksdb_incremental_batch_counts_match_stored_leaves() {
     for batch in [first, second] {
         memory.apply(batch.clone()).unwrap();
         storage.apply(batch).unwrap();
-        assert_eq!(counts(&storage), (memory.leaf_count().unwrap(), memory.entry_count().unwrap()));
+        assert_eq!(counts(&storage), counts(&memory));
     }
 
     drop(storage);
-    let storage = open();
+    let storage = open_storage(&dir);
     assert_eq!(counts(&storage), (2, 1));
     assert_eq!(storage.get_leaves(&[1, 2, 3]).unwrap(), memory.get_leaves(&[1, 2, 3]).unwrap());
 }
@@ -845,11 +854,10 @@ fn rocksdb_incremental_batch_counts_match_stored_leaves() {
 #[test]
 fn rocksdb_reads_replaced_leaves_only_when_deriving_counts() {
     let dir = TempDir::new().unwrap();
-    let open = || RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
-    open().set_leaves([(1, leaf_with_entries(1, 1))].into()).unwrap();
+    open_storage(&dir).set_leaves([(1, leaf_with_entries(1, 1))].into()).unwrap();
     corrupt_leaf_value(dir.path(), 1);
 
-    let mut storage = open();
+    let mut storage = open_storage(&dir);
     let mut batch = StorageUpdates::new();
     batch.remove_leaf(1);
     batch.insert_leaf(2, leaf_with_entries(2, 1));
@@ -869,15 +877,14 @@ fn rocksdb_reads_replaced_leaves_only_when_deriving_counts() {
 #[test]
 fn rocksdb_rejects_unrepresentable_batch_counts_before_writing() {
     let dir = TempDir::new().unwrap();
-    let open = || RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
     let leaf = leaf_with_entries(1, 1);
-    open().set_leaves([(1, leaf.clone())].into()).unwrap();
+    open_storage(&dir).set_leaves([(1, leaf.clone())].into()).unwrap();
 
     let remove = StorageUpdates::from_parts([(1, None)].into(), [], -1, -1);
     let insert = StorageUpdates::from_parts([(2, Some(leaf_with_entries(2, 1)))].into(), [], 1, 1);
     for (stored, batch) in [(0, remove), (usize::MAX, insert)] {
         set_raw_counts(dir.path(), 1, stored as u64);
-        let mut storage = open();
+        let mut storage = open_storage(&dir);
         assert!(matches!(storage.apply(batch), Err(StorageError::Unsupported(_))));
         assert_eq!(counts(&storage), (1, stored));
         assert_eq!(storage.get_leaf(1).unwrap().as_ref(), Some(&leaf));
@@ -888,27 +895,25 @@ fn rocksdb_rejects_unrepresentable_batch_counts_before_writing() {
 #[test]
 fn rocksdb_recomputes_and_persists_leaf_and_entry_counts() {
     let dir = TempDir::new().unwrap();
-    let open = || RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
     let keys = [[1u32, 0, 0, 1], [2, 0, 0, 1], [3, 0, 0, 2]].map(Word::from);
     let value = Word::new([ONE; 4]);
-    let tree = LargeSmt::with_entries(open(), keys.map(|key| (key, value))).unwrap();
+    let tree = LargeSmt::with_entries(open_storage(&dir), keys.map(|key| (key, value))).unwrap();
     let root = tree.root();
     drop(tree);
     set_raw_counts(dir.path(), 7, 1);
 
-    let mut storage = open();
+    let mut storage = open_storage(&dir);
     assert_eq!(storage.recompute_counts().unwrap(), (2, 3));
     drop(storage);
 
-    let tree = LargeSmt::load_with_root(open(), root).unwrap();
+    let tree = LargeSmt::load_with_root(open_storage(&dir), root).unwrap();
     assert_eq!((tree.num_leaves(), tree.num_entries()), (2, 3));
 }
 
 #[test]
 fn rocksdb_recount_preserves_counts_on_a_leaf_decode_error() {
     let dir = TempDir::new().unwrap();
-    let open = || RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
-    let mut storage = open();
+    let mut storage = open_storage(&dir);
     let word = Word::new([ONE; 4]);
     let leaf = SmtLeaf::new_single(word, word);
     let index = leaf.index().position();
@@ -916,9 +921,9 @@ fn rocksdb_recount_preserves_counts_on_a_leaf_decode_error() {
     drop(storage);
     corrupt_leaf_value(dir.path(), index);
 
-    let mut storage = open();
+    let mut storage = open_storage(&dir);
     assert!(matches!(storage.recompute_counts(), Err(StorageError::Value(_))));
-    assert_eq!((storage.leaf_count().unwrap(), storage.entry_count().unwrap()), (1, 1));
+    assert_eq!(counts(&storage), (1, 1));
 }
 
 #[test]
@@ -926,7 +931,7 @@ fn rocksdb_recount_preserves_counts_on_an_empty_leaf_row() {
     use miden_crypto::merkle::smt::LeafIndex;
 
     let dir = TempDir::new().unwrap();
-    let mut storage = RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
+    let mut storage = open_storage(&dir);
     let word = Word::new([ONE; 4]);
     let valid = SmtLeaf::new_single(word, word);
     let empty = SmtLeaf::new_empty(LeafIndex::new(17).unwrap());
@@ -940,7 +945,7 @@ fn rocksdb_recount_preserves_counts_on_an_empty_leaf_row() {
     ));
     let err = storage.recompute_counts().unwrap_err();
     assert!(matches!(err, StorageError::Unsupported(message) if message.contains("index 17")));
-    assert_eq!((storage.leaf_count().unwrap(), storage.entry_count().unwrap()), (0, 0));
+    assert_eq!(counts(&storage), (0, 0));
 
     storage.remove_leaf(17).unwrap();
     assert_eq!(storage.recompute_counts().unwrap(), (1, 1));
@@ -949,8 +954,7 @@ fn rocksdb_recount_preserves_counts_on_an_empty_leaf_row() {
 #[test]
 fn rocksdb_stale_counts_do_not_hide_stored_leaves() {
     let dir = TempDir::new().unwrap();
-    let open = || RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
-    let storage = open();
+    let storage = open_storage(&dir);
     let empty_snapshot = storage.reader().unwrap();
     let tree = LargeSmt::with_entries(storage, generate_entries(1)).unwrap();
     let root = tree.root();
@@ -958,7 +962,7 @@ fn rocksdb_stale_counts_do_not_hide_stored_leaves() {
     drop((empty_snapshot, tree));
 
     set_raw_counts(dir.path(), 0, 0);
-    let mut storage = open();
+    let mut storage = open_storage(&dir);
     let snapshot = storage.reader().unwrap();
     assert!(storage.has_leaves().unwrap());
     assert!(snapshot.has_leaves().unwrap());
@@ -978,11 +982,10 @@ fn rocksdb_stale_counts_do_not_hide_stored_leaves() {
 #[test]
 fn rocksdb_load_rejects_impossible_counts() {
     let dir = TempDir::new().unwrap();
-    let open = || RocksDbStorage::open(RocksDbConfig::new(dir.path())).unwrap();
-    drop(open());
+    drop(open_storage(&dir));
     for (leaves, entries) in [(1, 1), (0, 1)] {
         set_raw_counts(dir.path(), leaves, entries);
-        let storage = open();
+        let storage = open_storage(&dir);
         assert!(!storage.has_leaves().unwrap());
         assert!(matches!(
             LargeSmt::new(storage.clone()),
@@ -992,9 +995,12 @@ fn rocksdb_load_rejects_impossible_counts() {
     }
 
     set_raw_counts(dir.path(), 0, 0);
-    drop(LargeSmt::with_entries(open(), generate_entries(1)).unwrap());
+    drop(LargeSmt::with_entries(open_storage(&dir), generate_entries(1)).unwrap());
     for entries in [0, MAX_LEAF_ENTRIES as u64 + 1] {
         set_raw_counts(dir.path(), 1, entries);
-        assert!(matches!(LargeSmt::load(open()), Err(LargeSmtError::InconsistentStorage(_))));
+        assert!(matches!(
+            LargeSmt::load(open_storage(&dir)),
+            Err(LargeSmtError::InconsistentStorage(_))
+        ));
     }
 }
