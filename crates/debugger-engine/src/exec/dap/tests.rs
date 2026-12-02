@@ -6,10 +6,53 @@ use miden_core::{
     events::{EventId, EventName},
 };
 use miden_debug_types::{ByteIndex, Location, SourceManagerExt, Uri};
-use miden_processor::event::EventHandler;
+use miden_processor::{Processor, event::EventHandler};
 
 use super::*;
 use crate::exec::{DebuggerHost, EventMutationRecorder};
+
+#[test]
+fn dap_wrapper_preserves_forest_lookup_errors() {
+    use miden_processor::{MastForestLoadError, SyncHost};
+
+    struct LoaderHost;
+
+    impl BaseHost for LoaderHost {
+        fn get_label_and_source_file(
+            &self,
+            _: &Location,
+        ) -> (miden_debug_types::SourceSpan, Option<Arc<miden_debug_types::SourceFile>>) {
+            (miden_debug_types::SourceSpan::UNKNOWN, None)
+        }
+    }
+
+    impl SyncHost for LoaderHost {
+        fn get_mast_forest(
+            &self,
+            _: &Word,
+        ) -> Result<Option<LoadedMastForest>, MastForestLoadError> {
+            Err(std::io::Error::other("store unavailable").into())
+        }
+
+        fn on_event(&mut self, _: &ProcessorState<'_>) -> Result<Vec<AdviceMutation>, EventError> {
+            Ok(Vec::new())
+        }
+    }
+
+    let program = miden_assembly::Assembler::default()
+        .assemble_program("program", "begin dynexec end")
+        .unwrap()
+        .unwrap_program();
+    let forests = MastForestRecorder::new();
+    let mut host = LoaderHost;
+    let mut wrapper = DapHostWrapper::new(&mut host, None, Some(forests.clone()));
+    let error = poll_immediately(Processor::new(&program).execute().run(&mut wrapper)).unwrap_err();
+    let ExecutionError::MastForestError { error, .. } = error else {
+        panic!("expected the store error");
+    };
+    assert!(error.downcast_ref::<std::io::Error>().is_some());
+    assert!(forests.snapshot().is_empty());
+}
 
 struct PushSeven;
 
@@ -30,10 +73,9 @@ fn trace_handler_errors_preserve_the_registered_name_through_dap() {
     )
     .unwrap();
     let mut wrapper = DapHostWrapper::new(&mut host, None, None);
-    let error = poll_immediately(
-        FastProcessor::new(StackInputs::default()).execute(&package.unwrap_program(), &mut wrapper),
-    )
-    .expect_err("the trace handler must reject execution");
+    let error =
+        poll_immediately(Processor::new(&package.unwrap_program()).execute().run(&mut wrapper))
+            .expect_err("the trace handler must reject execution");
     let ExecutionError::EventError { event_id, event_name, error, .. } = error else {
         panic!("unexpected execution error: {error:?}");
     };

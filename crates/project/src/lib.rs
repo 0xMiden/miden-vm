@@ -19,16 +19,22 @@ mod workspace;
 
 use alloc::{sync::Arc, vec::Vec};
 
-#[cfg(feature = "serde")]
-use miden_assembly_syntax::debuginfo::{SourceFile, SourceId};
+use miden_assembly_syntax::{
+    Report,
+    debuginfo::{SourceSpan, Span},
+};
 // Re-exported for consistency
 pub use miden_assembly_syntax::{Word, debuginfo::Uri, semver};
+#[cfg(feature = "serde")]
 use miden_assembly_syntax::{
-    debuginfo::{SourceSpan, Span},
-    diagnostics::Report,
+    debuginfo::{SourceFile, SourceId},
+    diagnostics::{RelatedError, RelatedLabel},
 };
 pub use miden_mast_package::TargetType;
 pub use miden_package_registry::{SemVer, Version, VersionReq, VersionRequirement};
+use miden_utils_diagnostics::Diagnostic;
+#[cfg(feature = "serde")]
+use miden_utils_diagnostics::Label;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 pub use toml::Value;

@@ -15,7 +15,7 @@ mod proof;
 pub use proof::SmtProof;
 
 use crate::{
-    EMPTY_WORD, Word,
+    map_entries_in_key_order,
     utils::{ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable},
 };
 
@@ -387,7 +387,8 @@ impl Smt {
     ///
     /// - [`MerkleError::DuplicateValuesForIndex`] if `kv_pairs` contains the same key more than
     ///   once.
-    /// - [`MerkleError::TooManyLeafEntries`] if mutations would exceed 1024 entries in a leaf.
+    /// - [`MerkleError::TooManyLeafEntries`] if a leaf would contain more than [`MAX_LEAF_ENTRIES`]
+    ///   after the changes.
     ///
     /// # Example
     ///
@@ -418,10 +419,12 @@ impl Smt {
     /// Applies the prospective mutations computed with [`Smt::compute_mutations()`] to this tree.
     ///
     /// # Errors
-    /// If `mutations` was computed on a tree with a different root than this one, returns
-    /// [`MerkleError::ConflictingRoots`] with a two-item [`Vec`]. The first item is the root hash
-    /// the `mutations` were computed against, and the second item is the actual current root of
-    /// this tree.
+    /// - [`MerkleError::ConflictingRoots`] if the mutation set's old root differs from the current
+    ///   tree root.
+    /// - [`MerkleError::TooManyLeafEntries`] if a leaf would contain more than [`MAX_LEAF_ENTRIES`]
+    ///   after applying the set.
+    ///
+    /// If an error is returned, the tree is unchanged.
     pub fn apply_mutations(
         &mut self,
         mutations: MutationSet<SMT_DEPTH, Word, Word>,
@@ -432,13 +435,11 @@ impl Smt {
     /// Applies the prospective mutations computed with [`Smt::compute_mutations()`] to this tree
     /// and returns the reverse mutation set.
     ///
-    /// Applying the reverse mutation sets to the updated tree will revert the changes.
+    /// Applying the reverse set to the updated tree reverts the changes.
     ///
     /// # Errors
-    /// If `mutations` was computed on a tree with a different root than this one, returns
-    /// [`MerkleError::ConflictingRoots`] with a two-item [`Vec`]. The first item is the root hash
-    /// the `mutations` were computed against, and the second item is the actual current root of
-    /// this tree.
+    /// Returns the same errors as [`Self::apply_mutations()`]. If an error is returned, the tree is
+    /// unchanged.
     pub fn apply_mutations_with_reversion(
         &mut self,
         mutations: MutationSet<SMT_DEPTH, Word, Word>,
@@ -627,18 +628,15 @@ impl From<Word> for LeafIndex<SMT_DEPTH> {
 
 impl Serializable for Smt {
     fn write_into<W: ByteWriter>(&self, target: &mut W) {
-        // Write the number of filled leaves for this Smt
-        target.write_usize(self.entries().count());
-
-        // Write each (key, value) pair
-        for (key, value) in self.entries() {
-            target.write(key);
-            target.write(value);
-        }
+        // The most significant key element determines the leaf index and is compared first.
+        // Entries within each leaf are already sorted by key.
+        let entries = map_entries_in_key_order(&self.leaves).flat_map(|(_, leaf)| leaf.entries());
+        target.write_usize(self.num_entries());
+        target.write_many(entries);
     }
 
     fn get_size_hint(&self) -> usize {
-        let entries_count = self.entries().count();
+        let entries_count = self.num_entries();
 
         // Each entry is the size of a digest plus a word.
         entries_count.get_size_hint()
@@ -648,12 +646,11 @@ impl Serializable for Smt {
 
 impl Deserializable for Smt {
     fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
-        // Read the number of filled leaves for this Smt
-        let num_filled_leaves = source.read_usize()?;
+        let num_entries = source.read_usize()?;
 
         // Use read_many_iter to avoid eager allocation and respect BudgetedReader limits
         let entries: Vec<(Word, Word)> =
-            source.read_many_iter(num_filled_leaves)?.collect::<Result<_, _>>()?;
+            source.read_many_iter(num_entries)?.collect::<Result<_, _>>()?;
 
         Self::with_entries(entries)
             .map_err(|err| DeserializationError::InvalidValue(err.to_string()))
@@ -706,6 +703,13 @@ mod arbitrary {
         let entries: BTreeMap<Word, Word> =
             pairs.into_iter().filter(|(_, value)| *value != crate::EMPTY_WORD).collect();
         Smt::with_entries(entries).expect("keys are distinct")
+    }
+
+    fn absent_key(smt: &Smt, mut key: Word) -> Word {
+        while smt.get_value(&key) != Smt::EMPTY_VALUE {
+            key[0] += crate::ONE;
+        }
+        key
     }
 
     /// Uniform-random entries. Collisions into the same leaf are practically impossible, so this
@@ -787,9 +791,8 @@ mod arbitrary {
         type Strategy = BoxedStrategy<Self>;
 
         fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-            // Sound by construction: open a proof against a real Smt, either for a present key
-            // (inclusion proof) or a fresh key (exclusion proof; absent with overwhelming
-            // probability). Path and leaf are consistent because they come from the same open.
+            // Open a proof against a real Smt for a present key (inclusion proof) or an absent
+            // key (exclusion proof). Path and leaf are consistent because they share an open.
             prop_oneof![
                 // Inclusion proof for a present key of a tree with independent keys.
                 random_pairs(1usize..=6)
@@ -809,15 +812,28 @@ mod arbitrary {
                         smt.open(k)
                     })
                     .boxed(),
-                // Exclusion proof for a fresh key (absent with overwhelming probability).
+                // Exclusion proof for a key guaranteed to be absent.
                 (random_pairs(1usize..=6), any::<Word>())
                     .prop_map(|(pairs, fresh_key)| {
                         let smt = smt_from_pairs(pairs);
+                        let fresh_key = absent_key(&smt, fresh_key);
                         smt.open(&fresh_key)
                     })
                     .boxed(),
             ]
             .boxed()
+        }
+    }
+
+    #[test]
+    fn absent_key_skips_consecutive_stored_keys() {
+        let keys = [Word::empty(), Word::from([1u32, 0, 0, 0])];
+        let smt = smt_from_pairs(keys.map(|key| (key, Word::from([1u32; 4]))).to_vec());
+
+        for key in keys {
+            let key = absent_key(&smt, key);
+            assert_eq!(smt.get_value(&key), Smt::EMPTY_VALUE);
+            smt.open(&key).verify_unset(&key, &smt.root()).unwrap();
         }
     }
 }

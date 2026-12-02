@@ -40,7 +40,6 @@ miden-utils-indexing.workspace = true
 
 # External dependencies
 memchr = { version = "2.7", default-features = false }
-miette = { workspace = true, features = ["fancy-no-syscall", "derive"] }
 paste.workspace = true
 proptest = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }

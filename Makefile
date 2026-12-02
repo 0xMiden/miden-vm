@@ -57,6 +57,7 @@ FEATURES_LOG_TREE        := --features concurrent,executable,tracing-forest
 # Target triple used when producing release artifacts. Defaults to the host's triple.
 BUILD_TARGET             ?= $(shell rustc -vV | grep host | awk '{print $$2}')
 NO_STD_TARGET            ?= wasm32-unknown-unknown
+BARE_METAL_TARGET        ?= wasm32v1-none
 
 # Per-crate default features
 FEATURES_air             := testing
@@ -134,7 +135,18 @@ shear: ## Runs cargo-shear to find unused or misplaced dependencies
 .PHONY: lint
 lint: xclippy format-check shear ## Runs all lint checks without modifying files
 
+.PHONY: check-dependencies
+check-dependencies: ## Checks dependency policy with cargo-deny
+	cargo deny check
+
 # --- docs ----------------------------------------------------------------------------------------
+
+.PHONY: check-docs-site
+check-docs-site: ## Builds the documentation site and checks dependency audits
+	npm --prefix docs ci
+	npm --prefix docs run build:dev
+	npm --prefix docs run test:audit
+	npm --prefix docs run audit:ci
 
 .PHONY: doc
 doc: ## Generates & checks documentation for workspace crates only
@@ -270,8 +282,12 @@ check: ## Checks all targets and features for errors without code generation
 	$(BUILDDOCS) CARGO_BUILD_WARNINGS=deny cargo check --all-targets ${ALL_FEATURES}
 
 .PHONY: check-features
-check-features: ## Checks all feature combinations compile without warnings using cargo-hack
+check-features: ## Checks each workspace feature without warnings using cargo-hack
 	@scripts/check-features.sh
+
+.PHONY: check-no-std
+check-no-std: ## Checks each no_std library on a target without std
+	python3 scripts/check-no-std.py --target $(BARE_METAL_TARGET)
 
 # --- building ------------------------------------------------------------------------------------
 
@@ -280,7 +296,7 @@ build: ## Builds with default parameters
 	$(BUILDDOCS) cargo build --release --features concurrent
 
 .PHONY: build-no-std
-build-no-std: ## Builds without the standard library
+build-no-std: ## Builds the workspace with default features disabled
 	$(BUILDDOCS) cargo build --no-default-features --target $(NO_STD_TARGET) --workspace \
 		--exclude miden-vm-blake3-bench \
 		--exclude miden-vm-synthetic-bench \
@@ -308,18 +324,15 @@ test-wasm-simd: ## Runs the packed Goldilocks/Eidos vs scalar tests under WASM S
 	RUSTFLAGS="-C target-feature=+simd128" \
 	cargo test -p miden-field -p miden-crypto --no-default-features --lib --target wasm32-wasip1 -- packed
 
-# wasm32-wasip1 refuses to spawn at runtime, so this runs the compact fallback for real. Only the
-# span test is skipped -- it asserts a Rayon worker ran, which cannot hold where threads are
-# unavailable -- so equality tests added later are covered here without touching this target. A
-# passing run is not enough to trust: libtest exits 0 when a filter selects nothing, so a zero-test
-# run would otherwise leave this green while guarding nothing.
+# Exercise witness recording and trace construction on a target without threads.
+# Require a passing test because libtest exits successfully when zero tests run.
 .PHONY: test-wasm-threadless
-test-wasm-threadless: ## Runs the overlapped trace-build tests on a threadless wasm target (requires wasmtime)
+test-wasm-threadless: ## Runs the witness trace-size tests on a threadless wasm target (requires wasmtime)
 	@dir=$$(mktemp -d) || exit 1; \
 	trap 'rm -rf "$$dir"' EXIT INT TERM; \
 	{ CARGO_TARGET_WASM32_WASIP1_RUNNER="wasmtime run --dir=." \
-		cargo test -p miden-processor --test streamed_hasher --target wasm32-wasip1 \
-		-- --skip overlap_builder_thread_enters_the_instrument_span 2>&1; \
+		cargo test -p miden-processor --test witness_trace_sizes --target wasm32-wasip1 \
+		-- --test-threads=1 2>&1; \
 	  echo $$? >"$$dir/status"; } | tee "$$dir/log"; \
 	status=$$(cat "$$dir/status" 2>/dev/null); \
 	case "$$status" in ''|*[!0-9]*) status=1;; esac; \

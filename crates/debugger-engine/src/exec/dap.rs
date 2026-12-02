@@ -4,13 +4,11 @@ use alloc::{
     vec::Vec,
 };
 use std::{
-    cell::RefCell,
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     eprintln,
     io::{BufReader, BufWriter},
     net::TcpListener,
     path::{Path, PathBuf},
-    rc::Rc,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -28,7 +26,8 @@ use miden_mast_package::{
 };
 use miden_processor::{
     BaseHost, ExecutionError, ExecutionOptions, ExecutionOutput, FastProcessor, FutureMaybeSend,
-    Host, LoadedMastForest, ProcessorState, ResumeContext, StackInputs, StackOutputs,
+    Host, LoadedMastForest, MastForestLoadError, ProcessorState, ResumeContext, StackInputs,
+    StackOutputs,
     advice::{AdviceInputs, AdviceMutation},
     event::{EventError, TraceError},
     trace::RowIndex,
@@ -230,7 +229,7 @@ impl<H: Host> Host for DapHostWrapper<'_, H> {
     fn get_mast_forest(
         &self,
         node_digest: &Word,
-    ) -> impl FutureMaybeSend<Option<LoadedMastForest>> {
+    ) -> impl FutureMaybeSend<Result<Option<LoadedMastForest>, MastForestLoadError>> {
         self.inner.get_mast_forest(node_digest)
     }
 
@@ -1181,7 +1180,7 @@ struct DapDebugVarState {
 impl DapDebugVarState {
     fn new() -> Self {
         Self {
-            debug_vars: DebugVarTracker::new(Rc::new(RefCell::new(BTreeMap::new()))),
+            debug_vars: DebugVarTracker::new(),
             source_breakpoints: SourceBreakpoints::default(),
         }
     }

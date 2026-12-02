@@ -2,39 +2,31 @@
 use alloc::vec::Vec;
 use alloc::{boxed::Box, sync::Arc};
 
-use miden_assembly_syntax::Parse;
+#[cfg(all(test, feature = "std"))]
+use miden_assembly_syntax::Word;
 #[cfg(any(test, feature = "testing"))]
 pub use miden_assembly_syntax::parser;
+use miden_assembly_syntax::{
+    Parse, Path,
+    ast::{Module, ModuleKind},
+    debuginfo::{DefaultSourceManager, SourceManager},
+    diagnostics::Report,
+};
 pub use miden_assembly_syntax::{
     assert_diagnostic, assert_diagnostic_lines, parse_module, regex, source_file, testing::Pattern,
 };
-#[cfg(all(test, feature = "std"))]
-use miden_core::Word;
-use miden_core::program::Program;
 #[cfg(feature = "testing")]
-use {crate::ast::Form, crate::debuginfo::SourceFile};
-
-#[cfg(feature = "std")]
-use crate::diagnostics::reporting::set_panic_hook;
+use miden_assembly_syntax::{ast::Form, debuginfo::SourceFile};
+use miden_core::program::Program;
+use miden_mast_package::PackageId;
 #[cfg(all(test, feature = "std"))]
-use crate::package::TargetType;
-use crate::{
-    Path,
-    assembler::Assembler,
-    ast::{Module, ModuleKind},
-    debuginfo::{DefaultSourceManager, SourceManager},
-    diagnostics::{
-        Report,
-        reporting::{ReportHandlerOpts, set_hook},
-    },
-    package::PackageId,
-};
+use miden_project::TargetType;
+
+use crate::assembler::Assembler;
 
 /// A [TestContext] provides common functionality for all tests which interact with an [Assembler].
 ///
-/// It is used by constructing it with `TestContext::default()`, which will initialize the
-/// diagnostic reporting infrastructure, and construct a default [Assembler] instance for you. You
-/// can then optionally customize the context, or start invoking any of its test helpers.
+/// Construct it with `TestContext::default()` to use a default [Assembler].
 ///
 /// Some of the assertion macros defined above require a [TestContext], so be aware of that.
 pub struct TestContext {
@@ -58,19 +50,6 @@ impl TestContext {
             let _ = env_logger::Builder::from_env("MIDEN_LOG").format_timestamp(None).try_init();
         }
 
-        #[cfg(feature = "std")]
-        {
-            let result = set_hook(Box::new(|_| Box::new(ReportHandlerOpts::new().build())));
-            #[cfg(feature = "std")]
-            if result.is_ok() {
-                set_panic_hook();
-            }
-        }
-
-        #[cfg(not(feature = "std"))]
-        {
-            let _ = set_hook(Box::new(|_| Box::new(ReportHandlerOpts::new().build())));
-        }
         let source_manager = Arc::new(DefaultSourceManager::default());
         let assembler = Assembler::new(source_manager.clone()).with_warnings_as_errors(true);
         #[cfg(feature = "std")]
@@ -126,16 +105,6 @@ impl TestContext {
         parser::parse_forms(source)
     }
 
-    /// Parse the given source file into an executable [Module].
-    ///
-    /// This runs semantic analysis, and the returned module is guaranteed to be syntactically
-    /// valid.
-    #[track_caller]
-    #[cfg(all(test, feature = "std"))]
-    pub(crate) fn parse_program(&self, source: Arc<SourceFile>) -> Result<Box<Module>, Report> {
-        source.parse(self.assembler.warnings_as_errors(), self.source_manager())
-    }
-
     /// Parse the given source file into a kernel [Module].
     ///
     /// This runs semantic analysis, and the returned module is guaranteed to be syntactically
@@ -169,9 +138,9 @@ impl TestContext {
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn add_library(
         &mut self,
-        package: Arc<crate::package::Package>,
+        package: Arc<miden_mast_package::Package>,
     ) -> Result<(), Report> {
-        self.assembler.link_package(package, crate::Linkage::Dynamic)
+        self.assembler.link_package(package, miden_project::Linkage::Dynamic)
     }
 
     /// Compile a [Program] from `source` using the [Assembler] constructed by this context.

@@ -7,8 +7,11 @@ use miden_debug_types::{
     DefaultSourceManager, Location, SourceFile, SourceManager, SourceManagerSync, SourceSpan,
 };
 
+#[cfg(test)]
+use crate::mast::MastForest;
 use crate::{
-    BaseHost, LoadedMastForest, MastForestStore, MemMastForestStore, ProcessorState, SyncHost,
+    BaseHost, LoadedMastForest, MastForestLoadError, MastForestStore, MemMastForestStore,
+    ProcessorState, SyncHost, Word,
     advice::AdviceMutation,
     event::{EventError, TraceError},
 };
@@ -181,8 +184,11 @@ impl<S> SyncHost for TestHost<S>
 where
     S: SourceManagerSync,
 {
-    fn get_mast_forest(&self, node_digest: &Word) -> Option<LoadedMastForest> {
-        self.store.get(node_digest)
+    fn get_mast_forest(
+        &self,
+        node_digest: &Word,
+    ) -> Result<Option<LoadedMastForest>, MastForestLoadError> {
+        Ok(self.store.get(node_digest))
     }
 
     fn on_event(&mut self, process: &ProcessorState) -> Result<Vec<AdviceMutation>, EventError> {
@@ -217,7 +223,7 @@ mod tests {
     };
 
     use super::TestHost;
-    use crate::{ExecutionOptions, FastProcessor};
+    use crate::{Processor, Program};
 
     #[test]
     fn test_host_records_trace_and_snapshot() {
@@ -240,14 +246,7 @@ mod tests {
             .unwrap()
             .unwrap_program();
         let mut host = TestHost::default();
-        FastProcessor::new_with_options(
-            StackInputs::default(),
-            AdviceInputs::default(),
-            ExecutionOptions::default(),
-        )
-        .expect("failed to construct FastProcessor")
-        .execute_sync(&program, &mut host)
-        .unwrap();
+        Processor::new(&program).execute().run_sync(&mut host).unwrap();
 
         // Each trace id is recorded, in emission order.
         assert_eq!(host.trace_handler, vec![TRACE_ID_1, TRACE_ID_2]);

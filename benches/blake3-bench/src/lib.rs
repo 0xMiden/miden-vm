@@ -7,7 +7,7 @@ use std::{
 use miden_core_lib::CoreLibrary;
 use miden_vm::{
     Assembler, DefaultHost, ExecutionOptions, ExecutionOutput, ExecutionProof, ExecutionWitness,
-    FastProcessor, HashFunction, Program, Prover, StackInputs, StackOutputs, Verifier, VmTrace,
+    HashFunction, Program, Prover, StackInputs, StackOutputs, Verifier,
     advice::AdviceInputs,
     assembly::{
         DefaultSourceManager, Path as LibraryPath,
@@ -15,7 +15,7 @@ use miden_vm::{
         package::debug_info::{DebugSourceNodeId, PackageDebugInfo},
     },
     internal::InputFile,
-    trace,
+    processor::{Processor, trace::VmTrace},
 };
 use serde::{Deserialize, Serialize};
 use tracing::{Subscriber, span};
@@ -42,11 +42,11 @@ const PROGRAM_RELATIVE_PATH: &str = "miden-vm/masm-examples/hashing/blake3_1to1/
 
 #[derive(Clone)]
 pub struct Blake3Fixture {
-    pub(crate) program: Program,
-    pub(crate) stack_inputs: StackInputs,
+    pub program: Program,
+    pub stack_inputs: StackInputs,
     pub advice_inputs: AdviceInputs,
-    pub(crate) debug_info: Option<PackageDebugInfo>,
-    pub(crate) entrypoint_source_node: Option<DebugSourceNodeId>,
+    pub debug_info: Option<PackageDebugInfo>,
+    pub entrypoint_source_node: Option<DebugSourceNodeId>,
     source_manager: Arc<DefaultSourceManager>,
 }
 
@@ -90,7 +90,7 @@ pub fn repo_root_from_manifest() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-pub(crate) fn execution_options() -> ExecutionOptions {
+pub fn execution_options() -> ExecutionOptions {
     ExecutionOptions::new(
         Some(ExecutionOptions::MAX_CYCLES),
         64,
@@ -99,7 +99,7 @@ pub(crate) fn execution_options() -> ExecutionOptions {
     .expect("CLI-compatible Blake3 execution options should be valid")
 }
 
-pub(crate) fn default_host() -> DefaultHost {
+pub fn default_host() -> DefaultHost {
     DefaultHost::default()
         .with_library(&CoreLibrary::default())
         .expect("failed to load core library into host")
@@ -111,87 +111,70 @@ fn host_for_fixture(fixture: &Blake3Fixture) -> DefaultHost<DefaultSourceManager
 
 pub fn execute_for_proving(fixture: &Blake3Fixture) -> ExecutionWitness {
     let mut host = host_for_fixture(fixture);
-    let processor = FastProcessor::new_with_options(
-        fixture.stack_inputs,
-        fixture.advice_inputs.clone(),
-        execution_options(),
-    )
-    .expect("processor advice inputs should fit advice map limits");
-    match (fixture.debug_info.as_ref(), fixture.entrypoint_source_node) {
-        (Some(debug_info), Some(entrypoint_source_node)) => processor
-            .execute_for_proving_with_package_debug_info_at_source_node_sync(
-                &fixture.program,
-                debug_info,
-                entrypoint_source_node,
-                &mut host,
-            )
-            .expect("failed to execute Blake3 benchmark"),
-        (Some(debug_info), None) => processor
-            .execute_for_proving_with_package_debug_info_sync(
-                &fixture.program,
-                debug_info,
-                &mut host,
-            )
-            .expect("failed to execute Blake3 benchmark"),
-        (None, _) => processor
-            .execute_for_proving_sync(&fixture.program, &mut host)
-            .expect("failed to execute Blake3 benchmark"),
-    }
+    let source_context = fixture.debug_info.as_ref().map(|debug_info| {
+        miden_vm::PackageSourceDebugContext::new_optional(
+            debug_info,
+            fixture.entrypoint_source_node,
+        )
+    });
+    let execution = Processor::new(&fixture.program)
+        .with_stack_inputs(fixture.stack_inputs)
+        .with_advice(fixture.advice_inputs.clone())
+        .with_options(execution_options())
+        .with_source_context(source_context)
+        .record_witness()
+        .prepare()
+        .expect("processor advice inputs should fit advice map limits");
+    let _span = tracing::trace_span!(target: "miden::bench", "record_witness_sync").entered();
+    execution
+        .run_sync(&mut host)
+        .expect("failed to execute Blake3 benchmark")
+        .witness
 }
 
 pub fn execute_program(fixture: &Blake3Fixture) -> ExecutionOutput {
     let mut host = host_for_fixture(fixture);
-    let processor = FastProcessor::new_with_options(
-        fixture.stack_inputs,
-        fixture.advice_inputs.clone(),
-        execution_options(),
-    )
-    .expect("processor advice inputs should fit advice map limits");
-    processor
-        .execute_sync(&fixture.program, &mut host)
+    Processor::new(&fixture.program)
+        .with_stack_inputs(fixture.stack_inputs)
+        .with_advice(fixture.advice_inputs.clone())
+        .with_options(execution_options())
+        .execute()
+        .run_sync(&mut host)
         .expect("failed to execute Blake3 benchmark")
-}
-
-pub(crate) fn prove_program(fixture: &Blake3Fixture) {
-    let _span = tracing::info_span!("prove_program_sync").entered();
-    prove_trace(execute_for_proving(fixture));
-}
-
-pub fn prove_trace(witness: ExecutionWitness) -> (StackOutputs, ExecutionProof) {
-    prove_trace_outputs(witness)
 }
 
 pub fn prove_and_verify_once(fixture: &Blake3Fixture) {
     let witness = execute_for_proving(fixture);
     let claim = witness.claim();
-    let (_, proof) = prove_trace_outputs(witness);
+    let (_, proof) = prove_witness(witness);
     let outcome = Verifier::new()
         .verify(&claim, &proof)
         .expect("failed to verify Blake3 benchmark proof");
     assert!(outcome.is_complete(), "prove_full must settle all precompile work");
 }
 
-fn prove_trace_outputs(witness: ExecutionWitness) -> (StackOutputs, ExecutionProof) {
+pub fn prove_witness(witness: ExecutionWitness) -> (StackOutputs, ExecutionProof) {
     let stack_outputs = *witness.claim().stack_outputs();
     let proof = Prover::new()
         .with_hash_fn(HashFunction::Blake3_256)
         .prove_full(witness)
         .expect("failed to prove Blake3 benchmark witness");
-    (stack_outputs, proof)
+    (stack_outputs, proof.into())
 }
 
 pub fn build_trace(witness: ExecutionWitness) -> VmTrace {
     let (vm_witness, _) = witness.into_parts();
-    trace::build_trace(vm_witness, &miden_vm_stark::memory::default_budget())
+    vm_witness
+        .build_trace(&miden_vm_stark::memory::default_budget())
         .expect("failed to build Blake3 execution trace")
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SpanRecord {
-    pub(crate) id: u64,
-    pub(crate) parent_id: Option<u64>,
+    pub id: u64,
+    pub parent_id: Option<u64>,
     pub name: String,
-    pub(crate) target: String,
+    pub target: String,
     pub path: String,
     pub duration_ms: f64,
 }
@@ -266,7 +249,10 @@ where
 pub fn collect_trace_spans(fixture: &Blake3Fixture) -> Vec<SpanRecord> {
     let recorder = SpanRecorder::default();
     let subscriber = Registry::default().with(recorder.clone());
-    tracing::subscriber::with_default(subscriber, || prove_program(fixture));
+    tracing::subscriber::with_default(subscriber, || {
+        let _span = tracing::trace_span!(target: "miden::bench", "prove_program_sync").entered();
+        prove_witness(execute_for_proving(fixture));
+    });
     recorder.records()
 }
 

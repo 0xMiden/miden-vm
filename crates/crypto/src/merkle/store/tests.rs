@@ -3,8 +3,8 @@ use assert_matches::assert_matches;
 use seq_macro::seq;
 #[cfg(feature = "std")]
 use {
-    crate::utils::{Deserializable, DeserializationError, Serializable},
-    alloc::boxed::Box,
+    super::{Deserializable, DeserializationError, Serializable},
+    alloc::{boxed::Box, collections::BTreeMap},
     std::error::Error,
 };
 
@@ -596,6 +596,37 @@ fn test_set_node() -> Result<(), MerkleError> {
 }
 
 #[test]
+fn add_merkle_path_agrees_with_compute_root_on_an_empty_path() -> Result<(), MerkleError> {
+    let node = int_to_node(42);
+    let path = MerklePath::default();
+    let expected_root = path.compute_root(0, node)?;
+
+    let mut store = MerkleStore::new();
+    let node_count = store.num_internal_nodes();
+    assert_eq!(store.add_merkle_path(0, node, path)?, expected_root);
+    assert_eq!(store.num_internal_nodes(), node_count);
+
+    Ok(())
+}
+
+#[test]
+fn set_node_at_the_root_index_returns_the_new_value_as_root() -> Result<(), MerkleError> {
+    let mtree = MerkleTree::new(VALUES4)?;
+    let mut store = MerkleStore::from(&mtree);
+    let value = int_to_node(42);
+
+    let updated = store.set_node(mtree.root(), NodeIndex::root(), value)?;
+    assert_eq!(updated.root, value);
+    assert!(updated.path.is_empty());
+    assert!(matches!(
+        store.get_path(updated.root, NodeIndex::root()),
+        Err(MerkleError::RootNotInStore(root)) if root == value
+    ));
+
+    Ok(())
+}
+
+#[test]
 fn test_constructors() -> Result<(), MerkleError> {
     let mtree = MerkleTree::new(VALUES4)?;
     let store = MerkleStore::from(&mtree);
@@ -1010,15 +1041,11 @@ fn test_serialization() -> Result<(), Box<dyn Error>> {
         let mtree = MerkleTree::new(leaves)?;
         let store = MerkleStore::from(&mtree);
         let bytes = store.to_bytes();
-        let unique_nodes = mtree.inner_nodes().map(|node| node.value).collect::<crate::Set<_>>();
-        assert!(bytes.starts_with(STORE_HEADER));
-        assert_eq!(bytes.len(), STORE_HEADER.len() + 8 + unique_nodes.len() * 96);
-
-        // The optimization must preserve every byte emitted by the original canonical filter.
-        let empty_nodes: crate::Map<_, _> = super::empty_hashes().collect();
-        let nodes = store.nodes.iter().filter(|(key, node)| empty_nodes.get(*key) != Some(*node));
+        // Only the tree's distinct inner nodes should appear in the payload.
+        let nodes: BTreeMap<_, _> =
+            mtree.inner_nodes().map(|node| (node.value, (node.left, node.right))).collect();
         let mut expected_bytes = STORE_HEADER.to_vec();
-        (nodes.clone().count() as u64).write_into(&mut expected_bytes);
+        (nodes.len() as u64).write_into(&mut expected_bytes);
         for (key, node) in nodes {
             key.write_into(&mut expected_bytes);
             node.write_into(&mut expected_bytes);
@@ -1036,6 +1063,7 @@ fn test_serialization() -> Result<(), Box<dyn Error>> {
         for payload in [&bytes, &full_bytes] {
             let mut decoded = MerkleStore::read_from_bytes(payload)?;
             assert_eq!(store, decoded);
+            assert_eq!(decoded.to_bytes(), bytes);
             for (position, leaf) in leaves.into_iter().enumerate() {
                 let index = NodeIndex::new(2, position as u64)?;
                 let proof = decoded.get_path(mtree.root(), index)?;

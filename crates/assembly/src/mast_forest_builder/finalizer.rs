@@ -7,19 +7,7 @@ use super::{
     MastNodeRef, PendingMastNode, PendingMastNodeKind, SourceNodeRef,
     compute_operations_and_adjust_mappings, remap_inline_ranges,
 };
-use crate::{
-    diagnostics::{Diagnostic, Report, miette},
-    mast::{
-        BasicBlockNode, BasicBlockNodeBuilder, CallNodeBuilder, DynNodeBuilder,
-        ExternalNodeBuilder, JoinNodeBuilder, LoopNodeBuilder, MastForest, MastForestContributor,
-        MastForestError, MastNode, MastNodeBuilder, MastNodeId, SplitNodeBuilder,
-    },
-    package::debug_info::{
-        DebugFunctionIdx, DebugInfoBuilder, DebugSourceAsmOp, DebugSourceInlineCall,
-        DebugSourceNodeId, DebugSourceVar, PackageDebugInfo, PackageDebugInfoBuilder, SourceNode,
-    },
-    utils::IndexVec,
-};
+use crate::diagnostics::{Diagnostic, Report};
 
 /// Result of finalizing a [`super::MastForestBuilder`].
 pub(crate) struct BuiltMastForest {

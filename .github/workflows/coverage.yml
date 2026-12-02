@@ -47,7 +47,7 @@ jobs:
           ref: ${{ inputs.pr && format('refs/pull/{0}/head', inputs.pr) || github.sha }}
           path: source
           persist-credentials: false
-      - uses: 0xMiden/miden-vm/.github/actions/cleanup-runner@43945d94ed02fecac85e4d2a5c318952e60bc2ce
+      - uses: 0xMiden/miden-vm/.github/actions/cleanup-runner@5a2936684207bb9353bbcc2e0d09df9f655f5fe3
       - name: Install Rust and LLVM tools
         run: rustup toolchain install 1.100.0 --profile minimal --component llvm-tools-preview --no-self-update
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -57,7 +57,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends protobuf-compiler libclang-dev
-      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-llvm-cov@0.8.7,cargo-nextest@0.9.135
       - name: Install debugger fixture runner

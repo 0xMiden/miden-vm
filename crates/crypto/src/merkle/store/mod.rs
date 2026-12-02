@@ -12,8 +12,7 @@ use super::{
     smt::{SimpleSmt, Smt},
 };
 use crate::{
-    Map, Word,
-    hash::eidos::Eidos,
+    Map, map_entries_in_key_order,
     utils::{ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable},
 };
 
@@ -142,9 +141,8 @@ impl MerkleStore {
     ///
     /// # Errors
     /// This method can return the following errors:
-    /// - `RootNotInStore` if the `root` is not present in the store.
-    /// - `NodeNotInStore` if a node needed to traverse from `root` to `index` is not present in the
-    ///   store.
+    /// - [`MerkleError::RootNotInStore`] if `root` is absent from the store.
+    /// - [`MerkleError::NodeIndexNotFoundInStore`] if a node needed to reach `index` is absent.
     pub fn get_node(&self, root: Word, index: NodeIndex) -> Result<Word, MerkleError> {
         let mut hash = root;
 
@@ -170,9 +168,8 @@ impl MerkleStore {
     ///
     /// # Errors
     /// This method can return the following errors:
-    /// - `RootNotInStore` if the `root` is not present in the store.
-    /// - `NodeNotInStore` if a node needed to traverse from `root` to `index` is not present in the
-    ///   store.
+    /// - [`MerkleError::RootNotInStore`] if `root` is absent from the store.
+    /// - [`MerkleError::NodeIndexNotFoundInStore`] if a node needed to reach `index` is absent.
     pub fn get_path(&self, root: Word, index: NodeIndex) -> Result<MerkleProof, MerkleError> {
         let mut hash = root;
         let mut path = Vec::with_capacity(index.depth().into());
@@ -308,8 +305,7 @@ impl MerkleStore {
     /// - The provided `tree_depth` is greater than 64.
     /// - The provided `root_index` has depth greater than `tree_depth`.
     /// - A lone node at depth `tree_depth` is not a leaf node.
-    #[cfg(all(test, feature = "std"))]
-    pub(crate) fn find_lone_leaf(
+    pub fn find_lone_leaf(
         &self,
         root: Word,
         root_index: NodeIndex,
@@ -431,18 +427,20 @@ impl MerkleStore {
     // STATE MUTATORS
     // --------------------------------------------------------------------------------------------
 
-    /// Adds all the nodes of a Merkle path represented by `path`, opening to `node`. Returns the
-    /// new root.
+    /// Returns the root of the opening for `node` at `index` and inserts an entry for each parent
+    /// on the path. Each entry maps the parent digest to its two child digests.
     ///
-    /// This will compute the sibling elements determined by the Merkle `path` and `node`, and
-    /// include all the nodes into the store.
+    /// An empty path returns `node` and leaves the store unchanged.
+    ///
+    /// # Errors
+    /// Returns an error if the path depth or index is invalid.
     pub fn add_merkle_path(
         &mut self,
         index: u64,
         node: Word,
         path: MerklePath,
     ) -> Result<Word, MerkleError> {
-        let root = path.authenticated_nodes(index, node)?.fold(Word::default(), |_, node| {
+        let root = path.authenticated_nodes(index, node)?.fold(node, |_, node| {
             let value: Word = node.value;
             let left: Word = node.left;
             let right: Word = node.right;
@@ -455,12 +453,12 @@ impl MerkleStore {
         Ok(root)
     }
 
-    /// Adds all the nodes of multiple Merkle paths into the store.
+    /// Inserts the parent entries for each Merkle opening in `paths` in iteration order.
+    /// Each tuple contains the node position, node digest, and path for [`Self::add_merkle_path`].
     ///
-    /// This will compute the sibling elements for each Merkle `path` and include all the nodes
-    /// into the store.
-    ///
-    /// For further reference, check [MerkleStore::add_merkle_path].
+    /// # Errors
+    /// Returns an error at the first invalid opening. The store retains entries added for
+    /// earlier openings.
     pub fn add_merkle_paths<I>(&mut self, paths: I) -> Result<(), MerkleError>
     where
         I: IntoIterator<Item = (u64, Word, MerklePath)>,
@@ -471,13 +469,15 @@ impl MerkleStore {
         Ok(())
     }
 
-    /// Sets a node to `value`.
+    /// Replaces the node at `index` with `value` and returns the new root and the opening path.
+    ///
+    /// At the root index, this returns `value` and an empty path. The store is unchanged, so
+    /// lookups from the new root require an existing entry for `value`.
     ///
     /// # Errors
     /// This method can return the following errors:
-    /// - `RootNotInStore` if the `root` is not present in the store.
-    /// - `NodeNotInStore` if a node needed to traverse from `root` to `index` is not present in the
-    ///   store.
+    /// - [`MerkleError::RootNotInStore`] if `root` is absent from the store.
+    /// - [`MerkleError::NodeIndexNotFoundInStore`] if a node needed to reach `index` is absent.
     pub fn set_node(
         &mut self,
         mut root: Word,
@@ -615,7 +615,7 @@ impl Serializable for MerkleStore {
         target.write_bytes(&Self::FORMAT_MAGIC);
         target.write_u8(Self::FORMAT_VERSION);
         static EMPTY_NODES: Lazy<Map<Word, StoreNode>> = Lazy::new(|| empty_hashes().collect());
-        // Count omissions with a fixed number of lookups, without scanning the entire store.
+        // Count omissions with one lookup per canonical empty node.
         let omitted = EMPTY_NODES
             .iter()
             .filter(|(key, node)| self.nodes.get(*key) == Some(*node))
@@ -623,12 +623,12 @@ impl Serializable for MerkleStore {
 
         target.write_u64((self.nodes.len() - omitted) as u64);
 
-        for (key, node) in &self.nodes {
-            // Only nodes with equal children can be canonical empty nodes.
-            if node.left != node.right || EMPTY_NODES.get(key) != Some(node) {
-                key.write_into(target);
-                node.write_into(target);
-            }
+        // A canonical empty node has identical children.
+        let nodes = map_entries_in_key_order(&self.nodes)
+            .filter(|&(key, node)| node.left != node.right || EMPTY_NODES.get(key) != Some(node));
+        for (key, node) in nodes {
+            key.write_into(target);
+            node.write_into(target);
         }
     }
 }
