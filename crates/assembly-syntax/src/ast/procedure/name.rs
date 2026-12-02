@@ -9,7 +9,6 @@ use core::{
     str::FromStr,
 };
 
-use miden_debug_types::{SourceSpan, Span, Spanned};
 use miden_utils_diagnostics::{IntoDiagnostic, Report};
 
 use crate::{

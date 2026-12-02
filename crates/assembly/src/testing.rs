@@ -6,17 +6,20 @@ use alloc::{boxed::Box, sync::Arc};
 use miden_core::Word;
 #[cfg(any(test, feature = "testing"))]
 pub use miden_assembly_syntax::parser;
-use miden_assembly_syntax::{
-    Parse, Path,
-    ast::{Module, ModuleKind},
-    debuginfo::{DefaultSourceManager, SourceManager},
-    diagnostics::Report,
-};
+use miden_assembly_syntax::Parse;
+use miden_assembly_syntax::Path;
+use miden_assembly_syntax::ast::Module;
+use miden_assembly_syntax::ast::ModuleKind;
+use crate::debuginfo::DefaultSourceManager;
+use crate::debuginfo::SourceManager;
+use miden_assembly_syntax::diagnostics::Report;
 pub use miden_assembly_syntax::{
     assert_diagnostic, assert_diagnostic_lines, parse_module, regex, source_file, testing::Pattern,
 };
 #[cfg(feature = "testing")]
-use miden_assembly_syntax::{ast::Form, debuginfo::SourceFile};
+use miden_assembly_syntax::ast::Form;
+#[cfg(feature = "testing")]
+use crate::debuginfo::SourceFile;
 use miden_core::program::Program;
 use miden_mast_package::PackageId;
 #[cfg(all(test, feature = "std"))]

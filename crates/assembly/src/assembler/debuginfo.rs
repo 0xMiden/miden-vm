@@ -1,6 +1,6 @@
 use std::path::{Component, Path, PathBuf};
 
-use miden_assembly_syntax::debuginfo::Uri;
+use crate::debuginfo::Uri;
 use miden_mast_package::{PackageId, debug_info::PackageDebugInfo};
 
 const LINKED_PACKAGE_URI_SCHEME: &str = "miden-pkg";

@@ -1,7 +1,7 @@
 use alloc::{string::String, sync::Arc, vec::Vec};
 use core::{fmt, ops::Range};
 
-use miden_debug_types::SourceSpan;
+use crate::debuginfo::SourceSpan;
 use miden_utils_diagnostics::Diagnostic;
 
 // LITERAL ERROR KIND

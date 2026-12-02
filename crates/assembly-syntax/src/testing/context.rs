@@ -1,6 +1,5 @@
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 
-use miden_debug_types::{DefaultSourceManager, SourceFile, SourceManager};
 use miden_utils_diagnostics::Report;
 
 use crate::{
