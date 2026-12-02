@@ -11,7 +11,6 @@ use miden_core::{
 };
 
 use super::VmTrace;
-use crate::AdviceInputs;
 use crate::DefaultHost;
 use crate::ExecutionOptions;
 use crate::Processor;

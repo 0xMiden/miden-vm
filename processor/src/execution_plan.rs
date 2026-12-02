@@ -8,7 +8,7 @@ use core::ops::ControlFlow;
 use miden_core::mast::MastForest;
 
 use self::private::ExecutionMode;
-use crate::AdviceInputs;
+use miden_core::advice::AdviceInputs;
 use crate::AdviceProvider;
 use miden_core::program::ExecutionClaim;
 use crate::ExecutionError;

@@ -8,10 +8,13 @@ use clap::Parser;
 use miden_assembly::diagnostics::{IntoDiagnostic, Report, WrapErr};
 use miden_core_lib::CoreLibrary;
 use miden_processor::{DefaultHost, ExecutionOptions, PackageSourceDebugContext};
-use miden_vm::{
-    HashFunction, PrecompileLimits, PrecompileStatus, Processor, Prover, WitnessOutput,
-    internal::InputFile,
-};
+use miden_vm::HashFunction;
+use miden_core::deferred::PrecompileLimits;
+use miden_vm::PrecompileStatus;
+use miden_vm::Processor;
+use miden_vm::Prover;
+use miden_vm::WitnessOutput;
+use miden_vm::internal::InputFile;
 
 use super::{
     data::{Libraries, OutputFile, ProofFile},

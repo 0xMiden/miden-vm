@@ -25,8 +25,6 @@ use crate::MastForestLoadError;
 use crate::Processor;
 use crate::ProcessorState;
 use crate::SyncHost;
-use crate::advice::AdviceInputs;
-use crate::advice::AdviceMap;
 use crate::advice::AdviceMutation;
 use crate::event::EventError;
 use crate::event::EventHandler;

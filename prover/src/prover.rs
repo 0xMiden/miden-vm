@@ -7,9 +7,11 @@ use miden_core::{
         CompleteProof, ExecutionProof, HashFunction, PrecompileProof, PrecompileStatus, VmProof,
     },
 };
-use miden_processor::{
-    ExecutionError, ExecutionWitness, PrecompileWitness, VmWitness, trace::VmTraceBudget,
-};
+use miden_processor::ExecutionError;
+use miden_processor::ExecutionWitness;
+use miden_core::deferred::PrecompileWitness;
+use miden_processor::VmWitness;
+use miden_processor::trace::VmTraceBudget;
 
 use crate::PrecompileProvingError;
 
