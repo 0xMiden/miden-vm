@@ -2,6 +2,10 @@
 
 ## v0.36.7 (Unreleased)
 
+#### Fixes
+
+- Enabled source path trimming in the embedded core library by correcting its manifest key ([#4295](https://github.com/0xMiden/miden-vm/pull/4295)).
+
 ## v0.36.6 (2026-11-29)
 
 #### Fixes
