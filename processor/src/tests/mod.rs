@@ -28,7 +28,6 @@ use crate::SyncHost;
 use crate::advice::AdviceMutation;
 use crate::event::EventError;
 use crate::event::EventHandler;
-use crate::event::EventName;
 use crate::event::TraceError;
 use crate::event::TraceHandler;
 use crate::operation::Operation;

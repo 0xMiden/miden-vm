@@ -19,8 +19,6 @@ use crate::BaseHost;
 use crate::ContextId;
 use crate::advice::AdviceError;
 use crate::event::EventError;
-use crate::event::EventId;
-use crate::event::EventName;
 use crate::fast::SystemEventError;
 use crate::host::MastForestLoadError;
 use crate::utils::to_hex;
