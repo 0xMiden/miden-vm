@@ -2,15 +2,12 @@ use std::{path::PathBuf, time::Instant};
 
 use clap::Parser;
 use miden_assembly::diagnostics::{IntoDiagnostic, Report, WrapErr};
-use miden_core_lib::CoreLibrary;
-use miden_processor::DefaultHost;
 use miden_core::program::ExecutionClaim;
-use miden_processor::ExecutionOptions;
-use miden_processor::ExecutionPlan;
-use miden_processor::PackageSourceDebugContext;
-use miden_processor::RecordWitness;
-use miden_processor::trace::MIN_TRACE_LEN;
-use miden_processor::trace::TraceLenSummary;
+use miden_core_lib::CoreLibrary;
+use miden_processor::{
+    DefaultHost, ExecutionOptions, ExecutionPlan, PackageSourceDebugContext, RecordWitness,
+    trace::{MIN_TRACE_LEN, TraceLenSummary},
+};
 use miden_vm::{Processor, internal::InputFile};
 use miden_vm_stark::memory::{DEFAULT_MAX_PROVER_MEMORY_BYTES, canonical_budget};
 use tracing::instrument;

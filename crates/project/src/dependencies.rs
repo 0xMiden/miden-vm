@@ -13,8 +13,7 @@ use miden_assembly_syntax::{
 
 #[cfg(all(feature = "std", feature = "serde"))]
 pub use self::graph::*;
-use crate::Linkage;
-use crate::Uri;
+use crate::{Linkage, Uri};
 
 /// Represents a project/package dependency declaration
 #[derive(Debug, Clone, PartialEq, Eq)]

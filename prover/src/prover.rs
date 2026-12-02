@@ -2,16 +2,12 @@ use alloc::{string::ToString, vec::Vec};
 
 use miden_core::{
     Word,
-    deferred::PrecompileLimits,
+    deferred::{PrecompileLimits, PrecompileWitness},
     proof::{
         CompleteProof, ExecutionProof, HashFunction, PrecompileProof, PrecompileStatus, VmProof,
     },
 };
-use miden_processor::ExecutionError;
-use miden_processor::ExecutionWitness;
-use miden_core::deferred::PrecompileWitness;
-use miden_processor::VmWitness;
-use miden_processor::trace::VmTraceBudget;
+use miden_processor::{ExecutionError, ExecutionWitness, VmWitness, trace::VmTraceBudget};
 
 use crate::PrecompileProvingError;
 

@@ -9,7 +9,6 @@ use core::{
     str::FromStr,
 };
 
-
 use crate::{
     Path, PathBuf,
     ast::{CaseKindError, Ident, IdentError},

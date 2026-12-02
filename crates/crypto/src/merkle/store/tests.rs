@@ -1,12 +1,4 @@
 #![cfg(feature = "std")]
-use assert_matches::assert_matches;
-use seq_macro::seq;
-#[cfg(feature = "std")]
-use crate::utils::Deserializable;
-#[cfg(feature = "std")]
-use crate::utils::DeserializationError;
-#[cfg(feature = "std")]
-use crate::utils::Serializable;
 #[cfg(feature = "std")]
 use alloc::boxed::Box;
 #[cfg(feature = "std")]
@@ -14,9 +6,18 @@ use alloc::collections::BTreeMap;
 #[cfg(feature = "std")]
 use std::error::Error;
 
+use assert_matches::assert_matches;
+use seq_macro::seq;
+
 use super::{
     EmptySubtreeRoots, MerkleError, MerklePath, MerkleStore, NodeIndex, PartialMerkleTree,
 };
+#[cfg(feature = "std")]
+use crate::utils::Deserializable;
+#[cfg(feature = "std")]
+use crate::utils::DeserializationError;
+#[cfg(feature = "std")]
+use crate::utils::Serializable;
 use crate::{
     Felt, ONE, Word, ZERO,
     hash::eidos::Eidos,

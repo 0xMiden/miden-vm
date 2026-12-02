@@ -1,7 +1,6 @@
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::fmt;
 
-
 use crate::{
     Path,
     ast::{SymbolResolutionError, constants::ConstEvalError},

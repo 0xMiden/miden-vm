@@ -1,8 +1,7 @@
 use alloc::{collections::BTreeMap, format, sync::Arc};
 
-use crate::Linkage;
-
 use crate::{
+    Linkage,
     diagnostics::Report,
     package::{Dependency as PackageDependency, Package as MastPackage, PackageId},
     project::ResolvedPackage,

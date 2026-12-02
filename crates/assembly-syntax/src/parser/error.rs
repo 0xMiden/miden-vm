@@ -1,8 +1,7 @@
 use alloc::{string::String, sync::Arc, vec::Vec};
 use core::{fmt, ops::Range};
 
-use crate::debuginfo::SourceSpan;
-use crate::diagnostics::Diagnostic;
+use crate::{debuginfo::SourceSpan, diagnostics::Diagnostic};
 
 // LITERAL ERROR KIND
 // ================================================================================================

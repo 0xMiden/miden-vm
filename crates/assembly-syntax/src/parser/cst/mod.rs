@@ -6,16 +6,14 @@ mod instructions;
 
 use alloc::{collections::BTreeSet, string::String, sync::Arc, vec::Vec};
 
-use crate::debuginfo::SourceFile;
-use crate::debuginfo::SourceSpan;
 use miden_utils_diagnostics::Label;
 
 use self::{context::LoweringContext, forms::lower_source_file};
-use crate::diagnostics::Report;
-use crate::ast;
-use crate::diagnostics::Diagnostic;
-use crate::diagnostics::MessageDiagnostic;
-use crate::diagnostics::Severity;
+use crate::{
+    ast,
+    debuginfo::{SourceFile, SourceSpan},
+    diagnostics::{Diagnostic, MessageDiagnostic, Report, Severity},
+};
 
 /// User-facing syntax diagnostics produced by the CST-backed parser entry point.
 ///

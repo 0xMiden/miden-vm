@@ -38,20 +38,14 @@ use miden_utils_testing::{build_test, stack_inputs_from_ints};
 use rstest::rstest;
 
 use super::*;
-use crate::BaseHost;
-use crate::DefaultHost;
-use crate::Execute;
-use crate::ExecutionPlan;
-use crate::LoadedMastForest;
-use crate::MastForestLoadError;
-use crate::Processor;
-use crate::ProcessorState;
-use crate::SyncHost;
-use crate::advice::AdviceMutation;
-use crate::event::EventError;
-use crate::operation::OperationError;
-use crate::processor::StackInterface;
-use crate::processor::SystemInterface;
+use crate::{
+    BaseHost, DefaultHost, Execute, ExecutionPlan, LoadedMastForest, MastForestLoadError,
+    Processor, ProcessorState, SyncHost,
+    advice::AdviceMutation,
+    event::EventError,
+    operation::OperationError,
+    processor::{StackInterface, SystemInterface},
+};
 
 mod advice_provider;
 mod all_ops;

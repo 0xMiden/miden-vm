@@ -15,12 +15,10 @@ use miden_mast_package::{
 };
 use miden_utils_diagnostics::Diagnostic;
 
-use crate::BaseHost;
-use crate::ContextId;
-use crate::advice::AdviceError;
-use crate::event::EventError;
-use crate::fast::SystemEventError;
-use crate::host::MastForestLoadError;
+use crate::{
+    BaseHost, ContextId, advice::AdviceError, event::EventError, fast::SystemEventError,
+    host::MastForestLoadError,
+};
 
 // EXECUTION ERROR
 // ================================================================================================

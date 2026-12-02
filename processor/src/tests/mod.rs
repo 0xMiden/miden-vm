@@ -19,17 +19,11 @@ use miden_utils_testing::crypto::{init_merkle_leaves, init_merkle_store};
 
 /// Tests in this file make sure that diagnostics presented to the user are as expected.
 use crate::BaseHost;
-use crate::DefaultHost;
-use crate::LoadedMastForest;
-use crate::MastForestLoadError;
-use crate::Processor;
-use crate::ProcessorState;
-use crate::SyncHost;
-use crate::advice::AdviceMutation;
-use crate::event::EventError;
-use crate::event::EventHandler;
-use crate::event::TraceError;
-use crate::event::TraceHandler;
+use crate::{
+    DefaultHost, LoadedMastForest, MastForestLoadError, Processor, ProcessorState, SyncHost,
+    advice::AdviceMutation,
+    event::{EventError, EventHandler, TraceError, TraceHandler},
+};
 
 macro_rules! assert_diagnostic_lines {
     ($diagnostic:expr, $($expected:expr),+ $(,)?) => {{

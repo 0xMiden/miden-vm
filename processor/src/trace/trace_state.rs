@@ -4,28 +4,25 @@ use miden_air_definitions::vm::trace::{
     RowIndex,
     chiplets::hasher::{HasherState, MERKLE_DEPTH_RANGE_SCALE, STATE_WIDTH},
 };
-use miden_core::serde::{
-    ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable, read_bounded_len,
+use miden_core::{
+    mast::{MastForestId, MastNodeId},
+    serde::{
+        ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable,
+        read_bounded_len,
+    },
 };
 
-use crate::AceError;
-use crate::ContextId;
-use crate::ExecutionError;
-use crate::MemoryError;
-use crate::advice::AdviceError;
-use crate::continuation_stack::ContinuationStack;
-use crate::errors::OperationError;
-use miden_core::mast::MastForestId;
-use miden_core::mast::MastNodeId;
-use crate::processor::AdviceProviderInterface;
-use crate::processor::HasherInterface;
-use crate::processor::MemoryInterface;
-use crate::processor::Processor;
-use crate::processor::SystemInterface;
-use crate::trace::chiplets::AEAD_STREAM_CYCLE_LEN;
-use crate::trace::chiplets::CircuitEvaluation;
-use crate::trace::chiplets::MAX_EVAL_CIRCUIT_INVOCATIONS;
-use crate::tracer::merkle_index_helper_values;
+use crate::{
+    AceError, ContextId, ExecutionError, MemoryError,
+    advice::AdviceError,
+    continuation_stack::ContinuationStack,
+    errors::OperationError,
+    processor::{
+        AdviceProviderInterface, HasherInterface, MemoryInterface, Processor, SystemInterface,
+    },
+    trace::chiplets::{AEAD_STREAM_CYCLE_LEN, CircuitEvaluation, MAX_EVAL_CIRCUIT_INVOCATIONS},
+    tracer::merkle_index_helper_values,
+};
 
 mod serde;
 

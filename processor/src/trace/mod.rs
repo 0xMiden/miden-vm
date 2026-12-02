@@ -9,8 +9,7 @@ use miden_core::{
     },
 };
 
-use crate::advice::AdviceProvider;
-use crate::ExecutionOutput;
+use crate::{ExecutionOutput, advice::AdviceProvider};
 
 pub(crate) mod utils;
 use utils::ChipletTraceFragment;
@@ -299,13 +298,8 @@ mod wire_tests {
     };
     use rstest::rstest;
 
-    use crate::ExecutionWitness;
-    use super::trace_state::AeadStreamReplayEntry;
-    use super::trace_state::BitwiseOp;
-    use super::trace_state::BitwiseReplayEntry;
-    use crate::DefaultHost;
-    use crate::ExecutionError;
-    use crate::Processor;
+    use super::trace_state::{AeadStreamReplayEntry, BitwiseOp, BitwiseReplayEntry};
+    use crate::{DefaultHost, ExecutionError, ExecutionWitness, Processor};
 
     fn execution_witness(source: &str) -> ExecutionWitness {
         let program = Assembler::default()

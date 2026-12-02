@@ -22,11 +22,10 @@
 use alloc::{format, vec, vec::Vec};
 
 use miden_air_definitions::vm::trace::RowIndex;
-use miden_core::{Felt, Word, field::Field, operations::opcodes, utils::RowMajorMatrix};
-use miden_processor::DefaultHost;
-use miden_processor::Processor;
-use miden_core::program::StackInputs;
-use miden_processor::WitnessOutput;
+use miden_core::{
+    Felt, Word, field::Field, operations::opcodes, program::StackInputs, utils::RowMajorMatrix,
+};
+use miden_processor::{DefaultHost, Processor, WitnessOutput};
 
 use crate::repro_harness::{ReproTrace, core_row_mut};
 

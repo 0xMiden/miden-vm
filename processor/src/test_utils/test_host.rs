@@ -7,16 +7,12 @@ use miden_debug_types::{
     DefaultSourceManager, Location, SourceFile, SourceManager, SourceManagerSync, SourceSpan,
 };
 
-use crate::BaseHost;
-use crate::LoadedMastForest;
-use crate::MastForestLoadError;
-use crate::MastForestStore;
-use crate::MemMastForestStore;
-use crate::ProcessorState;
-use crate::SyncHost;
-use crate::advice::AdviceMutation;
-use crate::event::EventError;
-use crate::event::TraceError;
+use crate::{
+    BaseHost, LoadedMastForest, MastForestLoadError, MastForestStore, MemMastForestStore,
+    ProcessorState, SyncHost,
+    advice::AdviceMutation,
+    event::{EventError, TraceError},
+};
 
 /// A snapshot of the processor state for consistency checking between processors.
 #[derive(Debug, Clone, PartialEq, Eq)]

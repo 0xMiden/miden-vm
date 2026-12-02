@@ -19,13 +19,14 @@ mod workspace;
 
 use alloc::{sync::Arc, vec::Vec};
 
-use miden_assembly_syntax::diagnostics::Report;
-use miden_assembly_syntax::debuginfo::SourceSpan;
-use miden_assembly_syntax::debuginfo::Span;
-// Re-exported for consistency
-pub use miden_assembly_syntax::{Word, debuginfo::Uri, semver};
 #[cfg(feature = "serde")]
 use miden_assembly_syntax::debuginfo::{SourceFile, SourceId};
+// Re-exported for consistency
+pub use miden_assembly_syntax::{Word, debuginfo::Uri, semver};
+use miden_assembly_syntax::{
+    debuginfo::{SourceSpan, Span},
+    diagnostics::Report,
+};
 pub use miden_mast_package::TargetType;
 pub use miden_package_registry::{SemVer, Version, VersionReq, VersionRequirement};
 use miden_utils_diagnostics::Diagnostic;

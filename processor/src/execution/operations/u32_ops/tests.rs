@@ -4,6 +4,7 @@ use miden_assembly::Assembler;
 use miden_core::{
     Felt, ZERO,
     mast::error_code_from_msg,
+    operations::Operation,
     program::{MIN_STACK_DEPTH, StackInputs},
 };
 use miden_debug_types::DefaultSourceManager;
@@ -13,14 +14,10 @@ use super::{
     op_u32add, op_u32add3, op_u32and, op_u32assert2, op_u32div, op_u32madd, op_u32mul, op_u32split,
     op_u32sub, op_u32xor,
 };
-use crate::DefaultHost;
-use crate::ExecutionError;
-use crate::Processor;
-use crate::execution::operations::execute_op;
-use crate::FastProcessor;
-use crate::fast::NoopTracer;
-use miden_core::operations::Operation;
-use crate::operation::OperationError;
+use crate::{
+    DefaultHost, ExecutionError, FastProcessor, Processor, execution::operations::execute_op,
+    fast::NoopTracer, operation::OperationError,
+};
 
 // CASTING OPERATIONS
 // --------------------------------------------------------------------------------------------

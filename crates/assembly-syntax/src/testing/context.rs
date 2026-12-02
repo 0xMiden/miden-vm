@@ -1,6 +1,5 @@
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 
-
 use crate::{
     Path,
     ast::{Form, Module, ModuleKind},

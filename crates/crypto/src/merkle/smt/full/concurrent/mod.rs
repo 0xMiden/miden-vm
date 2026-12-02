@@ -9,9 +9,9 @@ use super::{
 };
 use crate::{
     Word,
+    merkle::smt::{Map, NodeMutation, NodeMutations, SmtLeafError, sort_removals_first},
     parallel::*,
 };
-use crate::merkle::smt::{Map, NodeMutation, NodeMutations, SmtLeafError, sort_removals_first};
 
 #[cfg(test)]
 mod tests;

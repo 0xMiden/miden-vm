@@ -5,33 +5,23 @@
 use alloc::sync::Arc;
 use core::ops::ControlFlow;
 
-use miden_core::mast::MastForest;
+use miden_core::{
+    Word,
+    advice::AdviceInputs,
+    mast::MastForest,
+    program::{ExecutionClaim, KernelDescriptor, Program, ProgramInfo, StackInputs, StackOutputs},
+};
 
 use self::private::ExecutionMode;
-use miden_core::advice::AdviceInputs;
-use crate::advice::AdviceProvider;
-use miden_core::program::ExecutionClaim;
-use crate::ExecutionError;
-use crate::ExecutionOptions;
-use crate::ExecutionOutput;
-use crate::ExecutionWitness;
-use crate::FastProcessor;
-use crate::Host;
-use miden_core::program::KernelDescriptor;
-use crate::PackageSourceDebugContext;
-use crate::ProcessorState;
-use miden_core::program::Program;
-use miden_core::program::ProgramInfo;
-use crate::ResumeContext;
-use miden_core::program::StackInputs;
-use miden_core::program::StackOutputs;
-use crate::SyncHost;
-use miden_core::Word;
-use crate::errors::MapExecErrNoCtx;
-use crate::fast::NoopTracer;
-use crate::fast::ResumeOutcome;
-use crate::trace::execution_tracer::ExecutionTracer;
-use crate::tracer::Tracer;
+use crate::{
+    ExecutionError, ExecutionOptions, ExecutionOutput, ExecutionWitness, FastProcessor, Host,
+    PackageSourceDebugContext, ProcessorState, ResumeContext, SyncHost,
+    advice::AdviceProvider,
+    errors::MapExecErrNoCtx,
+    fast::{NoopTracer, ResumeOutcome},
+    trace::execution_tracer::ExecutionTracer,
+    tracer::Tracer,
+};
 
 /// Program-bound configuration before selecting an execution mode.
 ///

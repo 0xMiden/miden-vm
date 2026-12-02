@@ -3,13 +3,10 @@ use alloc::{sync::Arc, vec::Vec};
 use miden_core::Word;
 use miden_debug_types::{DefaultSourceManager, Location, SourceFile, SourceManager, SourceSpan};
 
-use crate::BaseHost;
-use crate::LoadedMastForest;
-use crate::MastForestLoadError;
-use crate::ProcessorState;
-use crate::SyncHost;
-use crate::advice::AdviceMutation;
-use crate::event::EventError;
+use crate::{
+    BaseHost, LoadedMastForest, MastForestLoadError, ProcessorState, SyncHost,
+    advice::AdviceMutation, event::EventError,
+};
 
 /// A minimal testing host that records regular events.
 ///

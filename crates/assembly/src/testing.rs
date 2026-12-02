@@ -2,30 +2,30 @@
 use alloc::vec::Vec;
 use alloc::{boxed::Box, sync::Arc};
 
-#[cfg(all(test, feature = "std"))]
-use miden_core::Word;
+use miden_assembly_syntax::Parse;
 #[cfg(any(test, feature = "testing"))]
 pub use miden_assembly_syntax::parser;
-use miden_assembly_syntax::Parse;
-use crate::Path;
-use crate::ast::Module;
-use crate::ast::ModuleKind;
-use crate::debuginfo::DefaultSourceManager;
-use crate::debuginfo::SourceManager;
-use crate::diagnostics::Report;
 pub use miden_assembly_syntax::{
     assert_diagnostic, assert_diagnostic_lines, parse_module, regex, source_file, testing::Pattern,
 };
+#[cfg(all(test, feature = "std"))]
+use miden_core::Word;
+use miden_core::program::Program;
+
 #[cfg(feature = "testing")]
 use crate::ast::Form;
 #[cfg(feature = "testing")]
 use crate::debuginfo::SourceFile;
-use miden_core::program::Program;
-use crate::package::PackageId;
 #[cfg(all(test, feature = "std"))]
 use crate::package::TargetType;
-
-use crate::assembler::Assembler;
+use crate::{
+    Path,
+    assembler::Assembler,
+    ast::{Module, ModuleKind},
+    debuginfo::{DefaultSourceManager, SourceManager},
+    diagnostics::Report,
+    package::PackageId,
+};
 
 /// A [TestContext] provides common functionality for all tests which interact with an [Assembler].
 ///

@@ -6,15 +6,14 @@ use std::{
 
 use clap::Parser;
 use miden_assembly::diagnostics::{IntoDiagnostic, Report, WrapErr};
+use miden_core::{
+    deferred::PrecompileLimits,
+    proof::{HashFunction, PrecompileStatus},
+};
 use miden_core_lib::CoreLibrary;
 use miden_processor::{DefaultHost, ExecutionOptions, PackageSourceDebugContext};
-use miden_core::proof::HashFunction;
-use miden_core::deferred::PrecompileLimits;
-use miden_core::proof::PrecompileStatus;
-use miden_vm::Processor;
 use miden_prover::Prover;
-use miden_vm::WitnessOutput;
-use miden_vm::internal::InputFile;
+use miden_vm::{Processor, WitnessOutput, internal::InputFile};
 
 use super::{
     data::{Libraries, OutputFile, ProofFile},

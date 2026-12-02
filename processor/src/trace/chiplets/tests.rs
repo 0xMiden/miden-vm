@@ -26,11 +26,10 @@ use miden_core::{
 };
 
 use super::{AEAD_STREAM_CYCLE_LEN, Chiplets};
-use crate::ContextId;
-use crate::DefaultHost;
-use crate::Processor;
-use crate::trace::tests::build_trace_from_program_with_stack;
-use crate::trace::trace_state::AeadStreamReplayEntry;
+use crate::{
+    ContextId, DefaultHost, Processor,
+    trace::{tests::build_trace_from_program_with_stack, trace_state::AeadStreamReplayEntry},
+};
 
 type ChipletsTrace = [Vec<Felt>; CHIPLETS_WIDTH];
 

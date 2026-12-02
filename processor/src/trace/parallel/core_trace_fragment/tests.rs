@@ -35,12 +35,10 @@ use miden_core::{
     program::{KernelDescriptor, Program, StackInputs},
 };
 
-use crate::DefaultHost;
-use crate::ExecutionOptions;
-use crate::Processor;
-use crate::ProcessorState;
-use crate::event::NoopEventHandler;
-use crate::event::TraceError;
+use crate::{
+    DefaultHost, ExecutionOptions, Processor, ProcessorState,
+    event::{NoopEventHandler, TraceError},
+};
 
 // CONSTANTS
 // ================================================================================================

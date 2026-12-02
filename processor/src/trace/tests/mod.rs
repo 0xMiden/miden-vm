@@ -10,9 +10,7 @@ use miden_core::{
     program::{Program, StackInputs},
 };
 
-use crate::DefaultHost;
-use crate::ExecutionOptions;
-use crate::Processor;
+use crate::{DefaultHost, ExecutionOptions, Processor};
 
 mod chiplets;
 mod decoder;
