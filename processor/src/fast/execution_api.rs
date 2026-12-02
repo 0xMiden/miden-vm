@@ -1,8 +1,6 @@
 use alloc::{sync::Arc, vec::Vec};
 use core::ops::ControlFlow;
 
-#[cfg(feature = "std")]
-use miden_core::deferred::PrecompileWitness;
 use miden_core::{
     Word, ZERO,
     mast::{MastForest, MastNodeId},
