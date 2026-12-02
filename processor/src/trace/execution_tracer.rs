@@ -7,7 +7,7 @@ use miden_air_definitions::vm::trace::{
     },
 };
 use miden_core::{
-    FMP_ADDR, FMP_INIT_VALUE,
+    EMPTY_WORD, FMP_ADDR, FMP_INIT_VALUE, Felt, ONE, Word, ZERO,
     field::PrimeCharacteristicRing,
     mast::{
         BasicBlockNode, JoinNode, LoopNode, MastForest, MastForestId, MastNode, MastNodeExt,

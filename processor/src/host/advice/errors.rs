@@ -1,6 +1,6 @@
 use alloc::vec::Vec;
 
-use miden_core::deferred::PrecompileError;
+use miden_core::{Felt, Word, deferred::PrecompileError};
 use miden_utils_diagnostics::Diagnostic;
 
 #[derive(Debug, thiserror::Error, Diagnostic)]

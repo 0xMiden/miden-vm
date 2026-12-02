@@ -5,6 +5,7 @@ use miden_air_definitions::vm::trace::{
     chiplets::hasher::{HasherState, MERKLE_DEPTH_RANGE_SCALE, STATE_WIDTH},
 };
 use miden_core::{
+    Felt, ONE, Word, ZERO,
     mast::{MastForestId, MastNodeId},
     serde::{
         ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable,
