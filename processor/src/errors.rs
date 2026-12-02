@@ -15,14 +15,15 @@ use miden_mast_package::{
 };
 use miden_utils_diagnostics::Diagnostic;
 
-use crate::{
-    BaseHost, ContextId, Felt, Word,
-    advice::AdviceError,
-    event::{EventError, EventId, EventName},
-    fast::SystemEventError,
-    host::MastForestLoadError,
-    utils::to_hex,
-};
+use crate::BaseHost;
+use crate::ContextId;
+use crate::advice::AdviceError;
+use crate::event::EventError;
+use crate::event::EventId;
+use crate::event::EventName;
+use crate::fast::SystemEventError;
+use crate::host::MastForestLoadError;
+use crate::utils::to_hex;
 
 // EXECUTION ERROR
 // ================================================================================================

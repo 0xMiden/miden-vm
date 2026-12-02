@@ -9,12 +9,16 @@ use miden_debug_types::{
 
 #[cfg(test)]
 use crate::mast::MastForest;
-use crate::{
-    BaseHost, LoadedMastForest, MastForestLoadError, MastForestStore, MemMastForestStore,
-    ProcessorState, SyncHost, Word,
-    advice::AdviceMutation,
-    event::{EventError, TraceError},
-};
+use crate::BaseHost;
+use crate::LoadedMastForest;
+use crate::MastForestLoadError;
+use crate::MastForestStore;
+use crate::MemMastForestStore;
+use crate::ProcessorState;
+use crate::SyncHost;
+use crate::advice::AdviceMutation;
+use crate::event::EventError;
+use crate::event::TraceError;
 
 /// A snapshot of the processor state for consistency checking between processors.
 #[derive(Debug, Clone, PartialEq, Eq)]

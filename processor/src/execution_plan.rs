@@ -8,16 +8,30 @@ use core::ops::ControlFlow;
 use miden_core::mast::MastForest;
 
 use self::private::ExecutionMode;
-use crate::{
-    AdviceInputs, AdviceProvider, ExecutionClaim, ExecutionError, ExecutionOptions,
-    ExecutionOutput, ExecutionWitness, FastProcessor, Host, KernelDescriptor,
-    PackageSourceDebugContext, ProcessorState, Program, ProgramInfo, ResumeContext, StackInputs,
-    StackOutputs, SyncHost, Word,
-    errors::MapExecErrNoCtx,
-    fast::{NoopTracer, ResumeOutcome},
-    trace::execution_tracer::ExecutionTracer,
-    tracer::Tracer,
-};
+use crate::AdviceInputs;
+use crate::AdviceProvider;
+use crate::ExecutionClaim;
+use crate::ExecutionError;
+use crate::ExecutionOptions;
+use crate::ExecutionOutput;
+use crate::ExecutionWitness;
+use crate::FastProcessor;
+use crate::Host;
+use crate::KernelDescriptor;
+use crate::PackageSourceDebugContext;
+use crate::ProcessorState;
+use crate::Program;
+use crate::ProgramInfo;
+use crate::ResumeContext;
+use crate::StackInputs;
+use crate::StackOutputs;
+use crate::SyncHost;
+use miden_core::Word;
+use crate::errors::MapExecErrNoCtx;
+use crate::fast::NoopTracer;
+use crate::fast::ResumeOutcome;
+use crate::trace::execution_tracer::ExecutionTracer;
+use crate::tracer::Tracer;
 
 /// Program-bound configuration before selecting an execution mode.
 ///

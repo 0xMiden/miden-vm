@@ -302,7 +302,11 @@ mod wire_tests {
         ExecutionWitness, Serializable,
         trace_state::{AeadStreamReplayEntry, BitwiseOp, BitwiseReplayEntry},
     };
-    use crate::{DefaultHost, ExecutionError, Felt, Processor, StackInputs, mast::MastNodeId};
+    use crate::DefaultHost;
+    use crate::ExecutionError;
+    use crate::Processor;
+    use crate::StackInputs;
+    use crate::mast::MastNodeId;
 
     fn execution_witness(source: &str) -> ExecutionWitness {
         let program = Assembler::default()

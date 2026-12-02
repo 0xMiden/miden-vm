@@ -5,11 +5,11 @@ use miden_air_definitions::vm::AeadStreamCols;
 use miden_core::{chiplets::eidos_compression, field::Field};
 
 use super::{assert_u32, count_and8};
-use crate::{
-    Felt, ZERO,
-    operation::OperationError,
-    trace::{ChipletTraceFragment, trace_state::AeadStreamReplayEntry},
-};
+use miden_core::Felt;
+use miden_core::ZERO;
+use crate::operation::OperationError;
+use crate::trace::ChipletTraceFragment;
+use crate::trace::trace_state::AeadStreamReplayEntry;
 
 pub(super) const TRACE_WIDTH: usize = size_of::<AeadStreamCols<u8>>();
 pub(crate) const AEAD_STREAM_CYCLE_LEN: usize = 8;

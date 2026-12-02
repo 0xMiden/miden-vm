@@ -11,7 +11,11 @@ use miden_core::{
 };
 
 use super::VmTrace;
-use crate::{AdviceInputs, DefaultHost, ExecutionOptions, Felt, Processor, StackInputs};
+use crate::AdviceInputs;
+use crate::DefaultHost;
+use crate::ExecutionOptions;
+use crate::Processor;
+use crate::StackInputs;
 
 mod chiplets;
 mod decoder;
