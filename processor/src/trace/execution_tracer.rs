@@ -8,6 +8,7 @@ use miden_air_definitions::vm::trace::{
 };
 use miden_core::{
     EMPTY_WORD, FMP_ADDR, FMP_INIT_VALUE, Felt, ONE, Word, ZERO,
+    crypto::merkle::MerklePath,
     field::PrimeCharacteristicRing,
     mast::{
         BasicBlockNode, JoinNode, LoopNode, MastForest, MastForestId, MastNode, MastNodeExt,

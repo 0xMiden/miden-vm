@@ -6,6 +6,7 @@ use miden_air_definitions::vm::trace::{
 };
 use miden_core::{
     Felt, ONE, Word, ZERO,
+    crypto::merkle::MerklePath,
     mast::{MastForestId, MastNodeId},
     program::MIN_STACK_DEPTH,
     serde::{
