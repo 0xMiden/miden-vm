@@ -28,7 +28,6 @@ use miden_core::{
     program::{Program, StackInputs, StackOutputs},
     utils::{Matrix, RowMajorMatrix},
 };
-use miden_crypto::merkle::{MerklePath, store::MerkleStore};
 use miden_processor::{DefaultHost, Processor, WitnessOutput};
 
 use crate::repro_harness::{ReproTrace, core_row_mut};
