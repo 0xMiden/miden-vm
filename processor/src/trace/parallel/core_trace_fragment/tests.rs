@@ -25,7 +25,6 @@ const OP_BITS_EXTRA_COLS_RANGE: core::ops::Range<usize> = 21..23;
 use miden_air_definitions::vm::VmTrace;
 use miden_core::{
     EMPTY_WORD, Felt, ONE, WORD_SIZE, Word, ZERO,
-    advice::AdviceInputs,
     events::{EventName, SystemEvent},
     mast::{
         BasicBlockNodeBuilder, CallNodeBuilder, DynNodeBuilder, JoinNodeBuilder, LoopNodeBuilder,

@@ -12,7 +12,7 @@ use miden_core::{
     events::EventName,
     mast::{BasicBlockNodeBuilder, MastForest, error_code_from_msg},
     operations::Operation,
-    program::{KernelDescriptor, Program, StackInputs},
+    program::{KernelDescriptor, Program},
 };
 use miden_debug_types::{DefaultSourceManager, Location, SourceFile, SourceManager, SourceSpan};
 use miden_utils_testing::crypto::{init_merkle_leaves, init_merkle_store};

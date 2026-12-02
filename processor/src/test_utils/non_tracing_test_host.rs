@@ -73,10 +73,7 @@ impl SyncHost for NonTracingTestHost {
 #[cfg(test)]
 mod tests {
     use miden_assembly::Assembler;
-    use miden_core::{
-        advice::AdviceInputs,
-        program::{Program, StackInputs},
-    };
+    use miden_core::program::Program;
 
     use super::NonTracingTestHost;
     use crate::Processor;

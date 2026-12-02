@@ -25,7 +25,7 @@ use miden_core::{
     crypto::merkle::{MerklePath, MerkleStore},
     mast::{BasicBlockNodeBuilder, DenseMastForestBuilder},
     operations::{Operation, opcodes},
-    program::{Program, StackInputs, StackOutputs},
+    program::{Program, StackOutputs},
     utils::{Matrix, RowMajorMatrix},
 };
 use miden_processor::{DefaultHost, Processor, WitnessOutput};

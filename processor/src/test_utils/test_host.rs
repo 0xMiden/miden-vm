@@ -215,10 +215,7 @@ mod tests {
     use alloc::vec::Vec;
 
     use miden_assembly::Assembler;
-    use miden_core::{
-        advice::AdviceInputs,
-        program::{Program, StackInputs},
-    };
+    use miden_core::program::Program;
 
     use super::TestHost;
     use crate::Processor;

@@ -19,7 +19,6 @@ use miden_air_definitions::vm::{
 };
 use miden_core::{
     Felt, ONE, Word, ZERO,
-    advice::AdviceInputs,
     mast::{BasicBlockNodeBuilder, CallNodeBuilder, MastForest},
     operations::Operation,
     program::{KernelDescriptor, Program, StackInputs},

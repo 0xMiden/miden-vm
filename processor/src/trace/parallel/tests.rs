@@ -6,7 +6,6 @@ use miden_air_definitions::vm::{
 };
 use miden_core::{
     Felt, Word,
-    advice::AdviceInputs,
     crypto::merkle::MerklePath,
     field::QuadFelt,
     mast::{
