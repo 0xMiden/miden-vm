@@ -9,7 +9,6 @@ use super::{
 };
 use crate::{
     Word,
-    merkle::smt::{Map, NodeMutation, NodeMutations, SmtLeafError},
     parallel::*,
 };
 use crate::merkle::smt::{Map, NodeMutation, NodeMutations, SmtLeafError, sort_removals_first};
