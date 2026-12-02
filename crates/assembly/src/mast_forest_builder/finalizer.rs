@@ -3,11 +3,6 @@ use core::fmt::Debug;
 
 use miden_core::{
     advice::AdviceMap,
-    mast::{
-        BasicBlockNode, BasicBlockNodeBuilder, CallNodeBuilder, DynNodeBuilder,
-        ExternalNodeBuilder, JoinNodeBuilder, LoopNodeBuilder, MastForest, MastForestContributor,
-        MastForestError, MastNode, MastNodeBuilder, MastNodeId, SplitNodeBuilder,
-    },
     utils::IndexVec,
 };
 
@@ -17,6 +12,11 @@ use super::{
 };
 use crate::{
     diagnostics::{Diagnostic, Report},
+    mast::{
+        BasicBlockNode, BasicBlockNodeBuilder, CallNodeBuilder, DynNodeBuilder,
+        ExternalNodeBuilder, JoinNodeBuilder, LoopNodeBuilder, MastForest, MastForestContributor,
+        MastForestError, MastNode, MastNodeBuilder, MastNodeId, SplitNodeBuilder,
+    },
     package::debug_info::{
         DebugFunctionIdx, DebugInfoBuilder, DebugSourceAsmOp, DebugSourceInlineCall,
         DebugSourceNodeId, DebugSourceVar, PackageDebugInfo, PackageDebugInfoBuilder, SourceNode,
