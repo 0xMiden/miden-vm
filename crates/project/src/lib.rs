@@ -29,9 +29,6 @@ use miden_assembly_syntax::{
 };
 pub use miden_mast_package::TargetType;
 pub use miden_package_registry::{SemVer, Version, VersionReq, VersionRequirement};
-use miden_utils_diagnostics::Diagnostic;
-#[cfg(feature = "serde")]
-use miden_utils_diagnostics::Label;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 pub use toml::Value;
