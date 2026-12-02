@@ -1698,7 +1698,6 @@ dependencies = [
  "miden-precompiles",
  "miden-stark",
  "miden-utils-diagnostics",
- "miden-utils-indexing",
  "p3-maybe-rayon",
  "paste",
  "rayon",
