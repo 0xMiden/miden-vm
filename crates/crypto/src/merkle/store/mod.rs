@@ -12,7 +12,9 @@ use super::{
     smt::{SimpleSmt, Smt},
 };
 use crate::{
-    Map, map_entries_in_key_order,
+    Map, Word,
+    hash::eidos::Eidos,
+    map_entries_in_key_order,
     utils::{ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable},
 };
 

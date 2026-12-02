@@ -15,7 +15,7 @@ mod proof;
 pub use proof::SmtProof;
 
 use crate::{
-    map_entries_in_key_order,
+    EMPTY_WORD, Word, map_entries_in_key_order,
     utils::{ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable},
 };
 
