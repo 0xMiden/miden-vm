@@ -21,7 +21,6 @@ use crate::advice::AdviceError;
 use crate::event::EventError;
 use crate::fast::SystemEventError;
 use crate::host::MastForestLoadError;
-use crate::utils::to_hex;
 
 // EXECUTION ERROR
 // ================================================================================================
