@@ -4,10 +4,7 @@ use crate::{
     Path,
     ast::{Form, Module, ModuleKind},
     debuginfo::{DefaultSourceManager, SourceFile, SourceManager},
-    diagnostics::{
-        Report,
-        reporting::{ReportHandlerOpts, set_hook},
-    },
+    diagnostics::Report,
 };
 
 /// A [SyntaxTestContext] provides common functionality for all syntax-related tests
