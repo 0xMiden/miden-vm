@@ -7,7 +7,7 @@ use alloc::{
 };
 use std::path::Path as FsPath;
 
-use miden_core::Word;
+use miden_core::{Word, utils::hash_string_to_word};
 use miden_package_registry::{PackageRegistry, PackageRegistryAndProvider};
 use miden_project::{
     Package as ProjectPackage, ProjectDependencyGraph, ProjectDependencyGraphBuilder,

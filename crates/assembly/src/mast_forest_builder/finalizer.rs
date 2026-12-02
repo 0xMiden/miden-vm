@@ -1,7 +1,7 @@
 use alloc::{boxed::Box, collections::BTreeMap, format, vec::Vec};
 use core::fmt::Debug;
 
-use miden_core::advice::AdviceMap;
+use miden_core::{advice::AdviceMap, utils::IndexVec};
 
 use super::{
     MastNodeRef, PendingMastNode, PendingMastNodeKind, SourceNodeRef,
