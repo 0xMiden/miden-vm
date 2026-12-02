@@ -25,10 +25,7 @@ use miden_assembly_syntax::debuginfo::Span;
 // Re-exported for consistency
 pub use miden_assembly_syntax::{Word, debuginfo::Uri, semver};
 #[cfg(feature = "serde")]
-use miden_assembly_syntax::{
-    debuginfo::{SourceFile, SourceId},
-    diagnostics::{RelatedError, RelatedLabel},
-};
+use miden_assembly_syntax::debuginfo::{SourceFile, SourceId};
 pub use miden_mast_package::TargetType;
 pub use miden_package_registry::{SemVer, Version, VersionReq, VersionRequirement};
 use miden_utils_diagnostics::Diagnostic;
