@@ -66,6 +66,7 @@ pub fn verify(
                 &public_values,
                 &aux_inputs,
                 proof_bytes,
+                proof.precompile_root,
                 config::BLAKE3_PREPROCESSED_COMMITMENT.into(),
             )
         },
@@ -78,6 +79,7 @@ pub fn verify(
                 &public_values,
                 &aux_inputs,
                 proof_bytes,
+                proof.precompile_root,
                 config::EIDOS_PREPROCESSED_COMMITMENT.into(),
             )
         },
@@ -90,6 +92,7 @@ pub fn verify(
                 &public_values,
                 &aux_inputs,
                 proof_bytes,
+                proof.precompile_root,
                 config::KECCAK_PREPROCESSED_COMMITMENT.into(),
             )
         },
@@ -108,6 +111,7 @@ fn verify_stark_proof<SC>(
     public_values: &[Felt],
     aux_inputs: &[Felt],
     proof_bytes: &[u8],
+    precompile_root: miden_core::Word,
     preprocessed_commitment: PreprocessedCommitment<SC>,
 ) -> Result<ProofSecurityParameters, VerificationError>
 where
@@ -128,6 +132,10 @@ where
         proof_encoding_config,
     )?;
 
+    if proof.is_blinded() && precompile_root != miden_core::deferred::TRUE_DIGEST {
+        return Err(VerificationError::BlindedPrecompiles);
+    }
+
     let challenger = protocol_challenger(config);
 
     // `air_inputs` are the public values read by the AIRs (stack i/o); `aux_inputs` are the
@@ -144,20 +152,23 @@ where
     VerifierInstance::new(config, &statement, Some(preprocessed_commitment))?
         .verify(&proof, challenger)?;
 
-    let log_max_height = u32::from(proof.log_trace_heights().iter().copied().max().unwrap_or(0));
-    Ok(security::proof_security_parameters(
+    let mut parameters = security::proof_security_parameters(
         config.pcs(),
         config.grinding(),
-        log_max_height,
+        u32::from(proof.log_capacity()),
         num_kernel_procedures,
         config.lmcs().alignment(),
         hash_fn,
-    ))
+    );
+    parameters.blinded = proof.is_blinded();
+    Ok(parameters)
 }
 
 /// Errors that can occur during low-level STARK proof verification.
 #[derive(Debug, thiserror::Error)]
 pub enum VerificationError {
+    #[error("blinded VM proofs require an empty deferred precompile obligation")]
+    BlindedPrecompiles,
     #[error("failed to deserialize proof: {0}")]
     Deserialization(#[from] wincode::error::ReadError),
     #[error("STARK proof is too large: {size} bytes exceeds the {max} byte limit")]

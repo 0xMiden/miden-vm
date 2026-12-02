@@ -69,6 +69,10 @@ impl BaseAir<Felt> for MidenAir {
 impl<EF: ExtensionField<Felt>> LiftedAir<Felt, EF> for MidenAir {
     type EvalData<B: Algebra<Felt>, E: Algebra<B>> = Vec<E>;
 
+    fn supports_trace_repetition(&self) -> bool {
+        LiftedAir::<Felt, EF>::supports_trace_repetition(&self.0)
+    }
+
     fn log_preprocessed_height(&self) -> Option<u8> {
         LiftedAir::<Felt, EF>::log_preprocessed_height(&self.0)
     }

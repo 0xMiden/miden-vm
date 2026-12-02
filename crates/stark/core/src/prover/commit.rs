@@ -20,6 +20,10 @@ use crate::{
     StarkConfig,
     domain::{Coset, EvaluationDomain, LiftedDomain},
     lmcs::{BlockConsumerFactory, Lmcs, LmcsTree},
+    prover::{
+        ProverError,
+        blinding::{Blinding, matrix_size, salt_matrix},
+    },
 };
 
 // ============================================================================
@@ -97,11 +101,7 @@ where
         m: usize,
         eval_domain: &EvaluationDomain<F>,
     ) -> BitReversedMatrixView<RowMajorMatrixView<'_, F>> {
-        debug_assert_eq!(
-            eval_domain.lifted().lde_height(),
-            self.tree.leaves()[m].height(),
-            "eval_domain LDE height must match matrix m's tree height",
-        );
+        debug_assert!(eval_domain.size() <= self.tree.leaves()[m].height());
         self.tree.leaves()[m].split_rows(eval_domain.size()).0.bit_reverse_rows()
     }
 }
@@ -143,7 +143,8 @@ pub(super) fn commit_traces<F, EF, SC>(
     config: &SC,
     domains: &[LiftedDomain<F>],
     mut traces: Vec<RowMajorMatrix<F>>,
-) -> Committed<F, RowMajorMatrix<F>, SC::Lmcs>
+    blinding: Option<&mut Blinding<'_, F>>,
+) -> Result<Committed<F, RowMajorMatrix<F>, SC::Lmcs>, ProverError>
 where
     F: TwoAdicField,
     EF: ExtensionField<F>,
@@ -152,62 +153,95 @@ where
     assert_eq!(domains.len(), traces.len(), "domains and traces must have matching lengths");
     assert!(!traces.is_empty(), "at least one trace required");
 
-    let log_blowup = config.pcs().log_blowup();
-
-    let last = config.hash_lde_blocks().then(|| traces.pop().unwrap());
-    let evaluate = |idx: usize,
-                    trace: RowMajorMatrix<F>,
-                    make_consumer: Option<BlockConsumerFactory<'_, F>>| {
-        let domain = &domains[idx];
-        let width = trace.width();
-        assert_eq!(
-            trace.height(),
-            domain.trace_height(),
-            "trace {idx} height does not match its domain"
-        );
-        let log_trace_height = domain.log_trace_height();
-        let coset_shift = domain.lde_shift();
-        // This span includes synchronous leaf hashing when block hashing is enabled.
-        trace_span!(target: "miden::vm::prove", "LDE", trace = idx, log_height = log_trace_height, width).in_scope(|| {
-            if let Some(make_consumer) = make_consumer {
-                config
-                    .dft()
-                    .coset_lde_batch_with_blocks(
-                        trace,
-                        log_blowup.into(),
-                        coset_shift,
-                        |_, _| {},
-                        make_consumer,
-                    )
-                    .bit_reverse_rows()
-            } else {
-                config
-                    .dft()
-                    .coset_lde_batch(trace, log_blowup.into(), coset_shift)
-                    .bit_reverse_rows()
-            }
-        })
-    };
-    let ldes: Vec<_> = traces
-        .into_iter()
-        .enumerate()
-        .map(|(idx, trace)| evaluate(idx, trace, None))
-        .collect();
+    let mut blinding = blinding;
+    for (trace, domain) in traces.iter().zip(domains) {
+        matrix_size::<F>(domain.lde_height(), trace.width())?;
+    }
+    let last = (blinding.is_none() && config.hash_lde_blocks())
+        .then(|| traces.pop().expect("nonempty traces"));
+    let mut ldes = Vec::with_capacity(traces.len());
+    for (idx, (trace, domain)) in traces.into_iter().zip(domains).enumerate() {
+        ldes.push(trace_lde(config, idx, trace, domain, blinding.as_deref_mut(), None));
+    }
     let tree = if let Some(trace) = last {
         let idx = ldes.len();
+        let domain = &domains[idx];
         let dimensions = Dimensions {
-            height: domains[idx].lde_height(),
+            height: domain.lde_height(),
             width: trace.width(),
         };
         config.lmcs().build_aligned_tree_with_blocks(ldes, dimensions, |make_consumer| {
-            evaluate(idx, trace, make_consumer)
+            trace_lde(config, idx, trace, domain, None, make_consumer)
         })
     } else {
-        config.lmcs().build_aligned_tree(
-            ldes.into_iter().map(BitReversibleMatrix::bit_reverse_rows).collect(),
-        )
+        let height = domains.last().expect("nonempty domains").lde_height();
+        let salt = blinding.map(|mode| salt_matrix(config, height, mode)).transpose()?;
+        config.lmcs().build_aligned_with_optional_salt(ldes, salt)
     };
-    Committed::new(tree)
+    Ok(Committed::new(tree))
+}
+
+fn trace_lde<F, EF, SC>(
+    config: &SC,
+    idx: usize,
+    trace: RowMajorMatrix<F>,
+    domain: &LiftedDomain<F>,
+    blinding: Option<&mut Blinding<'_, F>>,
+    make_consumer: Option<BlockConsumerFactory<'_, F>>,
+) -> RowMajorMatrix<F>
+where
+    F: TwoAdicField,
+    EF: ExtensionField<F>,
+    SC: StarkConfig<F, EF>,
+{
+    let width = trace.width();
+    let log_trace_height = domain.log_trace_height();
+    let shift = domain.lde_shift();
+    let log_blowup = domain.log_blowup().into();
+    trace_span!(target: "miden::vm::prove", "LDE", trace = idx, log_height = log_trace_height, width)
+        .in_scope(|| {
+            let dft = config.dft();
+            if let Some(blinding) = blinding {
+                let mut coeffs = blind_trace_coefficients(dft, trace, domain.trace_height(), blinding);
+                coeffs.values.resize(domain.lde_height() * width, F::ZERO);
+                dft.coset_dft_batch(coeffs, shift).bit_reverse_rows()
+            } else if let Some(make_consumer) = make_consumer {
+                dft.coset_lde_batch_with_blocks(trace, log_blowup, shift, |_, _| {}, make_consumer)
+                    .bit_reverse_rows()
+            } else {
+                dft.coset_lde_batch(trace, log_blowup, shift).bit_reverse_rows()
+            }
+        })
+}
+
+/// Interpolate only the original rows, then encode
+/// w(Y^r) + (Y^m - 1)ρ(Y) in one owned matrix.
+fn blind_trace_coefficients<F: TwoAdicField>(
+    dft: &impl TwoAdicSubgroupDft<F>,
+    trace: RowMajorMatrix<F>,
+    capacity: usize,
+    blinding: &mut Blinding<'_, F>,
+) -> RowMajorMatrix<F> {
+    let n = trace.height();
+    let width = trace.width();
+    let m = capacity / 2;
+    let repeat = m / n;
+    debug_assert!(repeat.is_power_of_two() && blinding.h <= m);
+    let mut coeffs = dft.idft_batch(trace);
+    coeffs.values.resize(capacity * width, F::ZERO);
+    if repeat > 1 {
+        for row in (1..n).rev() {
+            let src = row * width;
+            coeffs.values.copy_within(src..src + width, src * repeat);
+            coeffs.values[src..src + width].fill(F::ZERO);
+        }
+    }
+    for j in 0..blinding.h * width {
+        let coeff = blinding.draw();
+        coeffs.values[j] -= coeff;
+        coeffs.values[m * width + j] += coeff;
+    }
+    coeffs
 }
 
 // ============================================================================
@@ -223,6 +257,53 @@ mod tests {
 
     use super::*;
     use crate::testing::configs::goldilocks_poseidon2::Felt;
+
+    #[test]
+    fn blinded_coefficients_recover_original_rows_and_native_coset() {
+        use p3_dft::NaiveDft;
+        use rand::{SeedableRng, rngs::StdRng};
+
+        let domain = LiftedDomain::<Felt>::try_with_extra_capacity(4, 2, 1).unwrap();
+        let rows: Vec<_> = Felt::two_adic_generator(2).powers().take(4).collect();
+        let make_matrix = || {
+            RowMajorMatrix::new(rows.iter().flat_map(|&x| [x, x + Felt::from_u8(3)]).collect(), 2)
+        };
+        let evaluate = |coeffs: &RowMajorMatrix<Felt>, column, point| {
+            coeffs
+                .values
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .rev()
+                .fold(Felt::ZERO, |acc, row| acc * point + row[column])
+        };
+        let encode = |seed| {
+            let mut rng = StdRng::seed_from_u64(seed);
+            let mut blinding = crate::prover::blinding::test_blinding(8, &mut rng);
+            blind_trace_coefficients(&NaiveDft, make_matrix(), domain.trace_height(), &mut blinding)
+        };
+
+        let coeffs = encode(13);
+        assert_ne!(coeffs.values, encode(17).values);
+        assert!(coeffs.values.as_chunks::<2>().0.iter().skip(8).any(|row| row[0] != row[1]));
+        for (i, point) in Felt::two_adic_generator(3).powers().take(8).enumerate() {
+            let current = rows[i % rows.len()];
+            let next = rows[(i + 1) % rows.len()];
+            assert_eq!(evaluate(&coeffs, 0, point), current);
+            assert_eq!(evaluate(&coeffs, 0, point * Felt::two_adic_generator(3)), next);
+            assert_eq!(evaluate(&coeffs, 1, point), current + Felt::from_u8(3));
+        }
+
+        let config = crate::testing::configs::goldilocks_poseidon2::test_config();
+        let mut rng = StdRng::seed_from_u64(13);
+        let mut blinding = crate::prover::blinding::test_blinding(8, &mut rng);
+        let lde = trace_lde(&config, 0, make_matrix(), &domain, Some(&mut blinding), None);
+        for (i, point) in domain.lde_coset().bit_reversed_points().into_iter().enumerate() {
+            for column in 0..2 {
+                assert_eq!(lde.values[2 * i + column], evaluate(&coeffs, column, point));
+            }
+        }
+    }
 
     #[test]
     fn split_rows_truncates_correctly() {

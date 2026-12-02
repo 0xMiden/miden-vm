@@ -13,17 +13,134 @@ use p3_field::{
     BasedVectorSpace, ExtensionField, Field, TwoAdicField, par_add_scaled_slice_in_place,
     par_scale_slice_in_place,
 };
-use p3_matrix::dense::RowMajorMatrix;
+use p3_matrix::{bitrev::BitReversibleMatrix, dense::RowMajorMatrix};
 use p3_maybe_rayon::prelude::*;
 use p3_util::{log2_strict_usize, reverse_bits_len};
 use tracing::trace_span;
 
-use crate::{
-    StarkConfig,
-    domain::{Coset, EvaluationDomain},
-    lmcs::Lmcs,
-    prover::commit::Committed,
+use super::{
+    ProverError,
+    blinding::{Blinding, matrix_size, salt_matrix},
 };
+use crate::{
+    Preprocessed, StarkConfig,
+    air::{BaseAir, LiftedAir, MultiAir, Statement},
+    domain::{Coset, EvaluationDomain, LiftedDomain},
+    lmcs::Lmcs,
+    order::{AirPosition, TraceOrder},
+    prover::{
+        commit::Committed,
+        constraints::{evaluate_constraints_into, layout::get_constraint_layout},
+        periodic::PeriodicLde,
+    },
+};
+
+/// Evaluates the same AIR constraints on private and public grids in both modes.
+pub(super) struct QuotientEvaluator<'a, F, EF, MA, SC>
+where
+    F: TwoAdicField,
+    EF: ExtensionField<F>,
+    MA: MultiAir<F, EF>,
+    SC: StarkConfig<F, EF>,
+{
+    pub(super) config: &'a SC,
+    pub(super) statement: &'a Statement<F, EF, MA>,
+    pub(super) order: &'a TraceOrder,
+    pub(super) domains: &'a [LiftedDomain<F>],
+    pub(super) degrees: &'a [u8],
+    pub(super) main: &'a Committed<F, RowMajorMatrix<F>, SC::Lmcs>,
+    pub(super) aux: &'a Committed<F, RowMajorMatrix<F>, SC::Lmcs>,
+    pub(super) preprocessed: Option<&'a Preprocessed<F, SC::Lmcs>>,
+    pub(super) aux_values: &'a [Vec<EF>],
+    pub(super) challenges: &'a [EF],
+    pub(super) alpha: EF,
+}
+
+impl<F, EF, MA, SC> QuotientEvaluator<'_, F, EF, MA, SC>
+where
+    F: TwoAdicField,
+    EF: ExtensionField<F>,
+    MA: MultiAir<F, EF>,
+    SC: StarkConfig<F, EF>,
+    <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
+{
+    /// Fold the AIR quotients in commitment order on a grid large enough for every AIR.
+    pub(super) fn aggregate(
+        &self,
+        degree: u8,
+        extra_capacity: u8,
+        height: usize,
+        beta: EF,
+    ) -> Result<Vec<EF>, ProverError> {
+        let setup_slots =
+            self.order.preprocessed_trace_index_for_air::<F, EF, _>(self.statement.airs());
+        let mut accumulator = Vec::new();
+        for position in self.order.positions(&setup_slots) {
+            let air_degree = self.degrees[position.air];
+            let evals = self.evaluate(position, extra_capacity)?;
+            // Upsample on the same coset before composing with the lift into the batch grid.
+            let evals =
+                upsample_evals::<F, EF, _>(self.config.dft(), evals, (degree - air_degree).into());
+            cyclic_extend_and_accumulate(&mut accumulator, evals, beta);
+        }
+        // An ordinary proof can declare a capacity above every native height.
+        if accumulator.len() < height {
+            matrix_size::<EF>(height, 1)?;
+            accumulator.reserve_exact(height - accumulator.len());
+            while accumulator.len() < height {
+                accumulator.extend_from_within(..);
+            }
+        }
+        debug_assert_eq!(accumulator.len(), height);
+        Ok(accumulator)
+    }
+
+    fn evaluate(&self, position: AirPosition, extra_capacity: u8) -> Result<Vec<EF>, ProverError> {
+        let AirPosition { air: index, private, setup } = position;
+        let air = &self.statement.airs()[index];
+        let log_rows = self.domains[private].log_trace_height() - extra_capacity;
+        let native = self.domains[private].with_row_subgroup(log_rows);
+        let evaluation_log = self.degrees[index] + extra_capacity;
+        let private_grid = native.evaluation_domain(evaluation_log);
+        let public_grid = native
+            .project_rows(log_rows - self.order.log_heights()[index])
+            .evaluation_domain(evaluation_log);
+
+        let main = self.main.evals_on_quotient_domain(private, &private_grid);
+        let aux = self.aux.evals_on_quotient_domain(private, &private_grid);
+        let public = self
+            .preprocessed
+            .zip(setup)
+            .map(|(setup, slot)| setup.committed().evals_on_quotient_domain(slot, &public_grid));
+        let periodic = PeriodicLde::build(&public_grid, air.periodic_columns_matrix());
+        let layout = get_constraint_layout::<F, EF, _>(air);
+        let vanishing_inverses = private_grid.inv_vanishing_evals();
+
+        let mut quotient = EF::zero_vec(matrix_size::<EF>(private_grid.size(), 1)?);
+        tracing::debug_span!(target: "miden::vm::prove", "eval_instance",
+            instance = index, native_height = private_grid.size(),
+        )
+        .in_scope(|| {
+            evaluate_constraints_into::<F, EF, _>(
+                &mut quotient,
+                air,
+                &main,
+                public.as_ref(),
+                &aux,
+                &private_grid,
+                &public_grid,
+                self.alpha,
+                &self.challenges[..air.num_randomness()],
+                &self.statement.air_inputs()[index],
+                &periodic,
+                &layout,
+                &self.aux_values[index],
+                &vanishing_inverses,
+            );
+        });
+        Ok(quotient)
+    }
+}
 
 // ============================================================================
 // Domain lifting and accumulation
@@ -139,11 +256,125 @@ pub(super) fn cyclic_extend_and_accumulate<EF: Field>(
 ///
 /// - If `q_evals.len()` is not divisible by N
 /// - If blowup B < constraint degree D
-pub fn commit_quotient<F, EF, SC>(
+pub(super) fn commit_quotient<F, EF, SC>(
+    config: &SC,
+    q_evals: Vec<EF>,
+    reconstruction: &EvaluationDomain<F>,
+    pcs: &LiftedDomain<F>,
+    degree_bound: usize,
+    blinding: Option<&mut Blinding<'_, F>>,
+) -> Result<Committed<F, RowMajorMatrix<F>, SC::Lmcs>, ProverError>
+where
+    F: TwoAdicField,
+    EF: ExtensionField<F>,
+    SC: StarkConfig<F, EF>,
+{
+    let height = pcs.lde_height();
+    let width = reconstruction.quotient_degree() * EF::DIMENSION;
+    let elements = matrix_size::<F>(height, width)?;
+    let Some(blinding) = blinding else {
+        let lde = quotient_chunk_lde(config, q_evals, reconstruction);
+        return Ok(Committed::new(config.lmcs().build_aligned_tree(vec![lde])));
+    };
+
+    let mut chunks =
+        blinded_chunk_coefficients(config.dft(), q_evals, reconstruction, degree_bound, blinding)?;
+    chunks.values.resize(elements, F::ZERO);
+    let chunks = config.dft().coset_dft_batch(chunks, pcs.lde_shift()).bit_reverse_rows();
+
+    let mask_elements = matrix_size::<F>(height, EF::DIMENSION)?;
+    let mut mask: Vec<F> =
+        (0..pcs.trace_height() * EF::DIMENSION).map(|_| blinding.draw()).collect();
+    mask.resize(mask_elements, F::ZERO);
+    let mask = config
+        .dft()
+        .coset_dft_batch(RowMajorMatrix::new(mask, EF::DIMENSION), pcs.lde_shift())
+        .bit_reverse_rows();
+    let salt = salt_matrix(config, height, blinding)?;
+
+    Ok(Committed::new(
+        config.lmcs().build_aligned_with_optional_salt(vec![chunks, mask], Some(salt)),
+    ))
+}
+
+/// Compute chunks q_j + (X^L - a_j) u_j. Here q_j is the residue of Q
+/// modulo X^L - a_j, and the masks satisfy Σ_j b_j u_j = Q div ∏_j(X^L - a_j).
+/// Multiplying the j-th Lagrange reconstruction weight by X^L - a_j gives
+/// b_j ∏_j(X^L - a_j), so the chunks reconstruct Q everywhere.
+fn blinded_chunk_coefficients<F, EF>(
+    dft: &impl TwoAdicSubgroupDft<F>,
+    q_evals: Vec<EF>,
+    reconstruction: &EvaluationDomain<F>,
+    degree_bound: usize,
+    blinding: &mut Blinding<'_, F>,
+) -> Result<RowMajorMatrix<F>, ProverError>
+where
+    F: TwoAdicField,
+    EF: ExtensionField<F>,
+{
+    let rows = reconstruction.trace_height();
+    let chunks = reconstruction.quotient_degree();
+    let grid = reconstruction.size();
+    debug_assert_eq!(q_evals.len(), 2 * grid);
+    debug_assert!(degree_bound <= 2 * grid);
+    debug_assert!(blinding.h <= rows);
+    let q = dft
+        .coset_idft_algebra_batch(RowMajorMatrix::new_col(q_evals), reconstruction.shift())
+        .values;
+    if let Some(last) = q[degree_bound..].iter().rposition(|c| !c.is_zero()) {
+        return Err(ProverError::QuotientDegreeTooHigh {
+            degree: last + degree_bound,
+            bound: degree_bound,
+        });
+    }
+
+    let first = reconstruction.shift().exp_power_of_2(reconstruction.log_trace_height().into());
+    let ratio = reconstruction
+        .generator()
+        .exp_power_of_2(reconstruction.log_trace_height().into());
+    let nodes: Vec<F> = ratio.shifted_powers(first).take(chunks).collect();
+    let mut coeffs = EF::zero_vec(matrix_size::<EF>(2 * rows, chunks)?);
+    // ∏(X^L - a_j) = X^(LD) - a_0^D. The full grid has 2LD coefficients,
+    // so the polynomial quotient by that product is the upper LD coefficients.
+    for (j, &node) in nodes.iter().enumerate() {
+        let inverse_weight = nodes
+            .iter()
+            .enumerate()
+            .filter(|&(k, _)| k != j)
+            .fold(F::ONE, |product, (_, &other)| product * (node - other));
+        let weight = inverse_weight.inverse();
+        for (block, power) in q.chunks_exact(rows).zip(node.powers()) {
+            for (row, &coefficient) in block.iter().enumerate() {
+                coeffs[row * chunks + j] += coefficient * power;
+            }
+        }
+
+        for row in 0..rows {
+            let mask = if j + 1 == chunks {
+                (q[grid + row] + coeffs[(rows + row) * chunks + j]) * inverse_weight
+            } else if row < blinding.h {
+                let mask = blinding.draw_extension::<EF>();
+                coeffs[(rows + row) * chunks + chunks - 1] -= mask * weight;
+                mask
+            } else {
+                EF::ZERO
+            };
+            coeffs[(rows + row) * chunks + j] = mask;
+            coeffs[row * chunks + j] -= mask * node;
+        }
+    }
+
+    Ok(RowMajorMatrix::new(
+        <EF as BasedVectorSpace<F>>::flatten_to_base(coeffs),
+        chunks * EF::DIMENSION,
+    ))
+}
+
+pub fn quotient_chunk_lde<F, EF, SC>(
     config: &SC,
     q_evals: Vec<EF>,
     domain: &EvaluationDomain<F>,
-) -> Committed<F, RowMajorMatrix<F>, SC::Lmcs>
+) -> <SC::Dft as TwoAdicSubgroupDft<F>>::Evaluations
 where
     F: TwoAdicField,
     EF: ExtensionField<F>,
@@ -180,8 +411,7 @@ where
     let row_bases: Vec<F> = omega_j_inv.powers().take(n).collect();
     let log_n = log2_strict_usize(n);
 
-    let lde =
-        trace_span!(target: "miden::vm::prove", "quotient LDE", dims = %format!("{lde_height}x{base_width}")).in_scope(|| {
+    trace_span!(target: "miden::vm::prove", "quotient LDE", dims = %format!("{lde_height}x{base_width}")).in_scope(|| {
             config.dft().coset_lde_batch_with_transform(
                 coeffs,
                 added_bits,
@@ -210,12 +440,7 @@ where
                     });
                 },
             )
-        });
-
-    let tree = config.lmcs().build_aligned_tree(vec![lde]);
-
-    // The quotient is committed on the same LDE coset as the trace commits.
-    Committed::new(tree)
+        })
 }
 
 #[cfg(test)]
@@ -228,6 +453,87 @@ mod tests {
 
     use super::upsample_evals;
     use crate::testing::configs::goldilocks_poseidon2::{Felt, QuadFelt};
+
+    #[test]
+    fn blinded_chunks_reconstruct_the_full_grid_polynomial() {
+        use p3_field::BasedVectorSpace;
+        use rand::{SeedableRng, rngs::StdRng};
+
+        use super::{Coset, LiftedDomain, blinded_chunk_coefficients};
+        use crate::prover::blinding::test_blinding;
+
+        for log_chunks in [0, 1, 3] {
+            let domain = LiftedDomain::<Felt>::try_with_extra_capacity(5, 3, 1).unwrap();
+            let reconstruction = domain.with_row_subgroup(4).evaluation_domain(log_chunks);
+            let size = reconstruction.size();
+            let bound = size + 4;
+            let q: Vec<_> = (0..bound)
+                .map(|i| {
+                    QuadFelt::from_basis_coefficients_fn(|limb| Felt::from_usize(i + limb + 1))
+                })
+                .collect();
+            let grid = domain.evaluation_domain(log_chunks);
+            let horner = |point: QuadFelt| {
+                q.iter()
+                    .rev()
+                    .fold(QuadFelt::ZERO, |acc, &coefficient| acc * point + coefficient)
+            };
+            let q_evals: Vec<_> = grid.points().into_iter().map(|x| horner(x.into())).collect();
+
+            for seed in [13, 17] {
+                let mut rng = StdRng::seed_from_u64(seed);
+                let mut blinding = test_blinding(8, &mut rng);
+                let coefficients = blinded_chunk_coefficients(
+                    &NaiveDft,
+                    q_evals.clone(),
+                    &reconstruction,
+                    bound,
+                    &mut blinding,
+                )
+                .unwrap();
+                let width = coefficients.width;
+                let chunks = reconstruction.quotient_degree();
+                let points = [
+                    QuadFelt::from(reconstruction.shift()),
+                    QuadFelt::from(Felt::from_u8(7)),
+                    QuadFelt::from_basis_coefficients_fn(|i| Felt::from_usize(8 + i)),
+                ];
+                for point in points {
+                    let values: Vec<_> = (0..chunks)
+                        .map(|j| {
+                            coefficients.values.chunks_exact(width).rev().fold(
+                                QuadFelt::ZERO,
+                                |acc, row| {
+                                    let limbs = &row
+                                        [j * <QuadFelt as BasedVectorSpace<Felt>>::DIMENSION..]
+                                        [..<QuadFelt as BasedVectorSpace<Felt>>::DIMENSION];
+                                    acc * point
+                                        + QuadFelt::from_basis_coefficients_slice(limbs).unwrap()
+                                },
+                            )
+                        })
+                        .collect();
+                    assert_eq!(reconstruction.reconstruct_quotient(point, &values), horner(point));
+                }
+            }
+
+            let mut rng = StdRng::seed_from_u64(3);
+            let mut before = StdRng::seed_from_u64(3);
+            let mut blinding = test_blinding(8, &mut rng);
+            let err = blinded_chunk_coefficients(
+                &NaiveDft,
+                q_evals,
+                &reconstruction,
+                bound - 1,
+                &mut blinding,
+            )
+            .unwrap_err();
+            assert!(matches!(err, super::ProverError::QuotientDegreeTooHigh {
+                degree, bound: limit,
+            } if degree == bound - 1 && limit == bound - 1));
+            assert_eq!(rand::Rng::next_u64(&mut rng), rand::Rng::next_u64(&mut before));
+        }
+    }
 
     fn coeffs(height: usize) -> Vec<QuadFelt> {
         (0..height).map(|i| QuadFelt::from_u64((i as u64) + 1)).collect()

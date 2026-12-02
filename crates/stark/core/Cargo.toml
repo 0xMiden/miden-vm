@@ -57,6 +57,7 @@ p3-security.workspace    = true
 # Third-party
 criterion.workspace = true
 proptest.workspace  = true
+rand = { workspace = true, features = ["std_rng"] }
 
 [features]
 concurrent = ["std", "miden-crypto/concurrent", "p3-maybe-rayon/parallel"]

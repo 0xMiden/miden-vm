@@ -7,7 +7,7 @@ use p3_field::{Algebra, PrimeCharacteristicRing};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 
 use crate::{
-    ProverInstance, VerifierError, VerifierInstance,
+    VerifierError, VerifierInstance,
     air::{
         AirBuilder, BaseAir, ExtensionBuilder, InstanceError, LiftedAir, LiftedAirBuilder,
         ProverStatement, Statement, WindowAccess,
@@ -278,10 +278,8 @@ fn malformed_transcript_is_rejected() {
     )
     .expect("valid");
 
-    let prover_instance =
-        ProverInstance::new(&config, prover_statement, None).expect("no preprocessed columns");
-    let (output, statement) =
-        prover_instance.prove(test_challenger()).expect("proving should succeed");
+    let (output, statement) = crate::prove(&config, prover_statement, None, test_challenger())
+        .expect("proving should succeed");
 
     // Baseline should verify
     let baseline_statement =
@@ -329,10 +327,8 @@ fn malformed_log_trace_heights_is_rejected() {
         vec![(0, vec![Felt::from_u64(START)])],
     )
     .expect("valid");
-    let prover_instance =
-        ProverInstance::new(&config, prover_statement, None).expect("no preprocessed columns");
-    let (output, statement) =
-        prover_instance.prove(test_challenger()).expect("proving should succeed");
+    let (output, statement) = crate::prove(&config, prover_statement, None, test_challenger())
+        .expect("proving should succeed");
     let stark_statement =
         VerifierInstance::new(&config, &statement, None).expect("no preprocessed columns");
 
@@ -356,6 +352,7 @@ fn malformed_log_trace_heights_is_rejected() {
     // domain (33 > 32), rejected by `try_canonical` before any generator lookup.
     let mut bad_proof = output.proof;
     bad_proof.log_trace_heights = vec![30];
+    bad_proof.log_capacity = 30;
     let err = stark_statement
         .verify(&bad_proof, test_challenger())
         .expect_err("log_h + log_blowup exceeding two-adicity should fail verification");
@@ -391,10 +388,7 @@ fn grinding_roundtrips_and_rejects_changed_settings() {
             vec![(0, vec![Felt::from_u64(START)])],
         )
         .unwrap();
-        let (output, statement) = ProverInstance::new(&config, input, None)
-            .unwrap()
-            .prove(test_challenger())
-            .unwrap();
+        let (output, statement) = crate::prove(&config, input, None, test_challenger()).unwrap();
         let instance = VerifierInstance::new(&config, &statement, None).unwrap();
         assert_eq!(instance.verify(&output.proof, test_challenger()).unwrap(), output.digest);
         let (_, digest) =
@@ -449,17 +443,10 @@ fn grinding_schedule_must_cover_the_proof() {
         )
         .unwrap()
     };
-    let (output, statement) = ProverInstance::new(&config, input(), None)
-        .unwrap()
-        .prove(test_challenger())
-        .unwrap();
+    let (output, statement) = crate::prove(&config, input(), None, test_challenger()).unwrap();
     let short = FoldingGrinding::per_round(&[0; 2]).unwrap();
     config.grinding = GrindingSchedule::from_pcs(PcsGrinding::new(0, short, 0).unwrap());
-    let err = ProverInstance::new(&config, input(), None)
-        .unwrap()
-        .prove(test_challenger())
-        .err()
-        .unwrap();
+    let err = crate::prove(&config, input(), None, test_challenger()).err().unwrap();
     assert!(matches!(
         err,
         ProverError::Parameters(PcsParamsError::GrindingScheduleTooShort {
@@ -579,10 +566,8 @@ fn air_order_reflects_caller_order() {
         .map(|(start, height)| generate_pow4_trace(Felt::from_u64(start), height));
     let prover_statement = tiny_prover_statement(airs.clone(), traces.to_vec(), inputs).unwrap();
     crate::debug::check_constraints(&prover_statement, test_challenger());
-    let (output, statement) = ProverInstance::new(&config, prover_statement, None)
-        .unwrap()
-        .prove(test_challenger())
-        .unwrap();
+    let (output, statement) =
+        crate::prove(&config, prover_statement, None, test_challenger()).unwrap();
     let digest = VerifierInstance::new(&config, &statement, None)
         .unwrap()
         .verify(&output.proof, test_challenger())
@@ -683,12 +668,8 @@ fn block_hashing_preserves_proof_transcript() {
         )
         .unwrap()
     };
-    let prove = |config: &_| {
-        ProverInstance::new(config, prover_statement(), None)
-            .unwrap()
-            .prove(test_challenger())
-            .unwrap()
-    };
+    let prove =
+        |config: &_| crate::prove(config, prover_statement(), None, test_challenger()).unwrap();
     let (eager, _) = prove(&config);
     config.hash_lde_blocks = true;
     let (blocks, statement) = prove(&config);

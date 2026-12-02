@@ -38,7 +38,7 @@ use crate::{
 /// re-checked here.
 ///
 /// The preprocessed bundle's shape (tree presence, per-trace width, per-AIR
-/// height) is validated at [`ProverInstance::new`](crate::ProverInstance::new)
+/// height) is validated at [`prove`](crate::prove)
 /// construction time, so it is not re-checked here.
 pub fn assert_prover_setup<F, EF, MA>(prover_statement: &ProverStatement<F, EF, MA>)
 where
@@ -68,7 +68,7 @@ where
 /// a local constraint debugger: it intentionally skips protocol commitments
 /// (including any preprocessed setup commitment), so sampled challenges need
 /// not match a full proof transcript produced by
-/// [`ProverInstance::prove`](crate::ProverInstance::prove).
+/// [`prove`](crate::prove).
 ///
 /// # Panics
 ///

@@ -4,9 +4,8 @@
 //! The air crate's [`MultiAir`](crate::air::MultiAir) trait is order-agnostic — every list it
 //! exposes is in **instance order** (the position returned by
 //! [`MultiAir::airs`](crate::air::MultiAir::airs)). [`TraceOrder`] carries the permutation
-//! between instance order and the proof's wire-format **proof order** (a deterministic stable sort
-//! of the per-AIR heights), and validates the proof-supplied log heights against the AIRs at
-//! construction.
+//! between statement order and private commitment order. It validates the original heights
+//! and supports a separate fixed setup order.
 
 extern crate alloc;
 
@@ -26,10 +25,8 @@ use crate::air::{LiftedAir, log2_strict_u8};
 /// [`MultiAir::airs`](crate::air::MultiAir::airs)) and **proof order**, the wire-format
 /// ordering used inside the prover/verifier.
 ///
-/// Proof order is the stable sort of instance indices by `(log_trace_height,
-/// instance_index)`. Both sides recompute it from the heights, so the proof commits
-/// to heights only. Use [`Self::to_proof_order`] / [`Self::to_instance_order`] (or
-/// [`Self::reorder_to_proof_in_place`]) to move data between the two views.
+/// Ordinary commitments are sorted by original height. Blinded commitments are sorted
+/// by native coefficient capacity. AIR index breaks ties in both modes.
 #[derive(Clone, Debug)]
 pub(crate) struct TraceOrder {
     /// Log trace heights in instance order.
@@ -37,6 +34,13 @@ pub(crate) struct TraceOrder {
     /// `instance_indices[j]` = instance index at proof position `j`. Length
     /// matches `log_heights`.
     instance_indices: Vec<u8>,
+}
+
+/// The three indices used to evaluate an AIR's constraints.
+pub(crate) struct AirPosition {
+    pub(crate) air: usize,
+    pub(crate) private: usize,
+    pub(crate) setup: Option<usize>,
 }
 
 impl TraceOrder {
@@ -150,6 +154,22 @@ impl TraceOrder {
         Ok(Self { log_heights, instance_indices })
     }
 
+    /// Apply a commitment order chosen from native coefficient capacities.
+    pub(crate) fn use_commitment_order(&mut self, indices: Vec<u8>) -> Result<(), ShapeError> {
+        if indices.len() != self.len() {
+            return Err(ShapeError::InvalidCommitmentOrder);
+        }
+        let mut seen = [false; 256];
+        for &i in &indices {
+            let i = i as usize;
+            if i >= self.len() || core::mem::replace(&mut seen[i], true) {
+                return Err(ShapeError::InvalidCommitmentOrder);
+            }
+        }
+        self.instance_indices = indices;
+        Ok(())
+    }
+
     /// Number of AIR instances.
     fn len(&self) -> usize {
         self.log_heights.len()
@@ -165,6 +185,16 @@ impl TraceOrder {
     /// instance index of the AIR at proof position `j`.
     pub(crate) fn instance_indices(&self) -> &[u8] {
         &self.instance_indices
+    }
+
+    pub(crate) fn positions<'a>(
+        &'a self,
+        setup_slots: &'a [Option<usize>],
+    ) -> impl Iterator<Item = AirPosition> + 'a {
+        self.instance_indices.iter().enumerate().map(|(private, &air)| {
+            let air = air as usize;
+            AirPosition { air, private, setup: setup_slots[air] }
+        })
     }
 
     /// Bind protocol-owned instance shape into Fiat-Shamir.
@@ -183,22 +213,21 @@ impl TraceOrder {
         }
     }
 
-    /// Log trace heights in proof order (ascending by construction).
+    /// Original log trace heights in private commitment order.
     pub(crate) fn log_heights_proof(&self) -> Vec<u8> {
         self.instance_indices.iter().map(|&i| self.log_heights[i as usize]).collect()
     }
 
-    /// The largest log trace height (= last entry of [`Self::log_heights_proof`]).
+    /// The largest original log trace height.
     pub(crate) fn max_log_height(&self) -> u8 {
-        // `instance_indices` is non-empty (constructor rejects empty input).
-        let last = *self.instance_indices.last().expect("TraceOrder is non-empty");
-        self.log_heights[last as usize]
+        self.log_heights.iter().copied().max().expect("TraceOrder is non-empty")
     }
 
     /// Reorder instance-order data to proof order, cloning.
     ///
     /// Returns a `Vec` of length [`Self::len`] where position `j` holds
     /// `instance_data[instance_indices()[j]]`.
+    #[cfg(test)]
     pub(crate) fn to_proof_order<T: Clone>(&self, instance_data: &[T]) -> Vec<T> {
         debug_assert_eq!(instance_data.len(), self.len());
         self.instance_indices
@@ -264,11 +293,12 @@ impl TraceOrder {
         F: Field,
         A: LiftedAir<F, EF>,
     {
-        self.instance_indices
-            .iter()
-            .copied()
-            .filter(|&i| airs[i as usize].preprocessed_width() > 0)
-            .collect()
+        let mut order: Vec<_> = (0..self.len())
+            .filter(|&i| airs[i].preprocessed_width() > 0)
+            .map(|i| i as u8)
+            .collect();
+        order.sort_by_key(|&i| (self.log_heights[i as usize], i));
+        order
     }
 
     /// Preprocessed trace index for each AIR, or `None` when the AIR declares no
@@ -299,6 +329,16 @@ impl TraceOrder {
 /// caller-order `&[u8]` of log trace heights carried on the proof).
 #[derive(Debug, Error)]
 pub enum ShapeError {
+    #[error("invalid commitment permutation")]
+    InvalidCommitmentOrder,
+    #[error("invalid proof layout tag {0}")]
+    InvalidLayout(u8),
+    #[error("coefficient capacity 2^{capacity} is too small for log row height {rows}")]
+    InvalidCapacity { capacity: u8, rows: u8 },
+    #[error("the configuration does not accept blinded proofs")]
+    UnsupportedBlinding,
+    #[error("AIR {air} cannot be repeated from log height {original} to {lifted}")]
+    UnsupportedRepetition { air: usize, original: u8, lifted: u8 },
     #[error("no instances provided")]
     Empty,
     #[error("trace height {height} is not a power of two")]

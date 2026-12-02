@@ -1,0 +1,158 @@
+//! Per-proof entropy and the provisional native trace sizing rule.
+
+use alloc::vec::Vec;
+use core::alloc::Layout;
+
+use p3_field::{BasedVectorSpace, TwoAdicField};
+use p3_matrix::dense::RowMajorMatrix;
+use rand::{
+    CryptoRng,
+    distr::{Distribution, StandardUniform},
+};
+
+use super::ProverError;
+use crate::StarkConfig;
+
+/// Proving input that borrows the public configuration and the prover's private RNG.
+pub struct ZkConfig<'a, F, SC> {
+    config: &'a SC,
+    log_h: u8,
+    rng: &'a mut dyn CryptoRng,
+    sample: fn(&mut dyn CryptoRng) -> F,
+}
+
+impl<'a, F, SC> ZkConfig<'a, F, SC>
+where
+    StandardUniform: Distribution<F>,
+{
+    pub(crate) fn new(config: &'a SC, log_h: u8, rng: &'a mut dyn CryptoRng) -> Self {
+        Self {
+            config,
+            log_h,
+            rng,
+            sample: |rng| StandardUniform.sample(rng),
+        }
+    }
+}
+
+/// Configuration accepted by the one-shot prover.
+pub trait ProvingConfig<'a, F, SC>: sealed::Input<'a, F, SC> {}
+
+impl<'a, F, SC> ProvingConfig<'a, F, SC> for &'a SC {}
+impl<'a, F, SC> ProvingConfig<'a, F, SC> for ZkConfig<'a, F, SC> {}
+
+mod sealed {
+    use super::*;
+
+    pub trait Input<'a, F, SC> {
+        fn prepare(self) -> Result<(&'a SC, Option<Blinding<'a, F>>), ProverError>;
+    }
+
+    impl<'a, F, SC> Input<'a, F, SC> for &'a SC {
+        fn prepare(self) -> Result<(&'a SC, Option<Blinding<'a, F>>), ProverError> {
+            Ok((self, None))
+        }
+    }
+
+    impl<'a, F, SC> Input<'a, F, SC> for ZkConfig<'a, F, SC> {
+        fn prepare(self) -> Result<(&'a SC, Option<Blinding<'a, F>>), ProverError> {
+            let h = 1usize.checked_shl(self.log_h.into()).ok_or(ProverError::BlindingCapacity)?;
+            Ok((self.config, Some(Blinding { h, rng: self.rng, sample: self.sample })))
+        }
+    }
+}
+
+pub struct Blinding<'a, F> {
+    pub(super) h: usize,
+    rng: &'a mut dyn CryptoRng,
+    sample: fn(&mut dyn CryptoRng) -> F,
+}
+
+impl<F: TwoAdicField> Blinding<'_, F> {
+    pub(super) fn draw(&mut self) -> F {
+        (self.sample)(self.rng)
+    }
+
+    pub(super) fn draw_extension<EF: BasedVectorSpace<F>>(&mut self) -> EF {
+        EF::from_basis_coefficients_fn(|_| self.draw())
+    }
+}
+
+/// Compute coefficient capacity using the proposed K = 2m convention. The mask
+/// has room if h <= m. The independent degree condition ensures the quotient
+/// of this AIR fits on a complete grid of 2Dm points.
+pub(crate) fn blinded_trace_height(
+    n: usize,
+    log_quotient_degree: u8,
+    h: usize,
+    max_height: usize,
+) -> Option<usize> {
+    if !n.is_power_of_two() || n < 2 || !h.is_power_of_two() {
+        return None;
+    }
+    let d = 1usize.checked_shl(log_quotient_degree.into())?;
+    let tail = d.checked_add(1)?.checked_mul(h - 1)?.checked_add(1)?;
+    let mut m = n.max(h);
+    loop {
+        let capacity = m.checked_mul(2)?;
+        if capacity > max_height {
+            return None;
+        }
+        let delta = tail.checked_add(m / n)?;
+        if delta <= m {
+            return Some(capacity);
+        }
+        m = capacity;
+    }
+}
+
+#[cfg(test)]
+pub(super) fn test_blinding<F: TwoAdicField>(h: usize, rng: &mut dyn CryptoRng) -> Blinding<'_, F>
+where
+    StandardUniform: Distribution<F>,
+{
+    Blinding {
+        h,
+        rng,
+        sample: |rng| StandardUniform.sample(rng),
+    }
+}
+
+pub(super) fn matrix_size<F>(height: usize, width: usize) -> Result<usize, ProverError> {
+    height
+        .checked_mul(width)
+        .filter(|&len| Layout::array::<F>(len).is_ok())
+        .ok_or(ProverError::MatrixSize { height, width })
+}
+
+pub(super) fn salt_matrix<F, EF, SC>(
+    config: &SC,
+    height: usize,
+    blinding: &mut Blinding<'_, F>,
+) -> Result<RowMajorMatrix<F>, ProverError>
+where
+    F: TwoAdicField,
+    EF: p3_field::ExtensionField<F>,
+    SC: StarkConfig<F, EF>,
+{
+    let width = config.blinding_salt_width();
+    debug_assert!(width > 0);
+    let len = matrix_size::<F>(height, width)?;
+    let values: Vec<_> = (0..len).map(|_| blinding.draw()).collect();
+    Ok(RowMajorMatrix::new(values, width))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::blinded_trace_height;
+
+    #[test]
+    fn quotient_degree_can_require_more_room_than_the_trace_mask() {
+        // Four mask draws fit in 16 rows. A degree-eight quotient factor requires
+        // 32 rows and therefore 64 coefficient slots under the provisional convention.
+        assert_eq!(blinded_trace_height(16, 3, 4, 64), Some(64));
+        assert_eq!(blinded_trace_height(16, 3, 4, 32), None);
+        assert_eq!(blinded_trace_height(16, 0, 4, 32), Some(32));
+        assert_eq!(blinded_trace_height(16, 0, 3, 64), None);
+    }
+}

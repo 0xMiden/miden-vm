@@ -59,6 +59,21 @@ pub trait StarkConfig<F: TwoAdicField, EF: ExtensionField<F>>: Clone {
     /// digest. Use [`protocol_challenger`] to bind the PCS geometry and grinding schedule as well.
     fn challenger(&self) -> Self::Challenger;
 
+    /// Optional lower bound on the ordinary proof's global coefficient capacity.
+    fn min_log_capacity(&self) -> u8 {
+        0
+    }
+
+    /// Physical expansion of fixed public setup relative to the ordinary PCS grid.
+    fn log_preprocessed_expansion(&self) -> u8 {
+        0
+    }
+
+    /// Width of private commitment salts. Zero disables blinded proving and verification.
+    fn blinding_salt_width(&self) -> usize {
+        self.lmcs().salt_width()
+    }
+
     /// Hash completed blocks of the final trace LDE during its computation.
     ///
     /// Disabled by default. This changes prover scheduling only, preserving commitments and proofs.
@@ -80,6 +95,8 @@ pub struct GenericStarkConfig<F, EF, L, Dft, Ch> {
     pub(crate) challenger: Ch,
     /// Whether to hash completed blocks during the final trace LDE. Defaults to `false`.
     pub hash_lde_blocks: bool,
+    log_preprocessed_expansion: u8,
+    min_log_capacity: u8,
     _phantom: PhantomData<fn() -> (F, EF)>,
 }
 
@@ -98,8 +115,21 @@ impl<F, EF, L, Dft, Ch> GenericStarkConfig<F, EF, L, Dft, Ch> {
             dft,
             challenger,
             hash_lde_blocks: false,
+            log_preprocessed_expansion: 0,
+            min_log_capacity: 0,
             _phantom: PhantomData,
         }
+    }
+    /// Allow an ordinary proof to use a larger global PCS domain.
+    pub fn with_min_log_capacity(mut self, log_capacity: u8) -> Self {
+        self.min_log_capacity = log_capacity;
+        self
+    }
+
+    /// Set the fixed public setup expansion for a deployed configuration.
+    pub fn with_log_preprocessed_expansion(mut self, log_expansion: u8) -> Self {
+        self.log_preprocessed_expansion = log_expansion;
+        self
     }
 }
 
@@ -113,6 +143,8 @@ impl<F, EF, L: Clone, Dft: Clone, Ch: Clone> Clone for GenericStarkConfig<F, EF,
             dft: self.dft.clone(),
             challenger: self.challenger.clone(),
             hash_lde_blocks: self.hash_lde_blocks,
+            log_preprocessed_expansion: self.log_preprocessed_expansion,
+            min_log_capacity: self.min_log_capacity,
             _phantom: PhantomData,
         }
     }
@@ -151,6 +183,14 @@ where
         self.challenger.clone()
     }
 
+    fn min_log_capacity(&self) -> u8 {
+        self.min_log_capacity
+    }
+
+    fn log_preprocessed_expansion(&self) -> u8 {
+        self.log_preprocessed_expansion
+    }
+
     fn hash_lde_blocks(&self) -> bool {
         self.hash_lde_blocks
     }
@@ -178,13 +218,12 @@ mod tests {
     use miden_crypto::{Felt, hash::stateful::StatefulHasher};
     use p3_challenger::{CanFinalizeDigest, CanObserve};
     use p3_field::PrimeCharacteristicRing;
-    use p3_matrix::{Matrix, bitrev::BitReversibleMatrix, dense::RowMajorMatrixView};
+    use p3_matrix::{Matrix, dense::RowMajorMatrixView};
     use rand::{SeedableRng, rngs::SmallRng};
 
     use super::*;
-    use crate::lmcs::{LmcsTree, hiding_config::HidingLmcsConfig};
+    use crate::lmcs::LmcsTree;
 
-    type PackedU64 = [u64; PACKED_LANES];
     type Digest = [u64; DIGEST_WIDTH];
 
     #[test]
@@ -214,9 +253,10 @@ mod tests {
     #[test]
     fn proof_binds_inactive_fold_difficulties() {
         use crate::{
-            ProverInstance, VerifierInstance,
+            VerifierInstance,
             air::{ProverStatement, Statement},
             grinding::{FoldingGrinding, PcsGrinding},
+            prove,
             testing::{airs::miden::DummyMidenAir, configs::goldilocks_poseidon2::TestMultiAir},
         };
 
@@ -235,10 +275,8 @@ mod tests {
         let statement = Statement::new(airs, vec![], vec![]).unwrap();
         let trace = RowMajorMatrix::new(vec![Felt::ZERO; 64 * 9], 9);
         let input = ProverStatement::new(statement, vec![trace]).unwrap();
-        let (output, statement) = ProverInstance::new(&original, input, None)
-            .unwrap()
-            .prove(protocol_challenger(&original))
-            .unwrap();
+        let (output, statement) =
+            prove(&original, input, None, protocol_challenger(&original)).unwrap();
         let verify = |config: &_| {
             VerifierInstance::new(config, &statement, None)
                 .unwrap()
@@ -250,12 +288,8 @@ mod tests {
 
     #[test]
     fn block_hashing_preserves_length_bound_salted_commitment() {
-        let lmcs =
-            HidingLmcsConfig::<PackedFelt, PackedU64, _, _, _, DIGEST_WIDTH, DIGEST_WIDTH, 4>::new(
-                EidosLmcsHasher,
-                EidosLmcsCompressor,
-                SmallRng::seed_from_u64(42),
-            );
+        let lmcs = lmcs_config().with_salt_width(4);
+        let mut rng = SmallRng::seed_from_u64(42);
         for with_prefix in [false, true] {
             let mut matrices = Vec::new();
             if with_prefix {
@@ -265,15 +299,16 @@ mod tests {
                 (1..=2 * PACKED_LANES * 9).map(Felt::from_usize).collect(),
                 9,
             ));
-            let expected = lmcs.clone().build_aligned_tree(
-                matrices.iter().map(|matrix| matrix.as_view().bit_reverse_rows()).collect(),
-            );
+            let salt = RowMajorMatrix::rand(&mut rng, matrices.last().unwrap().height(), 4);
+            let expected =
+                lmcs.build_aligned_with_optional_salt(matrices.clone(), Some(salt.clone()));
             let expected_root = expected.root();
             drop(expected);
             let matrix = matrices.pop().unwrap();
-            let actual = lmcs.clone().build_aligned_tree_with_blocks(
+            let actual = lmcs.build_aligned_tree_with_blocks_and_salt(
                 matrices,
                 matrix.dimensions(),
+                Some(salt),
                 |make_consumer| {
                     let consume = make_consumer.unwrap()(PACKED_LANES);
                     for (index, values) in

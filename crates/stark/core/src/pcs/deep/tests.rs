@@ -63,6 +63,8 @@ fn deep_quotient_end_to_end() {
         &max_domain,
         trace_trees,
         [z1, z2],
+        0,
+        false,
         &mut prover_channel,
     );
     // Sample domain indices. The LMCS tree is indexed by domain order.
@@ -77,6 +79,9 @@ fn deep_quotient_end_to_end() {
         root: commitment,
         widths,
         log_height: log_lde_height,
+        setup_stride: 0,
+        mask: false,
+        salt_width: 0,
     }];
 
     // Step 4: Verifier constructs DeepOracle with same transcript state

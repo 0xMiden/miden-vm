@@ -111,12 +111,16 @@ where
     )
     .expect("chiplet statement inputs are valid");
 
+    if proof.is_blinded() {
+        return Err(VerifyError::Verifier(miden_stark::ShapeError::UnsupportedBlinding.into()));
+    }
+
     let challenger = protocol_challenger(config);
 
     VerifierInstance::new(config, &statement, Some(preprocessed_commitment))?
         .verify(&proof, challenger)?;
 
-    let log_max_height = u32::from(proof.log_trace_heights().iter().copied().max().unwrap_or(0));
+    let log_max_height = u32::from(proof.log_capacity());
     Ok(security::proof_security_parameters(
         config.pcs(),
         config.grinding(),
@@ -181,7 +185,7 @@ mod tests {
             HashFunction::Eidos,
         );
 
-        assert!(matches!(verify_deferred(&proof, root), Err(VerifyError::Verifier(_))));
+        assert!(verify_deferred(&proof, root).is_err());
     }
 
     #[test]

@@ -67,6 +67,7 @@ pub fn proof_security_parameters(
     hash_fn: HashFunction,
 ) -> ProofSecurityParameters {
     ProofSecurityParameters {
+        blinded: false,
         protocol_params: protocol_params(pcs_params, grinding),
         instance_shape: InstanceShape {
             log_max_height,
@@ -201,8 +202,8 @@ mod tests {
             num_lookup_boundary_terms: miden_air::vm::security::CORE_BOUNDARY_LOOKUP_TERMS,
             ..pvm
         };
-        let pvm_report: ProvenSecurityReport = pvm.proven_security_report();
-        let mvm_report = mvm.proven_security_report();
+        let pvm_report: ProvenSecurityReport = pvm.proven_security_report().unwrap();
+        let mvm_report = mvm.proven_security_report().unwrap();
         let batch_bits = |report: &ProvenSecurityReport| {
             report
                 .udr
@@ -214,7 +215,7 @@ mod tests {
                 .bits()
         };
         assert!(batch_bits(&pvm_report) < batch_bits(&mvm_report));
-        assert_eq!(pvm.proven_security_level(), 57);
+        assert_eq!(pvm.proven_security_level().unwrap(), 57);
     }
 
     /// The deployed preset's computed security level, per trace height, with the round that

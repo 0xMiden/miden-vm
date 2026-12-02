@@ -171,6 +171,8 @@ pub const COLLISION_RESISTANCE: u32 = HashFunction::Eidos.collision_resistance()
 /// Constructing this type directly does not authenticate its contents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProofSecurityParameters {
+    /// Whether verification used the blinded layout and its masked DEEP composition.
+    pub blinded: bool,
     /// Protocol parameters bound by the proof transcript.
     pub protocol_params: ProtocolParams,
     /// Instance shape derived from the proof and its commitment scheme.
@@ -382,7 +384,7 @@ impl ProofSecurityParameters {
         self.conjectured_security_report().security_level()
     }
 
-    /// Computes proven round-by-round security bounds in both decoding regimes.
+    /// Computes proven round-by-round security bounds for the ordinary layout.
     ///
     /// Each list-decoding candidate is graded with the configured grinding at every grinding site
     /// before selecting the strongest complete bound. The report retains both decoding regimes
@@ -393,7 +395,10 @@ impl ProofSecurityParameters {
     /// The Eidos sampling support is rounded down to 125 bits, which also covers rejecting
     /// base-field OOD points. Lookup challenges follow the main-trace commitment, so each
     /// list-decoding candidate is composed with the lookup term charged its own list size.
-    pub fn proven_security_report(&self) -> ProvenSecurityReport {
+    pub fn proven_security_report(&self) -> Option<ProvenSecurityReport> {
+        if self.blinded {
+            return None;
+        }
         use p3_security::{
             proximity::{list_size_ldr_m, list_size_udr},
             stark::proven_security_report,
@@ -404,15 +409,17 @@ impl ProofSecurityParameters {
         let log_lde_height = u64::from(self.instance_shape.log_max_height)
             + u64::from(self.protocol_params.log_blowup);
         if self.protocol_params.log_blowup == 0 || log_lde_height > Felt::TWO_ADICITY as u64 {
-            return ProvenSecurityReport::zero();
+            return Some(ProvenSecurityReport::zero());
         }
 
         let Some(num_rounds) = self.protocol_params.num_rounds(self.instance_shape.log_max_height)
         else {
-            return ProvenSecurityReport::zero();
+            return Some(ProvenSecurityReport::zero());
         };
         let active_folds = match self.protocol_params.folding_grinding.per_round_bits() {
-            Some(schedule) if schedule.len() < num_rounds => return ProvenSecurityReport::zero(),
+            Some(schedule) if schedule.len() < num_rounds => {
+                return Some(ProvenSecurityReport::zero());
+            },
             Some(schedule) => Some(&schedule[..num_rounds]),
             None => None,
         };
@@ -477,12 +484,12 @@ impl ProofSecurityParameters {
             })
             .max_by(|(a, _), (b, _)| a.total_cmp(b))
             .map(|(_, report)| RegimeReport::with_composition_grinding(report, composition_bits));
-        ProvenSecurityReport { udr, ldr }
+        Some(ProvenSecurityReport { udr, ldr })
     }
 
     /// Returns the stronger proven security bound, in whole bits rounded down.
-    pub fn proven_security_level(&self) -> u32 {
-        self.proven_security_report().security_bits() as u32
+    pub fn proven_security_level(&self) -> Option<u32> {
+        self.proven_security_report().map(|report| report.security_bits() as u32)
     }
 
     /// Plonky3 inputs shared by both proven regimes.
@@ -624,6 +631,7 @@ mod tests {
 
     fn parameters() -> ProofSecurityParameters {
         ProofSecurityParameters {
+            blinded: false,
             protocol_params: protocol_params(
                 &PcsParams::new(3, 2, 7, 150).unwrap(),
                 &GrindingSchedule::new(
@@ -671,7 +679,7 @@ mod tests {
             let validation = pcs.validate_domain(&domain, &PcsGrinding::NONE);
             parameters.instance_shape.log_max_height = u32::from(log_height);
             let conjectured = parameters.conjectured_security_report().binding_term();
-            let (_, proven) = parameters.proven_security_report().binding();
+            let (_, proven) = parameters.proven_security_report().unwrap().binding();
             if let Some(expected) = final_coefficients {
                 validation.unwrap();
                 assert_eq!(pcs.fri.final_poly_len(&domain), expected);
@@ -689,13 +697,13 @@ mod tests {
     fn reports_grade_only_active_folds() {
         let mut parameters = parameters();
         let uniform = parameters.conjectured_security_report();
-        let proven_uniform = parameters.proven_security_report();
+        let proven_uniform = parameters.proven_security_report().unwrap();
         let mut extended = vec![20; 11];
         extended.extend([0, 31]);
         parameters.protocol_params.folding_grinding =
             FoldingGrinding::per_round(&extended).unwrap();
         assert_eq!(parameters.conjectured_security_report(), uniform);
-        let explicit = parameters.proven_security_report();
+        let explicit = parameters.proven_security_report().unwrap();
         assert_eq!(explicit.udr.terms(), proven_uniform.udr.terms());
         assert_eq!(explicit.ldr.unwrap().terms(), proven_uniform.ldr.as_ref().unwrap().terms());
         let folding_bits = |report: SecurityReport| {
@@ -705,22 +713,22 @@ mod tests {
         schedule[1] = 0;
         parameters.protocol_params.folding_grinding =
             FoldingGrinding::per_round(&schedule).unwrap();
-        let mixed = parameters.proven_security_level();
+        let mixed = parameters.proven_security_level().unwrap();
         parameters.protocol_params.folding_grinding = FoldingGrinding::uniform(0);
-        assert!(parameters.proven_security_level() < mixed);
+        assert!(parameters.proven_security_level().unwrap() < mixed);
         assert!(f64::from(mixed) < proven_uniform.security_bits());
 
         parameters.protocol_params.folding_grinding =
             FoldingGrinding::per_round(&[20; 10]).unwrap();
         assert_eq!(folding_bits(parameters.conjectured_security_report()), 0);
-        assert_eq!(parameters.proven_security_level(), 0);
+        assert_eq!(parameters.proven_security_level().unwrap(), 0);
         parameters.protocol_params.log_final_degree = 29;
         parameters.protocol_params.folding_grinding = FoldingGrinding::per_round(&[]).unwrap();
         assert_eq!(
             folding_bits(parameters.conjectured_security_report()),
             parameters.instance_shape.cap()
         );
-        assert!(parameters.proven_security_level() > 0);
+        assert!(parameters.proven_security_level().unwrap() > 0);
     }
 
     #[test]
@@ -763,7 +771,7 @@ mod tests {
                     ..shape
                 };
                 let query_only = FriRegime { max_log_arity: 0, ..fri };
-                let proven = params.proven_security_report();
+                let proven = params.proven_security_report().unwrap();
                 for regime in [proven.udr, proven.ldr.unwrap()] {
                     let (query, commit) = match regime.regime {
                         Regime::UniqueDecoding => (
@@ -790,7 +798,7 @@ mod tests {
         parameters.protocol_params.composition_pow_bits = 0;
         parameters.protocol_params.ood_pow_bits = 0;
         let baseline = parameters.conjectured_security_report();
-        let proven = parameters.proven_security_report();
+        let proven = parameters.proven_security_report().unwrap();
         for (label, proven_label) in [
             (LOOKUP_LABEL, LOOKUP_LABEL),
             (COMPOSITION_LABEL, p3_security::report::ALI_LABEL),
@@ -812,7 +820,7 @@ mod tests {
                 };
                 assert_eq!(after.bits, expected.min(parameters.instance_shape.cap()));
             }
-            let changed = changed.proven_security_report();
+            let changed = changed.proven_security_report().unwrap();
             for (before, after) in proven.udr.terms().iter().zip(changed.udr.terms()) {
                 let credit = if before.label == proven_label { 3.0 } else { 0.0 };
                 assert_eq!(after.bits.bits(), before.bits.bits() + credit);
@@ -821,7 +829,7 @@ mod tests {
         parameters.air_shape.num_composed_constraints = 0;
         parameters.protocol_params.composition_pow_bits = 3;
         assert_eq!(parameters.conjectured_security_level(), 0);
-        assert_eq!(parameters.proven_security_level(), 0);
+        assert_eq!(parameters.proven_security_level().unwrap(), 0);
     }
 
     /// A relation without a lookup argument has no lookup challenge, so no regime charges one.
@@ -834,7 +842,7 @@ mod tests {
         // Plonky3 reports an absent round at the cap of the 126-bit Eidos sampling support.
         let lookup = conjectured.terms().iter().find(|t| t.label == LOOKUP_LABEL).unwrap();
         assert_eq!(lookup.bits, EIDOS_CHALLENGE_SAMPLE_BITS);
-        let proven = parameters.proven_security_report();
+        let proven = parameters.proven_security_report().unwrap();
         for regime in [Some(&proven.udr), proven.ldr.as_ref()].into_iter().flatten() {
             assert!(regime.terms().iter().all(|t| t.label != LOOKUP_LABEL));
         }
@@ -844,10 +852,14 @@ mod tests {
     fn unsupported_domains_report_zero_proven_security() {
         let mut parameters = parameters();
         parameters.instance_shape.log_max_height = 29;
-        assert!(parameters.proven_security_level() > 0);
+        assert!(parameters.proven_security_level().unwrap() > 0);
         for log_max_height in [30, 32, 61, u32::MAX] {
             parameters.instance_shape.log_max_height = log_max_height;
-            assert_eq!(parameters.proven_security_level(), 0, "log height {log_max_height}");
+            assert_eq!(
+                parameters.proven_security_level().unwrap(),
+                0,
+                "log height {log_max_height}"
+            );
         }
         // Rate one admits a 2^32 trace inside the subgroup, which overflows a 32-bit `usize`.
         // Plonky3 also scores rate one at zero bits on 64-bit targets, so check that the zero
@@ -855,12 +867,12 @@ mod tests {
         parameters.protocol_params.log_blowup = 0;
         for log_max_height in [20, 32] {
             parameters.instance_shape.log_max_height = log_max_height;
-            let report = parameters.proven_security_report();
+            let report = parameters.proven_security_report().unwrap();
             assert!(
                 report.ldr.is_none() && report.udr.terms().len() == 1,
                 "rate one, log height {log_max_height}: {report:?}"
             );
-            assert_eq!(parameters.proven_security_level(), 0);
+            assert_eq!(parameters.proven_security_level().unwrap(), 0);
         }
         assert_eq!(lookup_boundary_correction(0, 73, 6), 0);
         assert_eq!(lookup_boundary_correction(3, 0, 6), 0);
@@ -887,7 +899,7 @@ mod tests {
             parameters.air_shape.num_composed_constraints = u32::MAX;
             parameters.air_shape.num_deep_terms = None;
             parameters.air_shape.lookup = None;
-            parameters.proven_security_report().ldr.unwrap()
+            parameters.proven_security_report().unwrap().ldr.unwrap()
         };
         let multiplicity = |report: &RegimeReport| match report.regime {
             p3_security::Regime::ListDecoding { m } => m,

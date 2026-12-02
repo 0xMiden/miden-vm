@@ -31,6 +31,7 @@ std = [
 ]
 
 [dependencies]
+rand.workspace = true
 # Miden dependencies
 miden-core.workspace = true
 miden-precompiles.workspace = true
@@ -43,6 +44,7 @@ miden-utils-diagnostics.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+rand = { workspace = true, features = ["std_rng"] }
 miden-air.workspace = true
 miden-air-definitions.workspace = true
 miden-crypto.workspace = true

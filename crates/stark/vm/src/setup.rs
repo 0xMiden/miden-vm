@@ -13,6 +13,11 @@ pub mod config {
         pcs::PcsParams,
     };
 
+    /// Per-column mask budget from 2q base points plus three quadratic points.
+    pub(crate) fn log_h(params: &PcsParams) -> u8 {
+        (2 * params.num_queries() + 6).next_power_of_two().ilog2() as u8
+    }
+
     /// Creates the Eidos configuration bound to the VM transcript domain.
     pub fn eidos_config(
         params: PcsParams,
@@ -20,6 +25,7 @@ pub mod config {
         relation_digest: RelationDigest,
     ) -> EidosConfig {
         miden_stark::config::eidos_config(params, grinding, relation_digest, STARK_TRANSCRIPT)
+            .with_log_preprocessed_expansion(miden_air::vm::config::EIDOS_LOG_SETUP_EXPANSION)
     }
 
     #[cfg(test)]
@@ -49,7 +55,10 @@ pub mod config {
                 vec![],
             )
             .expect("canonical VM statement");
-            Preprocessed::build(&statement, config).expect("fixed And8 setup").commitment()
+            Preprocessed::build(statement.airs(), config)
+                .expect("valid setup domain")
+                .expect("fixed And8 setup")
+                .commitment()
         }
 
         /// Each pinned And8 setup commitment must be the one its configuration builds from the

@@ -49,7 +49,7 @@ pub use crate::{
         deep::interpolate::PointQuotients, fri::fold::FriFold, params::PcsParams,
         prover::open_with_channel,
     },
-    prover::quotient::commit_quotient,
+    prover::quotient::quotient_chunk_lde,
 };
 
 // =============================================================================
