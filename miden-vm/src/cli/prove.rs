@@ -12,7 +12,7 @@ use miden_core::proof::HashFunction;
 use miden_core::deferred::PrecompileLimits;
 use miden_core::proof::PrecompileStatus;
 use miden_vm::Processor;
-use miden_vm::Prover;
+use miden_prover::Prover;
 use miden_vm::WitnessOutput;
 use miden_vm::internal::InputFile;
 
