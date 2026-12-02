@@ -101,9 +101,13 @@ unsafe impl RawRwLock for Spinlock {
         loop {
             // If the exclusive bit is unset, attempt to acquire a read lock
             if s & 1 == 0 {
+                // The reader count lives in bits [1..]; it cannot reach `2^(usize::BITS - 1)`
+                // because that many live read guards cannot coexist, so this cannot overflow.
+                #[allow(clippy::arithmetic_side_effects)]
+                let next = s + 2;
                 match self.state.compare_exchange_weak(
                     s,
-                    s + 2,
+                    next,
                     Ordering::Acquire,
                     Ordering::Relaxed,
                 ) {
@@ -133,8 +137,11 @@ unsafe impl RawRwLock for Spinlock {
     fn try_lock_shared(&self) -> bool {
         let s = self.state.load(Ordering::Relaxed);
         if s & 1 == 0 {
+            // See `lock_shared`: the reader count increment cannot overflow.
+            #[allow(clippy::arithmetic_side_effects)]
+            let next = s + 2;
             self.state
-                .compare_exchange_weak(s, s + 2, Ordering::Acquire, Ordering::Relaxed)
+                .compare_exchange_weak(s, next, Ordering::Acquire, Ordering::Relaxed)
                 .is_ok()
         } else {
             false
@@ -177,9 +184,11 @@ unsafe impl RawRwLock for Spinlock {
             // Only shared locks have been acquired, attempt to acquire the exclusive bit,
             // which will prevent further shared locks from being acquired. It does not
             // in and of itself grant us exclusive access however.
+            // `s & 1 == 0` means the exclusive bit is clear, so setting it is `s | 1` (this cannot
+            // carry into the reader count and needs no arithmetic).
             if s & 1 == 0
                 && let Err(e) =
-                    self.state.compare_exchange(s, s + 1, Ordering::Relaxed, Ordering::Relaxed)
+                    self.state.compare_exchange(s, s | 1, Ordering::Relaxed, Ordering::Relaxed)
             {
                 // The lock state has changed before we could acquire the exclusive bit,
                 // update our view of the lock state and try again
