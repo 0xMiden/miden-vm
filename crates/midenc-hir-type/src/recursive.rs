@@ -839,7 +839,7 @@ fn build_definitions(
 
 /// Partition definitions into strongly connected components, in an order where every component
 /// appears after the components it depends on.
-// Type-layout arithmetic over bounded compile-time type sizes, offsets, and alignments; operands are small and ordered by layout invariants, so these operations cannot overflow.
+// Type-layout math over bounded compile-time sizes/offsets/alignments; cannot overflow.
 #[allow(clippy::arithmetic_side_effects)]
 fn strongly_connected_components(
     defs: &[TemplateDef],
@@ -935,7 +935,7 @@ fn strongly_connected_components(
     components
 }
 
-// Type-layout arithmetic over bounded compile-time type sizes, offsets, and alignments; operands are small and ordered by layout invariants, so these operations cannot overflow.
+// Type-layout math over bounded compile-time sizes/offsets/alignments; cannot overflow.
 #[allow(clippy::arithmetic_side_effects)]
 fn build_group(
     defs: &[TemplateDef],

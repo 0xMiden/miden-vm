@@ -241,7 +241,7 @@ impl EnumRef {
     }
 
     /// The size in bits of this enum. Never unfolds.
-    // Type-layout arithmetic over bounded compile-time type sizes, offsets, and alignments; operands are small and ordered by layout invariants, so these operations cannot overflow.
+    // Type-layout math over bounded compile-time sizes/offsets/alignments; cannot overflow.
     #[allow(clippy::arithmetic_side_effects)]
     pub fn size_in_bits(&self) -> usize {
         match self {
@@ -583,7 +583,7 @@ impl fmt::Display for Type {
 }
 
 impl PrettyPrint for Type {
-    // Type-layout arithmetic over bounded compile-time type sizes, offsets, and alignments; operands are small and ordered by layout invariants, so these operations cannot overflow.
+    // Type-layout math over bounded compile-time sizes/offsets/alignments; cannot overflow.
     #[allow(clippy::arithmetic_side_effects)]
     fn render(&self) -> miden_formatting::prettier::Document {
         use miden_formatting::prettier::*;

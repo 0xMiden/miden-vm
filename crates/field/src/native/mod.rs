@@ -765,7 +765,7 @@ mod arbitrary {
     /// class from the generator's range (the run-#84 correlation lesson at
     /// full depth).
     // Proptest generator: `% 8`, `/ 8` and `% Felt::ORDER` are modulo/division by non-zero
-    // constants, and the indices are reduced modulo the table length, so all arithmetic is in range.
+    // constants, and indices are reduced modulo the table length, so arithmetic stays in range.
     #[allow(clippy::arithmetic_side_effects)]
     pub fn arb_felt_canonical() -> impl Strategy<Value = Felt> {
         (any::<u64>(), any::<u64>()).prop_map(|(gate, value)| {
