@@ -8,8 +8,6 @@ use alloc::{
     vec::Vec,
 };
 
-use miden_assembly_syntax::module::ItemInfo;
-
 pub use self::symbol_resolver::{SymbolResolutionContext, SymbolResolver};
 use super::SymbolItem;
 use crate::{
