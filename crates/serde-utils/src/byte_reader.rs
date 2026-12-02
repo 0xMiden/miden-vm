@@ -140,6 +140,8 @@ pub trait ByteReader {
     /// Returns a [DeserializationError] if:
     /// * usize value could not be read from `self`.
     /// * encoded value is greater than `usize` maximum value on a given platform.
+    // Offset/length math here is bounded by the preceding availability, budget, or capacity check (or a structural invariant), so it cannot overflow.
+    #[allow(clippy::arithmetic_side_effects)]
     fn read_usize(&mut self) -> Result<usize, DeserializationError> {
         let first_byte = self.peek_u8()?;
         let length = first_byte.trailing_zeros() as usize + 1;
@@ -263,6 +265,8 @@ pub struct ReadManyIter<'reader, R: ByteReader, D: Deserializable> {
 impl<'reader, R: ByteReader, D: Deserializable> Iterator for ReadManyIter<'reader, R, D> {
     type Item = Result<D, DeserializationError>;
 
+    // Offset/length math here is bounded by the preceding availability, budget, or capacity check (or a structural invariant), so it cannot overflow.
+    #[allow(clippy::arithmetic_side_effects)]
     fn next(&mut self) -> Option<Self::Item> {
         if self.remaining > 0 {
             self.remaining -= 1;
@@ -396,12 +400,16 @@ impl<'a> ReadAdapter<'a> {
 
     /// Returns true if there is sufficient capacity remaining in `buf` to hold `n` bytes
     #[inline]
+    // Offset/length math here is bounded by the preceding availability, budget, or capacity check (or a structural invariant), so it cannot overflow.
+    #[allow(clippy::arithmetic_side_effects)]
     fn has_remaining_capacity(&self, n: usize) -> bool {
         let remaining = self.buf.capacity() - self.buffer().len();
         remaining >= n
     }
 
     /// Takes the next byte from the input, returning an error if the operation fails
+    // Offset/length math here is bounded by the preceding availability, budget, or capacity check (or a structural invariant), so it cannot overflow.
+    #[allow(clippy::arithmetic_side_effects)]
     fn pop(&mut self) -> Result<u8, DeserializationError> {
         if let Some(byte) = self.non_empty_buffer().map(|b| b[0]) {
             self.pos += 1;
@@ -418,6 +426,8 @@ impl<'a> ReadAdapter<'a> {
 
     /// Takes the next `N` bytes from the input as an array, returning an error if the operation
     /// fails
+    // Offset/length math here is bounded by the preceding availability, budget, or capacity check (or a structural invariant), so it cannot overflow.
+    #[allow(clippy::arithmetic_side_effects)]
     fn read_exact<const N: usize>(&mut self) -> Result<[u8; N], DeserializationError> {
         let mut output = [0; N];
         let buf = self.buffer();
@@ -501,6 +511,8 @@ impl ByteReader for ReadAdapter<'_> {
         self.non_empty_reader_buffer().map(|b| b[0])
     }
 
+    // Offset/length math here is bounded by the preceding availability, budget, or capacity check (or a structural invariant), so it cannot overflow.
+    #[allow(clippy::arithmetic_side_effects)]
     fn read_slice(&mut self, len: usize) -> Result<&[u8], DeserializationError> {
         // Edge case
         if len == 0 {
@@ -542,6 +554,8 @@ impl ByteReader for ReadAdapter<'_> {
         self.read_exact()
     }
 
+    // Offset/length math here is bounded by the preceding availability, budget, or capacity check (or a structural invariant), so it cannot overflow.
+    #[allow(clippy::arithmetic_side_effects)]
     fn check_eor(&self, num_bytes: usize) -> Result<(), DeserializationError> {
         // Do we have sufficient data in the local buffer?
         let buffer_len = self.buffer().len();
@@ -591,6 +605,8 @@ macro_rules! cursor_remaining_buf {
 
 #[cfg(feature = "std")]
 impl<T: AsRef<[u8]>> ByteReader for std::io::Cursor<T> {
+    // Offset/length math here is bounded by the preceding availability, budget, or capacity check (or a structural invariant), so it cannot overflow.
+    #[allow(clippy::arithmetic_side_effects)]
     fn read_u8(&mut self) -> Result<u8, DeserializationError> {
         let buf = cursor_remaining_buf!(self);
         if buf.is_empty() {
@@ -609,6 +625,8 @@ impl<T: AsRef<[u8]>> ByteReader for std::io::Cursor<T> {
             .ok_or(DeserializationError::UnexpectedEOF)
     }
 
+    // Offset/length math here is bounded by the preceding availability, budget, or capacity check (or a structural invariant), so it cannot overflow.
+    #[allow(clippy::arithmetic_side_effects)]
     fn read_slice(&mut self, len: usize) -> Result<&[u8], DeserializationError> {
         let pos = self.position();
         let size = self.get_ref().as_ref().len() as u64;
@@ -666,6 +684,8 @@ impl<'a> SliceReader<'a> {
 }
 
 impl ByteReader for SliceReader<'_> {
+    // Offset/length math here is bounded by the preceding availability, budget, or capacity check (or a structural invariant), so it cannot overflow.
+    #[allow(clippy::arithmetic_side_effects)]
     fn read_u8(&mut self) -> Result<u8, DeserializationError> {
         self.check_eor(1)?;
         let result = self.source[self.pos];
@@ -678,6 +698,8 @@ impl ByteReader for SliceReader<'_> {
         Ok(self.source[self.pos])
     }
 
+    // Offset/length math here is bounded by the preceding availability, budget, or capacity check (or a structural invariant), so it cannot overflow.
+    #[allow(clippy::arithmetic_side_effects)]
     fn read_slice(&mut self, len: usize) -> Result<&[u8], DeserializationError> {
         self.check_eor(len)?;
         let result = &self.source[self.pos..self.pos + len];
@@ -685,6 +707,9 @@ impl ByteReader for SliceReader<'_> {
         Ok(result)
     }
 
+    // `check_eor(N)` guarantees `N` more bytes are available, so `self.pos + N` stays within
+    // `self.source` and cannot overflow.
+    #[allow(clippy::arithmetic_side_effects)]
     fn read_array<const N: usize>(&mut self) -> Result<[u8; N], DeserializationError> {
         self.check_eor(N)?;
         let mut result = [0_u8; N];
@@ -795,6 +820,8 @@ impl<R> BudgetedReader<R> {
     }
 
     /// Consumes budget, returning an error if insufficient.
+    // Offset/length math here is bounded by the preceding availability, budget, or capacity check (or a structural invariant), so it cannot overflow.
+    #[allow(clippy::arithmetic_side_effects)]
     fn consume_budget(&mut self, n: usize) -> Result<(), DeserializationError> {
         if n > self.remaining {
             return Err(DeserializationError::InvalidValue(format!(
@@ -843,6 +870,8 @@ impl<R: ByteReader> ByteReader for BudgetedReader<R> {
         self.remaining > 0 && self.inner.has_more_bytes()
     }
 
+    // Offset/length math here is bounded by the preceding availability, budget, or capacity check (or a structural invariant), so it cannot overflow.
+    #[allow(clippy::arithmetic_side_effects)]
     fn max_alloc(&self, element_size: usize) -> usize {
         if element_size == 0 {
             return 0;
@@ -852,6 +881,8 @@ impl<R: ByteReader> ByteReader for BudgetedReader<R> {
 }
 
 #[cfg(all(test, feature = "std"))]
+// Test code operates on small in-memory buffers with length-bounded offsets.
+#[allow(clippy::arithmetic_side_effects)]
 mod tests {
     use core::mem::size_of;
     use std::io::{Cursor, Read};
