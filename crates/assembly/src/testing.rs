@@ -7,9 +7,9 @@ use miden_core::Word;
 #[cfg(any(test, feature = "testing"))]
 pub use miden_assembly_syntax::parser;
 use miden_assembly_syntax::Parse;
-use miden_assembly_syntax::Path;
-use miden_assembly_syntax::ast::Module;
-use miden_assembly_syntax::ast::ModuleKind;
+use crate::Path;
+use crate::ast::Module;
+use crate::ast::ModuleKind;
 use crate::debuginfo::DefaultSourceManager;
 use crate::debuginfo::SourceManager;
 use crate::diagnostics::Report;
@@ -17,7 +17,7 @@ pub use miden_assembly_syntax::{
     assert_diagnostic, assert_diagnostic_lines, parse_module, regex, source_file, testing::Pattern,
 };
 #[cfg(feature = "testing")]
-use miden_assembly_syntax::ast::Form;
+use crate::ast::Form;
 #[cfg(feature = "testing")]
 use crate::debuginfo::SourceFile;
 use miden_core::program::Program;
