@@ -10,7 +10,6 @@ use miden_core::{
     program::{Program, StackInputs},
 };
 
-use super::VmTrace;
 use crate::DefaultHost;
 use crate::ExecutionOptions;
 use crate::Processor;

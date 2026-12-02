@@ -29,7 +29,6 @@ use super::{AEAD_STREAM_CYCLE_LEN, Chiplets};
 use crate::ContextId;
 use crate::DefaultHost;
 use crate::Processor;
-use crate::RowIndex;
 use crate::trace::tests::build_trace_from_program_with_stack;
 use crate::trace::trace_state::AeadStreamReplayEntry;
 

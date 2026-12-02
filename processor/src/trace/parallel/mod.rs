@@ -32,18 +32,24 @@ use super::{
         MemoryWritesReplay, RangeCheckerReplay,
     },
 };
-use crate::{
-    ContextId, Continuation, ExecutionError, VmWitness,
-    continuation_stack::ContinuationStack,
-    errors::MapExecErrNoCtx,
-    trace::{
-        ChipletsLengths, TraceLenSummary, VmTrace, VmTraceBudget, VmWitness,
-        chiplets::{Ace, AeadStream, Bitwise, Hasher, KernelRom, Memory},
-        parallel::{processor::ReplayProcessor, tracer::CoreTraceGenerationTracer},
-        range::RangeChecker,
-        utils::RowMajorTraceWriter,
-    },
-};
+use crate::ContextId;
+use crate::Continuation;
+use crate::ExecutionError;
+use crate::VmWitness;
+use crate::continuation_stack::ContinuationStack;
+use crate::errors::MapExecErrNoCtx;
+use crate::trace::VmTraceBudget;
+use crate::trace::VmWitness;
+use crate::trace::chiplets::Ace;
+use crate::trace::chiplets::AeadStream;
+use crate::trace::chiplets::Bitwise;
+use crate::trace::chiplets::Hasher;
+use crate::trace::chiplets::KernelRom;
+use crate::trace::chiplets::Memory;
+use crate::trace::parallel::processor::ReplayProcessor;
+use crate::trace::parallel::tracer::CoreTraceGenerationTracer;
+use crate::trace::range::RangeChecker;
+use crate::trace::utils::RowMajorTraceWriter;
 
 /// Per-row payload written by the core tracer (system + decoder + stack).
 pub const CORE_TRACE_WIDTH: usize = SYS_TRACE_WIDTH + DECODER_TRACE_WIDTH + STACK_TRACE_WIDTH;

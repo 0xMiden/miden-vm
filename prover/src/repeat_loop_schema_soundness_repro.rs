@@ -25,7 +25,6 @@ use miden_core::{
 use miden_processor::DefaultHost;
 use miden_processor::Processor;
 use miden_processor::WitnessOutput;
-use miden_processor::trace::VmTrace;
 use miden_processor::trace::chiplets::build_external_eidos_compression_traces;
 use miden_stark::{
     air::BaseAir,

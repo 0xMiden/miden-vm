@@ -34,13 +34,11 @@ use miden_core::{
     serde::{Deserializable, Serializable},
 };
 
-use crate::{
-    advice::AdviceProvider,
-    continuation_stack::ContinuationStack,
-    errors::MapExecErr,
-    processor::{Processor as _, SystemInterface},
-    trace::RowIndex,
-};
+use crate::advice::AdviceProvider;
+use crate::continuation_stack::ContinuationStack;
+use crate::errors::MapExecErr;
+use crate::processor::Processor as _;
+use crate::processor::SystemInterface;
 
 #[cfg(any(test, feature = "testing"))]
 mod test_utils;
