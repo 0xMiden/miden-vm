@@ -951,7 +951,9 @@ macro_rules! declare_dual_number_and_index_type {
         impl $index_name {
             #[doc = concat!("Convert to a [", stringify!($number_name), "]")]
             pub const fn number(self) -> $number_name {
-                $number_name(unsafe { NonZeroU32::new_unchecked(self.0 + 1) })
+                // `saturating_add(1)` is always >= 1, so the `NonZero` invariant holds and this
+                // cannot reach `new_unchecked(0)` even for `self.0 == u32::MAX`.
+                $number_name(unsafe { NonZeroU32::new_unchecked(self.0.saturating_add(1)) })
             }
 
             /// Get the raw index value as a usize
@@ -1158,7 +1160,8 @@ macro_rules! declare_dual_number_and_index_type {
         impl From<$index_name> for $number_name {
             #[inline]
             fn from(index: $index_name) -> Self {
-                Self(unsafe { NonZeroU32::new_unchecked(index.to_u32() + 1) })
+                // `saturating_add(1)` is always >= 1, so the `NonZero` invariant holds.
+                Self(unsafe { NonZeroU32::new_unchecked(index.to_u32().saturating_add(1)) })
             }
         }
 
@@ -1167,7 +1170,12 @@ macro_rules! declare_dual_number_and_index_type {
 
             #[inline]
             fn add(self, rhs: u32) -> Self {
-                Self(unsafe { NonZeroU32::new_unchecked(self.0.get() + rhs) })
+                // Mirror the `Add<i32>` / `Sub<u32>` impls: fail loudly on overflow rather than
+                // wrapping into `new_unchecked(0)` (undefined behavior in release builds).
+                self.to_u32()
+                    .checked_add(rhs)
+                    .and_then(Self::new)
+                    .expect("invalid offset: overflow occurred")
             }
         }
 
