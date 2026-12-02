@@ -1,5 +1,3 @@
-#[cfg(test)]
-use std::vec::Vec;
 use std::{
     borrow::Cow,
     boxed::Box,
