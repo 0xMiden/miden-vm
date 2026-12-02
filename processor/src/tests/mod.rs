@@ -30,7 +30,6 @@ use crate::event::EventError;
 use crate::event::EventHandler;
 use crate::event::TraceError;
 use crate::event::TraceHandler;
-use crate::operation::Operation;
 
 macro_rules! assert_diagnostic_lines {
     ($diagnostic:expr, $($expected:expr),+ $(,)?) => {{

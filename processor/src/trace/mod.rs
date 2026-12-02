@@ -305,7 +305,6 @@ mod wire_tests {
     use crate::DefaultHost;
     use crate::ExecutionError;
     use crate::Processor;
-    use crate::mast::MastNodeId;
 
     fn execution_witness(source: &str) -> ExecutionWitness {
         let program = Assembler::default()

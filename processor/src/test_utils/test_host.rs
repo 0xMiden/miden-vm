@@ -7,8 +7,6 @@ use miden_debug_types::{
     DefaultSourceManager, Location, SourceFile, SourceManager, SourceManagerSync, SourceSpan,
 };
 
-#[cfg(test)]
-use crate::mast::MastForest;
 use crate::BaseHost;
 use crate::LoadedMastForest;
 use crate::MastForestLoadError;
