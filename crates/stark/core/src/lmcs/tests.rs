@@ -2,12 +2,7 @@
 
 use alloc::vec;
 
-use gl::{
-    Compress, DIGEST, Felt, PackedFelt, Sponge, TestCommitment, TestDigest, TestTranscriptData,
-    WIDTH,
-};
-use hiding_config::HidingLmcsConfig;
-use lifted_tree::LiftedMerkleTree;
+use gl::{DIGEST, Felt, PackedFelt, Sponge, TestCommitment, TestDigest, TestTranscriptData, WIDTH};
 use miden_crypto::hash::stateful::{Alignable, StatefulHasher};
 use p3_field::PrimeCharacteristicRing;
 use p3_matrix::dense::RowMajorMatrix;
@@ -42,6 +37,7 @@ fn verify_open_batch<C>(
     lmcs: &C,
     commitment: &TestCommitment,
     widths: &[usize],
+    salt_width: usize,
     indices: &TreeIndices,
     transcript: &TestTranscriptData,
     prover_digest: &TestDigest,
@@ -50,7 +46,8 @@ where
     C: Lmcs<F = Felt, Commitment = TestCommitment>,
 {
     let mut verifier_channel = gl::verifier_channel(transcript);
-    let result = lmcs.open_batch(commitment, widths, indices, &mut verifier_channel);
+    let result =
+        lmcs.open_batch_with_salt(commitment, widths, salt_width, indices, &mut verifier_channel);
     if result.is_ok() {
         let verifier_digest =
             verifier_channel.finalize().expect("transcript should finalize cleanly");
@@ -77,24 +74,21 @@ where
         tree.prove_batch(lmcs, &tree_indices, &mut prover_channel);
         prover_channel.finalize()
     };
-    let opened_rows =
-        verify_open_batch(lmcs, &tree.root(), &widths, &tree_indices, &transcript, &prover_digest)?;
+    let opened_rows = verify_open_batch(
+        lmcs,
+        &tree.root(),
+        &widths,
+        tree.salt_width(),
+        &tree_indices,
+        &transcript,
+        &prover_digest,
+    )?;
     Ok((transcript, opened_rows))
 }
 
 // ============================================================================
-// Hiding LMCS Types and Helpers
-// ============================================================================
-
+// Explicit native salt width used by these tests.
 const SALT: usize = 4;
-type HidingTree<M> = LiftedMerkleTree<Felt, Felt, M, DIGEST, SALT>;
-type HidingConfig =
-    HidingLmcsConfig<PackedFelt, PackedFelt, Sponge, Compress, SmallRng, WIDTH, DIGEST, SALT>;
-
-fn hiding_lmcs(rng: SmallRng) -> HidingConfig {
-    let (_, sponge, compress) = gl::test_components();
-    HidingLmcsConfig::new(sponge, compress, rng)
-}
 
 // ============================================================================
 // Integration Tests
@@ -172,8 +166,12 @@ fn hiding_roundtrip() {
         let matrices: Vec<_> =
             matrices.iter().map(|&(h, w)| RowMajorMatrix::rand(&mut rng, h, w)).collect();
 
-        let config = hiding_lmcs(rng);
-        let tree: HidingTree<_> = config.build_tree(matrices);
+        let config = gl::test_lmcs().with_salt_width(SALT);
+        let height = matrices.last().unwrap().height();
+        let tree = config.build_aligned_with_optional_salt(
+            matrices,
+            Some(RowMajorMatrix::rand(&mut rng, height, SALT)),
+        );
         let (_transcript, opened_rows) =
             roundtrip_open_batch(&config, &tree, indices).expect("batch opening should verify");
 
@@ -188,11 +186,12 @@ fn hiding_roundtrip() {
     let matrices1 = vec![RowMajorMatrix::rand(&mut SmallRng::seed_from_u64(100), 4, 3)];
     let matrices2 = matrices1.clone();
 
-    let config1 = hiding_lmcs(SmallRng::seed_from_u64(1));
-    let config2 = hiding_lmcs(SmallRng::seed_from_u64(2));
-
-    let tree1: HidingTree<_> = config1.build_tree(matrices1);
-    let tree2: HidingTree<_> = config2.build_tree(matrices2);
+    let config = gl::test_lmcs().with_salt_width(SALT);
+    let mut rng = SmallRng::seed_from_u64(1);
+    let tree1 = config
+        .build_aligned_with_optional_salt(matrices1, Some(RowMajorMatrix::rand(&mut rng, 4, SALT)));
+    let tree2 = config
+        .build_aligned_with_optional_salt(matrices2, Some(RowMajorMatrix::rand(&mut rng, 4, SALT)));
 
     assert_ne!(tree1.root(), tree2.root());
 }
@@ -215,10 +214,10 @@ fn assert_typed_streamed_parity<C, M>(
     let (_, transcript) = prover_channel.finalize();
     let mut verifier_channel = gl::verifier_channel(&transcript);
     let streamed = lmcs
-        .read_lifted_batch_proof(
+        .read_batch_proof_with_salt(
             &tree.aligned_widths(),
-            &indices,
-            tree_depth,
+            tree.salt_width(),
+            &indices.fold_to_depth(tree_depth).unwrap(),
             &mut verifier_channel,
         )
         .unwrap();
@@ -251,9 +250,10 @@ fn typed_batch_proof_matches_streamed_openings() {
     let single = lmcs.build_tree(vec![RowMajorMatrix::rand(&mut rng, 1, 2)]);
     assert_typed_streamed_parity(&lmcs, &single, &[0, 1, 7], 3);
 
-    let hiding = hiding_lmcs(rng);
-    let hiding_tree = hiding.build_aligned_tree(matrices);
-    assert_typed_streamed_parity(&hiding, &hiding_tree, &[127, 63, 64, 0, 65], 7);
+    let salted_config = lmcs.clone().with_salt_width(SALT);
+    let salt = RowMajorMatrix::rand(&mut rng, 64, SALT);
+    let hiding_tree = salted_config.build_aligned_with_optional_salt(matrices, Some(salt));
+    assert_typed_streamed_parity(&salted_config, &hiding_tree, &[127, 63, 64, 0, 65], 7);
 
     let wrong_depth = TreeIndices::new([0], 7).unwrap();
     assert!(matches!(lmcs.batch_proof(&tree, &wrong_depth), Err(LmcsError::InvalidProof)));
@@ -279,7 +279,7 @@ fn open_batch_handles_empty_or_oob() {
     // Empty indices → open_batch returns InvalidProof.
     let empty = TreeIndices::new([], log_max_height).unwrap();
     assert_eq!(
-        verify_open_batch(&lmcs, &commitment, &widths, &empty, &transcript, &prover_digest),
+        verify_open_batch(&lmcs, &commitment, &widths, 0, &empty, &transcript, &prover_digest),
         Err(LmcsError::InvalidProof)
     );
 
@@ -376,19 +376,19 @@ fn block_consumer_preserves_salted_openings() {
             .into_iter()
             .map(|(height, width)| RowMajorMatrix::rand(&mut rng, height, width))
             .collect();
-        let lmcs = hiding_lmcs(rng.clone());
-        // Both constructions must use the same salt.
-        let eager_lmcs = lmcs.clone();
-        let expected = eager_lmcs.build_aligned_tree(
-            matrices.iter().map(|matrix| matrix.as_view().bit_reverse_rows()).collect(),
-        );
+        let lmcs = gl::test_lmcs().with_salt_width(SALT);
+        let salt = RowMajorMatrix::rand(&mut rng, matrices.last().unwrap().height(), SALT);
+        let expected = lmcs.build_aligned_with_optional_salt(matrices.clone(), Some(salt.clone()));
         let expected_root = expected.root();
         let indices = [0, expected.height() / 2, expected.height() - 1];
-        let (expected_proof, _) = roundtrip_open_batch(&eager_lmcs, &expected, &indices).unwrap();
+        let (expected_proof, _) = roundtrip_open_batch(&lmcs, &expected, &indices).unwrap();
         drop(expected);
         let matrix = matrices.pop().unwrap();
-        let actual =
-            lmcs.build_aligned_tree_with_blocks(matrices, matrix.dimensions(), |make_consumer| {
+        let actual = lmcs.build_aligned_tree_with_blocks_and_salt(
+            matrices,
+            matrix.dimensions(),
+            Some(salt),
+            |make_consumer| {
                 let consume = make_consumer.unwrap()(block_rows);
                 matrix
                     .values
@@ -402,7 +402,8 @@ fn block_consumer_preserves_salted_openings() {
                         );
                     });
                 matrix
-            });
+            },
+        );
         assert_eq!(actual.root(), expected_root);
         let (actual_proof, _) = roundtrip_open_batch(&lmcs, &actual, &indices).unwrap();
         assert_eq!(actual_proof.as_slices(), expected_proof.as_slices());

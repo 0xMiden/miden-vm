@@ -27,7 +27,8 @@ fn and8_preprocessed_commitment() -> [Felt; WORD_SIZE] {
         vec![],
     )
     .expect("zero public inputs satisfy the Miden statement shape");
-    let commitment: [u64; WORD_SIZE] = Preprocessed::build(&statement, &config)
+    let commitment: [u64; WORD_SIZE] = Preprocessed::build(statement.airs(), &config)
+        .expect("valid setup domain")
         .expect("the Miden relation declares the AND8 preprocessed table")
         .commitment()
         .into();

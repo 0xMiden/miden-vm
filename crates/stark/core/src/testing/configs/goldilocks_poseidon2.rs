@@ -161,10 +161,8 @@ where
 {
     let config = test_config();
 
-    let prover_instance = crate::ProverInstance::new(&config, prover_statement, None)
-        .expect("no preprocessed columns");
-    let (output, statement) =
-        prover_instance.prove(test_challenger()).expect("proving should succeed");
+    let (output, statement) = crate::prove(&config, prover_statement, None, test_challenger())
+        .expect("proving should succeed");
 
     let verifier_instance =
         crate::VerifierInstance::new(&config, &statement, None).expect("no preprocessed columns");

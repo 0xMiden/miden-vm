@@ -88,6 +88,15 @@ pub trait LiftedAir<F: Field, EF>: Sync + BaseAir<F> {
             .unwrap_or(0)
     }
 
+    /// Whether a satisfying repeated-row assignment can be restricted to one block.
+    ///
+    /// At each block boundary, substituting the block's own initial row for the
+    /// following block's initial row must preserve all constraints and public
+    /// auxiliary claims. The claim includes cyclic lookup accumulators.
+    fn supports_trace_repetition(&self) -> bool {
+        false
+    }
+
     /// Number of extension-field challenges required for the auxiliary trace.
     fn num_randomness(&self) -> usize;
 

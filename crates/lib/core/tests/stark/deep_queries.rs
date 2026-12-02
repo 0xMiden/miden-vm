@@ -66,7 +66,7 @@ fn native_queries<MA: MultiAir<Felt, QuadFelt>>(
             })
             .fold(QuadFelt::ZERO, |acc, value| acc * deep.challenge_columns + *value)
     });
-    // A shorter commitment uses the low bits of the full-domain query index.
+    // Project the public table onto the setup coset before reading its physical leaf.
     let masks: Vec<_> = pcs
         .deep_witnesses
         .iter()
@@ -82,7 +82,16 @@ fn native_queries<MA: MultiAir<Felt, QuadFelt>>(
                 .deep_witnesses
                 .iter()
                 .zip(&masks)
-                .flat_map(|(batch, mask)| batch.opening(index & mask).unwrap().iter_values())
+                .enumerate()
+                .flat_map(|(group, (batch, mask))| {
+                    let stride = if group == 0 {
+                        config.log_preprocessed_expansion()
+                    } else {
+                        0
+                    };
+                    let leaf = (index & (mask >> stride)) << stride;
+                    batch.opening(leaf).unwrap().iter_values()
+                })
                 .fold(QuadFelt::ZERO, |acc, value| acc * deep.challenge_columns + value);
             let point = domain.lde_coset().point_at(index as u64);
             let value = (reduced_ood[0] - reduced_row) / (points[0] - point)

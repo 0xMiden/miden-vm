@@ -111,6 +111,17 @@ pub fn blake3_256_config(params: PcsParams, relation_digest: RelationDigest) -> 
 /// Concrete STARK configuration type for Eidos.
 pub type EidosConfig = MidenStarkConfig<EidosLmcs, MidenEidosChallenger>;
 
+impl EidosConfig {
+    /// Select blinded proving with 2^log_h mask coefficients per private column.
+    pub fn with_zk<'a>(
+        &'a self,
+        log_h: u8,
+        rng: &'a mut dyn rand::CryptoRng,
+    ) -> crate::ZkConfig<'a, Felt, Self> {
+        crate::ZkConfig::new(self, log_h, rng)
+    }
+}
+
 /// Creates an Eidos-based STARK configuration bound to `relation_digest` and `domain`.
 ///
 /// The caller owns the transcript domain and supplies its registered, typed value.
@@ -119,7 +130,7 @@ pub fn eidos_config(
     relation_digest: RelationDigest,
     domain: impl EidosDomain<Encoding = Transcript>,
 ) -> EidosConfig {
-    let lmcs = lmcs_config();
+    let lmcs = lmcs_config().with_salt_width(4);
     let transcript_init_cv = Eidos::transcript_init_cv(domain);
     let challenger = MidenEidosChallenger::new(transcript_init_cv, relation_digest.into());
     GenericStarkConfig::new(params, lmcs, Radix2DitParallel::default(), challenger)

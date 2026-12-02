@@ -57,7 +57,26 @@ wrap-around row (last -> first) unless that behavior is explicitly constrained.
 See the "Mathematical background" in `src/prover/README.md` and
 `src/verifier/README.md` for a deeper discussion and sufficient conditions.
 
+## Proving modes
+
+Call `miden_stark::prove(&config, witness, setup, challenger)` for an ordinary
+proof. A supported configuration can also supply
+`config.with_zk(log_h, &mut rng)` as the first argument. The prover uses the
+original trace matrices to construct auxiliary rows in both modes.
+
+The payload carries a layout tag, the global coefficient capacity, original
+heights, and a private commitment permutation. A blinded prover interpolates
+the original rows, spaces coefficients in the native polynomial, and adds a
+mask vanishing on the repeated-row subgroup. The constraint evaluator uses
+the original heights for public columns and the repeated-row subgroup for
+vanishing and successor rotation. After quotient reconstruction is arranged
+with masked chunks, the PCS authenticates the private salts and a query-only
+DEEP mask. The existing FRI checks the resulting composition. See the [VM
+profile and open protocol questions](../vm/README.md#native-blinded-proofs).
+
 ## Protocol Summary
+
+The steps below describe the ordinary path and the shared round order.
 
 ### Prover (`prove`)
 
@@ -222,11 +241,9 @@ at `y_j`, and the opened trace values already correspond to `p_j(y_j)`.
 
 ## Conventions & Assumptions
 
-- **AIR ordering** — The proof orders AIR instances deterministically by trace
-  height (stable sort on `(log_trace_height, instance_index)`), materialised
-  internally from the heights stored on `StarkProof`; the ordering type is
-  crate-private. The caller must bind the AIR list into the Fiat-Shamir
-  challenger. See the prover module-level docs.
+- **AIR ordering** — Private commitment order sorts by native coefficient
+  capacity, breaking ties by AIR index. Public setup keeps original-height order.
+  The caller binds the AIR list into the Fiat–Shamir challenger.
 - **Power-of-two heights** — All trace heights are powers of two and at least 2 rows.
 - **Bit-reversed storage** — All evaluation matrices are in bit-reversed order.
 - **Quotient degree** — Derived per AIR from symbolic constraint-degree analysis
@@ -234,8 +251,10 @@ at `y_j`, and the opened trace values already correspond to `p_j(y_j)`.
   valid and use the protocol's minimum quotient chunk count. Each AIR must
   satisfy `log_quotient_degree(air) ≤ log_blowup`.
 - **Transcript ordering** — `Statement::observe` absorbs statement-owned inputs;
-  prover and verifier then observe the instance count and log trace heights in
-  instance order. All later observe/squeeze steps must match exactly.
+  prover and verifier then observe the instance count and original heights in
+  statement order. The canonical ordinary layout derives capacity and order
+  from those heights. Blinded and excess-capacity proofs also absorb their
+  layout tag, capacity and commitment order before the first root.
 - **Extension field discipline** — Main trace and preprocessed data stay in
   the base field. Only auxiliary columns, challenges, alpha powers, and the
   accumulator use the extension field.

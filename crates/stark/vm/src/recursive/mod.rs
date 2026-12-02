@@ -160,6 +160,8 @@ pub enum RecursiveVerifierInputsError {
     Preprocessed(#[from] PreprocessedValidationError),
     #[error("recursive verification supports only Eidos proofs, got {0:?}")]
     UnsupportedHashFunction(HashFunction),
+    #[error("recursive verification does not support blinded inner proofs")]
+    UnsupportedZkProof,
     #[error("transcript error: {0}")]
     Transcript(#[from] CryptoVerifierError),
 }
@@ -186,6 +188,14 @@ fn build_from_proof_bytes(
     let config = eidos_config(config::pcs_params(), config::RELATION_DIGEST);
 
     let proof = deserialize_proof(proof_bytes)?;
+    if proof.is_blinded() {
+        return Err(RecursiveVerifierInputsError::UnsupportedZkProof);
+    }
+    if Some(proof.log_capacity()) != proof.log_trace_heights().iter().max().copied() {
+        return Err(RecursiveVerifierInputsError::InvalidProofShape(
+            "recursive VM requires canonical capacity",
+        ));
+    }
 
     let (public_values, aux_inputs) = pub_inputs.to_air_inputs();
     let mut challenger = config.challenger();
@@ -366,7 +376,8 @@ mod tests {
             vec![],
         )
         .expect("valid Miden statement shape");
-        let commitment: [u64; 4] = Preprocessed::build(&statement, &config)
+        let commitment: [u64; 4] = Preprocessed::build(statement.airs(), &config)
+            .expect("valid setup domain")
             .expect("And8 declares a preprocessed table")
             .commitment()
             .into();
@@ -475,8 +486,8 @@ mod tests {
         assert_eq!(
             digest,
             [
-                22, 205, 53, 144, 42, 118, 197, 91, 246, 128, 247, 36, 82, 227, 108, 189, 167, 67,
-                115, 236, 163, 158, 131, 74, 185, 255, 112, 93, 248, 168, 19, 246
+                210, 76, 115, 47, 160, 95, 71, 254, 233, 162, 176, 207, 109, 150, 161, 213, 107,
+                168, 122, 68, 251, 211, 9, 183, 68, 3, 218, 214, 19, 14, 71, 174
             ],
         );
     }

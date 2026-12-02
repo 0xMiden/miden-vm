@@ -33,10 +33,9 @@ pub(crate) fn status(error: ErrorCode) -> Status {
 pub(crate) fn prover_error(error: ProverError) -> Status {
     let code = match error {
         ProverError::TraceGeneration(
-            ExecutionError::ProverMemoryExceeded { .. } | ExecutionError::TraceLenExceeded(_),
-        )
-        | ProverError::VmProofGeneration(
-            ExecutionError::ProverMemoryExceeded { .. } | ExecutionError::TraceLenExceeded(_),
+            ExecutionError::ProverMemoryExceeded { .. }
+            | ExecutionError::ProverMemoryEstimateOverflow
+            | ExecutionError::TraceLenExceeded(_),
         ) => ErrorCode::ProverLimitExceeded,
         ProverError::TraceGeneration(_) => ErrorCode::InvalidWitness,
         ProverError::VmProofGeneration(_) => ErrorCode::ProvingFailed,

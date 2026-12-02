@@ -7,8 +7,10 @@ use miden_core::{Felt, field::QuadFelt};
 use miden_stark::{Preprocessed, StarkConfig, air::Statement};
 
 type PreprocessedSetup<SC> = Preprocessed<Felt, <SC as StarkConfig<Felt, QuadFelt>>::Lmcs>;
-type SetupCell<SC> = std::sync::OnceLock<Option<std::sync::Arc<PreprocessedSetup<SC>>>>;
-type PreprocessedCache = std::collections::HashMap<(TypeId, u8), Box<dyn Any + Send + Sync>>;
+type SetupCell<SC> = std::sync::OnceLock<
+    Result<Option<std::sync::Arc<PreprocessedSetup<SC>>>, miden_stark::DomainError>,
+>;
+type PreprocessedCache = std::collections::HashMap<(TypeId, u8, u8), Box<dyn Any + Send + Sync>>;
 static PREPROCESSED_SETUPS: std::sync::OnceLock<std::sync::Mutex<PreprocessedCache>> =
     std::sync::OnceLock::new();
 
@@ -22,12 +24,16 @@ static PREPROCESSED_SETUPS: std::sync::OnceLock<std::sync::Mutex<PreprocessedCac
 pub(crate) fn cached_preprocessed_setup<SC>(
     statement: &Statement<Felt, QuadFelt, MidenMultiAir>,
     config: &SC,
-) -> Option<std::sync::Arc<PreprocessedSetup<SC>>>
+) -> Result<Option<std::sync::Arc<PreprocessedSetup<SC>>>, miden_stark::DomainError>
 where
     SC: StarkConfig<Felt, QuadFelt> + 'static,
     PreprocessedSetup<SC>: Send + Sync + 'static,
 {
-    let key = (TypeId::of::<SC>(), config.pcs().log_blowup());
+    let key = (
+        TypeId::of::<SC>(),
+        config.pcs().log_blowup(),
+        config.log_preprocessed_expansion(),
+    );
     // Hold the map lock only while finding the cell. Each setup initializes once, without
     // blocking cache hits or construction for other configurations and blowup factors.
     let cell = {
@@ -43,8 +49,10 @@ where
             .clone()
     };
 
-    cell.get_or_init(|| Preprocessed::build(statement, config).map(std::sync::Arc::new))
-        .clone()
+    cell.get_or_init(|| {
+        Preprocessed::build(statement.airs(), config).map(|setup| setup.map(std::sync::Arc::new))
+    })
+    .clone()
 }
 
 #[cfg(test)]
@@ -70,7 +78,7 @@ mod tests {
         let config = eidos_config(params, air_config::RELATION_DIGEST);
         let cached = std::thread::scope(|scope| {
             let handles = core::array::from_fn::<_, 4, _>(|_| {
-                scope.spawn(|| cached_preprocessed_setup(&statement, &config).unwrap())
+                scope.spawn(|| cached_preprocessed_setup(&statement, &config).unwrap().unwrap())
             });
             let setups = handles.map(|handle| handle.join().unwrap());
             assert!(setups.iter().all(|setup| Arc::ptr_eq(setup, &setups[0])));
@@ -92,7 +100,7 @@ mod tests {
         )
         .unwrap();
         let larger_config = eidos_config(larger_params, air_config::RELATION_DIGEST);
-        let larger = cached_preprocessed_setup(&statement, &larger_config).unwrap();
+        let larger = cached_preprocessed_setup(&statement, &larger_config).unwrap().unwrap();
         assert!(!Arc::ptr_eq(&cached, &larger));
         assert_ne!(cached.commitment(), larger.commitment());
     }

@@ -87,6 +87,7 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
     preprocessed_on_gj: Option<&BitReversedMatrixView<RowMajorMatrixView<'_, F>>>,
     aux_on_gj: &BitReversedMatrixView<RowMajorMatrixView<'_, F>>,
     eval_domain: &EvaluationDomain<F>,
+    public_eval_domain: &EvaluationDomain<F>,
     alpha: EF,
     randomness: &[EF],
     public_values: &[F],
@@ -118,13 +119,20 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
     let inv_z_h_mask: usize = inv_z_h.len() - 1;
 
     // Precompute selectors over the quotient evaluation coset.
-    let mut sels = eval_domain.selectors();
-    if gj_height < width {
+    let mut sels = public_eval_domain.selectors();
+    let public_height = public_eval_domain.size();
+    if public_height < width {
         // Packed arithmetic is lane-wise. Pad the unused selector lanes; trace and periodic
         // readers wrap around the domain, and only the real output lanes are written below.
-        sels.is_first_row.resize(width, F::ZERO);
-        sels.is_last_row.resize(width, F::ZERO);
-        sels.is_transition.resize(width, F::ZERO);
+        sels.is_first_row.resize_with(width, || F::ZERO);
+        sels.is_last_row.resize_with(width, || F::ZERO);
+        sels.is_transition.resize_with(width, || F::ZERO);
+        for lane in public_height..width {
+            let i = lane % public_height;
+            sels.is_first_row[lane] = sels.is_first_row[i];
+            sels.is_last_row[lane] = sels.is_last_row[i];
+            sels.is_transition[lane] = sels.is_transition[i];
+        }
     }
 
     // ─── Decompose alpha powers by constraint layout ───
@@ -176,7 +184,7 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
             let i_start = r * width;
 
             // Extract packed selectors from precomputed vectors
-            let selectors = sels.packed_at::<P<F>>(i_start);
+            let selectors = sels.packed_at::<P<F>>(i_start % public_height);
 
             // Get main trace as packed row pair (stays in base field)
             collect_vertically_packed_row_pair_bitrev_into::<F, P<F>>(

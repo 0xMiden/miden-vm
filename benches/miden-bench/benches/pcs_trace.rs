@@ -99,6 +99,8 @@ fn main() {
             &domain,
             [z1, z2],
             trace_trees,
+            0,
+            false,
             &mut channel,
         );
         let elapsed = start.elapsed();

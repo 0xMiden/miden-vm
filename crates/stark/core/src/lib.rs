@@ -98,7 +98,11 @@ pub use domain::{
 };
 pub use order::ShapeError;
 pub use preprocessed::{Preprocessed, PreprocessedValidationError};
-pub use prover::{ProverError, ProverInstance};
+pub use prover::{
+    ProverError,
+    blinding::{ProvingConfig, ZkConfig},
+    prove,
+};
 pub use verifier::{VerifierError, VerifierInstance};
 
 // ============================================================================

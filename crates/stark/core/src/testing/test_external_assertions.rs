@@ -8,7 +8,7 @@ use p3_field::{Algebra, PrimeCharacteristicRing};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 
 use crate::{
-    ProverInstance, VerifierInstance,
+    VerifierInstance,
     air::{
         AirBuilder, BaseAir, ExtensionBuilder, LiftedAir, LiftedAirBuilder, MultiAir,
         ProverStatement, ReductionError, Statement, WindowAccess,
@@ -159,10 +159,8 @@ fn external_assertion_holds() {
     let trace = generate_pow4_trace(start, 8);
     let prover_statement = external_prover_statement(input, trace, vec![start], vec![input]);
 
-    let prover_instance =
-        ProverInstance::new(&config, prover_statement, None).expect("no preprocessed columns");
-    let (output, statement) =
-        prover_instance.prove(test_challenger()).expect("proving should succeed");
+    let (output, statement) = crate::prove(&config, prover_statement, None, test_challenger())
+        .expect("proving should succeed");
 
     let verifier_digest = VerifierInstance::new(&config, &statement, None)
         .expect("no preprocessed columns")
@@ -187,9 +185,7 @@ fn missing_external_input_fails_proving() {
     // verifier-side sanity check.
     let broken = external_prover_statement(input, trace, vec![start], vec![]);
 
-    let err = ProverInstance::new(&config, broken, None)
-        .expect("no preprocessed columns")
-        .prove(test_challenger())
+    let err = crate::prove(&config, broken, None, test_challenger())
         .err()
         .expect("missing external input should fail proving");
     assert!(

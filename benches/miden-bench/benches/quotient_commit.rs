@@ -14,9 +14,10 @@ use std::hint::black_box;
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use eidos as gl;
 use miden_stark::{
-    GenericStarkConfig,
+    GenericStarkConfig, StarkConfig,
+    lmcs::Lmcs,
     testing::{
-        QC_CONSTRAINT_DEGREE, QC_PCS_PARAMS, canonical_domain, commit_quotient, log2_strict_u8,
+        QC_CONSTRAINT_DEGREE, QC_PCS_PARAMS, canonical_domain, log2_strict_u8, quotient_chunk_lde,
     },
 };
 use p3_dft::Radix2DitParallel;
@@ -49,7 +50,8 @@ fn bench_quotient_commit(c: &mut Criterion) {
             bench.iter(|| {
                 let mut q_evals = random_quotient_evals(n, QC_CONSTRAINT_DEGREE, 42);
                 q_evals.reserve(n * b - n * QC_CONSTRAINT_DEGREE);
-                let committed = commit_quotient(&config, q_evals, &domain);
+                let lde = quotient_chunk_lde(&config, q_evals, &domain);
+                let committed = config.lmcs().build_aligned_tree(vec![lde]);
                 black_box(committed)
             });
         });

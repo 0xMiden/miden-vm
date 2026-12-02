@@ -70,7 +70,6 @@
 //! `bitrev_N(i) mod n = bitrev_n(i >> k)`.
 
 pub mod config;
-pub mod hiding_config;
 pub(crate) mod lifted_tree;
 pub mod merkle_witness;
 pub(crate) mod node_id;
@@ -147,6 +146,13 @@ pub trait Lmcs: Clone {
         leaves: Vec<M>,
     ) -> Self::Tree<M::BitRev>;
 
+    /// Commit bit-reversed evaluations with an optional prover-supplied salt row per leaf.
+    fn build_aligned_with_optional_salt(
+        &self,
+        leaves: Vec<RowMajorMatrix<Self::F>>,
+        salt: Option<RowMajorMatrix<Self::F>>,
+    ) -> Self::Tree<RowMajorMatrix<Self::F>>;
+
     /// Append a final matrix while consuming its completed blocks, then build an aligned tree.
     ///
     /// `leaves` and the produced matrix use physical bit-reversed order, with non-decreasing
@@ -162,8 +168,22 @@ pub trait Lmcs: Clone {
     /// [`Self::build_aligned_tree`].
     fn build_aligned_tree_with_blocks<P>(
         &self,
+        leaves: Vec<RowMajorMatrix<Self::F>>,
+        dimensions: Dimensions,
+        produce: P,
+    ) -> Self::Tree<RowMajorMatrix<Self::F>>
+    where
+        P: FnOnce(Option<BlockConsumerFactory<'_, Self::F>>) -> RowMajorMatrix<Self::F>,
+    {
+        self.build_aligned_tree_with_blocks_and_salt(leaves, dimensions, None, produce)
+    }
+
+    /// Stream a final matrix, then absorb the caller's optional salt rows.
+    fn build_aligned_tree_with_blocks_and_salt<P>(
+        &self,
         mut leaves: Vec<RowMajorMatrix<Self::F>>,
         dimensions: Dimensions,
+        salt: Option<RowMajorMatrix<Self::F>>,
         produce: P,
     ) -> Self::Tree<RowMajorMatrix<Self::F>>
     where
@@ -172,10 +192,11 @@ pub trait Lmcs: Clone {
         let matrix = produce(None);
         assert_eq!(matrix.dimensions(), dimensions, "producer returned wrong dimensions");
         leaves.push(matrix);
-        self.build_aligned_tree(
-            leaves.into_iter().map(BitReversibleMatrix::bit_reverse_rows).collect(),
-        )
+        self.build_aligned_with_optional_salt(leaves, salt)
     }
+
+    /// Width of a salt row for this commitment scheme. Zero disables hiding.
+    fn salt_width(&self) -> usize;
 
     /// Hash a sequence of field slices into a leaf hash.
     ///
@@ -209,6 +230,21 @@ pub trait Lmcs: Clone {
         &self,
         commitment: &Self::Commitment,
         widths: &[usize],
+        indices: &TreeIndices,
+        channel: &mut Ch,
+    ) -> Result<OpenedRows<Self::F>, LmcsError>
+    where
+        Ch: VerifierChannel<F = Self::F, Commitment = Self::Commitment>,
+    {
+        self.open_batch_with_salt(commitment, widths, 0, indices, channel)
+    }
+
+    /// Verify Merkle rows with explicit private leaf salts after the matrix data.
+    fn open_batch_with_salt<Ch>(
+        &self,
+        commitment: &Self::Commitment,
+        widths: &[usize],
+        salt_width: usize,
         indices: &TreeIndices,
         channel: &mut Ch,
     ) -> Result<OpenedRows<Self::F>, LmcsError>
@@ -252,6 +288,20 @@ pub trait Lmcs: Clone {
     fn read_batch_proof<Ch>(
         &self,
         widths: &[usize],
+        indices: &TreeIndices,
+        channel: &mut Ch,
+    ) -> Result<Self::BatchProof, LmcsError>
+    where
+        Ch: VerifierChannel<F = Self::F, Commitment = Self::Commitment>,
+    {
+        self.read_batch_proof_with_salt(widths, 0, indices, channel)
+    }
+
+    /// Parse Merkle rows with explicit private leaf salts.
+    fn read_batch_proof_with_salt<Ch>(
+        &self,
+        widths: &[usize],
+        salt_width: usize,
         indices: &TreeIndices,
         channel: &mut Ch,
     ) -> Result<Self::BatchProof, LmcsError>
@@ -317,6 +367,9 @@ pub trait Lmcs: Clone {
 pub trait LmcsTree<F, Commitment, M> {
     /// Get the tree root (commitment).
     fn root(&self) -> Commitment;
+
+    /// Number of raw salt elements per leaf, or zero for an unsalted tree.
+    fn salt_width(&self) -> usize;
 
     /// Get the height of the largest matrix (i.e. the number of leaves of the Merkle tree).
     fn height(&self) -> usize;
