@@ -15,7 +15,6 @@ use crate::AdviceInputs;
 use crate::DefaultHost;
 use crate::ExecutionOptions;
 use crate::Processor;
-use crate::StackInputs;
 
 mod chiplets;
 mod decoder;

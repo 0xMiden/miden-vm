@@ -20,12 +20,10 @@ use miden_utils_testing::crypto::{init_merkle_leaves, init_merkle_store};
 /// Tests in this file make sure that diagnostics presented to the user are as expected.
 use crate::BaseHost;
 use crate::DefaultHost;
-use crate::KernelDescriptor;
 use crate::LoadedMastForest;
 use crate::MastForestLoadError;
 use crate::Processor;
 use crate::ProcessorState;
-use crate::Program;
 use crate::SyncHost;
 use crate::advice::AdviceInputs;
 use crate::advice::AdviceMap;

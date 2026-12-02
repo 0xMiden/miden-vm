@@ -15,7 +15,10 @@ use alloc::vec;
 
 use miden_air_definitions::vm::trace::RowIndex;
 use miden_core::{Felt, Word, operations::opcodes, utils::RowMajorMatrix};
-use miden_processor::{DefaultHost, Processor, StackInputs, WitnessOutput};
+use miden_processor::DefaultHost;
+use miden_processor::Processor;
+use miden_core::program::StackInputs;
+use miden_processor::WitnessOutput;
 
 use crate::repro_harness::{ReproTrace, core_row_mut};
 

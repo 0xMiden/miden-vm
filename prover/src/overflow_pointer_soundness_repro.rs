@@ -14,7 +14,9 @@ use miden_core::{
     proof::{ExecutionProof, HashFunction},
     utils::{Matrix, RowMajorMatrix},
 };
-use miden_processor::{DefaultHost, Processor, StackInputs, WitnessOutput};
+use miden_processor::DefaultHost;
+use miden_processor::Processor;
+use miden_processor::WitnessOutput;
 use miden_stark::verifier::VerifierError;
 use miden_verifier::{StarkVerificationError, VerificationError, Verifier};
 use miden_vm_stark::prover::prove;

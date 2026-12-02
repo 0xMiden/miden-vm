@@ -36,7 +36,9 @@ use miden_core::{
     operations::{Operation, opcodes},
     program::{Program, StackInputs},
 };
-use miden_processor::{DefaultHost, Processor, StackInputs, WitnessOutput};
+use miden_processor::DefaultHost;
+use miden_processor::Processor;
+use miden_processor::WitnessOutput;
 
 use crate::repro_harness::{ReproTrace, core_row_mut};
 

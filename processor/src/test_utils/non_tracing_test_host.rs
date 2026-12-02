@@ -82,7 +82,7 @@ mod tests {
     };
 
     use super::NonTracingTestHost;
-    use crate::{Processor, Program};
+    use crate::Processor;
 
     /// A host which does not implement `on_trace` should still execute trace events gracefully via
     /// the default no-op implementation, and trace events must not be routed to `on_event`.

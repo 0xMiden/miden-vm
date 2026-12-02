@@ -227,7 +227,7 @@ mod tests {
     };
 
     use super::TestHost;
-    use crate::{Processor, Program};
+    use crate::Processor;
 
     #[test]
     fn test_host_records_trace_and_snapshot() {
