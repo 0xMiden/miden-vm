@@ -10,3 +10,13 @@ too-many-lines-threshold = 200
 
 # Type complexity in crypto tests and dependency specs is genuine.
 type-complexity-threshold = 650
+
+# Arithmetic on prime-field elements is total modular arithmetic, not integer
+# arithmetic with overflow to guard against: `+`, `-`, `*`, `/` on these types
+# are defined by the field and always return a reduced element. Allowing them
+# keeps `clippy::arithmetic_side_effects` focused on genuine machine-integer
+# arithmetic, where overflow is a real concern.
+arithmetic-side-effects-allowed = [
+    "miden_field::native::Felt",
+    "p3_goldilocks::Goldilocks",
+]
