@@ -19,7 +19,10 @@ use super::{
     PackageBuildProvenance, PackageBuildSettings, ProjectSourceProvenanceInputs,
     SourceProviderRegistry, providers::TargetAssemblyContext,
 };
-use crate::{assembler::debuginfo::relative_path, debuginfo::SourceManager, diagnostics::Report};
+use crate::{
+    assembler::debuginfo::relative_path, debuginfo::SourceManager, diagnostics::Report,
+    package::PackageId,
+};
 
 // DEPENDENCY GRAPH
 // ================================================================================================

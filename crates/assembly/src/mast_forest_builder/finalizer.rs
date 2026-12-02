@@ -7,7 +7,13 @@ use super::{
     MastNodeRef, PendingMastNode, PendingMastNodeKind, SourceNodeRef,
     compute_operations_and_adjust_mappings, remap_inline_ranges,
 };
-use crate::diagnostics::{Diagnostic, Report};
+use crate::{
+    diagnostics::{Diagnostic, Report},
+    package::debug_info::{
+        DebugFunctionIdx, DebugInfoBuilder, DebugSourceAsmOp, DebugSourceInlineCall,
+        DebugSourceNodeId, DebugSourceVar, PackageDebugInfo, PackageDebugInfoBuilder, SourceNode,
+    },
+};
 
 /// Result of finalizing a [`super::MastForestBuilder`].
 pub(crate) struct BuiltMastForest {
