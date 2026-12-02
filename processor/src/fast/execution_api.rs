@@ -18,7 +18,8 @@ use super::{
     step::{BreakReason, NeverStopper, ResumeContext, ResumeOutcome, StepStopper},
 };
 use crate::{
-    ExecutionError, ExecutionOutput, Host, LoadedMastForest, Stopper, SyncHost,
+    Continuation, ExecutionError, ExecutionOutput, FastProcessor, Host, LoadedMastForest,
+    PackageSourceDebugContext, SourceInlineCallContext, Stopper, SyncHost,
     advice::AdviceError,
     continuation_stack::ContinuationStack,
     errors::{MapExecErr, MapExecErrNoCtx, malformed_mast_forest_with_context},
