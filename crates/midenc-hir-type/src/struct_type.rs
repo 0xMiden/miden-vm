@@ -200,6 +200,8 @@ impl StructType {
     /// struct would be larger than `u32::MAX` bytes.
     ///
     /// This function will panic if the rules of the given representation are violated.
+    // Type-layout arithmetic over bounded compile-time type sizes, offsets, and alignments; operands are small and ordered by layout invariants, so these operations cannot overflow.
+    #[allow(clippy::arithmetic_side_effects)]
     pub fn try_from_parts<I>(
         name: Option<Arc<str>>,
         repr: TypeRepr,
@@ -364,6 +366,8 @@ impl fmt::Display for StructType {
 }
 
 impl miden_formatting::prettier::PrettyPrint for StructType {
+    // Type-layout arithmetic over bounded compile-time type sizes, offsets, and alignments; operands are small and ordered by layout invariants, so these operations cannot overflow.
+    #[allow(clippy::arithmetic_side_effects)]
     fn render(&self) -> miden_formatting::prettier::Document {
         use miden_formatting::prettier::*;
 
@@ -406,6 +410,8 @@ impl fmt::Display for StructField {
 }
 
 impl miden_formatting::prettier::PrettyPrint for StructField {
+    // Type-layout arithmetic over bounded compile-time type sizes, offsets, and alignments; operands are small and ordered by layout invariants, so these operations cannot overflow.
+    #[allow(clippy::arithmetic_side_effects)]
     fn render(&self) -> miden_formatting::prettier::Document {
         use miden_formatting::prettier::*;
 

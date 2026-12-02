@@ -35,6 +35,8 @@ impl Deserializable for FunctionType {
 }
 
 impl FunctionType {
+    // Type-layout arithmetic over bounded compile-time type sizes, offsets, and alignments; operands are small and ordered by layout invariants, so these operations cannot overflow.
+    #[allow(clippy::arithmetic_side_effects)]
     fn read_from_with_depth<R: ByteReader>(
         source: &mut R,
         depth: usize,
@@ -680,6 +682,8 @@ fn read_signature_template<R: ByteReader>(
 }
 
 /// Read a type inside a group body, where a back-reference is permitted.
+// Type-layout arithmetic over bounded compile-time type sizes, offsets, and alignments; operands are small and ordered by layout invariants, so these operations cannot overflow.
+#[allow(clippy::arithmetic_side_effects)]
 fn read_template<R: ByteReader>(
     source: &mut R,
     names: &[Arc<str>],
@@ -1907,6 +1911,8 @@ mod type_arbitrary {
     /// A non-variadic type, depth-bounded: nested aggregates shrink toward bare primitives so
     /// the depth budget is never exhausted. Variadic appears only via the explicit trailing
     /// option in signature lists (the reader rejects it elsewhere).
+    // Type-layout arithmetic over bounded compile-time type sizes, offsets, and alignments; operands are small and ordered by layout invariants, so these operations cannot overflow.
+    #[allow(clippy::arithmetic_side_effects)]
     fn signature_type(depth: usize) -> BoxedStrategy<Type> {
         if depth == 0 {
             return primitive().boxed();

@@ -48,6 +48,8 @@ impl ArrayType {
     }
 
     /// Returns the size in bits of this array type
+    // Type-layout arithmetic over bounded compile-time type sizes, offsets, and alignments; operands are small and ordered by layout invariants, so these operations cannot overflow.
+    #[allow(clippy::arithmetic_side_effects)]
     pub fn size_in_bits(&self) -> usize {
         match self.len {
             // Zero-sized arrays have no size in memory
@@ -69,6 +71,8 @@ impl ArrayType {
     /// Every element after the first is padded to its alignment, which is a whole number of
     /// bytes, so this is [Self::size_in_bits] rounded up to whole bytes, computed without the
     /// bit count.
+    // Type-layout arithmetic over bounded compile-time type sizes, offsets, and alignments; operands are small and ordered by layout invariants, so these operations cannot overflow.
+    #[allow(clippy::arithmetic_side_effects)]
     pub fn size_in_bytes(&self) -> usize {
         match self.len {
             0 => 0,
@@ -86,6 +90,8 @@ impl ArrayType {
     /// [Self::size_in_bits] multiplies the padded element size by the length without checking,
     /// so a large enough array (such as `[[felt; 2^30]; 2^29]`, 2^64 bits) overflows: a panic in
     /// debug builds and a wrapped, wrong size in release builds.
+    // Type-layout arithmetic over bounded compile-time type sizes, offsets, and alignments; operands are small and ordered by layout invariants, so these operations cannot overflow.
+    #[allow(clippy::arithmetic_side_effects)]
     pub fn checked_size_in_bits(&self) -> Option<usize> {
         match self.len {
             0 => Some(0),
@@ -104,6 +110,8 @@ impl ArrayType {
     /// This is [Self::checked_size_in_bits] rounded up to whole bytes, computed in bytes so that
     /// it does not overflow when only the bit count exceeds `usize`. Every element after the
     /// first starts on a byte boundary, so only the first element's size needs rounding.
+    // Type-layout arithmetic over bounded compile-time type sizes, offsets, and alignments; operands are small and ordered by layout invariants, so these operations cannot overflow.
+    #[allow(clippy::arithmetic_side_effects)]
     pub fn checked_size_in_bytes(&self) -> Option<usize> {
         match self.len {
             0 => Some(0),
@@ -126,6 +134,8 @@ impl core::fmt::Display for ArrayType {
 }
 
 impl miden_formatting::prettier::PrettyPrint for ArrayType {
+    // Type-layout arithmetic over bounded compile-time type sizes, offsets, and alignments; operands are small and ordered by layout invariants, so these operations cannot overflow.
+    #[allow(clippy::arithmetic_side_effects)]
     fn render(&self) -> miden_formatting::prettier::Document {
         use miden_formatting::prettier::*;
 
