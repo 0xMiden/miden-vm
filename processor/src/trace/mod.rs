@@ -9,7 +9,8 @@ use miden_core::{
     },
 };
 
-use crate::{AdviceProvider, ExecutionOutput};
+use crate::advice::AdviceProvider;
+use crate::ExecutionOutput;
 
 pub(crate) mod utils;
 use utils::ChipletTraceFragment;
@@ -298,7 +299,7 @@ mod wire_tests {
     };
     use rstest::rstest;
 
-    use super::ExecutionWitness;
+    use crate::ExecutionWitness;
     use super::trace_state::AeadStreamReplayEntry;
     use super::trace_state::BitwiseOp;
     use super::trace_state::BitwiseReplayEntry;

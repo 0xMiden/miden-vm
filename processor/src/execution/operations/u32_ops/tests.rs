@@ -17,7 +17,7 @@ use crate::DefaultHost;
 use crate::ExecutionError;
 use crate::Processor;
 use crate::execution::operations::execute_op;
-use crate::fast::FastProcessor;
+use crate::FastProcessor;
 use crate::fast::NoopTracer;
 use miden_core::operations::Operation;
 use crate::operation::OperationError;

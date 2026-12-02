@@ -1,6 +1,6 @@
 use alloc::{collections::BTreeMap, format, sync::Arc};
 
-use miden_project::Linkage;
+use crate::Linkage;
 
 use crate::{
     diagnostics::Report,

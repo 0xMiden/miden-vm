@@ -9,7 +9,7 @@ use miden_core::mast::MastForest;
 
 use self::private::ExecutionMode;
 use miden_core::advice::AdviceInputs;
-use crate::AdviceProvider;
+use crate::advice::AdviceProvider;
 use miden_core::program::ExecutionClaim;
 use crate::ExecutionError;
 use crate::ExecutionOptions;

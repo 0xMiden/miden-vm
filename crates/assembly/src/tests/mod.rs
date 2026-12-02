@@ -15,7 +15,7 @@ use miden_core::{
     operations::{AssemblyOp, Operation},
     program::Program,
 };
-use miden_project::Linkage;
+use crate::Linkage;
 
 use crate::{
     Assembler, Path, PathBuf,

@@ -39,7 +39,6 @@ use crate::VmWitness;
 use crate::continuation_stack::ContinuationStack;
 use crate::errors::MapExecErrNoCtx;
 use crate::trace::VmTraceBudget;
-use crate::trace::VmWitness;
 use crate::trace::chiplets::Ace;
 use crate::trace::chiplets::AeadStream;
 use crate::trace::chiplets::Bitwise;
