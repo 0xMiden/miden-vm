@@ -1,10 +1,7 @@
 use alloc::{boxed::Box, collections::BTreeMap, format, vec::Vec};
 use core::fmt::Debug;
 
-use miden_core::{
-    advice::AdviceMap,
-    utils::IndexVec,
-};
+use miden_core::advice::AdviceMap;
 
 use super::{
     MastNodeRef, PendingMastNode, PendingMastNodeKind, SourceNodeRef,
@@ -21,6 +18,7 @@ use crate::{
         DebugFunctionIdx, DebugInfoBuilder, DebugSourceAsmOp, DebugSourceInlineCall,
         DebugSourceNodeId, DebugSourceVar, PackageDebugInfo, PackageDebugInfoBuilder, SourceNode,
     },
+    utils::IndexVec,
 };
 
 /// Result of finalizing a [`super::MastForestBuilder`].

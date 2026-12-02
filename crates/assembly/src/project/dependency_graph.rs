@@ -7,7 +7,7 @@ use alloc::{
 };
 use std::path::Path as FsPath;
 
-use miden_core::{Word, utils::hash_string_to_word};
+use miden_core::Word;
 use miden_package_registry::{PackageRegistry, PackageRegistryAndProvider};
 use miden_project::{
     Package as ProjectPackage, ProjectDependencyGraph, ProjectDependencyGraphBuilder,
@@ -21,7 +21,7 @@ use super::{
 };
 use crate::{
     assembler::debuginfo::relative_path, debuginfo::SourceManager, diagnostics::Report,
-    package::PackageId,
+    package::PackageId, utils::hash_string_to_word,
 };
 
 // DEPENDENCY GRAPH
