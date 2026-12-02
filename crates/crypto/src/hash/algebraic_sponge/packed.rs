@@ -22,7 +22,7 @@ impl CryptographicPermutation<[PackedFelt; STATE_WIDTH]> for Poseidon2Permutatio
 
 #[cfg(test)]
 mod tests {
-    use miden_field::PackedValue;
+    use miden_field::{PackedValue, PrimeCharacteristicRing};
 
     use super::*;
     use crate::{Felt, hash::poseidon2::Poseidon2};
