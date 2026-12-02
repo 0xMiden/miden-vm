@@ -2,6 +2,7 @@ use alloc::sync::Arc;
 
 use crate::{
     ast::ItemIndex,
+    debuginfo::{SourceFile, SourceManager, SourceSpan},
     diagnostics::{Diagnostic, RelatedLabel},
 };
 
