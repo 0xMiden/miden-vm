@@ -7,6 +7,7 @@ use miden_air_definitions::vm::trace::{
 use miden_core::{
     Felt, ONE, Word, ZERO,
     mast::{MastForestId, MastNodeId},
+    program::MIN_STACK_DEPTH,
     serde::{
         ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable,
         read_bounded_len,
