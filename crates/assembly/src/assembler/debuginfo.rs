@@ -1,7 +1,8 @@
 use std::path::{Component, Path, PathBuf};
 
 use crate::debuginfo::Uri;
-use miden_mast_package::{PackageId, debug_info::PackageDebugInfo};
+use crate::package::PackageId;
+use crate::package::debug_info::PackageDebugInfo;
 
 const LINKED_PACKAGE_URI_SCHEME: &str = "miden-pkg";
 
@@ -90,7 +91,7 @@ pub(crate) fn relative_path(path: &Path, base: &Path) -> Option<PathBuf> {
 mod tests {
     use alloc::string::ToString;
 
-    use miden_mast_package::debug_info::PackageDebugInfoBuilder;
+    use crate::package::debug_info::PackageDebugInfoBuilder;
 
     use super::*;
     use crate::Assembler;

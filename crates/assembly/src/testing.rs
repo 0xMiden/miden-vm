@@ -21,9 +21,9 @@ use crate::ast::Form;
 #[cfg(feature = "testing")]
 use crate::debuginfo::SourceFile;
 use miden_core::program::Program;
-use miden_mast_package::PackageId;
+use crate::package::PackageId;
 #[cfg(all(test, feature = "std"))]
-use miden_project::TargetType;
+use crate::package::TargetType;
 
 use crate::assembler::Assembler;
 
