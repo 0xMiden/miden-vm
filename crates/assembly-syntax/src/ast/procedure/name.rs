@@ -13,7 +13,7 @@ use crate::{
     Path, PathBuf,
     ast::{CaseKindError, Ident, IdentError},
     debuginfo::{SourceSpan, Span, Spanned},
-    diagnostics::{IntoDiagnostic, Report, miette},
+    diagnostics::{IntoDiagnostic, Report},
 };
 
 // QUALIFIED PROCEDURE NAME

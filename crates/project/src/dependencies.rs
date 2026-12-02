@@ -8,7 +8,7 @@ use core::fmt;
 
 use miden_assembly_syntax::{
     debuginfo::{SourceSpan, Span, Spanned},
-    diagnostics::{Diagnostic, miette},
+    diagnostics::Diagnostic,
 };
 
 #[cfg(all(feature = "std", feature = "serde"))]

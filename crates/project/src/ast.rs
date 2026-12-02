@@ -24,7 +24,7 @@ use alloc::{
 
 use miden_assembly_syntax::{
     debuginfo::{SourceFile, SourceSpan},
-    diagnostics::{Diagnostic, Label, RelatedError, Report, miette},
+    diagnostics::{Diagnostic, Label, RelatedError, Report},
 };
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};

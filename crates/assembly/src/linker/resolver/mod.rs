@@ -19,7 +19,7 @@ use crate::{
         types,
     },
     debuginfo::{SourceFile, SourceManager, SourceSpan, Span, Spanned},
-    diagnostics::{Label, RelatedError, Severity, diagnostic},
+    diagnostics::{Label, RelatedError, Report, Severity, diagnostic},
     module::ItemInfo,
 };
 

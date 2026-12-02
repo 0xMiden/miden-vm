@@ -5,7 +5,7 @@ use crate::{
     Path,
     ast::{SymbolResolutionError, constants::ConstEvalError},
     debuginfo::{SourceFile, SourceSpan},
-    diagnostics::{Diagnostic, miette},
+    diagnostics::Diagnostic,
 };
 
 /// The high-level error type for all semantic analysis errors.
