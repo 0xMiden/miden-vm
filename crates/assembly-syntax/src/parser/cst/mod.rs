@@ -11,10 +11,11 @@ use crate::debuginfo::SourceSpan;
 use miden_utils_diagnostics::Label;
 
 use self::{context::LoweringContext, forms::lower_source_file};
-use crate::{
-    Report, ast,
-    diagnostics::{Diagnostic, MessageDiagnostic, Severity},
-};
+use crate::diagnostics::Report;
+use crate::ast;
+use crate::diagnostics::Diagnostic;
+use crate::diagnostics::MessageDiagnostic;
+use crate::diagnostics::Severity;
 
 /// User-facing syntax diagnostics produced by the CST-backed parser entry point.
 ///

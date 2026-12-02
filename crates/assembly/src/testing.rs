@@ -12,7 +12,7 @@ use miden_assembly_syntax::ast::Module;
 use miden_assembly_syntax::ast::ModuleKind;
 use crate::debuginfo::DefaultSourceManager;
 use crate::debuginfo::SourceManager;
-use miden_assembly_syntax::diagnostics::Report;
+use crate::diagnostics::Report;
 pub use miden_assembly_syntax::{
     assert_diagnostic, assert_diagnostic_lines, parse_module, regex, source_file, testing::Pattern,
 };

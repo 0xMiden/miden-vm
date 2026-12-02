@@ -19,10 +19,9 @@ mod workspace;
 
 use alloc::{sync::Arc, vec::Vec};
 
-use miden_assembly_syntax::{
-    Report,
-    debuginfo::{SourceSpan, Span},
-};
+use miden_assembly_syntax::diagnostics::Report;
+use miden_assembly_syntax::debuginfo::SourceSpan;
+use miden_assembly_syntax::debuginfo::Span;
 // Re-exported for consistency
 pub use miden_assembly_syntax::{Word, debuginfo::Uri, semver};
 #[cfg(feature = "serde")]

@@ -1,7 +1,6 @@
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::fmt;
 
-use miden_utils_diagnostics::Diagnostic;
 
 use crate::{
     Path,

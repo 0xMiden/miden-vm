@@ -2,7 +2,7 @@ use alloc::{string::String, sync::Arc, vec::Vec};
 use core::{fmt, ops::Range};
 
 use crate::debuginfo::SourceSpan;
-use miden_utils_diagnostics::Diagnostic;
+use crate::diagnostics::Diagnostic;
 
 // LITERAL ERROR KIND
 // ================================================================================================

@@ -36,10 +36,6 @@ pub use self::{
     target::{BinTarget, LibTarget},
     workspace::WorkspaceFile,
 };
-use crate::Diagnostic;
-use crate::Label;
-use crate::RelatedError;
-use crate::Report;
 
 /// Represents all possible variants of `miden-project.toml`
 #[derive(Debug)]
