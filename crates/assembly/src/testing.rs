@@ -141,7 +141,7 @@ impl TestContext {
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn add_library(
         &mut self,
-        package: Arc<miden_mast_package::Package>,
+        package: Arc<crate::package::Package>,
     ) -> Result<(), Report> {
         self.assembler.link_package(package, miden_project::Linkage::Dynamic)
     }
