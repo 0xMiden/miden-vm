@@ -9,6 +9,10 @@ use miden_air_definitions::vm::trace::{
 use miden_core::{
     FMP_ADDR, FMP_INIT_VALUE,
     field::PrimeCharacteristicRing,
+    mast::{
+        BasicBlockNode, JoinNode, LoopNode, MastForest, MastForestId, MastNode, MastNodeExt,
+        MastNodeId, SparseMastForest, SparseMastForestBuilder, SplitNode, VisitKind,
+    },
     operations::Operation,
     program::MIN_STACK_DEPTH,
     serde::{ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable},
