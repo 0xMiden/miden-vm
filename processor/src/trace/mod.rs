@@ -298,10 +298,10 @@ mod wire_tests {
     };
     use rstest::rstest;
 
-    use super::{
-        ExecutionWitness, Serializable,
-        trace_state::{AeadStreamReplayEntry, BitwiseOp, BitwiseReplayEntry},
-    };
+    use super::ExecutionWitness;
+    use super::trace_state::AeadStreamReplayEntry;
+    use super::trace_state::BitwiseOp;
+    use super::trace_state::BitwiseReplayEntry;
     use crate::DefaultHost;
     use crate::ExecutionError;
     use crate::Processor;
