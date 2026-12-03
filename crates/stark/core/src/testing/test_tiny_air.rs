@@ -35,6 +35,8 @@ struct TinyAir {
     num_public_values: usize,
     /// Offset the first auxiliary witness value without changing its constraint.
     aux_offset: Felt,
+    /// Repeat a shorter valid auxiliary trace to this AIR's physical trace height.
+    aux_period: Option<usize>,
 }
 
 impl TinyAir {
@@ -52,7 +54,13 @@ impl TinyAir {
             periodic_cols,
             num_public_values: 1,
             aux_offset: Felt::ZERO,
+            aux_period: None,
         }
+    }
+
+    fn with_aux_period(mut self, period: usize) -> Self {
+        self.aux_period = Some(period);
+        self
     }
 }
 
@@ -92,10 +100,13 @@ impl LiftedAir<Felt, QuadFelt> for TinyAir {
         _aux_inputs: &[Felt],
         challenges: &[QuadFelt],
     ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
+        let period = self.aux_period.unwrap_or_else(|| main.height());
+        assert_eq!(main.height() % period, 0, "aux period must divide the physical trace");
         let (mut trace, values) = tiny_aux(
-            main,
+            period,
             challenges[0] + QuadFelt::from(air_inputs.iter().copied().sum::<Felt>()),
         );
+        trace.values = trace.values.repeat(main.height() / period);
         trace.values[0] += QuadFelt::from(self.aux_offset);
         (trace, values)
     }
@@ -141,12 +152,7 @@ impl LiftedAir<Felt, QuadFelt> for TinyAir {
 }
 
 /// Aux build for TinyAir: aux column = challenge^{4^row}.
-fn tiny_aux(
-    main: &RowMajorMatrix<Felt>,
-    challenge: QuadFelt,
-) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
-    let height = main.height();
-
+fn tiny_aux(height: usize, challenge: QuadFelt) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
     let mut col_values = Vec::with_capacity(height);
     let mut current = challenge;
     for _ in 0..height {
@@ -173,6 +179,12 @@ fn tiny_prover_statement(
 
 fn trace_of_height(height: usize) -> RowMajorMatrix<Felt> {
     generate_pow4_trace(Felt::from_u64(START), height)
+}
+
+fn repeated_trace(logical_height: usize, physical_height: usize) -> RowMajorMatrix<Felt> {
+    assert_eq!(physical_height % logical_height, 0);
+    let trace = trace_of_height(logical_height);
+    RowMajorMatrix::new(trace.values.repeat(physical_height / logical_height), trace.width())
 }
 
 #[test]
@@ -358,26 +370,25 @@ fn two_traces_same_height() {
 fn verifier_rejects_a_shorter_declared_height_within_one_physical_tree() {
     let config = test_config();
     let prover_statement = tiny_prover_statement(
-        vec![TinyAir::new([]), TinyAir::new([])],
-        vec![trace_of_height(16), trace_of_height(16)],
+        vec![TinyAir::new([]).with_aux_period(8), TinyAir::new([])],
+        vec![repeated_trace(8, 16), trace_of_height(16)],
         vec![(0, vec![Felt::from_u64(START)]), (1, vec![Felt::from_u64(START)])],
     )
     .expect("valid two-trace statement");
     let (output, statement) = ProverInstance::new(&config, prover_statement, None)
         .expect("no preprocessed columns")
-        .prove(test_challenger())
-        .expect("proving should succeed");
+        .prove_with_legacy_shared_commitment(test_challenger(), vec![3, 4])
+        .expect("legacy-layout attack proof should be constructible");
+    assert_eq!(output.proof.log_trace_heights, [3, 4]);
     let verifier =
         VerifierInstance::new(&config, &statement, None).expect("no preprocessed columns");
-    let _digest = verifier
+    let err = verifier
         .verify(&output.proof, test_challenger())
-        .expect("honest equal-height proof should verify");
-
-    let mut forged = output.proof;
-    forged.log_trace_heights[0] -= 1;
-    verifier
-        .verify(&forged, test_challenger())
         .expect_err("a declared shorter trace must use a separately authenticated tree");
+    assert!(
+        matches!(err, VerifierError::Pcs(_)),
+        "expected PCS authentication failure: {err}"
+    );
 }
 
 #[test]

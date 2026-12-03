@@ -4,6 +4,7 @@ use miden_air::vm::config;
 use miden_air_definitions::vm::trace::MIN_TRACE_LEN;
 use miden_core::{
     Felt, Word,
+    advice::AdviceStack,
     field::{
         BasedVectorSpace, Field, PrimeCharacteristicRing, PrimeField64, QuadFelt, TwoAdicField,
     },
@@ -306,6 +307,52 @@ fn random_coin_boundary_sequences_match_the_rust_challenger() {
         let mut rng = ChaCha20Rng::seed_from_u64(seed);
         let state = random_word(&mut rng);
         assert_steps_match_native(state, &boundary_steps(&mut rng, state));
+    }
+}
+
+#[test]
+fn observed_trace_commitments_are_retained_for_query_authentication() {
+    let state = [101, 102, 103, 104].map(Felt::new_unchecked);
+    let main_roots = [
+        Word::new([11, 12, 13, 14].map(Felt::new_unchecked)),
+        Word::new([21, 22, 23, 24].map(Felt::new_unchecked)),
+    ];
+    let aux_roots = [
+        Word::new([31, 32, 33, 34].map(Felt::new_unchecked)),
+        Word::new([41, 42, 43, 44].map(Felt::new_unchecked)),
+    ];
+    let advice_values = main_roots
+        .iter()
+        .chain(&aux_roots)
+        .flat_map(Word::as_elements)
+        .copied()
+        .collect::<Vec<_>>();
+    let mut advice = AdviceStack::new();
+    advice.append_for_adv_pipe(&advice_values);
+    let source = format!(
+        "{RANDOM_COIN_IMPORTS}
+        use miden::core::stark::utils
+        use {{NUM_TRACE_COHORTS_PTR}} from miden::core::stark::constants
+        begin
+            {store}
+            push.2 mem_store.NUM_TRACE_COHORTS_PTR
+            exec.utils::observe_main_trace_commitments
+            exec.utils::observe_aux_trace_commitments
+        end
+        ",
+        store = store_random_coin(&state, 0),
+    );
+    let (output, _) = build_test!(&source, &[], &advice)
+        .execute_for_output()
+        .expect("trace commitments must be observed and stored");
+
+    for (base, roots) in [
+        (stark_constant("MAIN_TRACE_COHORTS_PTR"), main_roots),
+        (stark_constant("AUX_TRACE_COHORTS_PTR"), aux_roots),
+    ] {
+        for (index, expected) in roots.into_iter().enumerate() {
+            assert_eq!(read_memory_word(&output, base + 4 * index as u32), expected);
+        }
     }
 }
 

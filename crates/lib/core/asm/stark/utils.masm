@@ -22,59 +22,35 @@ use miden::core::stark::random_coin
 const NUM_QUERIES_MIN = 7
 const POW_BITS_MAX = 31
 
-#! Absorbs every main-trace cohort commitment and flushes before auxiliary randomness is sampled.
+#! Stores and absorbs every main-trace cohort commitment, then flushes before auxiliary randomness
+#! is sampled.
 pub proc observe_main_trace_commitments()
-    mem_load.NUM_TRACE_COHORTS_PTR
-    repeat.16
-        dup neq.0
-        if.true
-            padw adv_loadw
-            exec.random_coin::observe_word
-            sub.1
-        end
-    end
-    assertz
-    exec.random_coin::flush_buffer
-end
-
-#! Absorbs every auxiliary-trace cohort commitment without disturbing the following aux values.
-pub proc observe_aux_trace_commitments()
-    mem_load.NUM_TRACE_COHORTS_PTR
-    repeat.16
-        dup neq.0
-        if.true
-            padw adv_loadw
-            exec.random_coin::observe_word
-            sub.1
-        end
-    end
-    assertz
-end
-
-#! Reloads cohort roots after OOD ingestion frees the unused tail of the dispatch workspace.
-#!
-#! The advice encoder repeats main roots followed by auxiliary roots at this point. These copies
-#! are not observed into the transcript; they are used only for DEEP-query authentication.
-pub proc reload_trace_commitments()
     push.MAIN_TRACE_COHORTS_PTR
     mem_load.NUM_TRACE_COHORTS_PTR
     repeat.16
         dup neq.0
         if.true
             padw adv_loadw
-            dup.5 mem_storew_le dropw
+            dup.5 mem_storew_le
+            exec.random_coin::observe_word
             swap add.4 swap sub.1
         end
     end
     assertz drop
+    exec.random_coin::flush_buffer
+end
 
+#! Stores and absorbs every auxiliary-trace cohort commitment without disturbing the following aux
+#! values.
+pub proc observe_aux_trace_commitments()
     push.AUX_TRACE_COHORTS_PTR
     mem_load.NUM_TRACE_COHORTS_PTR
     repeat.16
         dup neq.0
         if.true
             padw adv_loadw
-            dup.5 mem_storew_le dropw
+            dup.5 mem_storew_le
+            exec.random_coin::observe_word
             swap add.4 swap sub.1
         end
     end

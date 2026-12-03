@@ -122,10 +122,6 @@ pub proc verify(hooks: types::VerifierHooks) -> types::StackProofParameters
 
     exec.ood_frames::load_and_horner_eval_ood_frames
 
-    # The OOD dispatch table is dead after both rows are ingested. Reload the cohort roots into
-    # its unused tail for authenticated DEEP queries.
-    exec.utils::reload_trace_commitments
-
     #==============================================================================================
     #       VI) Evaluate constraints
     #==============================================================================================

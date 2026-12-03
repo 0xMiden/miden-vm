@@ -163,7 +163,24 @@ where
     where
         <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
     {
-        prove(self, challenger)
+        prove(self, challenger, None)
+    }
+
+    /// Constructs a proof with transcript-bound heights that differ from the physical trace
+    /// heights while retaining the legacy single-tree commitment layout.
+    #[cfg(test)]
+    pub(crate) fn prove_with_legacy_shared_commitment(
+        self,
+        challenger: SC::Challenger,
+        log_trace_heights: Vec<u8>,
+    ) -> Result<(StarkOutput<F, EF, SC>, Statement<F, EF, MA>), ProverError>
+    where
+        <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
+    {
+        let declared_order =
+            TraceOrder::from_log_heights::<F, EF, _>(self.statement.airs(), log_trace_heights)
+                .expect("test-declared trace heights must be valid for the AIRs");
+        prove(self, challenger, Some(declared_order))
     }
 
     /// Borrow the STARK configuration.
@@ -233,6 +250,7 @@ where
 fn prove<F, EF, MA, SC>(
     instance: ProverInstance<'_, F, EF, MA, SC>,
     mut challenger: SC::Challenger,
+    declared_order_override: Option<TraceOrder>,
 ) -> Result<(StarkOutput<F, EF, SC>, Statement<F, EF, MA>), ProverError>
 where
     F: TwoAdicField,
@@ -245,8 +263,23 @@ where
     let airs = statement.airs();
     let air_inputs = statement.air_inputs();
     let trace_heights: Vec<usize> = traces.iter().map(Matrix::height).collect();
-    let trace_order = TraceOrder::from_trace_heights::<F, EF, _>(airs, &trace_heights)
+    let physical_trace_order = TraceOrder::from_trace_heights::<F, EF, _>(airs, &trace_heights)
         .expect("prover setup and AIR contracts should ensure valid trace heights");
+    let legacy_shared_commitment = declared_order_override.is_some();
+    let trace_order = declared_order_override.unwrap_or_else(|| physical_trace_order.clone());
+    if legacy_shared_commitment {
+        assert!(preprocessed.is_none(), "legacy test proofs do not support preprocessing");
+        assert_eq!(
+            trace_order.instance_indices(),
+            physical_trace_order.instance_indices(),
+            "legacy test proof must preserve physical proof order"
+        );
+        assert_eq!(
+            trace_order.max_log_height(),
+            physical_trace_order.max_log_height(),
+            "legacy test proof must preserve the maximum trace height"
+        );
+    }
 
     // Map each AIR to its preprocessed trace index. Only used when a preprocessed
     // tree is present.
@@ -266,6 +299,11 @@ where
     let log_max_trace_height = trace_order.max_log_height();
     let max_lde_domain = LiftedDomain::<F>::try_canonical(log_max_trace_height, log_blowup)?;
     let instance_domains: Vec<_> = trace_order
+        .log_heights_proof()
+        .iter()
+        .map(|&log_h| max_lde_domain.try_sub_domain(log_h))
+        .collect::<Result<_, _>>()?;
+    let physical_instance_domains: Vec<_> = physical_trace_order
         .log_heights_proof()
         .iter()
         .map(|&log_h| max_lde_domain.try_sub_domain(log_h))
@@ -341,6 +379,9 @@ where
         .collect();
     let main_committed =
         trace_span!(target: "miden::vm::prove", "commit to main traces").in_scope(|| {
+            if legacy_shared_commitment {
+                return Vec::from([commit_traces(config, &physical_instance_domains, main_traces)]);
+            }
             let mut traces = main_traces.into_iter();
             let committed = trace_order
                 .cohorts()
@@ -437,6 +478,9 @@ where
 
     let aux_committed =
         trace_span!(target: "miden::vm::prove", "commit to aux traces").in_scope(|| {
+            if legacy_shared_commitment {
+                return Vec::from([commit_traces(config, &physical_instance_domains, aux_traces)]);
+            }
             let mut traces = aux_traces.into_iter();
             let committed = trace_order
                 .cohorts()
@@ -498,11 +542,25 @@ where
             // Truncate the committed LDE to the AIR's native quotient evaluation domain gJ_j.
             // Since B >= D_j, the committed LDE on gK (size N*B) contains gJ_j as a prefix in
             // bit-reversed storage, so this is a zero-copy view.
-            let (cohort_index, position) = trace_order.cohort_position(i);
-            let main_on_gj = main_committed[cohort_index]
-                .evals_on_quotient_domain(position, &this_quotient_eval_domain);
-            let aux_on_gj = aux_committed[cohort_index]
-                .evals_on_quotient_domain(position, &this_quotient_eval_domain);
+            let (cohort_index, position) = if legacy_shared_commitment {
+                (0, i)
+            } else {
+                trace_order.cohort_position(i)
+            };
+            let main_on_gj = if legacy_shared_commitment {
+                main_committed[cohort_index]
+                    .evals_on_quotient_domain_unchecked(position, &this_quotient_eval_domain)
+            } else {
+                main_committed[cohort_index]
+                    .evals_on_quotient_domain(position, &this_quotient_eval_domain)
+            };
+            let aux_on_gj = if legacy_shared_commitment {
+                aux_committed[cohort_index]
+                    .evals_on_quotient_domain_unchecked(position, &this_quotient_eval_domain)
+            } else {
+                aux_committed[cohort_index]
+                    .evals_on_quotient_domain(position, &this_quotient_eval_domain)
+            };
 
             // Preprocessed view: fetched only when this AIR declares preprocessed
             // columns. Resolve the committed trace via the inverse mapping

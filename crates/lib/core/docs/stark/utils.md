@@ -2,9 +2,8 @@
 ## miden::core::stark::utils
 | Procedure | Description |
 | ----------- | ------------- |
-| observe_main_trace_commitments | Absorbs every main-trace cohort commitment and flushes before auxiliary randomness is sampled.<br /> |
-| observe_aux_trace_commitments | Absorbs every auxiliary-trace cohort commitment without disturbing the following aux values.<br /> |
-| reload_trace_commitments | Reloads cohort roots after OOD ingestion frees the unused tail of the dispatch workspace.<br /><br />The advice encoder repeats main roots followed by auxiliary roots at this point. These copies<br />are not observed into the transcript; they are used only for DEEP-query authentication.<br /> |
+| observe_main_trace_commitments | Stores and absorbs every main-trace cohort commitment, then flushes before auxiliary randomness<br />is sampled.<br /> |
+| observe_aux_trace_commitments | Stores and absorbs every auxiliary-trace cohort commitment without disturbing the following aux<br />values.<br /> |
 | load_security_params | Loads the proof's security parameters from advice into the generic verifier context.<br /><br />Advice order is [num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits].<br />Input stack [...]<br />Output stack [...]<br /> |
 | compute_lde_generator | Compute the LDE domain generator from the log2 of its size.<br />Requires log_domain_size in 1..=32.<br /><br />Input stack [log2(domain_size), ..]<br />Output stack [domain_gen, ..]<br /> |
 | compute_lde_shift | Compute the canonical LDE coset shift from the log2 of its size.<br /><br />This mirrors `LiftedDomain::canonical_lde_shift(log_lde_order)` on the Rust side:<br />`Felt::GENERATOR^(2^(TWO_ADICITY - log_lde_order))`.<br />Requires log_domain_size in 1..=32.<br /><br />Input stack [log2(domain_size), ..]<br />Output stack [domain_shift, ..]<br /> |

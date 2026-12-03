@@ -194,9 +194,9 @@ pub const PROOF_ORDER_IDS_PTR = 3223322796
 ### its scatter plan fits this reservation, independently of the relation's AIR count.
 pub const OOD_SCATTER_TABLE_PTR = 3223322812
 
-### The largest shipped OOD scatter plan uses the first 84 felts. Cohort metadata occupies the
-### unused tail throughout verification. After both OOD rows are ingested, main and auxiliary
-### roots are reloaded into the same tail for DEEP-query authentication.
+### The largest shipped OOD scatter plan uses the first 84 felts. Cohort commitments and metadata
+### occupy the unused tail throughout verification. Each commitment is stored when it is observed
+### into the transcript and remains available for DEEP-query authentication.
 pub const MAIN_TRACE_COHORTS_PTR = OOD_SCATTER_TABLE_PTR + 84
 pub const AUX_TRACE_COHORTS_PTR = MAIN_TRACE_COHORTS_PTR + 64
 pub const TRACE_COHORT_DEPTHS_PTR = AUX_TRACE_COHORTS_PTR + 64
