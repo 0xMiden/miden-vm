@@ -187,6 +187,9 @@ impl ProcessorError {
     }
 }
 
+// Direct conversions are for failures without an instruction source occurrence. Keep operation
+// and memory errors flowing through ProcessorError so the execution boundary attaches diagnostics
+// with with_context before returning an ExecutionError.
 impl From<ProcessorError> for ExecutionError {
     fn from(kind: ProcessorError) -> Self {
         kind.with_resolved_context(None, (SourceSpan::UNKNOWN, None))
