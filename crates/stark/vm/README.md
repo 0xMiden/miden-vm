@@ -95,6 +95,15 @@ the AIR quotient also needs `(D+1)(h-1) + 1 + r <= m`. Proving checks the
 interpolated aggregate quotient against its exclusive degree bound before
 sampling any quotient mask. The capacity convention awaits protocol sign-off.
 
+For maximal-degree AIRs with `D > 1`, the blinded prover can evaluate the
+constraints on `D + 1` cosets of size `m`. The first `D` give the quotient
+residues used for chunk reconstruction. One extra coset recovers the high
+coefficients needed to correlate the masks. The prover checks divisibility
+on the original trace rows and bounds the numerator degree symbolically.
+If either check fails, it evaluates the full `2D` cosets so the degree
+diagnostic sees the same polynomial as full-grid interpolation. Lower-degree
+AIRs use their own full native grids before lifting into the aggregate.
+
 ### Transcript hiding under the accepted Eidos model
 
 The hiding claim is relative to the public proof shape and the LogUp sums.

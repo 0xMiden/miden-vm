@@ -75,20 +75,21 @@ impl<F: TwoAdicField> PeriodicLde<F> {
         Self { ldes: Some(ldes) }
     }
 
-    /// Get packed values for consecutive natural indices [i, i+1, ..., i+WIDTH-1].
+    /// Get packed values for one natural quotient-grid index per lane.
     ///
     /// Returns an empty iterator when there are no periodic columns.
     #[inline]
-    pub fn packed_values_at<P: PackedValue<Value = F>>(
-        &self,
-        i: usize,
-    ) -> impl Iterator<Item = P> + '_ {
+    pub fn packed_values_at<'a, P: PackedValue<Value = F>>(
+        &'a self,
+        rows: &'a [usize],
+    ) -> impl Iterator<Item = P> + 'a {
+        debug_assert_eq!(rows.len(), P::WIDTH);
         self.ldes.iter().flat_map(move |ldes| {
             let height = ldes.height();
             (0..ldes.width()).map(move |col| {
                 P::from_fn(|k| {
-                    let row = (i + k) % height;
-                    // SAFETY: `row < height` is guaranteed by the modulo operation,
+                    let row = rows[k] & (height - 1);
+                    // SAFETY: the periodic LDE height is a power of two; masking bounds the row,
                     // and `col < width` is guaranteed by the iterator bounds (0..ldes.width()).
                     unsafe { ldes.get_unchecked(row, col) }
                 })
@@ -168,22 +169,21 @@ mod tests {
         // Verify packed_values_at returns correct packed values
         type P = gl::PackedFelt;
         let pack_width = P::WIDTH;
-        for start in (0..lde_height).step_by(pack_width) {
-            let packed: Vec<P> = periodic_lde.packed_values_at(start).collect();
-            assert_eq!(packed.len(), columns.len());
+        for stride in [1, 3] {
+            for start in (0..lde_height).step_by(pack_width) {
+                let rows: Vec<_> = (0..pack_width).map(|lane| start + lane * stride).collect();
+                let packed: Vec<P> = periodic_lde.packed_values_at(&rows).collect();
+                assert_eq!(packed.len(), columns.len());
 
-            // Verify each lane matches scalar access
-            for k in 0..pack_width {
-                let idx = start + k;
-                let row = idx % height;
-                let scalar: Vec<gl::Felt> = ldes.row_slice(row).unwrap().to_vec();
-                for (col_idx, (&packed_val, &scalar_val)) in packed.iter().zip(&scalar).enumerate()
-                {
-                    assert_eq!(
-                        packed_val.as_slice()[k],
-                        scalar_val,
-                        "packed mismatch col {col_idx} row {idx} lane {k}"
-                    );
+                for (lane, &row) in rows.iter().enumerate() {
+                    let expected = ldes.row_slice(row % height).unwrap();
+                    for (col, packed_value) in packed.iter().enumerate() {
+                        assert_eq!(
+                            packed_value.as_slice()[lane],
+                            expected[col],
+                            "packed mismatch col {col} row {row} lane {lane}"
+                        );
+                    }
                 }
             }
         }

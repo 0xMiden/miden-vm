@@ -733,7 +733,7 @@ impl<F: TwoAdicField> EvaluationDomain<F> {
     }
 
     /// Derive the ACE quotient-recomposition inputs from this evaluation domain.
-    fn recomposition_inputs(&self) -> QuotientRecompositionInputs<F> {
+    pub(crate) fn recomposition_inputs(&self) -> QuotientRecompositionInputs<F> {
         let quotient_degree = self.quotient_degree();
         let shift_ratio = self.subgroup().shrink(self.log_trace_height()).generator();
         let first_shift = self.shift().exp_power_of_2(self.log_trace_height() as usize);

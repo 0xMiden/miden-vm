@@ -6,6 +6,9 @@
 //!   (`n_j -> N`) by cyclic repetition, and Horner-fold a new AIR's contribution in via beta.
 //! - [`commit_quotient`]: Decompose Q(gJ) into chunks and commit on gK.
 
+mod compact;
+pub(super) mod eligibility;
+
 use alloc::{format, vec, vec::Vec};
 
 use p3_dft::{Layout, TwoAdicSubgroupDft};
@@ -30,10 +33,16 @@ use crate::{
     order::{AirPosition, TraceOrder},
     prover::{
         commit::Committed,
-        constraints::{evaluate_constraints_into, layout::get_constraint_layout},
+        constraints::{QuotientCosets, evaluate_constraints_into, layout::get_constraint_layout},
         periodic::PeriodicLde,
     },
 };
+
+/// Folded quotient evaluations in the same coset order the chunk encoder will consume.
+pub(super) struct QuotientSamples<EF> {
+    cosets: QuotientCosets,
+    values: Vec<EF>,
+}
 
 /// Evaluates the same AIR constraints on private and public grids in both modes.
 pub(super) struct QuotientEvaluator<'a, F, EF, MA, SC>
@@ -71,19 +80,33 @@ where
         extra_capacity: u8,
         height: usize,
         beta: EF,
-    ) -> Result<Vec<EF>, ProverError> {
+        cosets: QuotientCosets,
+    ) -> Result<QuotientSamples<EF>, ProverError> {
         let setup_slots =
             self.order.preprocessed_trace_index_for_air::<F, EF, _>(self.statement.airs());
         let mut accumulator = Vec::new();
         for position in self.order.positions(&setup_slots) {
             let air_degree = self.degrees[position.air];
-            let evals = self.evaluate(position, extra_capacity)?;
-            // Upsample on the same coset before composing with the lift into the batch grid.
-            let evals =
-                upsample_evals::<F, EF, _>(self.config.dft(), evals, (degree - air_degree).into());
+            // A lower-degree AIR uses its entire smaller native FFT grid. Interpolate before
+            // selecting cosets so its contribution agrees with the full-grid prover everywhere.
+            let evals = if degree == air_degree {
+                self.evaluate(position, extra_capacity, cosets)?
+            } else {
+                let native = self.evaluate(position, extra_capacity, QuotientCosets::All)?;
+                let mut evals = upsample_evals::<F, EF, _>(
+                    self.config.dft(),
+                    native,
+                    (degree - air_degree).into(),
+                );
+                if let QuotientCosets::ReconstructionAndExtra { chunks } = cosets {
+                    select_quotient_cosets(&mut evals, chunks);
+                }
+                evals
+            };
             cyclic_extend_and_accumulate(&mut accumulator, evals, beta);
         }
         // An ordinary proof can declare a capacity above every native height.
+        let height = cosets.sample_count(height);
         if accumulator.len() < height {
             matrix_size::<EF>(height, 1)?;
             accumulator.reserve_exact(height - accumulator.len());
@@ -92,10 +115,15 @@ where
             }
         }
         debug_assert_eq!(accumulator.len(), height);
-        Ok(accumulator)
+        Ok(QuotientSamples { cosets, values: accumulator })
     }
 
-    fn evaluate(&self, position: AirPosition, extra_capacity: u8) -> Result<Vec<EF>, ProverError> {
+    fn evaluate(
+        &self,
+        position: AirPosition,
+        extra_capacity: u8,
+        cosets: QuotientCosets,
+    ) -> Result<Vec<EF>, ProverError> {
         let AirPosition { air: index, private, setup } = position;
         let air = &self.statement.airs()[index];
         let log_rows = self.domains[private].log_trace_height() - extra_capacity;
@@ -116,13 +144,15 @@ where
         let layout = get_constraint_layout::<F, EF, _>(air);
         let vanishing_inverses = private_grid.inv_vanishing_evals();
 
-        let mut quotient = EF::zero_vec(matrix_size::<EF>(private_grid.size(), 1)?);
+        let size = cosets.sample_count(private_grid.size());
+        let mut quotient = EF::zero_vec(matrix_size::<EF>(size, 1)?);
         tracing::debug_span!(target: "miden::vm::prove", "eval_instance",
-            instance = index, native_height = private_grid.size(),
+            instance = index, native_height = private_grid.size(), samples = size,
         )
         .in_scope(|| {
             evaluate_constraints_into::<F, EF, _>(
                 &mut quotient,
+                cosets,
                 air,
                 &main,
                 public.as_ref(),
@@ -140,6 +170,21 @@ where
         });
         Ok(quotient)
     }
+}
+
+/// Pack each row's even reconstruction cosets followed by its first odd coset.
+fn select_quotient_cosets<EF: Copy>(values: &mut Vec<EF>, chunks: usize) {
+    let rows = values.len() / (2 * chunks);
+    for row in 0..rows {
+        let src = row * (2 * chunks);
+        let dst = row * (chunks + 1);
+        let extra = values[src + 1];
+        for column in 0..chunks {
+            values[dst + column] = values[src + 2 * column];
+        }
+        values[dst + chunks] = extra;
+    }
+    values.truncate(rows * (chunks + 1));
 }
 
 // ============================================================================
@@ -179,9 +224,8 @@ where
 /// acc <- lift_r(acc) * beta + contribution,    r = contribution.len() / acc.len()
 /// ```
 ///
-/// On return, `accumulator.len() == contribution.len()`. `contribution.len()` and
-/// (when non-empty) `accumulator.len()` must be powers of two, with
-/// `contribution.len() >= accumulator.len()`.
+/// On return, `accumulator.len() == contribution.len()`. Both grids have the same
+/// coset selection, so the larger grid contains a whole number of smaller-grid periods.
 /// For a contribution on `g * H_m`, a nonempty prior accumulator must be evaluated on
 /// `g^r * H_n`, where `n` and `m` are their lengths and `r = m / n`.
 ///
@@ -197,9 +241,7 @@ pub(super) fn cyclic_extend_and_accumulate<EF: Field>(
     contribution: Vec<EF>,
     beta: EF,
 ) {
-    debug_assert!(contribution.len().is_power_of_two());
-    debug_assert!(accumulator.is_empty() || accumulator.len().is_power_of_two());
-    debug_assert!(contribution.len() >= accumulator.len());
+    debug_assert!(accumulator.is_empty() || contribution.len().is_multiple_of(accumulator.len()));
 
     if accumulator.is_empty() {
         *accumulator = contribution;
@@ -217,12 +259,13 @@ pub(super) fn cyclic_extend_and_accumulate<EF: Field>(
     }
 
     par_scale_slice_in_place(accumulator, beta);
-    let mask = accumulator.len() - 1;
     let mut contribution = contribution;
-    contribution
-        .par_iter_mut()
-        .enumerate()
-        .for_each(|(i, value)| *value += accumulator[i & mask]);
+    contribution.par_chunks_mut(accumulator.len()).for_each(|period| {
+        period
+            .par_iter_mut()
+            .zip(accumulator.par_iter())
+            .for_each(|(new, old)| *new += *old);
+    });
     *accumulator = contribution;
 }
 
@@ -232,7 +275,7 @@ pub(super) fn cyclic_extend_and_accumulate<EF: Field>(
 
 /// Commit the quotient polynomial by splitting across the `D` quotient cosets.
 ///
-/// The quotient is naturally evaluated on the quotient evaluation coset `gJ` of size
+/// In ordinary mode the quotient is evaluated on the quotient coset `gJ` of size
 /// `N·D` (N = trace height, D = constraint degree). We view `J` as `D` disjoint
 /// `H`-cosets: `J = ⋃_{t=0..D−1} ω_Jᵗ·H`. Reshaping `Q(gJ)` into an `N×D`
 /// matrix makes column `t` the evaluations of a degree-`< N` polynomial qₜ on the
@@ -250,15 +293,12 @@ pub(super) fn cyclic_extend_and_accumulate<EF: Field>(
 /// - a plain (unshifted) forward DFT then evaluates directly on the shifted coset `gK`, because gᵏ
 ///   already accounts for the coset offset.
 ///
-/// `q_evals` is consumed and flattened to the base field for commitment.
-///
-/// # Panics
-///
-/// - If `q_evals.len()` is not divisible by N
-/// - If blowup B < constraint degree D
+/// In blinded mode the encoder also needs the quotient above degree `N·D - 1` to
+/// correlate the chunk masks. It recovers these coefficients from the extra coset
+/// in compact mode or by interpolating the full doubled grid in the fallback.
 pub(super) fn commit_quotient<F, EF, SC>(
     config: &SC,
-    q_evals: Vec<EF>,
+    samples: QuotientSamples<EF>,
     reconstruction: &EvaluationDomain<F>,
     pcs: &LiftedDomain<F>,
     degree_bound: usize,
@@ -269,6 +309,7 @@ where
     EF: ExtensionField<F>,
     SC: StarkConfig<F, EF>,
 {
+    let QuotientSamples { cosets, values: q_evals } = samples;
     let height = pcs.lde_height();
     let width = reconstruction.quotient_degree() * EF::DIMENSION;
     let elements = matrix_size::<F>(height, width)?;
@@ -277,8 +318,22 @@ where
         return Ok(Committed::new(config.lmcs().build_aligned_tree(vec![lde])));
     };
 
-    let mut chunks =
-        blinded_chunk_coefficients(config.dft(), q_evals, reconstruction, degree_bound, blinding)?;
+    let mut chunks = match cosets {
+        QuotientCosets::All => blinded_chunk_coefficients(
+            config.dft(),
+            q_evals,
+            reconstruction,
+            degree_bound,
+            blinding,
+        )?,
+        QuotientCosets::ReconstructionAndExtra { .. } => compact::blinded_chunk_coefficients(
+            config.dft(),
+            q_evals,
+            reconstruction,
+            degree_bound,
+            blinding,
+        )?,
+    };
     chunks.values.resize(elements, F::ZERO);
     let chunks = config.dft().coset_dft_batch(chunks, pcs.lde_shift()).bit_reverse_rows();
 
@@ -328,46 +383,62 @@ where
         });
     }
 
-    let first = reconstruction.shift().exp_power_of_2(reconstruction.log_trace_height().into());
-    let ratio = reconstruction
-        .generator()
-        .exp_power_of_2(reconstruction.log_trace_height().into());
-    let nodes: Vec<F> = ratio.shifted_powers(first).take(chunks).collect();
+    let basis = reconstruction.recomposition_inputs();
     let mut coeffs = EF::zero_vec(matrix_size::<EF>(2 * rows, chunks)?);
-    // ∏(X^L - a_j) = X^(LD) - a_0^D. The full grid has 2LD coefficients,
-    // so the polynomial quotient by that product is the upper LD coefficients.
-    for (j, &node) in nodes.iter().enumerate() {
-        let inverse_weight = nodes
-            .iter()
-            .enumerate()
-            .filter(|&(k, _)| k != j)
-            .fold(F::ONE, |product, (_, &other)| product * (node - other));
-        let weight = inverse_weight.inverse();
+    let nodes = basis.shift_ratio.shifted_powers(basis.first_shift).take(chunks);
+    for (j, node) in nodes.enumerate() {
         for (block, power) in q.chunks_exact(rows).zip(node.powers()) {
             for (row, &coefficient) in block.iter().enumerate() {
                 coeffs[row * chunks + j] += coefficient * power;
             }
         }
-
-        for row in 0..rows {
-            let mask = if j + 1 == chunks {
-                (q[grid + row] + coeffs[(rows + row) * chunks + j]) * inverse_weight
-            } else if row < blinding.h {
-                let mask = blinding.draw_extension::<EF>();
-                coeffs[(rows + row) * chunks + chunks - 1] -= mask * weight;
-                mask
-            } else {
-                EF::ZERO
-            };
-            coeffs[(rows + row) * chunks + j] = mask;
-            coeffs[row * chunks + j] -= mask * node;
-        }
     }
+    // P = X^(LD) - a_0^D, so Q div P is the high part of Q.
+    for (hi, &tail) in coeffs[grid..].chunks_exact_mut(chunks).zip(&q[grid..]) {
+        hi[chunks - 1] = tail;
+    }
+    Ok(mask_chunk_coefficients(coeffs, reconstruction, blinding))
+}
 
-    Ok(RowMajorMatrix::new(
+/// The low block contains the residues Q mod (X^L - a_j). The high block is zero except
+/// for its final column, which contains T = Q div P for P = ∏(X^L - a_j).
+fn mask_chunk_coefficients<F, EF>(
+    mut coeffs: Vec<EF>,
+    reconstruction: &EvaluationDomain<F>,
+    blinding: &mut Blinding<'_, F>,
+) -> RowMajorMatrix<F>
+where
+    F: TwoAdicField,
+    EF: ExtensionField<F>,
+{
+    let chunks = reconstruction.quotient_degree();
+    let last = chunks - 1;
+    let (low, high) = coeffs.split_at_mut(reconstruction.size());
+    let basis = reconstruction.recomposition_inputs();
+    let mut node = basis.first_shift;
+    let mut weight = basis.first_weight;
+    for j in 0..last {
+        for (lo, hi) in
+            low.chunks_exact_mut(chunks).zip(high.chunks_exact_mut(chunks)).take(blinding.h)
+        {
+            let mask = blinding.draw_extension::<EF>();
+            hi[j] = mask;
+            hi[last] -= mask * weight;
+            lo[j] -= mask * node;
+        }
+        node *= basis.shift_ratio;
+        weight *= basis.shift_ratio;
+    }
+    // Solve ∑ b_j u_j = T for the final mask and apply (X^L - a_last)u_last.
+    let last_inverse_weight = weight.inverse();
+    for (lo, hi) in low.chunks_exact_mut(chunks).zip(high.chunks_exact_mut(chunks)) {
+        hi[last] *= last_inverse_weight;
+        lo[last] -= hi[last] * node;
+    }
+    RowMajorMatrix::new(
         <EF as BasedVectorSpace<F>>::flatten_to_base(coeffs),
         chunks * EF::DIMENSION,
-    ))
+    )
 }
 
 pub fn quotient_chunk_lde<F, EF, SC>(
@@ -455,6 +526,43 @@ mod tests {
     use crate::testing::configs::goldilocks_poseidon2::{Felt, QuadFelt};
 
     #[test]
+    fn full_grid_detects_a_quotient_that_vanishes_on_every_selected_coset() {
+        use rand::{SeedableRng, rngs::StdRng};
+
+        use super::{Coset, LiftedDomain, ProverError, blinded_chunk_coefficients};
+        use crate::prover::blinding::test_blinding;
+
+        let domain = LiftedDomain::<Felt>::try_with_extra_capacity(5, 3, 1).unwrap();
+        let reconstruction = domain.with_row_subgroup(4).evaluation_domain(3);
+        let grid = domain.evaluation_domain(3);
+        let rows = reconstruction.trace_height();
+        let size = reconstruction.size();
+        let degree = size + rows;
+        let roots = reconstruction.shift().exp_u64(size as u64);
+        let extra = (grid.shift() * grid.generator()).exp_u64(rows as u64);
+        let full: Vec<QuadFelt> = grid
+            .points()
+            .into_iter()
+            .map(|x| ((x.exp_u64(size as u64) - roots) * (x.exp_u64(rows as u64) - extra)).into())
+            .collect();
+        let mut selected = full.clone();
+        super::select_quotient_cosets(&mut selected, reconstruction.quotient_degree());
+        assert!(selected.iter().all(Field::is_zero));
+
+        let mut rng = StdRng::seed_from_u64(3);
+        let err = blinded_chunk_coefficients(
+            &NaiveDft,
+            full,
+            &reconstruction,
+            degree,
+            &mut test_blinding(8, &mut rng),
+        )
+        .unwrap_err();
+        assert!(matches!(err, ProverError::QuotientDegreeTooHigh { degree: actual, bound }
+            if actual == degree && bound == degree));
+    }
+
+    #[test]
     fn blinded_chunks_reconstruct_the_full_grid_polynomial() {
         use p3_field::BasedVectorSpace;
         use rand::{SeedableRng, rngs::StdRng};
@@ -479,6 +587,11 @@ mod tests {
                     .fold(QuadFelt::ZERO, |acc, &coefficient| acc * point + coefficient)
             };
             let q_evals: Vec<_> = grid.points().into_iter().map(|x| horner(x.into())).collect();
+            let chunks = reconstruction.quotient_degree();
+            let compact_evals: Vec<_> = q_evals
+                .chunks_exact(2 * chunks)
+                .flat_map(|row| row.iter().step_by(2).copied().chain(core::iter::once(row[1])))
+                .collect();
 
             for seed in [13, 17] {
                 let mut rng = StdRng::seed_from_u64(seed);
@@ -491,8 +604,18 @@ mod tests {
                     &mut blinding,
                 )
                 .unwrap();
+                let mut compact_rng = StdRng::seed_from_u64(seed);
+                let compact = super::compact::blinded_chunk_coefficients(
+                    &NaiveDft,
+                    compact_evals.clone(),
+                    &reconstruction,
+                    bound,
+                    &mut test_blinding(8, &mut compact_rng),
+                )
+                .unwrap();
+                assert_eq!(compact, coefficients);
+                assert_eq!(rand::Rng::next_u64(&mut rng), rand::Rng::next_u64(&mut compact_rng));
                 let width = coefficients.width;
-                let chunks = reconstruction.quotient_degree();
                 let points = [
                     QuadFelt::from(reconstruction.shift()),
                     QuadFelt::from(Felt::from_u8(7)),
@@ -517,21 +640,28 @@ mod tests {
                 }
             }
 
-            let mut rng = StdRng::seed_from_u64(3);
-            let mut before = StdRng::seed_from_u64(3);
-            let mut blinding = test_blinding(8, &mut rng);
-            let err = blinded_chunk_coefficients(
-                &NaiveDft,
-                q_evals,
-                &reconstruction,
-                bound - 1,
-                &mut blinding,
-            )
-            .unwrap_err();
-            assert!(matches!(err, super::ProverError::QuotientDegreeTooHigh {
-                degree, bound: limit,
-            } if degree == bound - 1 && limit == bound - 1));
-            assert_eq!(rand::Rng::next_u64(&mut rng), rand::Rng::next_u64(&mut before));
+            for compact in [false, true] {
+                let mut rng = StdRng::seed_from_u64(3);
+                let mut before = StdRng::seed_from_u64(3);
+                let encode = if compact {
+                    super::compact::blinded_chunk_coefficients
+                } else {
+                    blinded_chunk_coefficients
+                };
+                let samples = if compact { &compact_evals } else { &q_evals };
+                let err = encode(
+                    &NaiveDft,
+                    samples.clone(),
+                    &reconstruction,
+                    bound - 1,
+                    &mut test_blinding(8, &mut rng),
+                )
+                .unwrap_err();
+                assert!(matches!(err, super::ProverError::QuotientDegreeTooHigh {
+                    degree, bound: limit,
+                } if degree == bound - 1 && limit == bound - 1));
+                assert_eq!(rand::Rng::next_u64(&mut rng), rand::Rng::next_u64(&mut before));
+            }
         }
     }
 

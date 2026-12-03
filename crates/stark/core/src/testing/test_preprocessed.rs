@@ -42,6 +42,7 @@ struct RowCounterAir {
     preprocessed: RowMajorMatrix<Felt>,
     declared_width: usize,
     declared_log_height: Option<u8>,
+    transition_power: u64,
 }
 
 impl RowCounterAir {
@@ -50,6 +51,7 @@ impl RowCounterAir {
             declared_width: preprocessed.width(),
             declared_log_height: Some(log2_strict_u8(preprocessed.height())),
             preprocessed,
+            transition_power: 1,
         }
     }
 }
@@ -71,6 +73,11 @@ impl BaseAir<Felt> for RowCounterAir {
 
 impl LiftedAir<Felt, QuadFelt> for RowCounterAir {
     type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
+
+    fn supports_trace_repetition(&self) -> bool {
+        // The only successor reads occur under the transition selector.
+        true
+    }
 
     fn log_preprocessed_height(&self) -> Option<u8> {
         self.declared_log_height
@@ -110,9 +117,8 @@ impl LiftedAir<Felt, QuadFelt> for RowCounterAir {
         let challenge: AB::ExprEF = builder.permutation_randomness()[0].into();
 
         builder.when_first_row().assert_eq(local_main.clone(), local_preproc.clone());
-        builder
-            .when_transition()
-            .assert_eq(next_main - local_main, next_preproc - local_preproc);
+        let delta = (next_main - local_main) - (next_preproc - local_preproc);
+        builder.when_transition().assert_zero(delta.exp_u64(self.transition_power));
         builder.when_first_row().assert_eq_ext(aux_local, challenge);
     }
 }
@@ -872,6 +878,30 @@ fn equally_sized_public_setup_with_a_different_shift_is_rejected() {
             PreprocessedValidationError::SetupCosetMismatch { air: 0 },
         )),
     ));
+}
+
+#[test]
+fn blinded_selected_cosets_use_projected_preprocessed_rows() {
+    use rand::{SeedableRng, rngs::StdRng};
+
+    let trace = row_index_trace(8);
+    let air = RowCounterAir {
+        transition_power: 3,
+        ..RowCounterAir::new(trace.clone())
+    };
+    assert_eq!(crate::log_quotient_degree(&air), 1);
+    let witness = prover_statement(vec![air], vec![trace]);
+    let mut config = test_config().with_log_preprocessed_expansion(1);
+    config.lmcs = config.lmcs.with_salt_width(4);
+    let setup = Preprocessed::build(witness.statement().airs(), &config).unwrap().unwrap();
+    let (output, statement) = crate::prove(
+        crate::ZkConfig::new(&config, &mut StdRng::seed_from_u64(12)),
+        witness,
+        Some(&setup),
+        test_challenger(),
+    )
+    .unwrap();
+    verify_and_reparse(&config, &statement, &output, &setup);
 }
 
 #[test]
