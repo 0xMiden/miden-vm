@@ -13,6 +13,7 @@ use crate::{
         verifier::CommitmentGroup,
     },
     transcript::{TranscriptError, VerifierChannel},
+    util::align::aligned_len,
 };
 
 /// Verifier's view of the DEEP quotient as a point-query oracle.
@@ -53,6 +54,8 @@ pub(in crate::pcs) struct DeepOracle<F: TwoAdicField, EF: ExtensionField<F>, L: 
     challenge_columns: EF,
     /// Challenge `β` for batching opening points.
     challenge_points: EF,
+
+    mask_scale: Option<EF>,
 
     _marker: PhantomData<F>,
 }
@@ -103,12 +106,18 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> DeepOracle<F, EF, L
             })
             .collect();
 
+        let mask_scale = commitments
+            .last()
+            .is_some_and(|g| g.mask)
+            .then(|| channel.sample_algebra_element());
+
         let oracle = Self {
             commitments,
             domain: *domain,
             reduced_openings,
             challenge_columns,
             challenge_points,
+            mask_scale,
             _marker: PhantomData,
         };
 
@@ -138,45 +147,37 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> DeepOracle<F, EF, L
         let mut reduced_rows: BTreeMap<usize, EF> =
             tree_indices.iter().map(|&idx| (idx, EF::ZERO)).collect();
 
+        let last_group = self.commitments.len() - 1;
         for (group_idx, group) in self.commitments.iter().enumerate() {
-            // `open_lifted_batch` returns rows keyed by the original query indices, even when
-            // this group is committed at a shorter depth, so the reduction is uniform.
+            let open = || DeepError::LmcsError {
+                source: LmcsError::InvalidProof,
+                tree: group_idx,
+            };
+            let leaves = tree_indices
+                .project(group.log_height, group.setup_stride)
+                .map_err(|source| DeepError::LmcsError { source, tree: group_idx })?;
+            let widths = group.query_widths(aligned_len(EF::DIMENSION, lmcs.alignment()));
             let opened_rows = lmcs
-                .open_lifted_batch(
-                    &group.root,
-                    &group.widths,
-                    tree_indices,
-                    group.log_height,
-                    channel,
-                )
+                .open_batch_with_salt(&group.root, &widths, group.salt_width, &leaves, channel)
                 .map_err(|source| DeepError::LmcsError { source, tree: group_idx })?;
 
-            // Reduce opened rows via Horner: f_reduced(X) = Σᵢ αᵂ⁻¹⁻ⁱ · fᵢ(X).
-            //
-            // `horner_acc` continues the running accumulation across commitment groups:
-            // group 0's columns get the highest powers, group 1's continue from where
-            // group 0 left off. The coefficient ordering must match the prover's exactly;
-            // otherwise the reconstructed DEEP quotient diverges from the FRI-committed
-            // codeword, causing verification failure.
-            for (tree_idx, acc) in reduced_rows.iter_mut() {
-                let rows_for_query = opened_rows
-                    .get(tree_idx)
-                    .ok_or(DeepError::InvalidOpening { tree: group_idx, tree_index: *tree_idx })?;
-                *acc = rows_for_query.iter_values().rev().horner_acc(*acc, self.challenge_columns);
-            }
-        }
+            for (&tree_idx, acc) in &mut reduced_rows {
+                let leaf =
+                    TreeIndices::projected_leaf(tree_idx, group.log_height, group.setup_stride);
+                let rows = opened_rows
+                    .get(&leaf)
+                    .ok_or(DeepError::InvalidOpening { tree: group_idx, tree_index: tree_idx })?;
+                let source_len: usize = group.widths.iter().sum();
+                *acc = rows.as_slice()[..source_len]
+                    .iter()
+                    .copied()
+                    .rev()
+                    .horner_acc(*acc, self.challenge_columns);
+                if group_idx != last_group {
+                    continue;
+                }
 
-        // Reconstruct Q(x) at each queried domain point x from the opened row data.
-        // If the prover's OOD claims were correct, these values lie on the
-        // low-degree polynomial committed via FRI.
-        let evals: BTreeMap<usize, EF> = reduced_rows
-            .into_iter()
-            .map(|(tree_idx, reduced_row)| {
-                // Recover domain point X = g·ω^{tree_idx} (tree index = domain index)
                 let row_point = self.domain.lde_coset().point_at(tree_idx as u64);
-
-                // DEEP quotient: Q(X) = Σⱼ βʲ · (f_reduced(zⱼ) - f_reduced(X)) / (zⱼ - X)
-                // Precondition: eval points lie outside the LDE domain.
                 let mut deep_eval = EF::ZERO;
                 for ((point, reduced_eval), coeff_point) in
                     zip(&self.reduced_openings, self.challenge_points.powers())
@@ -184,13 +185,22 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> DeepOracle<F, EF, L
                     let denom_inv = (*point - row_point)
                         .try_inverse()
                         .ok_or(DeepError::EvalPointOnDomain { tree_index: tree_idx })?;
-                    deep_eval += coeff_point * (*reduced_eval - reduced_row) * denom_inv;
+                    deep_eval += coeff_point * (*reduced_eval - *acc) * denom_inv;
                 }
-                Ok((tree_idx, deep_eval))
-            })
-            .collect::<Result<_, DeepError>>()?;
+                if let Some(scale) = self.mask_scale {
+                    let row = rows.row(group.widths.len());
+                    let (limbs, padding) = row.split_at(EF::DIMENSION);
+                    if padding.iter().any(|x| !x.is_zero()) {
+                        return Err(open());
+                    }
+                    let mask = EF::from_basis_coefficients_slice(limbs).ok_or_else(open)?;
+                    deep_eval = mask + scale * deep_eval;
+                }
+                *acc = deep_eval;
+            }
+        }
 
-        Ok(evals)
+        Ok(reduced_rows)
     }
 }
 
@@ -209,4 +219,108 @@ pub enum DeepError {
     EvalPointOnDomain { tree_index: usize },
     #[error("transcript error: {0}")]
     TranscriptError(#[from] TranscriptError),
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+
+    use p3_challenger::CanObserve;
+    use p3_field::{BasedVectorSpace, PrimeCharacteristicRing};
+    use p3_matrix::dense::RowMajorMatrix;
+    use rand::{SeedableRng, rngs::SmallRng};
+
+    use super::*;
+    use crate::{
+        lmcs::LmcsTree,
+        pcs::{
+            fri::verifier::FriOracle, params::PcsParams, prover::open_with_channel,
+            verifier::verify_aligned,
+        },
+        testing::{
+            canonical_domain,
+            configs::goldilocks_poseidon2::{
+                Felt, QuadFelt, random_lde_matrix, test_challenger, test_lmcs,
+            },
+        },
+        transcript::{Channel, ProverTranscript, VerifierTranscript},
+    };
+
+    #[test]
+    fn fri_rejects_the_wrong_composition_even_with_an_authenticated_mask() {
+        let params = PcsParams::new(2, 1, 2, 0, 0, 5, 0).unwrap();
+        let domain = canonical_domain(5, params.log_blowup());
+        let lmcs = test_lmcs().with_salt_width(4);
+        let mut rng = SmallRng::seed_from_u64(17);
+        let shift = domain.lde_shift();
+        let source = random_lde_matrix(&mut rng, 5, 2, 1, shift);
+        let mask = random_lde_matrix(&mut rng, 5, 2, 2, shift);
+        let salt = RowMajorMatrix::rand(&mut rng, domain.lde_height(), 4);
+        let tree = lmcs.build_aligned_with_optional_salt(vec![source, mask], Some(salt));
+        let root = tree.root();
+        let group = CommitmentGroup {
+            root,
+            widths: vec![1],
+            log_height: domain.log_lde_height(),
+            setup_stride: 0,
+            mask: true,
+            salt_width: 4,
+        };
+        let points = [
+            QuadFelt::from_basis_coefficients_fn(|i| Felt::from_usize(3 + i)),
+            QuadFelt::from_basis_coefficients_fn(|i| Felt::from_usize(5 + i)),
+        ];
+        let challenger = || {
+            let mut challenger = test_challenger();
+            challenger.observe(root);
+            challenger
+        };
+        let mut prover = ProverTranscript::new(challenger());
+        open_with_channel::<Felt, QuadFelt, _, _, _, 2>(
+            &params,
+            &lmcs,
+            &domain,
+            points,
+            &[&tree],
+            0,
+            true,
+            &mut prover,
+        );
+        let (digest, transcript) = prover.finalize();
+        let mut verifier = VerifierTranscript::from_data(challenger(), &transcript);
+        verify_aligned(
+            &params,
+            &lmcs,
+            core::slice::from_ref(&group),
+            &domain,
+            points,
+            &mut verifier,
+        )
+        .unwrap();
+        assert_eq!(verifier.finalize().unwrap(), digest);
+
+        let mut verifier = VerifierTranscript::from_data(challenger(), &transcript);
+        let (mut oracle, _) = DeepOracle::<Felt, QuadFelt, _>::new(
+            params.deep,
+            &points,
+            vec![group.aligned(lmcs.alignment())],
+            &domain,
+            &mut verifier,
+        )
+        .unwrap();
+        let fri = FriOracle::new(&params.fri, &domain, &mut verifier).unwrap();
+        let _ = verifier.grind(params.query_pow_bits()).unwrap();
+        let depth = domain.log_lde_height();
+        let indices = TreeIndices::new(
+            (0..params.num_queries()).map(|_| verifier.sample_bits(depth.into())),
+            depth,
+        )
+        .unwrap();
+        oracle.mask_scale = Some(QuadFelt::ZERO);
+        let authenticated = oracle.open_batch(&lmcs, &indices, &mut verifier).unwrap();
+        assert!(
+            fri.test_low_degree(&lmcs, &params.fri, authenticated, indices, &mut verifier)
+                .is_err()
+        );
+    }
 }

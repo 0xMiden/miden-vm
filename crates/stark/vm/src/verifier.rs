@@ -64,6 +64,7 @@ pub fn verify(
                 &public_values,
                 &aux_inputs,
                 proof_bytes,
+                proof.precompile_root,
                 config::BLAKE3_PREPROCESSED_COMMITMENT.into(),
             )
         },
@@ -74,6 +75,7 @@ pub fn verify(
                 &public_values,
                 &aux_inputs,
                 proof_bytes,
+                proof.precompile_root,
                 config::EIDOS_PREPROCESSED_COMMITMENT.into(),
             )
         },
@@ -84,18 +86,21 @@ pub fn verify(
                 &public_values,
                 &aux_inputs,
                 proof_bytes,
+                proof.precompile_root,
                 config::KECCAK_PREPROCESSED_COMMITMENT.into(),
             )
         },
     }
-    .map(|(log_max_height, alignment)| {
-        security::proof_security_parameters(
+    .map(|(log_max_height, alignment, blinded)| {
+        let mut parameters = security::proof_security_parameters(
             &pcs_params,
             log_max_height,
             num_kernel_procedures,
             alignment,
             stark.hash_fn(),
-        )
+        );
+        parameters.blinded = blinded;
+        parameters
     })
 }
 
@@ -110,8 +115,9 @@ fn verify_stark_proof<SC>(
     public_values: &[Felt],
     aux_inputs: &[Felt],
     proof_bytes: &[u8],
+    precompile_root: miden_core::Word,
     preprocessed_commitment: PreprocessedCommitment<SC>,
-) -> Result<(u32, usize), VerificationError>
+) -> Result<(u32, usize, bool), VerificationError>
 where
     SC: StarkConfig<Felt, QuadFelt>,
     PreprocessedCommitment<SC>: DeserializeOwned,
@@ -130,6 +136,10 @@ where
         proof_encoding_config,
     )?;
 
+    if proof.is_blinded() && precompile_root != miden_core::deferred::TRUE_DIGEST {
+        return Err(VerificationError::BlindedPrecompiles);
+    }
+
     let mut challenger = config.challenger();
     observe_protocol_params(config.pcs(), &mut challenger);
 
@@ -147,13 +157,14 @@ where
     VerifierInstance::new(config, &statement, Some(preprocessed_commitment))?
         .verify(&proof, challenger)?;
 
-    let log_max_height = u32::from(proof.log_trace_heights().iter().copied().max().unwrap_or(0));
-    Ok((log_max_height, config.lmcs().alignment()))
+    Ok((u32::from(proof.log_capacity()), config.lmcs().alignment(), proof.is_blinded()))
 }
 
 /// Errors that can occur during low-level STARK proof verification.
 #[derive(Debug, thiserror::Error)]
 pub enum VerificationError {
+    #[error("blinded VM proofs require an empty deferred precompile obligation")]
+    BlindedPrecompiles,
     #[error("failed to deserialize proof: {0}")]
     Deserialization(#[from] wincode::error::ReadError),
     #[error("STARK proof is too large: {size} bytes exceeds the {max} byte limit")]

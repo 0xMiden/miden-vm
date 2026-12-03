@@ -29,7 +29,7 @@ use std::{borrow::Cow, time::Instant};
 
 use eidos::{Dft, Felt, QuadFelt, test_challenger, test_lmcs};
 use miden_stark::{
-    GenericStarkConfig, ProverInstance,
+    GenericStarkConfig,
     air::{AirBuilder, BaseAir, ConstraintDegrees, LiftedAir, LiftedAirBuilder, WindowAccess},
     testing::{MultiAir, PcsParams, ProverStatement, Statement},
 };
@@ -304,9 +304,7 @@ fn run_prove(
     eprintln!("{}\n", "=".repeat(70));
 
     let start = Instant::now();
-    let _output = ProverInstance::new(&config, prover_statement, None)
-        .expect("no preprocessed columns")
-        .prove(test_challenger())
+    let _output = miden_stark::prove(&config, prover_statement, None, test_challenger())
         .expect("prove succeeds");
     let elapsed = start.elapsed();
 

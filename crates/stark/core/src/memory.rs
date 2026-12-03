@@ -8,7 +8,7 @@
 //! allocations such as FRI, DEEP, and per-AIR scratch. This is a capacity estimate, not a bound
 //! on total process RSS or concurrent proofs and cached setups for other configurations.
 
-use p3_field::{ExtensionField, Field};
+use p3_field::{ExtensionField, Field, TwoAdicField};
 
 use crate::{
     air::{LiftedAir, MultiAir},
@@ -32,6 +32,9 @@ const SAFETY_DENOMINATOR: u64 = 4;
 struct AirMemoryCost {
     trace_bytes_per_row: u64,
     has_preprocessed: bool,
+    private_row_bytes: u64,
+    setup_row_bytes: u64,
+    log_quotient_degree: u8,
 }
 
 fn air_memory_cost<F, EF, A>(air: &A, params: &PcsParams) -> Option<AirMemoryCost>
@@ -52,6 +55,9 @@ where
     let trace_bytes_per_row =
         field_bytes.checked_mul(blowup.checked_add(1)?)?.checked_mul(columns)?;
     Some(AirMemoryCost {
+        private_row_bytes: field_bytes.checked_mul(columns - preprocessed_width)?,
+        setup_row_bytes: field_bytes.checked_mul(preprocessed_width)?,
+        log_quotient_degree: log_quotient_degree::<F, EF, _>(air),
         trace_bytes_per_row,
         has_preprocessed: preprocessed_width > 0,
     })
@@ -74,7 +80,7 @@ where
         // Reject unrepresentable trace geometry before degree inference can allocate.
         let cost = air_memory_cost::<F, EF, _>(air, params)?;
         has_preprocessed |= cost.has_preprocessed;
-        log_degree = log_degree.max(log_quotient_degree::<F, EF, _>(air));
+        log_degree = log_degree.max(cost.log_quotient_degree);
     }
     let extension_bytes = u64::try_from(size_of::<F>())
         .ok()?
@@ -240,6 +246,11 @@ pub struct ProverMemoryModel<const N: usize> {
     costs: [AirMemoryCost; N],
     proof_bytes_per_max_row: u64,
     setup_bytes_per_preprocessed_row: u64,
+    blowup: u64,
+    log_setup_expansion: u8,
+    h: usize,
+    max_polynomial_height: usize,
+    extra_private_bytes_per_capacity: u64,
 }
 
 impl<const N: usize> ProverMemoryModel<N> {
@@ -266,11 +277,77 @@ impl<const N: usize> ProverMemoryModel<N> {
             costs,
             proof_bytes_per_max_row,
             setup_bytes_per_preprocessed_row,
+            blowup: 1u64.checked_shl(params.log_blowup().into()).unwrap_or(0),
+            log_setup_expansion: 0,
+            h: 0,
+            max_polynomial_height: 0,
+            extra_private_bytes_per_capacity: 0,
         })
+    }
+
+    /// Account for a fixed expanded setup while preserving the ordinary private buffers.
+    pub fn with_preprocessed_expansion(mut self, log_expansion: u8) -> Self {
+        self.log_setup_expansion = log_expansion;
+        self
+    }
+
+    /// Account for the same private capacities used by blinded proof preparation.
+    pub fn with_blinding<F: TwoAdicField, EF: ExtensionField<F>>(
+        mut self,
+        params: &PcsParams,
+        salt_width: usize,
+    ) -> Option<Self> {
+        self.h = crate::prover::blinding::mask_coefficients(params, EF::DIMENSION)?;
+        let max_log = F::TWO_ADICITY
+            .min(usize::BITS as usize - 1)
+            .checked_sub(params.log_blowup().into())?;
+        self.max_polynomial_height = 1usize << max_log;
+        let extra_columns = salt_width.checked_mul(3)?.checked_add(EF::DIMENSION)?;
+        self.extra_private_bytes_per_capacity = (size_of::<F>() as u64)
+            .checked_mul(extra_columns as u64)?
+            .checked_mul(self.blowup)?;
+        Some(self)
     }
 
     /// Returns estimated peak bytes for padded AIR heights, or `None` on arithmetic overflow.
     pub fn prover_peak_bytes(&self, heights: &[usize; N]) -> Option<u64> {
+        if self.h != 0 || self.log_setup_expansion != 0 {
+            let mut trace_bytes = 0u64;
+            let mut max_capacity = 0u64;
+            let mut max_setup = 0u64;
+            for (cost, &height) in self.costs.iter().zip(heights) {
+                let capacity = if self.h == 0 || height == 0 {
+                    height
+                } else {
+                    crate::prover::blinding::blinded_trace_height(
+                        height,
+                        cost.log_quotient_degree,
+                        self.h,
+                        self.max_polynomial_height,
+                    )?
+                };
+                let height = u64::try_from(height).ok()?;
+                let capacity = u64::try_from(capacity).ok()?;
+                max_capacity = max_capacity.max(capacity);
+                let private_rows = height.checked_add(capacity.checked_mul(self.blowup)?)?;
+                trace_bytes =
+                    trace_bytes.checked_add(cost.private_row_bytes.checked_mul(private_rows)?)?;
+                if cost.has_preprocessed {
+                    let expansion = 1u64.checked_shl(self.log_setup_expansion.into())?;
+                    let setup = height.checked_mul(expansion)?;
+                    max_setup = max_setup.max(setup);
+                    let public_rows = height.checked_add(setup.checked_mul(self.blowup)?)?;
+                    trace_bytes =
+                        trace_bytes.checked_add(cost.setup_row_bytes.checked_mul(public_rows)?)?;
+                }
+            }
+            let proof = self
+                .proof_bytes_per_max_row
+                .checked_add(self.extra_private_bytes_per_capacity)?
+                .checked_mul(max_capacity)?;
+            let setup = self.setup_bytes_per_preprocessed_row.checked_mul(max_setup)?;
+            return apply_safety_factor(trace_bytes.checked_add(proof)?.checked_add(setup)?);
+        }
         peak_bytes(
             self.costs.iter().copied().map(Some).zip(heights.iter().copied()),
             self.proof_bytes_per_max_row,
@@ -425,8 +502,14 @@ mod tests {
             costs: trace_costs.map(|trace_bytes_per_row| AirMemoryCost {
                 trace_bytes_per_row,
                 has_preprocessed: false,
+                ..AirMemoryCost::default()
             }),
             proof_bytes_per_max_row: proof_cost,
+            blowup: 1,
+            log_setup_expansion: 0,
+            h: 0,
+            max_polynomial_height: 0,
+            extra_private_bytes_per_capacity: 0,
             setup_bytes_per_preprocessed_row: 0,
         }
     }

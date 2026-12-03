@@ -28,10 +28,10 @@ const COMPLETE_PROOF_DISCRIMINANT: u8 = 1;
 
 /// The recursive VM verifier root declared by proofs from the current prover.
 pub const CURRENT_VM_VERIFIER_ROOT: Word = Word::new([
-    crate::Felt::new_unchecked(3223954665599901117),
-    crate::Felt::new_unchecked(8073916412432927369),
-    crate::Felt::new_unchecked(9007241368715754818),
-    crate::Felt::new_unchecked(8246585383530848516),
+    crate::Felt::new_unchecked(6622301394225307248),
+    crate::Felt::new_unchecked(5545650950570556144),
+    crate::Felt::new_unchecked(8731870974814718731),
+    crate::Felt::new_unchecked(1273299920154267106),
 ]);
 /// The recursive precompile verifier root declared by proofs from the current prover.
 pub const CURRENT_PVM_VERIFIER_ROOT: Word = Word::new([

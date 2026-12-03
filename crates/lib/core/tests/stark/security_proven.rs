@@ -52,7 +52,7 @@ fn run_estimator(parameters: &security::ProofSecurityParameters) -> u64 {
 #[test]
 fn deployed_preset_selects_the_complete_list_decoding_bound() {
     let parameters = vm_parameters(20);
-    assert_eq!(parameters.proven_security_level(), 57);
+    assert_eq!(parameters.proven_security_level().unwrap(), 57);
     assert_eq!(run_estimator(&parameters), 57);
 }
 
@@ -211,7 +211,7 @@ fn deployed_shapes_are_conservative_and_track_exhaustive_search() {
         }
     }
     for (parameters, actual) in cases.iter().zip(run_estimators(&cases)) {
-        let native = u64::from(parameters.proven_security_level());
+        let native = u64::from(parameters.proven_security_level().unwrap());
         let exhaustive = exhaustive_level(parameters);
         assert!(actual <= native, "overstated native {native}: actual {actual}, {parameters:?}");
         assert!(native - actual <= 1, "lost native {native}: actual {actual}, {parameters:?}");
@@ -252,7 +252,10 @@ fn envelope_without_batching_remains_conservative() {
         }
     }
     for (parameters, actual) in cases.iter().zip(run_estimators(&cases)) {
-        assert!(actual <= u64::from(parameters.proven_security_level()), "{parameters:?}");
+        assert!(
+            actual <= u64::from(parameters.proven_security_level().unwrap()),
+            "{parameters:?}"
+        );
         let exhaustive = exhaustive_level(parameters);
         assert!(actual <= exhaustive && exhaustive - actual <= 1, "{parameters:?}");
     }
@@ -275,7 +278,10 @@ fn list_scaled_lookup_stays_in_range_at_the_envelope_corner() {
         })
         .collect();
     for (parameters, actual) in cases.iter().zip(run_estimators(&cases)) {
-        assert!(actual <= u64::from(parameters.proven_security_level()), "{parameters:?}");
+        assert!(
+            actual <= u64::from(parameters.proven_security_level().unwrap()),
+            "{parameters:?}"
+        );
         let exhaustive = exhaustive_level(parameters);
         assert!(actual <= exhaustive && exhaustive - actual <= 1, "{parameters:?}");
     }

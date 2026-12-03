@@ -197,11 +197,9 @@ impl VmWitness {
         let heights: [usize; MIDEN_AIR_COUNT] =
             [core_height, chiplets_height, eidos_compression_height, byte_pair_lookup_rows];
         validate_heights_within_max_trace_len(&heights)?;
-        let estimated_bytes =
-            budget.prover_peak_bytes(&heights).ok_or(ExecutionError::ProverMemoryExceeded {
-                estimated_bytes: u64::MAX,
-                budget_bytes: max_prover_memory_bytes,
-            })?;
+        let estimated_bytes = budget
+            .prover_peak_bytes(&heights)
+            .ok_or(ExecutionError::ProverMemoryEstimateOverflow)?;
         if estimated_bytes > max_prover_memory_bytes {
             return Err(ExecutionError::ProverMemoryExceeded {
                 estimated_bytes,

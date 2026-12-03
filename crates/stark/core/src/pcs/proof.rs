@@ -10,7 +10,7 @@ use crate::{
     pcs::{
         deep::proof::DeepProof, fri::proof::FriProof, params::PcsParams, verifier::CommitmentGroup,
     },
-    transcript::{TranscriptError, VerifierChannel},
+    transcript::VerifierChannel,
 };
 
 /// Structured view of the full PCS sub-proof.
@@ -61,14 +61,14 @@ where
         domain: &LiftedDomain<L::F>,
         eval_points: [EF; N],
         channel: &mut Ch,
-    ) -> Result<Self, TranscriptError>
+    ) -> Result<Self, super::verifier::PcsError>
     where
         L::F: TwoAdicField,
         Ch: VerifierChannel<F = L::F, Commitment = L::Commitment>,
     {
         let log_lde_height = domain.log_lde_height();
         if commitments.is_empty() {
-            return Err(TranscriptError::NoMoreFields);
+            return Err(super::verifier::PcsError::NoCommitments);
         }
 
         let deep_commitments: Vec<_> = commitments
@@ -82,6 +82,9 @@ where
             channel,
         )?;
 
+        if commitments.last().is_some_and(|group| group.mask) {
+            let _: EF = channel.sample_algebra_element();
+        }
         let fri_proof = FriProof::read_from_channel(&params.fri, domain, channel)?;
 
         let query_pow_witness = channel.grind(params.query_pow_bits())?;
@@ -95,16 +98,25 @@ where
 
         let deep_witnesses: Vec<_> = commitments
             .iter()
-            .map(|group| {
-                lmcs.read_lifted_batch_proof(
-                    &group.widths,
-                    &tree_indices,
-                    group.log_height,
-                    channel,
-                )
-                .map_err(|e| match e {
-                    LmcsError::TranscriptError(te) => te,
-                    _ => TranscriptError::NoMoreFields,
+            .enumerate()
+            .map(|(tree, group)| {
+                use crate::pcs::deep::verifier::DeepError;
+                let mut parse = || {
+                    let leaves = tree_indices.project(group.log_height, group.setup_stride)?;
+                    let mask_width =
+                        crate::util::align::aligned_len(EF::DIMENSION, lmcs.alignment());
+                    lmcs.read_batch_proof_with_salt(
+                        &group.query_widths(mask_width),
+                        group.salt_width,
+                        &leaves,
+                        channel,
+                    )
+                };
+                parse().map_err(|source| match source {
+                    LmcsError::TranscriptError(error) => error.into(),
+                    source => {
+                        super::verifier::PcsError::from(DeepError::LmcsError { source, tree })
+                    },
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -115,17 +127,20 @@ where
 
         let mut fri_witnesses = Vec::with_capacity(num_rounds);
         let mut round_indices = tree_indices;
-        for _round in 0..num_rounds {
+        for round in 0..num_rounds {
             round_indices.shrink_depth(log_arity);
             let base_width = arity * EF::DIMENSION;
             // FRI round openings are unaligned, so use the base width directly.
             let round_widths = [base_width];
-            let batch = lmcs.read_batch_proof(&round_widths, &round_indices, channel).map_err(
-                |e| match e {
-                    LmcsError::TranscriptError(te) => te,
-                    _ => TranscriptError::NoMoreFields,
-                },
-            )?;
+            let batch =
+                lmcs.read_batch_proof(&round_widths, &round_indices, channel).map_err(
+                    |source| match source {
+                        LmcsError::TranscriptError(error) => super::verifier::PcsError::from(error),
+                        source => super::verifier::PcsError::from(
+                            super::fri::verifier::FriError::LmcsError { source, round },
+                        ),
+                    },
+                )?;
             fri_witnesses.push(batch);
         }
 

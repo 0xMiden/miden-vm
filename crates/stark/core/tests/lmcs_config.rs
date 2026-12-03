@@ -1,10 +1,9 @@
 //! External-crate construction of the public LMCS configurations.
 //!
-//! `LmcsConfig` and `HidingLmcsConfig` are public types, so downstream crates
-//! must be able to construct them through their public constructors.
+//! Downstream crates use the same configuration for unsalted and salted commitments.
 
 use miden_crypto::hash::stateful::StatefulSponge;
-use miden_stark::lmcs::{config::LmcsConfig, hiding_config::HidingLmcsConfig};
+use miden_stark::lmcs::{Lmcs, config::LmcsConfig};
 use p3_field::Field;
 use p3_goldilocks::{Goldilocks, Poseidon2Goldilocks};
 use p3_symmetric::TruncatedPermutation;
@@ -21,13 +20,8 @@ fn constructs_public_lmcs_configs_from_external_crate() {
     let perm = Perm::new_from_rng_128(&mut rng);
     let sponge = Sponge::new(perm.clone());
     let compress = Compress::new(perm);
-    let _: LmcsConfig<PackedFelt, PackedFelt, Sponge, Compress, 12, 4> =
+    let config: LmcsConfig<PackedFelt, PackedFelt, Sponge, Compress, 12, 4> =
         LmcsConfig::new(sponge, compress);
-
-    let mut rng = SmallRng::seed_from_u64(8);
-    let perm = Perm::new_from_rng_128(&mut rng);
-    let sponge = Sponge::new(perm.clone());
-    let compress = Compress::new(perm);
-    let _: HidingLmcsConfig<PackedFelt, PackedFelt, Sponge, Compress, SmallRng, 12, 4, 4> =
-        HidingLmcsConfig::new(sponge, compress, rng);
+    assert_eq!(config.salt_width(), 0);
+    assert_eq!(config.with_salt_width(4).salt_width(), 4);
 }

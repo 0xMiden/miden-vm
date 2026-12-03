@@ -81,6 +81,10 @@ pub enum ExecutionError {
     Internal(&'static str),
     #[error("operand stack depth {depth} exceeds the maximum of {max}")]
     StackDepthLimitExceeded { depth: usize, max: usize },
+    /// The trace dimensions or their prover allocation estimate exceed supported limits.
+    #[error("prover memory estimate exceeds supported trace dimensions")]
+    ProverMemoryEstimateOverflow,
+
     /// This means trace generation would go over the configured row limit.
     ///
     /// In parallel trace building, this is used for core-row prechecks and chiplet overflow.

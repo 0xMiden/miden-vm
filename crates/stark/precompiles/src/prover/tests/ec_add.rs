@@ -19,7 +19,7 @@ use miden_core::{
     utils::{Matrix, RowMajorMatrix},
 };
 use miden_stark::{
-    Preprocessed, ProverInstance, VerifierInstance,
+    Preprocessed, VerifierInstance,
     air::{MultiAir, ProverStatement, ReductionError, Statement},
     lookup::Challenges,
 };
@@ -255,11 +255,10 @@ impl EcStackTraces {
         let prover_statement = self.prover_statement();
         // The subset includes BytePairLut, which declares preprocessed
         // columns, so the bundle is `Some`.
-        let preprocessed = Preprocessed::build(prover_statement.statement(), &config);
+        let preprocessed = Preprocessed::build(prover_statement.statement().airs(), &config)
+            .expect("valid setup domain");
         let (output, statement) =
-            ProverInstance::new(&config, prover_statement, preprocessed.as_ref())
-                .expect("preprocessed bundle matches the declared columns")
-                .prove(test_challenger())
+            miden_stark::prove(&config, prover_statement, preprocessed.as_ref(), test_challenger())
                 .expect("prove");
 
         let digest = VerifierInstance::new(

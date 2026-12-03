@@ -35,6 +35,8 @@ pub(crate) const LOOKUP_POW_BITS: u32 = 0;
 /// Constructing this type directly does not authenticate its contents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProofSecurityParameters {
+    /// Whether verification used the blinded layout and its masked DEEP composition.
+    pub blinded: bool,
     /// Protocol parameters bound by the proof transcript.
     pub protocol_params: ProtocolParams,
     /// Log2 of the configured final FRI polynomial degree.
@@ -182,7 +184,7 @@ impl ProofSecurityParameters {
         self.conjectured_security_report().security_level()
     }
 
-    /// Computes proven round-by-round security bounds in both decoding regimes.
+    /// Computes proven round-by-round security bounds for the ordinary layout.
     ///
     /// Plonky3 selects the list-decoding proximity parameter from the complete bound, including
     /// DEEP column batching, and the report keeps both regimes with their binding terms. Like the
@@ -192,7 +194,10 @@ impl ProofSecurityParameters {
     /// The Eidos sampling support is rounded down to 125 bits, which also covers rejecting
     /// base-field OOD points. Lookup challenges follow the main-trace commitment, so each
     /// list-decoding candidate is composed with the lookup term charged its own list size.
-    pub fn proven_security_report(&self) -> ProvenSecurityReport {
+    pub fn proven_security_report(&self) -> Option<ProvenSecurityReport> {
+        if self.blinded {
+            return None;
+        }
         use p3_security::{
             proximity::{list_size_ldr_m, list_size_udr},
             stark::proven_security_report,
@@ -219,12 +224,12 @@ impl ProofSecurityParameters {
                 proven_security_report(&ldt, &air, &shape, &lookup(list_size), &grinding).ldr
             })
             .max_by(|a, b| a.security_bits().total_cmp(&b.security_bits()));
-        ProvenSecurityReport { udr, ldr }
+        Some(ProvenSecurityReport { udr, ldr })
     }
 
     /// Returns the stronger proven security bound, in whole bits rounded down.
-    pub fn proven_security_level(&self) -> u32 {
-        self.proven_security_report().security_bits() as u32
+    pub fn proven_security_level(&self) -> Option<u32> {
+        self.proven_security_report().map(|report| report.security_bits() as u32)
     }
 
     /// Plonky3 inputs shared by both proven regimes.

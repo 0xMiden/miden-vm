@@ -285,6 +285,14 @@ where
             });
         }
         for (idx, trace) in traces.iter().enumerate() {
+            let width = trace.width();
+            if width == 0 || !trace.values.len().is_multiple_of(width) {
+                return Err(InstanceError::InvalidTraceMatrix {
+                    air: idx,
+                    width,
+                    elements: trace.values.len(),
+                });
+            }
             let h = trace.height();
             if h < 2 {
                 return Err(InstanceError::TraceHeightTooSmall { air: idx, height: h });
@@ -353,6 +361,13 @@ pub enum InstanceError {
         max = u8::MAX as usize + 1
     )]
     TooManyInstances { count: usize },
+
+    #[error("AIR {air}: matrix width {width} does not divide its {elements} elements into rows")]
+    InvalidTraceMatrix {
+        air: usize,
+        width: usize,
+        elements: usize,
+    },
 
     #[error("AIR {air}: trace width = {actual}, but air.width() = {expected}")]
     TraceWidthMismatch {

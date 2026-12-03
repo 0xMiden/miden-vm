@@ -133,7 +133,10 @@ impl VerifyCmd {
             |precompile_parameters| {
                 (
                     vm_security_level.0.min(precompile_parameters.conjectured_security_level()),
-                    vm_security_level.1.min(precompile_parameters.proven_security_level()),
+                    vm_security_level
+                        .1
+                        .zip(precompile_parameters.proven_security_level())
+                        .map(|(a, b)| a.min(b)),
                 )
             },
         );
@@ -165,8 +168,11 @@ impl VerifyCmd {
 }
 
 /// Formats `(conjectured, proven)` whole-bit security levels.
-fn format_security_level((conjectured, proven): (u32, u32)) -> String {
-    format!("{conjectured} bits conjectured, {proven} bits proven")
+fn format_security_level((conjectured, proven): (u32, Option<u32>)) -> String {
+    match proven {
+        Some(proven) => format!("{conjectured} bits conjectured, {proven} bits proven"),
+        None => format!("{conjectured} bits conjectured, proven bound unavailable"),
+    }
 }
 
 /// Validates that `kernel_path` has a `.masm` or `.masp` extension, without touching the

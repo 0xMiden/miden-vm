@@ -176,6 +176,16 @@ fn build_verifier_advice(
         )
         .map_err(|err| PvmRecursiveVerifierInputsError::ProofDeserialization(err.to_string()))?;
 
+    if proof_data.is_blinded() {
+        return Err(PvmRecursiveVerifierInputsError::InvalidProofShape(
+            "blinded inner proofs are unsupported",
+        ));
+    }
+    if Some(proof_data.log_capacity()) != proof_data.log_trace_heights().iter().max().copied() {
+        return Err(PvmRecursiveVerifierInputsError::InvalidProofShape(
+            "recursive PVM requires canonical capacity",
+        ));
+    }
     let public_root = claim.root();
     let statement = Statement::new(
         ChipletMultiAir::new(),

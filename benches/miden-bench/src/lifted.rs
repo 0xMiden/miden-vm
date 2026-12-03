@@ -3,7 +3,7 @@
 use std::fmt;
 
 use miden_stark::{
-    ProverInstance, StarkConfig, VerifierInstance,
+    StarkConfig, VerifierInstance,
     air::{BaseAir, LiftedAir, LiftedAirBuilder, MultiAir, ProverStatement, Statement},
     testing::airs::{blake3::LiftedBlake3Air, keccak::LiftedKeccakAir, miden::DummyMidenAir},
 };
@@ -127,11 +127,11 @@ where
     let statement =
         Statement::new(BenchMultiAir { airs }, Vec::new(), Vec::new()).expect("statement");
     let prover_statement = ProverStatement::new(statement, traces).expect("prover statement");
-    let prover_instance =
-        ProverInstance::new(config, prover_statement, None).expect("no preprocessed columns");
 
-    let (output, statement) = trace_span!(target: "miden::bench", "prove")
-        .in_scope(|| prover_instance.prove(config.challenger()).expect("proving failed"));
+    let (output, statement) = trace_span!(target: "miden::bench", "prove").in_scope(|| {
+        miden_stark::prove(config, prover_statement, None, config.challenger())
+            .expect("proving failed")
+    });
 
     let result = RunResult {
         proof_size_bytes: output.proof.size_in_bytes(),

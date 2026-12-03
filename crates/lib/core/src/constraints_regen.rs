@@ -454,9 +454,11 @@ fn render_vm_parameters(
 
     let and8_log_height =
         miden_air_definitions::vm::and8_lookup::columns::LOG_AND8_LOOKUP_TRACE_HEIGHT;
-    let tree_depth = u32::from(and8_log_height) + u32::from(config::pcs_params().log_blowup());
+    let logical_depth = u32::from(and8_log_height) + u32::from(config::pcs_params().log_blowup());
+    let setup_stride = config::EIDOS_LOG_SETUP_EXPANSION;
+    let tree_depth = logical_depth + u32::from(setup_stride);
     let index_mask = 1u64
-        .checked_shl(tree_depth)
+        .checked_shl(logical_depth)
         .and_then(|size| u32::try_from(size - 1).ok())
         .ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidData, "AND8 LDE depth exceeds u32 indices")
@@ -468,6 +470,7 @@ fn render_vm_parameters(
     .unwrap();
     writeln!(output, "pub const AND8_LOOKUP_LOG_HEIGHT = {and8_log_height}").unwrap();
     writeln!(output, "pub const PREPROCESSED_TREE_DEPTH = {tree_depth}").unwrap();
+    writeln!(output, "pub const PREPROCESSED_LOG_STRIDE = {setup_stride}").unwrap();
     writeln!(output, "pub const PREPROCESSED_INDEX_MASK = {index_mask}").unwrap();
 
     let air_names = AIRS.iter().map(|air| air.name()).collect::<Vec<_>>().join(", ");

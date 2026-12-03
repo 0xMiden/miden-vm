@@ -11,6 +11,8 @@ pub use miden_stark::{config::RelationDigest, pcs::PcsParams};
 
 /// Base-two logarithm of the low-degree extension blowup used by canonical VM proofs.
 pub const LOG_BLOWUP: u8 = 3;
+/// Fixed extra capacity of the Eidos public setup.
+pub const EIDOS_LOG_SETUP_EXPANSION: u8 = 1;
 /// Log2 of the FRI folding arity (arity = 4).
 pub const LOG_FOLDING_ARITY: u8 = 2;
 /// Log2 of the final polynomial degree (degree = 128).
@@ -79,10 +81,10 @@ pub const BLAKE3_PREPROCESSED_COMMITMENT: [u8; 32] = [
     199, 30, 220, 145, 185, 5, 104, 155, 67, 55, 138, 126,
 ];
 pub const EIDOS_PREPROCESSED_COMMITMENT: [u64; 4] = [
-    1070440981155119101,
-    2022626773377316756,
-    6941685244114430330,
-    5172579525468662096,
+    3268285702132900039,
+    8900192918451096095,
+    8654797968353347570,
+    6450789483337207225,
 ];
 pub const KECCAK_PREPROCESSED_COMMITMENT: [u64; 4] = [
     8953595915908445159,

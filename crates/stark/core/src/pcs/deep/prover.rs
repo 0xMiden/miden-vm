@@ -39,6 +39,32 @@ pub struct DeepPoly<EF> {
     pub(crate) deep_evals: Vec<EF>,
 }
 
+/// A natural stride in a two-adic coset is a prefix in bit-reversed storage.
+struct Prefix<'a, M> {
+    inner: &'a M,
+    height: usize,
+}
+
+impl<F: Field, M: Matrix<F>> Matrix<F> for Prefix<'_, M> {
+    fn width(&self) -> usize {
+        self.inner.width()
+    }
+    fn height(&self) -> usize {
+        self.height
+    }
+    unsafe fn row_unchecked(
+        &self,
+        row: usize,
+    ) -> impl IntoIterator<Item = F, IntoIter = impl Iterator<Item = F> + Send + Sync> {
+        // Safety: the prefix never exceeds the underlying matrix height.
+        unsafe { self.inner.row_unchecked(row) }
+    }
+    unsafe fn row_slice_unchecked(&self, row: usize) -> impl core::ops::Deref<Target = [F]> {
+        // Safety: the prefix never exceeds the underlying matrix height.
+        unsafe { self.inner.row_slice_unchecked(row) }
+    }
+}
+
 impl<EF> DeepPoly<EF> {
     /// Construct `Q(X)` by evaluating trace trees at the opening points.
     ///
@@ -56,6 +82,8 @@ impl<EF> DeepPoly<EF> {
         domain: &LiftedDomain<L::F>,
         trace_trees: &[&L::Tree<M>],
         eval_points: [EF; N],
+        setup_stride: u8,
+        blinded: bool,
         channel: &mut Ch,
     ) -> Self
     where
@@ -65,34 +93,53 @@ impl<EF> DeepPoly<EF> {
         M: Matrix<L::F>,
         Ch: ProverChannel<F = L::F, Commitment = L::Commitment>,
     {
-        assert!(!trace_trees.is_empty(), "at least one trace tree required");
-        let lde_height = domain.lde_height();
-        assert!(
-            trace_trees
-                .iter()
-                .all(|tree| tree.height().is_power_of_two() && tree.height() <= lde_height),
-            "tree heights must be powers of two ≤ the max LDE height"
-        );
-        assert!(
-            trace_trees.iter().any(|tree| tree.height() == lde_height),
-            "at least one tree must fill the max LDE height"
-        );
+        let alignment = trace_trees[0].alignment();
+        let last_group = trace_trees.len() - 1;
+        let matrices: Vec<Vec<&M>> = trace_trees
+            .iter()
+            .enumerate()
+            .map(|(i, tree)| {
+                assert_eq!(tree.alignment(), alignment);
+                let query_only = usize::from(i == last_group && blinded);
+                tree.leaves()[..tree.leaves().len() - query_only].iter().collect()
+            })
+            .collect();
 
         let coset_points = domain.lde_coset().bit_reversed_points();
-        let log_blowup = domain.log_blowup();
-
-        let matrices_groups: Vec<Vec<&M>> =
-            trace_trees.iter().map(|tree| tree.leaves().iter().collect()).collect();
-
         let quotient = PointQuotients::new(FieldArray::from(eval_points), &coset_points);
-        let batched_evals = trace_span!(target: "miden::vm::prove", "evaluate at OOD points")
-            .in_scope(|| quotient.batch_eval_lifted(&matrices_groups, &coset_points, log_blowup));
-        // DEEP assembly reads only the point quotients, not the domain points themselves.
-        drop(coset_points);
-
-        let (deep_poly, _evals) =
-            Self::from_evals::<L, M, N, Ch>(params, trace_trees, batched_evals, &quotient, channel);
-        deep_poly
+        let log_blowup = domain.log_blowup();
+        let mut deep = if setup_stride == 0 {
+            let evals = quotient.batch_eval_lifted(&matrices, &coset_points, log_blowup);
+            Self::from_evals::<L, M, N, Ch>(params, alignment, &matrices, evals, &quotient, channel)
+        } else {
+            let views: Vec<Vec<_>> = matrices
+                .iter()
+                .enumerate()
+                .map(|(i, group)| {
+                    let stride = if i == 0 { setup_stride } else { 0 };
+                    group
+                        .iter()
+                        .map(|&inner| Prefix { height: inner.height() >> stride, inner })
+                        .collect()
+                })
+                .collect();
+            let refs: Vec<Vec<_>> = views.iter().map(|group| group.iter().collect()).collect();
+            let evals = quotient.batch_eval_lifted(&refs, &coset_points, log_blowup);
+            Self::from_evals::<L, _, N, Ch>(params, alignment, &refs, evals, &quotient, channel)
+        };
+        if blinded {
+            let scale: EF = channel.sample_algebra_element();
+            let leaves = trace_trees[last_group].leaves();
+            let mask = leaves.last().expect("the quotient group includes the DEEP mask");
+            assert_eq!(mask.height(), domain.lde_height());
+            assert_eq!(mask.width(), EF::DIMENSION);
+            deep.deep_evals.par_iter_mut().enumerate().for_each(|(row, value)| {
+                let row = mask.row_slice(row).expect("mask row exists");
+                let mask = EF::from_basis_coefficients_slice(&row).expect("mask width checked");
+                *value = mask + scale * *value;
+            });
+        }
+        deep
     }
 
     /// Construct `Q(X)` from committed matrices and batched evaluations at N opening points.
@@ -114,13 +161,14 @@ impl<EF> DeepPoly<EF> {
     ///
     /// Implementation note: we fuse a sign change into the per-column coefficient stream
     /// so reduction and quotient assembly can share a single traversal over the domain.
-    pub fn from_evals<L, M, const N: usize, Ch>(
+    fn from_evals<L, M, const N: usize, Ch>(
         params: DeepParams,
-        trace_trees: &[&L::Tree<M>],
+        alignment: usize,
+        matrices_groups: &[Vec<&M>],
         batched_evals: RowList<FieldArray<EF, N>>,
         quotient: &PointQuotients<L::F, EF, N>,
         channel: &mut Ch,
-    ) -> (Self, RowList<FieldArray<EF, N>>)
+    ) -> Self
     where
         L: Lmcs,
         L::F: TwoAdicField,
@@ -128,22 +176,6 @@ impl<EF> DeepPoly<EF> {
         M: Matrix<L::F>,
         Ch: ProverChannel<F = L::F, Commitment = L::Commitment>,
     {
-        // The alignment of the trees defines the number of virtual zero-values columns were
-        // inserted while hashing the rows of the matrices. The prover pads the opened rows of each
-        // matrix with zeros, so that the length of the row is a multiple of the alignment.
-        // The alignment is tied to the underlying cryptographic permutation's rate.
-        let alignment =
-            trace_trees.first().expect("at least one tree must be provided").alignment();
-        assert!(
-            trace_trees.iter().all(|tree| tree.alignment() == alignment),
-            "mixed trace tree alignments are not supported"
-        );
-
-        // Collect LDE matrices grouped by commitment. Each matrix is at its
-        // committed tree height; shorter groups are lifted when combined/opened.
-        let matrices_groups: Vec<Vec<&M>> =
-            trace_trees.iter().map(|tree| tree.leaves().iter().collect()).collect();
-
         // 1. Bind the prover's OOD evaluation claims into the Fiat-Shamir transcript. The DEEP
         //    challenges (alpha, beta) are derived after this, so a cheating prover cannot adapt its
         //    claims to the challenges. Each matrix row is zero-padded to the tree alignment,
@@ -312,7 +344,7 @@ impl<EF> DeepPoly<EF> {
                 neg_f_reduced // now contains deep_evals
             });
 
-        (Self { deep_evals }, batched_evals)
+        Self { deep_evals }
     }
 }
 

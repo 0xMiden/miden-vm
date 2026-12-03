@@ -43,7 +43,6 @@ const PRUNED_LAYERS: usize = 4;
 /// * `D` – digest element type.
 /// * `M` – matrix type. Must implement [`Matrix<F>`].
 /// * `DIGEST_ELEMS` – number of elements in one digest.
-/// * `SALT_ELEMS` – number of salt elements per leaf (0 = non-hiding, >0 = hiding).
 ///
 /// Unlike the standard `MerkleTree`, this uniform variant requires:
 /// - **All matrix heights must be powers of two**
@@ -83,7 +82,7 @@ const PRUNED_LAYERS: usize = 4;
 /// `prove_batch` streams exact transcript hints in the format expected by
 /// [`Lmcs::open_batch`](crate::lmcs::Lmcs::open_batch):
 /// - For each unique tree index **in sorted tree index order** (ascending, deduplicated): one row
-///   per committed matrix (in committed matrix order), then `SALT_ELEMS` field elements of salt.
+///   per committed matrix (in committed matrix order), then the configured field elements of salt.
 /// - Each row is padded with explicit zeros to the LMCS alignment. This allows verifiers to absorb
 ///   fixed-size chunks without special-casing the final partial chunk; padding is not enforced to
 ///   be zero.
@@ -97,7 +96,7 @@ const PRUNED_LAYERS: usize = 4;
 /// This generally shouldn't be used directly. If you're using a Merkle tree as an MMCS,
 /// see the MMCS wrapper types.
 #[derive(Debug)]
-pub struct LiftedMerkleTree<F, D, M, const DIGEST_ELEMS: usize, const SALT_ELEMS: usize = 0> {
+pub struct LiftedMerkleTree<F, D, M, const DIGEST_ELEMS: usize> {
     /// All committed matrices in insertion order.
     ///
     /// Matrices must be sorted by height (shortest to tallest) and all heights must be
@@ -116,15 +115,14 @@ pub struct LiftedMerkleTree<F, D, M, const DIGEST_ELEMS: usize, const SALT_ELEMS
     /// are not stored; openings rebuild the parts they need from `leaves` and `salt`.
     digest_layers: Vec<Vec<[D; DIGEST_ELEMS]>>,
 
-    /// Salt matrix for hiding commitment. Each row contains `SALT_ELEMS` random field elements.
-    /// `None` when `SALT_ELEMS = 0` (non-hiding mode).
+    /// Independent random salt per leaf, in physical bit-reversed order.
     salt: Option<RowMajorMatrix<F>>,
     /// Column alignment used for transcript proofs.
     alignment: usize,
 }
 
-impl<F, D, M, const DIGEST_ELEMS: usize, const SALT_ELEMS: usize>
-    LmcsTree<F, Hash<F, D, DIGEST_ELEMS>, M> for LiftedMerkleTree<F, D, M, DIGEST_ELEMS, SALT_ELEMS>
+impl<F, D, M, const DIGEST_ELEMS: usize> LmcsTree<F, Hash<F, D, DIGEST_ELEMS>, M>
+    for LiftedMerkleTree<F, D, M, DIGEST_ELEMS>
 where
     F: Copy + Default + PartialEq + Send + Sync,
     D: Copy + Default + PartialEq + Send + Sync,
@@ -132,6 +130,10 @@ where
 {
     fn root(&self) -> Hash<F, D, DIGEST_ELEMS> {
         Hash::from(self.digest_layers[0][0])
+    }
+
+    fn salt_width(&self) -> usize {
+        self.salt.as_ref().map_or(0, Matrix::width)
     }
 
     fn height(&self) -> usize {
@@ -201,8 +203,7 @@ where
     }
 }
 
-impl<F, D, M, const DIGEST_ELEMS: usize, const SALT_ELEMS: usize>
-    LiftedMerkleTree<F, D, M, DIGEST_ELEMS, SALT_ELEMS>
+impl<F, D, M, const DIGEST_ELEMS: usize> LiftedMerkleTree<F, D, M, DIGEST_ELEMS>
 where
     F: Copy + Default + PartialEq + Send + Sync,
     D: Copy + Default + PartialEq + Send + Sync,
@@ -212,7 +213,7 @@ where
         &self,
         lmcs: &L,
         indices: &TreeIndices,
-    ) -> Result<BatchProof<F, Hash<F, D, DIGEST_ELEMS>, SALT_ELEMS>, LmcsError>
+    ) -> Result<BatchProof<F, Hash<F, D, DIGEST_ELEMS>>, LmcsError>
     where
         L: Lmcs<F = F, Commitment = Hash<F, D, DIGEST_ELEMS>>,
     {
@@ -244,10 +245,10 @@ where
         Ok(BatchProof { openings, witness })
     }
 
-    fn leaf_opening(&self, index: usize) -> LeafOpening<F, SALT_ELEMS> {
+    fn leaf_opening(&self, index: usize) -> LeafOpening<F> {
         LeafOpening {
             rows: self.aligned_rows(index),
-            salt: self.salt(index),
+            salt: self.salt(index).unwrap_or_default().to_vec(),
         }
     }
 
@@ -411,8 +412,7 @@ where
     {
         if let Some(salt) = salt {
             debug_assert_eq!(salt.height(), states.len());
-            debug_assert_eq!(salt.width(), SALT_ELEMS);
-            trace_span!(target: "miden::vm::prove", "absorb salt", height = salt.height(), width = SALT_ELEMS).in_scope(|| {
+            trace_span!(target: "miden::vm::prove", "absorb salt", height = salt.height(), width = salt.width()).in_scope(|| {
                 absorb_matrix::<PF, PD, _, _, WIDTH, DIGEST_ELEMS>(&mut states, salt, h);
             });
         }
@@ -432,31 +432,12 @@ where
         self.alignment
     }
 
-    /// Extract the salt for the given domain index.
-    ///
-    /// Maps `domain_index` to the physical salt row via `bitrev(domain_index)`, matching
-    /// the row that was absorbed during tree construction.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `domain_index` is out of range, or if `SALT_ELEMS > 0` but the tree was
-    /// constructed without salt.
-    pub fn salt(&self, domain_index: usize) -> [F; SALT_ELEMS] {
-        match &self.salt {
-            Some(salt_matrix) => {
-                let physical_index =
-                    reverse_bits_len(domain_index, log2_strict_usize(salt_matrix.height()));
-                let row = salt_matrix.row_slice(physical_index).expect("index must be valid");
-                // Tree construction guarantees salt width == SALT_ELEMS
-                array::from_fn(|i| row[i])
-            },
-            None => {
-                // For SALT_ELEMS == 0, this returns an empty array.
-                // For SALT_ELEMS > 0, this should never be reached if using safe constructors.
-                debug_assert!(SALT_ELEMS == 0, "tree constructed without salt but SALT_ELEMS > 0");
-                [F::default(); SALT_ELEMS]
-            },
-        }
+    /// Borrow the salt at a natural leaf index.
+    pub fn salt(&self, index: usize) -> Option<&[F]> {
+        let salt = self.salt.as_ref()?;
+        let physical_index = reverse_bits_len(index, log2_strict_usize(salt.height()));
+        let start = physical_index * salt.width;
+        Some(&salt.values[start..start + salt.width])
     }
 
     /// Collect upsampled rows for `domain_index` into a flat `RowList` with the given widths.
@@ -491,8 +472,7 @@ where
         L: Lmcs<F = F>,
     {
         let rows = self.rows(domain_index);
-        let salt = self.salt.is_some().then(|| self.salt(domain_index));
-        lmcs.hash(rows.iter_rows().chain(salt.as_ref().map(<[F; SALT_ELEMS]>::as_slice)))
+        lmcs.hash(rows.iter_rows().chain(self.salt(domain_index)))
     }
 
     /// Rebuild the unstored subtree under the deepest stored ancestor of every leaf in `indices`.
@@ -549,8 +529,7 @@ where
     }
 }
 
-impl<F, D, const DIGEST_ELEMS: usize, const SALT_ELEMS: usize>
-    LiftedMerkleTree<F, D, RowMajorMatrix<F>, DIGEST_ELEMS, SALT_ELEMS>
+impl<F, D, const DIGEST_ELEMS: usize> LiftedMerkleTree<F, D, RowMajorMatrix<F>, DIGEST_ELEMS>
 where
     F: Copy + Default + PartialEq + Send + Sync,
     D: Copy + Default + PartialEq + Send + Sync,
@@ -830,12 +809,9 @@ mod tests {
 
     use super::*;
     use crate::{
-        lmcs::{
-            hiding_config::HidingLmcsConfig,
-            tests::{build_leaves_single, roundtrip_open_batch},
-        },
+        lmcs::tests::{build_leaves_single, roundtrip_open_batch},
         testing::configs::goldilocks_poseidon2::{
-            self as gl, Compress, DIGEST, Felt, PackedFelt, RATE, Sponge, WIDTH,
+            self as gl, DIGEST, Felt, PackedFelt, RATE, Sponge, WIDTH,
         },
         util::align::aligned_len,
     };
@@ -961,18 +937,7 @@ mod tests {
     /// lifting, alignment, salt) would produce an invalid proof.
     #[test]
     fn pruned_trees_open_against_their_roots() {
-        let (_, sponge, compress) = gl::test_components();
-        let lmcs = gl::test_lmcs();
-        let hiding = HidingLmcsConfig::<
-            PackedFelt,
-            PackedFelt,
-            Sponge,
-            Compress,
-            SmallRng,
-            WIDTH,
-            DIGEST,
-            4,
-        >::new(sponge, compress, SmallRng::seed_from_u64(1));
+        let lmcs = gl::test_lmcs().with_salt_width(4);
         let mut rng = SmallRng::seed_from_u64(2);
 
         // Lifted matrices, 2^8 leaves. The queries share a pruned subtree (16, 17, 30), sit alone
@@ -992,9 +957,10 @@ mod tests {
         assert_eq!(aligned.digest_layers.len(), stored_layers);
         roundtrip_open_batch(&lmcs, &aligned, &indices).expect("aligned opening should verify");
 
-        let salted = hiding.build_tree(matrices);
+        let salt = RowMajorMatrix::rand(&mut rng, 256, 4);
+        let salted = lmcs.build_aligned_with_optional_salt(matrices, Some(salt));
         assert_eq!(salted.digest_layers.len(), stored_layers);
-        roundtrip_open_batch(&hiding, &salted, &indices).expect("salted opening should verify");
+        roundtrip_open_batch(&lmcs, &salted, &indices).expect("salted opening should verify");
 
         // A tree no taller than 2^PRUNED_LAYERS keeps only its root.
         let short = lmcs.build_tree(vec![RowMajorMatrix::<Felt>::rand(&mut rng, 8, 3)]);

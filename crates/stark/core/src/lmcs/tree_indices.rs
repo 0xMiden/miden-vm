@@ -84,6 +84,17 @@ impl TreeIndices {
         Ok(leaf_indices)
     }
 
+    /// Project domain indices to the physical leaves of a possibly denser tree.
+    pub(crate) fn project(&self, depth: u8, stride: u8) -> Result<Self, LmcsError> {
+        let logical_depth = depth.checked_sub(stride).ok_or(LmcsError::InvalidProof)?;
+        let folded = self.fold_to_depth(logical_depth)?;
+        Self::new(folded.iter().map(|&i| i << stride), depth)
+    }
+
+    pub(crate) fn projected_leaf(index: usize, depth: u8, stride: u8) -> usize {
+        (index & ((1usize << (depth - stride)) - 1)) << stride
+    }
+
     /// Re-key leaf-keyed values back to the original query indices.
     ///
     /// Each query index maps to the leaf selected by its low `target_depth` bits;

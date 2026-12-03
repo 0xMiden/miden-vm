@@ -23,6 +23,7 @@ concurrent = ["std", "miden-air/concurrent", "miden-stark/concurrent"]
 prover = ["dep:tracing"]
 
 [dependencies]
+rand.workspace = true
 miden-air.workspace = true
 miden-air-definitions.workspace = true
 miden-core.workspace = true

@@ -42,3 +42,134 @@ at runtime.
 constants live in `miden_air::vm::security`; this backend's `security` module constructs the
 VM-specific inputs to the shared estimator. Generic configuration factories and security estimators
 live in `miden_stark::{config,security}`.
+
+## Native blinded proofs
+
+The Eidos VM prover accepts a caller-owned cryptographic RNG and uses the existing
+trace builder. The verifier accepts the blinded layout for an empty deferred
+precompile obligation. Ordinary recursive verification uses the same public And8
+setup root, projecting its queries onto the even leaves of that setup. The
+recursive advice boundary accepts the canonical ordinary layout.
+
+### Restricting the lifted relation to original blocks
+
+Let `L = N / 2` be the global AIR row count in a blinded proof. An AIR at
+original height `n` uses selectors at `X^(L/n)` and rotates by the global
+`L`-row generator. Public tables, periodic columns and first/last row constraints
+repeat with period `n`. Every block uses the same public inputs and auxiliary
+scalar claims. An interior transition is unchanged when a block is extracted.
+At its final row the successor changes from the next block's first row to the
+same block's first row.
+
+- Core ends in HALT with the operation-batch flags inactive. Chiplets ends in
+  padding with its controller marker zero and starts with a controller start row.
+  These boundary constraints eliminate the main successor dependencies at the
+  wrap. And8 reads the current row of the fixed table.
+- Every block starts the cyclic LogUp accumulator at zero. Changing to the
+  block's own first row therefore preserves the last recurrence and its claimed
+  normalized sum. The external reduction multiplies each claim by that AIR's
+  original height, so it applies to the selected blocks with the same claims.
+- EidosCompression has whole compression cycles in each block. The footer cycle
+  advance is transition-gated, and the fingerprint register reads a zero
+  successor at every cycle start. The remaining successor read is the missing
+  rotation result in the last narrow lookup pair. Both slots of that pair have
+  zero multiplicity on the final footer. Its entire column constraint there is
+  `d0 * d1 * aux = 0`. Since the main commitment precedes the lookup challenges,
+  each denominator on the lifted terminal edge is affine and monic in lookup
+  alpha for fixed lookup beta and trace. Except for a zero denominator on that
+  edge, the constraint forces `aux = 0`. Then the constraint holds after replacing
+  the successor, including if the new denominator vanishes. Across the lifted
+  Eidos trace the exceptional event is bounded by two possible alpha roots per
+  block boundary under the challenger sampling bound. This is a lookup soundness
+  event. It does not require the verifier to see the private repetition factors.
+
+The generated AIR dependency test specializes the terminal constraints using
+the boundary conditions above and identifies the one Eidos denominator that
+needs this cancellation.
+
+### Encoder sizing
+
+The provisional encoder uses `m = n*r` repeated rows and `K = 2m`
+coefficient slots. The witness mask needs `h <= m`. The degree envelope for
+the AIR quotient also needs `(D+1)(h-1) + 1 + r <= m`. Proving checks the
+interpolated aggregate quotient against its exclusive degree bound before
+sampling any quotient mask. The capacity convention awaits protocol sign-off.
+
+For maximal-degree AIRs with `D > 1`, the blinded prover can evaluate the
+constraints on `D + 1` cosets of size `m`. The first `D` give the quotient
+residues used for chunk reconstruction. One extra coset recovers the high
+coefficients needed to correlate the masks. The prover checks divisibility
+on the original trace rows and bounds the numerator degree symbolically.
+If either check fails, it evaluates the full `2D` cosets so the degree
+diagnostic sees the same polynomial as full-grid interpolation. Lower-degree
+AIRs use their own full native grids before lifting into the aggregate.
+
+### Transcript hiding under the accepted Eidos model
+
+The hiding claim is relative to the public proof shape and the LogUp sums.
+The simulator receives the sums for the sampled lookup challenges. AIR-level
+LogUp privacy is deferred.
+
+For 27 queries, forming quotient values requires masked witness rows at each
+query and its successor and at `z, zω, zω²`. That is at most 54 base points and
+three quadratic points per native base-field column, hence at most 60 base-field
+conditions. The VM rounds this bound up to `h = 64`. The mask vanishing factor is
+nonzero at those points after projection to each native domain. Interpolation
+over distinct base points and quadratic minimal polynomials gives jointly
+uniform mask evaluations, with repeated or conjugate points sharing conditions.
+[VM budget policy](src/setup.rs)
+
+In the hiding-commitment hybrid, these masked witness values determine the
+quotient at both OOD points and all queried rows. The correlated chunk masks
+make the opened chunk values uniform subject to quotient reconstruction. At a
+reconstruction node the matching chunk equals the quotient and the other chunks
+vary freely. To recover the two base-field limbs of the quotient at an OOD
+point, evaluate it there and at its conjugate using the same AIR challenges.
+Conjugating the masked trace limb evaluations supplies the extra inputs. Each
+independent chunk mask has at most 31 conditions per base-field limb from the
+27 query points and the two quadratic OOD points.
+
+The independent full-capacity DEEP mask `R` makes the polynomial
+`S = R + γd` given to FRI uniform, where `d` is the DEEP composition. The
+simulator samples `S`, runs FRI and grinding, and extends its earlier trace
+and quotient samples at the resulting query indices. At those indices it
+opens `R(x) = S(x) - γd(x)`.
+
+The accepted Eidos model uses one shared family of programmable ideal
+512-bit permutations indexed by the full message block, with forward and
+inverse access. Merkle hashing, Fiat–Shamir, and raw Eidos and XOF calls
+share this family and retain Eidos's output folding and masking. Public
+setup uses the same modeled primitive.
+
+For each private tree in each proof, the prover draws a fresh secret 256-bit
+ChaCha12 key from the caller's securely seeded private CSPRNG. Each chunk of
+the physical salt matrix uses its chunk index as the stream ID under that key.
+The prover accepts 64-bit words below the Goldilocks prime and redraws rejected
+words from the same stream. The hiding argument first replaces the caller's
+output with independent random bits, then replaces the ChaCha12 streams with
+independent random bytes. In this last hybrid, rejection sampling gives each
+leaf four independent uniform Goldilocks elements. Opening selected leaves
+reveals their salts in both the real proof and the hybrid.
+
+The private leaf hash absorbs these four elements in a dedicated, zero-padded
+final block. The simulator samples private leaf digests first and uses the
+resulting roots in the actual transcript and grinding schedule. On opening a
+leaf, it computes the chaining value from the simulated row and programs that
+input to a uniformly sampled permutation output with the preselected digest.
+[Eidos leaf hashing](../../crypto/src/hash/eidos/lmcs.rs)
+
+For `M` salted leaves and a classical budget of `Q` other primitive calls,
+the error from simulating salted commitments in this hybrid is at most
+`(M*Q + binom(M, 2)) / p^4`, where `p = 2^64 - 2^32 + 1` is the Goldilocks
+prime. The first term covers calls using a still-hidden salt block at any
+chaining value. The second covers duplicate salts. Count both honest and
+adversarial calls, including all attempted grinding lanes. There are three
+salted trees with `8N` leaves each for
+coefficient capacity `N`. The field ceiling gives `M <= 3 * 2^32`. At
+`Q = 2^64`, the salt term is approximately `2^-158.4`. For the implemented
+prover, add the caller CSPRNG's distinguishing advantage and the advantage of
+distinguishing ChaCha12 streams from independent random bytes across all tree
+keys, stream IDs, and output bytes used in the proofs under consideration.
+[Domain ceiling](../core/src/domain.rs)
+
+The masked profile's soundness grade remains conjectured.

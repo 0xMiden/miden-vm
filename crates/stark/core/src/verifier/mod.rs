@@ -45,11 +45,10 @@ extern crate alloc;
 pub(crate) mod constraints;
 pub(crate) mod periodic;
 
-use alloc::{vec, vec::Vec};
+use alloc::vec::Vec;
 use core::marker::PhantomData;
 
 use constraints::ConstraintFolder;
-use p3_challenger::CanObserve;
 use p3_field::{ExtensionField, TwoAdicField};
 use p3_matrix::Matrix;
 use periodic::PeriodicPolys;
@@ -58,13 +57,13 @@ use thiserror::Error;
 use crate::{
     StarkConfig,
     air::{BaseAir, InstanceError, LiftedAir, MultiAir, ReductionError, RowWindow, Statement},
-    domain::{Coset, DomainError, LiftedDomain, log_quotient_degree},
+    domain::{Coset, DomainError},
     lmcs::Lmcs,
-    order::{ShapeError, TraceOrder},
-    pcs::verifier::{CommitmentGroup, PcsError, verify_aligned},
+    order::ShapeError,
+    pcs::verifier::{PcsError, verify_aligned},
     preprocessed::PreprocessedValidationError,
     proof::{StarkDigest, StarkProofData},
-    transcript::{Channel, TranscriptError, VerifierChannel, VerifierTranscript},
+    transcript::TranscriptError,
     util::packing::row_to_packed_ext,
 };
 
@@ -213,8 +212,7 @@ pub enum VerifierError {
 /// [`crate::air::debug::assert_multi_air_valid`] from tests).
 ///
 /// ## Validated
-/// - Same statement checks as [`prove`](crate::ProverInstance::prove) minus trace shape (no traces
-///   here)
+/// - Same statement checks as [`prove`](crate::prove) minus trace shape (no traces here)
 /// - Same `log_quotient_degree <= log_blowup` compat check
 /// - Proof shape via the internal trace-order reconstruction from log heights
 /// - Proof byte parsing (transcript channel)
@@ -223,11 +221,11 @@ pub enum VerifierError {
 /// - Preprocessed openings against the trusted commitment (via the PCS)
 ///
 /// ## Trusted (NOT validated)
-/// - AIR structural shape (same list as in [`prove`](crate::ProverInstance::prove))
+/// - AIR structural shape (same list as in [`prove`](crate::prove))
 fn verify<F, EF, MA, SC>(
     instance: &VerifierInstance<'_, F, EF, MA, SC>,
     proof: &StarkProofData<F, EF, SC>,
-    mut challenger: SC::Challenger,
+    challenger: SC::Challenger,
 ) -> Result<StarkDigest<F, EF, SC>, VerifierError>
 where
     F: TwoAdicField,
@@ -235,169 +233,33 @@ where
     SC: StarkConfig<F, EF>,
     MA: MultiAir<F, EF>,
 {
-    // --- Trust boundary (see doc-block above). -------------------------------
     let config = instance.config();
-    let statement: &Statement<F, EF, MA> = instance.statement();
-    let preprocessed_commitment = instance.preprocessed_commitment();
-    //
-    // `TraceOrder::from_log_heights` validates the (untrusted) proof heights
-    // against the AIRs: it bounds `log_h` within the host's `usize` width
-    // (later code dereferences `1usize << log_h` and would otherwise overflow on
-    // a malicious proof) and checks per-AIR periodic lengths and fixed preprocessing heights.
-    // Statement::new already enforced the input-side contracts before construction.
-    let trace_order = TraceOrder::from_log_heights::<F, EF, _>(
-        statement.airs(),
-        proof.log_trace_heights.clone(),
-    )?;
+    let statement = instance.statement();
+    let (trace_order, max_lde_domain, max_eval_domain, header, mut channel) =
+        crate::proof::read_header(instance, proof, challenger)?;
+    let crate::proof::StarkHeader {
+        groups: commitments,
+        aux_values: all_aux_values,
+        randomness,
+        alpha,
+        beta,
+        points: [z, z_next],
+    } = header;
 
-    // Preprocessed trace↔AIR mappings (instance order), reconstructed from the
-    // heights — the same ones the prover used.
-    let preprocessed_trace_to_air =
-        trace_order.preprocessed_air_for_trace_index::<F, EF, _>(statement.airs());
     let air_to_preprocessed_trace =
         trace_order.preprocessed_trace_index_for_air::<F, EF, _>(statement.airs());
-
-    let air_refs: Vec<&MA::Air> = statement.airs().iter().collect();
-    let proof_ordered_airs = trace_order.to_proof_order(&air_refs);
     let air_inputs = statement.air_inputs();
 
-    let log_blowup = config.pcs().log_blowup();
-    let log_max_trace_height = trace_order.max_log_height();
-    let max_lde_domain = LiftedDomain::<F>::try_canonical(log_max_trace_height, log_blowup)?;
+    let row_domain = max_eval_domain.lifted();
+    let max_trace_height = row_domain.trace_height();
     let instance_domains: Vec<_> = trace_order
         .log_heights_proof()
         .iter()
-        .map(|&log_h| max_lde_domain.try_sub_domain(log_h))
+        .map(|&log_h| row_domain.try_sub_domain(log_h))
         .collect::<Result<_, _>>()?;
 
-    // Observe the preprocessed commitment first (when present); mirrors the
-    // prover. It is a trusted statement input, not read from the proof.
-    if let Some(commitment) = preprocessed_commitment {
-        challenger.observe(commitment.clone());
-    }
-
-    // `Statement::observe` absorbs statement-owned inputs. The protocol then
-    // binds the instance count and each log trace height in instance order.
-    statement.observe(&mut challenger, trace_order.log_heights());
-    trace_order.observe_shape::<F, _>(&mut challenger);
-
-    let mut channel = VerifierTranscript::from_data(challenger, &proof.transcript);
-
-    // Infer constraint degree from symbolic AIR analysis (max across all AIRs).
-    // NOTE: `log_quotient_degree` runs symbolic eval and may panic if the AIR is
-    // invalid. The AIR is trusted (see `crate::air::debug::assert_multi_air_valid`
-    // for the debug-only structural check).
-    let max_log_quotient_degree = proof_ordered_airs
-        .iter()
-        .map(|&air| log_quotient_degree::<F, EF, _>(air))
-        .max()
-        .expect("TraceOrder construction rejects empty AIR sets");
-    if max_log_quotient_degree > log_blowup {
-        return Err(DomainError::ConstraintDegreeTooHigh {
-            log_quotient: max_log_quotient_degree,
-            log_blowup,
-        }
-        .into());
-    }
-
-    // Pair the max LDE domain with the constraint degree for the constraint layer.
-    let max_eval_domain = max_lde_domain.evaluation_domain(max_log_quotient_degree);
-
-    let quotient_degree = 1 << max_log_quotient_degree as usize;
-
-    let max_trace_height = max_lde_domain.trace_height();
-
-    // 1. Receive main trace commitment
-    let main_commit = channel.receive_commitment()?.clone();
-
-    // 2. Sample randomness for aux traces
-    let max_num_randomness =
-        proof_ordered_airs.iter().map(|air| air.num_randomness()).max().unwrap_or(0);
-
-    let randomness: Vec<EF> = (0..max_num_randomness)
-        .map(|_| channel.sample_algebra_element::<EF>())
-        .collect();
-
-    // 3. Receive aux trace commitment
-    let aux_commit = channel.receive_commitment()?.clone();
-
-    // Receive aux values from the transcript (one EF element per aux value, per instance).
-    // When no AIR has aux columns, each entry is empty so nothing is received.
-    let all_aux_values: Vec<Vec<EF>> = proof_ordered_airs
-        .iter()
-        .map(|air| {
-            let count = air.num_aux_values();
-            (0..count)
-                .map(|_| channel.receive_algebra_element::<EF>())
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-
-    // 4. Sample constraint folding alpha and accumulation beta
-    let alpha: EF = channel.sample_algebra_element::<EF>();
-    let beta: EF = channel.sample_algebra_element::<EF>();
-
-    // 5. Receive quotient commitment
-    let quotient_commit = channel.receive_commitment()?.clone();
-
-    // 6. Sample OOD point (outside max trace domain H and max LDE coset gK)
-    let z: EF = max_lde_domain.sample_ood_point(&mut channel);
-    let h = max_lde_domain.trace_subgroup().generator();
-    let z_next = z * h;
-
-    // 7. Widths per commitment group (unpadded data widths).
-    let main_widths: Vec<usize> = proof_ordered_airs.iter().map(|air| air.width()).collect();
-    let aux_widths: Vec<usize> =
-        proof_ordered_airs.iter().map(|air| air.aux_width() * EF::DIMENSION).collect();
-    let quotient_widths: Vec<usize> = vec![quotient_degree * EF::DIMENSION];
-
-    // Build commitments with original (unpadded) widths.
-    // The PCS aligned wrapper handles alignment and truncation internally.
-    // The preprocessed group (when present) is first, mirroring the prover; its
-    // widths are in committed preprocessed trace order, while main/aux are in proof order.
-    //
-    // Group indices, in batch order `[preprocessed?, main, aux, quotient]`: the
-    // preprocessed group occupies index 0 only when present, shifting the rest
-    // up by one. The prover builds its `trees` vector in this same order.
-    let s = preprocessed_commitment.is_some() as usize;
-    let (preproc_g, main_g, aux_g, quot_g) =
-        (preprocessed_commitment.is_some().then_some(0), s, s + 1, s + 2);
-    let full_log_height = log_max_trace_height + log_blowup;
-    let mut commitments = Vec::with_capacity(4);
-    if let Some(commitment) = preprocessed_commitment {
-        let preprocessed_widths: Vec<usize> = preprocessed_trace_to_air
-            .iter()
-            .map(|&air_idx| statement.airs()[air_idx as usize].preprocessed_width())
-            .collect();
-        // The preprocessed tree is committed at its own setup-fixed depth, determined by the
-        // tallest preprocessed trace. The PCS virtually lifts it to the max when shorter.
-        let preprocessed_log_height = preprocessed_trace_to_air
-            .iter()
-            .map(|&air_idx| trace_order.log_heights()[air_idx as usize])
-            .max()
-            .expect("preprocessed group is non-empty when a commitment is present")
-            + log_blowup;
-        commitments.push(CommitmentGroup {
-            root: commitment.clone(),
-            widths: preprocessed_widths,
-            log_height: preprocessed_log_height,
-        });
-    }
-    commitments.push(CommitmentGroup {
-        root: main_commit,
-        widths: main_widths,
-        log_height: full_log_height,
-    });
-    commitments.push(CommitmentGroup {
-        root: aux_commit,
-        widths: aux_widths,
-        log_height: full_log_height,
-    });
-    commitments.push(CommitmentGroup {
-        root: quotient_commit,
-        widths: quotient_widths,
-        log_height: full_log_height,
-    });
+    let s = commitments.len() - 3;
+    let (preproc_g, main_g, aux_g, quot_g) = ((s == 1).then_some(0), s, s + 1, s + 2);
 
     // 8. Verify PCS openings (returns per-matrix RowMajorMatrix<EF>, truncated to original widths)
     let opened = verify_aligned::<F, EF, SC::Lmcs, _, 2>(
@@ -416,11 +278,13 @@ where
     //
     // AIRs are in the proof's ordering (ascending height), so j indexes both
     // AIR and trace position directly.
-    debug_assert_eq!(opened[main_g].len(), proof_ordered_airs.len());
-    debug_assert_eq!(opened[aux_g].len(), proof_ordered_airs.len());
+    debug_assert_eq!(opened[main_g].len(), statement.airs().len());
+    debug_assert_eq!(opened[aux_g].len(), statement.airs().len());
     let mut accumulated = EF::ZERO;
 
-    for (j, air) in proof_ordered_airs.iter().enumerate() {
+    for position in trace_order.positions(&air_to_preprocessed_trace) {
+        let j = position.private;
+        let air = &statement.airs()[position.air];
         let domain_j = instance_domains[j];
 
         // opened[main_g][j] is a 2-row RowMajorMatrix (local, next) already truncated.
@@ -455,8 +319,8 @@ where
         // `air_to_preprocessed_trace` mapping; the opened matrix is a 2-row
         // `RowMajorMatrix` already truncated to the declared width by `verify_aligned`, so this
         // is a zero-copy view (mirrors the main window above).
-        let instance_idx = trace_order.instance_indices()[j] as usize;
-        let preprocessed_window = match air_to_preprocessed_trace[instance_idx] {
+        let instance_idx = position.air;
+        let preprocessed_window = match position.setup {
             Some(preprocessed_trace_idx) => RowWindow::from_view(
                 &opened[preproc_g.expect("preproc group present")][preprocessed_trace_idx]
                     .as_view(),
@@ -479,7 +343,7 @@ where
         };
 
         #[cfg(debug_assertions)]
-        crate::air::debug::check_builder_shape(*air, &folder);
+        crate::air::debug::check_builder_shape(air, &folder);
         let public_values: Vec<EF> =
             air_inputs[instance_idx].iter().copied().map(EF::from).collect();
         let data = air.prepare(crate::air::EvalInputs {
@@ -515,7 +379,7 @@ where
     let quotient_z = max_eval_domain.reconstruct_quotient::<EF>(z, &quotient_chunks);
 
     // `max_lde_domain` is the tallest (lift_ratio = 0), so lifted == unlifted here.
-    let vanishing = max_lde_domain.trace_subgroup().vanishing_at(z);
+    let vanishing = row_domain.trace_subgroup().vanishing_at(z);
     if accumulated != quotient_z * vanishing {
         return Err(VerifierError::ConstraintMismatch);
     }

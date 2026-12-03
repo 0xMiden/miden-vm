@@ -182,6 +182,14 @@ impl BaseAir<Felt> for MidenAir {
 impl<EF: ExtensionField<Felt>> LiftedAir<Felt, EF> for MidenAir {
     type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
 
+    fn supports_trace_repetition(&self) -> bool {
+        // Each original-height block has the same public initialization and
+        // boundary values. The terminal-row dependency audit is exercised by
+        // miden-air's block_extraction test. See the VM STARK protocol notes
+        // for cancellation of the inactive Eidos rotation pair.
+        true
+    }
+
     fn log_preprocessed_height(&self) -> Option<u8> {
         match self {
             Self::And8Lookup => Some(trace::and8_lookup::LOG_AND8_LOOKUP_TRACE_HEIGHT),

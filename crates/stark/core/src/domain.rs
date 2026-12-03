@@ -385,6 +385,15 @@ impl<F: TwoAdicField> LiftedDomain<F> {
     /// `testing::canonical_domain` helper.
     #[inline]
     pub(crate) fn try_canonical(log_trace_height: u8, log_blowup: u8) -> Result<Self, DomainError> {
+        Self::try_with_extra_capacity(log_trace_height, log_blowup, 0)
+    }
+
+    /// Build a PCS coset while retaining the shift from the grid before extra capacity.
+    pub(crate) fn try_with_extra_capacity(
+        log_trace_height: u8,
+        log_blowup: u8,
+        extra_capacity: u8,
+    ) -> Result<Self, DomainError> {
         let log_lde_order = log_trace_height as usize + log_blowup as usize;
         let bound = F::TWO_ADICITY.min((usize::BITS - 1) as usize);
         if log_lde_order > bound {
@@ -392,7 +401,7 @@ impl<F: TwoAdicField> LiftedDomain<F> {
         }
         // Bound check passed → both sub-sizes fit in u8 and inside F's two-adicity.
         let log_lde_height = log_lde_order as u8;
-        let shift = Self::canonical_lde_shift(log_lde_height)
+        let shift = Self::canonical_lde_shift(log_lde_height - extra_capacity)
             .expect("log_lde_order ≤ F::TWO_ADICITY validated above");
         Ok(Self {
             trace_subgroup: TwoAdicSubgroup::new(log_trace_height),
@@ -423,13 +432,34 @@ impl<F: TwoAdicField> LiftedDomain<F> {
         let log_lift_ratio_inc = log_trace - smaller_log_trace_height;
         let new_log_lift_ratio = self.log_lift_ratio + log_lift_ratio_inc;
         let new_log_lde = smaller_log_trace_height + log_blowup;
-        let shift = Self::canonical_lde_shift(new_log_lde)
-            .expect("new_log_lde ≤ parent log_lde_height ≤ F::TWO_ADICITY");
+        let shift = self.lde_shift().exp_power_of_2(log_lift_ratio_inc.into());
         Ok(Self {
             trace_subgroup: TwoAdicSubgroup::new(smaller_log_trace_height),
             lde_coset: TwoAdicCoset::new(TwoAdicSubgroup::new(new_log_lde), shift),
             log_lift_ratio: new_log_lift_ratio,
         })
+    }
+
+    /// Change the subgroup used for constraint vanishing and successor rotation
+    /// while retaining the same evaluation coset.
+    pub(crate) fn with_row_subgroup(self, log_rows: u8) -> Self {
+        assert!(log_rows <= self.log_trace_height());
+        Self {
+            trace_subgroup: TwoAdicSubgroup::new(log_rows),
+            ..self
+        }
+    }
+
+    /// Project a native constraint grid to original row coordinates by X -> X^(2^log_repeat).
+    pub(crate) fn project_rows(self, log_repeat: u8) -> Self {
+        Self {
+            trace_subgroup: self.trace_subgroup.shrink(log_repeat),
+            lde_coset: TwoAdicCoset::new(
+                self.lde_coset.subgroup().shrink(log_repeat),
+                self.lde_shift().exp_power_of_2(log_repeat.into()),
+            ),
+            log_lift_ratio: self.log_lift_ratio + log_repeat,
+        }
     }
 
     // ============ Subgroup / coset accessors ============
@@ -703,7 +733,7 @@ impl<F: TwoAdicField> EvaluationDomain<F> {
     }
 
     /// Derive the ACE quotient-recomposition inputs from this evaluation domain.
-    fn recomposition_inputs(&self) -> QuotientRecompositionInputs<F> {
+    pub(crate) fn recomposition_inputs(&self) -> QuotientRecompositionInputs<F> {
         let quotient_degree = self.quotient_degree();
         let shift_ratio = self.subgroup().shrink(self.log_trace_height()).generator();
         let first_shift = self.shift().exp_power_of_2(self.log_trace_height() as usize);
@@ -840,8 +870,11 @@ impl<F: TwoAdicField> EvaluationDomain<F> {
         let mut omega_s_t = F::ONE;
 
         for &q_t in chunks.iter() {
-            let a_t = u - omega_s_t;
-            let w_t = a_t.inverse() * omega_s_t;
+            let Some(inverse) = (u - omega_s_t).try_inverse() else {
+                // At a reconstruction node the corresponding chunk equals Q directly.
+                return q_t;
+            };
+            let w_t = inverse * omega_s_t;
             numerator += w_t * q_t;
             denominator += w_t;
             omega_s_t *= omega_s;
