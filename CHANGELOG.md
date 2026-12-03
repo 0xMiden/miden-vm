@@ -50,6 +50,12 @@
 - [BREAKING] Removed `SourceManager::source` and `SourceManager::source_slice` because an update could invalidate the returned slices. Borrow text from the `Arc<SourceFile>` returned by `SourceManager::get` ([#4267](https://github.com/0xMiden/miden-vm/pull/4267)).
 - Fixed `Subtree` lookups and mutations that could use the wrong node for an index outside the subtree. These calls now panic in all builds ([#4290](https://github.com/0xMiden/miden-vm/pull/4290)).
 
+## v0.36.7 (2026-12-03)
+
+#### Fixes
+
+- Enabled source path trimming in the embedded core library by correcting its manifest key ([#4295](https://github.com/0xMiden/miden-vm/pull/4295)).
+
 ## v0.36.6 (2026-11-29)
 
 #### Fixes
