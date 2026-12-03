@@ -11,6 +11,7 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
+use core::ops::Range;
 
 use p3_challenger::CanObserve;
 use p3_field::Field;
@@ -37,6 +38,15 @@ pub(crate) struct TraceOrder {
     /// `instance_indices[j]` = instance index at proof position `j`. Length
     /// matches `log_heights`.
     instance_indices: Vec<u8>,
+    /// Contiguous native-height runs in proof order.
+    cohorts: Vec<TraceCohort>,
+}
+
+/// A contiguous run of AIR instances with one native trace height in proof order.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct TraceCohort {
+    pub(crate) range: Range<usize>,
+    pub(crate) log_height: u8,
 }
 
 impl TraceOrder {
@@ -147,7 +157,21 @@ impl TraceOrder {
         // (`256 as u8 == 0`), which the `TooManyInstances` guard above permits.
         let mut instance_indices: Vec<u8> = (0..n).map(|i| i as u8).collect();
         instance_indices.sort_by_key(|&i| (log_heights[i as usize], i));
-        Ok(Self { log_heights, instance_indices })
+        let mut cohorts: Vec<TraceCohort> = Vec::new();
+        for (proof_idx, &instance_idx) in instance_indices.iter().enumerate() {
+            let log_height = log_heights[instance_idx as usize];
+            if let Some(cohort) = cohorts.last_mut()
+                && cohort.log_height == log_height
+            {
+                cohort.range.end = proof_idx + 1;
+            } else {
+                cohorts.push(TraceCohort {
+                    range: proof_idx..proof_idx + 1,
+                    log_height,
+                });
+            }
+        }
+        Ok(Self { log_heights, instance_indices, cohorts })
     }
 
     /// Number of AIR instances.
@@ -188,11 +212,17 @@ impl TraceOrder {
         self.instance_indices.iter().map(|&i| self.log_heights[i as usize]).collect()
     }
 
+    /// Contiguous native-height cohorts in proof order.
+    pub(crate) fn cohorts(&self) -> &[TraceCohort] {
+        &self.cohorts
+    }
+
     /// The largest log trace height (= last entry of [`Self::log_heights_proof`]).
     pub(crate) fn max_log_height(&self) -> u8 {
-        // `instance_indices` is non-empty (constructor rejects empty input).
-        let last = *self.instance_indices.last().expect("TraceOrder is non-empty");
-        self.log_heights[last as usize]
+        // `cohorts` is non-empty because construction rejects empty height vectors.
+        let last = self.cohorts().last().expect("TraceOrder is non-empty");
+        debug_assert_eq!(last.range.end, self.len());
+        last.log_height
     }
 
     /// Reorder instance-order data to proof order, cloning.
@@ -441,6 +471,23 @@ mod tests {
         assert_eq!(order.log_heights(), &[3, 1, 3, 2]);
         assert_eq!(order.log_heights_proof(), vec![1, 2, 3, 3]);
         assert_eq!(order.max_log_height(), 3);
+    }
+
+    #[test]
+    fn trace_order_groups_equal_heights_into_cohorts() {
+        let mixed =
+            TraceOrder::from_trace_heights::<TF, TF, _>(&airs(5), &[8, 2, 8, 4, 4]).unwrap();
+        assert_eq!(
+            mixed.cohorts(),
+            vec![
+                TraceCohort { range: 0..1, log_height: 1 },
+                TraceCohort { range: 1..3, log_height: 2 },
+                TraceCohort { range: 3..5, log_height: 3 },
+            ]
+        );
+
+        let equal = TraceOrder::from_trace_heights::<TF, TF, _>(&airs(3), &[8, 8, 8]).unwrap();
+        assert_eq!(equal.cohorts(), vec![TraceCohort { range: 0..3, log_height: 3 }]);
     }
 
     #[test]
