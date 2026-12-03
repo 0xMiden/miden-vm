@@ -8,8 +8,8 @@ use crate::{
     BaseHost, BreakReason, ContextId, Stopper,
     continuation_stack::{Continuation, ContinuationStack, SourceInlineCallContext},
     execution::{
-        ExecutionState, InternalBreakReason, ResolvedMastForest, finalize_clock_cycle,
-        finalize_clock_cycle_with_continuation, get_next_ctx_id,
+        ExecutionState, InternalBreakReason, ResolvedMastForest, callee_source_node_id,
+        finalize_clock_cycle, finalize_clock_cycle_with_continuation, get_next_ctx_id,
     },
     mast::{ExecutableMastForest, MastNode, MastNodeId},
     option_map_break_reason,
@@ -113,12 +113,15 @@ where
     // host).
     match current_forest.find_procedure_root(callee_hash) {
         Some(callee_id) => {
-            let source_node_id = match &state.source_debug_info {
-                Some(source_debug_info) => source_debug_info
-                    .unique_source_root_for_exec_node(callee_id)
-                    .unwrap_or_default(),
-                None => None,
-            };
+            let source_node_id =
+                match callee_source_node_id(state.source_debug_info.as_deref(), callee_id) {
+                    Ok(source_node_id) => source_node_id,
+                    Err(err) => {
+                        return ControlFlow::Break(
+                            BreakReason::Err(state.error_with_current_context(err)).into(),
+                        );
+                    },
+                };
             state
                 .continuation_stack
                 .push_with_source_node_id(Continuation::StartNode(callee_id), source_node_id);

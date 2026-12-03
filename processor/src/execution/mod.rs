@@ -1,7 +1,9 @@
 use alloc::{sync::Arc, vec::Vec};
 use core::ops::ControlFlow;
 
-use miden_mast_package::debug_info::{DebugSourceNodeId, PackageDebugInfo};
+use miden_mast_package::debug_info::{
+    DebugSourceGraphLookupError, DebugSourceNodeId, PackageDebugInfo,
+};
 
 use crate::{
     BaseHost, BreakReason, ContextId, ExecutionError, KernelDescriptor, ProcessorError,
@@ -42,6 +44,21 @@ pub(crate) struct ResolvedMastForest<F> {
     pub forest: F,
     pub package_debug_info: Option<Arc<PackageDebugInfo>>,
     pub source_node_id: Option<DebugSourceNodeId>,
+}
+
+/// Resolves a callee's source occurrence when execution only knows its executable root.
+pub(crate) fn callee_source_node_id(
+    debug_info: Option<&PackageDebugInfo>,
+    root_id: MastNodeId,
+) -> Result<Option<DebugSourceNodeId>, SourceContextError> {
+    let Some(debug_info) = debug_info else {
+        return Ok(None);
+    };
+    match debug_info.unique_source_root_for_exec_node(root_id) {
+        // Distinct source occurrences can share the same executable root.
+        Err(DebugSourceGraphLookupError::AmbiguousRoot { .. }) => Ok(None),
+        result => result.map_err(SourceContextError::from),
+    }
 }
 
 /// Bundles the common state threaded through all execution functions.

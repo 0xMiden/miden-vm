@@ -22,8 +22,9 @@ use crate::{
     continuation_stack::{Continuation, ContinuationStack, SourceInlineCallContext},
     errors::{OperationError, PackageSourceDebugContext},
     execution::{
-        InternalBreakReason, ResolvedMastForest, execute_impl, finish_emit_op_execution,
-        finish_load_mast_forest_from_dyn_start, finish_load_mast_forest_from_external,
+        InternalBreakReason, ResolvedMastForest, callee_source_node_id, execute_impl,
+        finish_emit_op_execution, finish_load_mast_forest_from_dyn_start,
+        finish_load_mast_forest_from_external,
     },
     trace::execution_tracer::ExecutionTracer,
     tracer::Tracer,
@@ -723,11 +724,7 @@ impl FastProcessor {
             return Ok((None, None));
         };
 
-        let source_node_id = match package_debug_info.unique_source_root_for_exec_node(root_id) {
-            Ok(source_node_id) => source_node_id,
-            Err(DebugSourceGraphLookupError::AmbiguousRoot { .. }) => None,
-            Err(error) => return Err(SourceContextError::from(error).into()),
-        };
+        let source_node_id = callee_source_node_id(Some(&package_debug_info), root_id)?;
 
         Ok((Some(package_debug_info), source_node_id))
     }
