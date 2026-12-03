@@ -1,6 +1,8 @@
 # Changelog
 
-## v0.36.7 (Unreleased)
+## v0.36.8 (Unreleased)
+
+## v0.36.7 (2026-12-03)
 
 #### Fixes
 
