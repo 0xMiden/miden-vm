@@ -69,6 +69,7 @@ extern crate alloc;
 pub(crate) mod blinding;
 pub(crate) mod commit;
 pub(crate) mod constraints;
+mod lde;
 pub(crate) mod periodic;
 pub(crate) mod quotient;
 
