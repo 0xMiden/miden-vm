@@ -168,10 +168,10 @@ where
     /// [`log_trace_heights`](Self::log_trace_heights) and
     /// [`air_order`](Self::air_order).
     trace_order: TraceOrder,
-    /// Main trace commitment.
-    pub(crate) main_commit: L::Commitment,
-    /// Auxiliary trace commitment.
-    pub(crate) aux_commit: L::Commitment,
+    /// Main trace commitments, one per native-height cohort.
+    pub(crate) main_commits: Vec<L::Commitment>,
+    /// Auxiliary trace commitments, one per native-height cohort.
+    pub(crate) aux_commits: Vec<L::Commitment>,
     /// Aux values per AIR instance, in the proof's AIR ordering.
     pub all_aux_values: Vec<Vec<EF>>,
     /// Quotient polynomial commitment.
@@ -283,8 +283,10 @@ where
         }
         let quotient_degree = 1usize << max_log_quotient_degree as usize;
 
-        // 1. Receive main trace commitment
-        let main_commit = channel.receive_commitment()?.clone();
+        // 1. Receive one main trace commitment per native-height cohort.
+        let main_commits = (0..trace_order.cohorts().len())
+            .map(|_| channel.receive_commitment().cloned())
+            .collect::<Result<Vec<_>, _>>()?;
 
         // 2. Sample randomness for aux traces. Nothing in this crate reads the samples, but
         // sampling advances the transcript, so the draws must stay.
@@ -295,8 +297,10 @@ where
             let _: EF = channel.sample_algebra_element();
         }
 
-        // 3. Receive aux trace commitment
-        let aux_commit = channel.receive_commitment()?.clone();
+        // 3. Receive one auxiliary trace commitment per native-height cohort.
+        let aux_commits = (0..trace_order.cohorts().len())
+            .map(|_| channel.receive_commitment().cloned())
+            .collect::<Result<Vec<_>, _>>()?;
 
         // 4. Receive aux values from the transcript (one EF element per aux value, per instance).
         let all_aux_values: Vec<Vec<EF>> = proof_ordered_airs
@@ -339,7 +343,9 @@ where
             .collect();
 
         let full_log_height = log_max_trace_height + log_blowup;
-        let mut commitments = Vec::with_capacity(4);
+        let cohort_count = trace_order.cohorts().len();
+        let mut commitments =
+            Vec::with_capacity(preprocessed_commitment.is_some() as usize + 2 * cohort_count + 1);
         if let Some(commitment) = preprocessed_commitment {
             let preprocessed_widths: Vec<usize> = preprocessed_trace_to_air
                 .iter()
@@ -359,16 +365,20 @@ where
                 log_height: preprocessed_log_height,
             });
         }
-        commitments.push(CommitmentGroup {
-            root: main_commit.clone(),
-            widths: main_widths,
-            log_height: full_log_height,
-        });
-        commitments.push(CommitmentGroup {
-            root: aux_commit.clone(),
-            widths: aux_widths,
-            log_height: full_log_height,
-        });
+        for (commitment, cohort) in main_commits.iter().zip(trace_order.cohorts()) {
+            commitments.push(CommitmentGroup {
+                root: commitment.clone(),
+                widths: main_widths[cohort.range.clone()].to_vec(),
+                log_height: cohort.log_height + log_blowup,
+            });
+        }
+        for (commitment, cohort) in aux_commits.iter().zip(trace_order.cohorts()) {
+            commitments.push(CommitmentGroup {
+                root: commitment.clone(),
+                widths: aux_widths[cohort.range.clone()].to_vec(),
+                log_height: cohort.log_height + log_blowup,
+            });
+        }
         commitments.push(CommitmentGroup {
             root: quotient_commit.clone(),
             widths: vec![quotient_width],
@@ -391,8 +401,8 @@ where
         Ok((
             Self {
                 trace_order,
-                main_commit,
-                aux_commit,
+                main_commits,
+                aux_commits,
                 all_aux_values,
                 quotient_commit,
                 z,

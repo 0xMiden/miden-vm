@@ -2,7 +2,6 @@ use {
     COMPOSITION_POLY_COM_PTR,
     DEEP_POW_BITS_PTR,
     FOLDING_POW_BITS_PTR,
-    MAIN_TRACE_COM_PTR,
     NUM_QUERIES_PTR,
     QUERY_POW_BITS_PTR,
 } from miden::core::stark::constants
@@ -82,12 +81,9 @@ pub proc verify(hooks: types::VerifierHooks) -> types::StackProofParameters
     exec.public_inputs::process_public_inputs
     # => [...]
 
-    # Load the main-trace commitment, observe it onto the buffered stream, and flush before
-    # sampling auxiliary randomness.
-    padw adv_loadw
-    mem_storew_le.MAIN_TRACE_COM_PTR
-    # => [main_trace_commitment(4), ...]
-    exec.random_coin::observe_word_and_flush_buffer
+    # Observe one main commitment per native-height cohort and flush before sampling auxiliary
+    # randomness.
+    exec.utils::observe_main_trace_commitments
     # => [...]
 
     #==============================================================================================
@@ -125,6 +121,10 @@ pub proc verify(hooks: types::VerifierHooks) -> types::StackProofParameters
     #==============================================================================================
 
     exec.ood_frames::load_and_horner_eval_ood_frames
+
+    # The OOD dispatch table is dead after both rows are ingested. Reload the cohort roots into
+    # its unused tail for authenticated DEEP queries.
+    exec.utils::reload_trace_commitments
 
     #==============================================================================================
     #       VI) Evaluate constraints

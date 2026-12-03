@@ -153,24 +153,61 @@ pub(super) fn check_vm_queries(source: &str) {
 
 #[test]
 fn vm_deep_queries_reject_tampered_rows() {
-    let honest = super::generate_recursive_verifier_data(
-        super::EXAMPLE_FIB_SMALL,
-        super::fib_stack_inputs(),
-        None,
+    use miden_air::vm::{MidenMultiAir, config};
+    use miden_air_definitions::vm::PublicInputs;
+    use miden_utils_testing::recursive_verifier::generate_advice_inputs;
+    use miden_vm_stark::setup::config::eidos_config;
+
+    let (proof, claim) =
+        super::generate_recursive_proof(super::EXAMPLE_FIB_SMALL, super::fib_stack_inputs(), None);
+    let public_inputs = PublicInputs::new(
+        claim.to_program_info(),
+        *claim.stack_inputs(),
+        *claim.stack_outputs(),
+        proof.vm().precompile_root,
     );
-    for (blocks, message) in [
-        ("MAIN_ROW_DOUBLE_WORDS", "main query leaf hash mismatch"),
-        ("AUX_ROW_DOUBLE_WORDS", "aux query leaf hash mismatch"),
-        ("QUOTIENT_ROW_DOUBLE_WORDS", "quotient query leaf hash mismatch"),
-    ] {
-        let width = usize::try_from(super::vm_layout_const(blocks)).unwrap() * EIDOS_RATE;
+    let (public_values, aux_inputs) = public_inputs.to_air_inputs();
+    let statement =
+        Statement::new(MidenMultiAir::new(), vec![(0, public_values)], aux_inputs).unwrap();
+    let config = eidos_config(config::pcs_params(), config::RELATION_DIGEST);
+    let proof_data =
+        deserialize_schema_exact::<SerdeCompat<StarkProofData<Felt, QuadFelt, EidosConfig>>, _>(
+            proof.vm().proof.bytes(),
+            wincode::config::Configuration::default()
+                .with_preallocation_size_limit::<MAX_STARK_PROOF_BYTES>(),
+        )
+        .unwrap();
+    let verifier = VerifierInstance::new(
+        &config,
+        &statement,
+        Some(config::EIDOS_PREPROCESSED_COMMITMENT.into()),
+    )
+    .unwrap();
+    let mut challenger = config.challenger();
+    observe_protocol_params(config.pcs(), &mut challenger);
+    let (stark, _) = StarkProof::from_data(&verifier, &proof_data, challenger).unwrap();
+    let mut heights = stark.log_trace_heights().to_vec();
+    heights.sort_unstable();
+    heights.dedup();
+    let cohort_count = heights.len();
+    let row_for_group = |group: usize| {
+        let batch = &stark.pcs_proof.deep_witnesses[group];
+        let index = batch.indices().next().unwrap();
+        batch.opening(index).unwrap().iter_values().collect::<Vec<_>>()
+    };
+    let rows = [
+        (row_for_group(1), "main query leaf hash mismatch"),
+        (row_for_group(1 + cohort_count), "aux query leaf hash mismatch"),
+        (row_for_group(1 + 2 * cohort_count), "quotient query leaf hash mismatch"),
+    ];
+    let honest = generate_advice_inputs(super::vm_verify_proof_root(), &proof, &claim).unwrap();
+    for (opening, message) in rows {
         let mut data = honest.clone();
-        // These groups have distinct row lengths in this fixture's advice map.
         let (_, row) = data
             .advice_map
             .iter_mut()
-            .find(|(_, values)| values.len() == width)
-            .expect("an opened query row of the group's width");
+            .find(|(_, values)| **values == opening)
+            .expect("the selected opened query row");
         row[0] += Felt::ONE;
         let test = super::verifier_test(data);
         // A later FRI failure must not substitute for authenticating this opening.

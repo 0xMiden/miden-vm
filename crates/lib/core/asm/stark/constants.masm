@@ -94,7 +94,7 @@ pub const TRACE_DOMAIN_GENERATOR_PTR = 3223322637
 
 ### Word-alignment padding before commitments: 2 felts at 3223322638..3223322640.
 
-### Addresses to store the commitments to main, auxiliary and constraints composition polynomials traces
+### Temporary words used while main and auxiliary cohort commitments are absorbed.
 pub const MAIN_TRACE_COM_PTR = 3223322640
 pub const AUX_TRACE_COM_PTR = 3223322644
 pub const COMPOSITION_POLY_COM_PTR = 3223322648
@@ -154,7 +154,9 @@ pub const HOOK_OBSERVE_AUX_TRACE_PTR = 3223322728
 
 ### Relation metadata for this verifier instance.
 pub const RELATION_DIGEST_PTR = 3223322732
-### Unused after the relation digest: 4 felts at 3223322736..3223322740.
+### Number of distinct native-height cohorts in proof order.
+pub const NUM_TRACE_COHORTS_PTR = 3223322736
+### Unused after the cohort count: 3 felts at 3223322737..3223322740.
 pub const PREPROCESSED_TRACE_COM_PTR = 3223322740
 
 ### Per-AIR log-height scratch, with sixteen scalar cells. Each relation assigns meaning to
@@ -191,6 +193,16 @@ pub const PROOF_ORDER_IDS_PTR = 3223322796
 ### Occupies the rest of the generic frame, up to RELATION_STATE_START. Each generator checks
 ### its scatter plan fits this reservation, independently of the relation's AIR count.
 pub const OOD_SCATTER_TABLE_PTR = 3223322812
+
+### The largest shipped OOD scatter plan uses the first 84 felts. Cohort metadata occupies the
+### unused tail throughout verification. After both OOD rows are ingested, main and auxiliary
+### roots are reloaded into the same tail for DEEP-query authentication.
+pub const MAIN_TRACE_COHORTS_PTR = OOD_SCATTER_TABLE_PTR + 84
+pub const AUX_TRACE_COHORTS_PTR = MAIN_TRACE_COHORTS_PTR + 64
+pub const TRACE_COHORT_DEPTHS_PTR = AUX_TRACE_COHORTS_PTR + 64
+pub const TRACE_COHORT_INDEX_MASKS_PTR = TRACE_COHORT_DEPTHS_PTR + 16
+pub const MAIN_TRACE_COHORT_BLOCKS_PTR = TRACE_COHORT_INDEX_MASKS_PTR + 16
+pub const AUX_TRACE_COHORT_BLOCKS_PTR = MAIN_TRACE_COHORT_BLOCKS_PTR + 16
 
 ## FRI
 ##

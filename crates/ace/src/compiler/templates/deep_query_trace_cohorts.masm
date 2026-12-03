@@ -1,0 +1,58 @@
+#! Authenticates and reduces every native-height {{group}} cohort for one query.
+#!
+#! The cohort metadata comes from the transcript-bound AIR heights and proof order. Each root uses
+#! its native LDE depth and the corresponding low bits of the full-domain query index.
+#!
+#! Inputs:  [scratch(4), evaluation(4), full_depth, index, query_ptr, ...]
+#! Outputs: [scratch(4), evaluation'(4), full_depth, index, query_ptr, ...]
+proc load_{{group}}_cohort_rows
+    push.0 mem_store.TRACE_COHORT_INDEX_PTR
+    repeat.{{num_airs}}
+        mem_load.TRACE_COHORT_INDEX_PTR mem_load.NUM_TRACE_COHORTS_PTR u32lt
+        if.true
+            mem_load.TRACE_COHORT_INDEX_PTR mul.4 push.{{GROUP}}_TRACE_COHORTS_PTR add
+            mem_loadw_le
+
+            mem_load.TRACE_COHORT_INDEX_PTR push.TRACE_COHORT_INDEX_MASKS_PTR add mem_load
+            dup.10 u32and
+            mem_load.TRACE_COHORT_INDEX_PTR push.TRACE_COHORT_DEPTHS_PTR add mem_load
+            exec.open_row
+
+            mem_load.TRACE_COHORT_INDEX_PTR push.{{GROUP}}_TRACE_COHORT_BLOCKS_PTR add mem_load
+            dup mem_store.TRACE_COHORT_BLOCK_COUNT_PTR
+            mul.8 push.LMCS_LEAF_DOMAIN_TAG
+            exec.eidos::init_chaining_word_in_domain
+            movdnw.2
+            exec.read_{{group}}_cohort_row
+
+            mem_load.TRACE_COHORT_INDEX_PTR add.1 mem_store.TRACE_COHORT_INDEX_PTR
+        end
+    end
+    mem_load.TRACE_COHORT_INDEX_PTR mem_load.NUM_TRACE_COHORTS_PTR assert_eq
+end
+
+#! Streams one native-height cohort row, hashes it, and extends the shared Horner reduction.
+#! The staged block count is positive and no larger than the relation-wide group size.
+#!
+#! Inputs:  [block_scratch(8), cv(4), row_ptr, alpha_ptr, acc0, acc1, ...]
+#! Outputs: [scratch(4), row_ptr', alpha_ptr, acc0', acc1', ...]
+proc read_{{group}}_cohort_row(
+    state: types::EidosState,
+    evaluation: types::HornerState,
+) -> (word, types::HornerState)
+    repeat.{{GROUP}}_ROW_DOUBLE_WORDS
+        mem_load.TRACE_COHORT_BLOCK_COUNT_PTR neq.0
+        if.true
+            adv_pipe
+            horner_eval_base
+            exec.eidos::compress
+            mem_load.TRACE_COHORT_BLOCK_COUNT_PTR sub.1
+            mem_store.TRACE_COHORT_BLOCK_COUNT_PTR
+        end
+    end
+    mem_load.TRACE_COHORT_BLOCK_COUNT_PTR assertz
+
+    mem_loadw_le.TMP3_PTR
+    movupw.2
+    assert_eqw.err={{GROUP}}_LEAF_VALUE_MISMATCH
+end

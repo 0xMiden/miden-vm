@@ -217,6 +217,14 @@ impl TraceOrder {
         &self.cohorts
     }
 
+    /// Return the cohort index and the position within that cohort for a proof-order index.
+    pub(crate) fn cohort_position(&self, proof_index: usize) -> (usize, usize) {
+        let cohort_index = self.cohorts.partition_point(|cohort| cohort.range.end <= proof_index);
+        let cohort = &self.cohorts[cohort_index];
+        assert!(cohort.range.contains(&proof_index), "proof index outside trace order");
+        (cohort_index, proof_index - cohort.range.start)
+    }
+
     /// The largest log trace height (= last entry of [`Self::log_heights_proof`]).
     pub(crate) fn max_log_height(&self) -> u8 {
         // `cohorts` is non-empty because construction rejects empty height vectors.

@@ -307,8 +307,10 @@ where
 
     let max_trace_height = max_lde_domain.trace_height();
 
-    // 1. Receive main trace commitment
-    let main_commit = channel.receive_commitment()?.clone();
+    // 1. Receive one main trace commitment per native-height cohort.
+    let main_commits = (0..trace_order.cohorts().len())
+        .map(|_| channel.receive_commitment().cloned())
+        .collect::<Result<Vec<_>, _>>()?;
 
     // 2. Sample randomness for aux traces
     let max_num_randomness =
@@ -318,8 +320,10 @@ where
         .map(|_| channel.sample_algebra_element::<EF>())
         .collect();
 
-    // 3. Receive aux trace commitment
-    let aux_commit = channel.receive_commitment()?.clone();
+    // 3. Receive one auxiliary trace commitment per native-height cohort.
+    let aux_commits = (0..trace_order.cohorts().len())
+        .map(|_| channel.receive_commitment().cloned())
+        .collect::<Result<Vec<_>, _>>()?;
 
     // Receive aux values from the transcript (one EF element per aux value, per instance).
     // When no AIR has aux columns, each entry is empty so nothing is received.
@@ -356,14 +360,20 @@ where
     // The preprocessed group (when present) is first, mirroring the prover; its
     // widths are in committed preprocessed trace order, while main/aux are in proof order.
     //
-    // Group indices, in batch order `[preprocessed?, main, aux, quotient]`: the
-    // preprocessed group occupies index 0 only when present, shifting the rest
-    // up by one. The prover builds its `trees` vector in this same order.
+    // Group indices, in batch order
+    // `[preprocessed?, main cohorts..., aux cohorts..., quotient]`. The preprocessed group
+    // occupies index 0 only when present, shifting the rest up by one. The prover builds its
+    // `trees` vector in this same order.
     let s = preprocessed_commitment.is_some() as usize;
-    let (preproc_g, main_g, aux_g, quot_g) =
-        (preprocessed_commitment.is_some().then_some(0), s, s + 1, s + 2);
+    let cohort_count = trace_order.cohorts().len();
+    let (preproc_g, main_g, aux_g, quot_g) = (
+        preprocessed_commitment.is_some().then_some(0),
+        s,
+        s + cohort_count,
+        s + 2 * cohort_count,
+    );
     let full_log_height = log_max_trace_height + log_blowup;
-    let mut commitments = Vec::with_capacity(4);
+    let mut commitments = Vec::with_capacity(s + 2 * cohort_count + 1);
     if let Some(commitment) = preprocessed_commitment {
         let preprocessed_widths: Vec<usize> = preprocessed_trace_to_air
             .iter()
@@ -383,16 +393,20 @@ where
             log_height: preprocessed_log_height,
         });
     }
-    commitments.push(CommitmentGroup {
-        root: main_commit,
-        widths: main_widths,
-        log_height: full_log_height,
-    });
-    commitments.push(CommitmentGroup {
-        root: aux_commit,
-        widths: aux_widths,
-        log_height: full_log_height,
-    });
+    for (commitment, cohort) in main_commits.into_iter().zip(trace_order.cohorts()) {
+        commitments.push(CommitmentGroup {
+            root: commitment,
+            widths: main_widths[cohort.range.clone()].to_vec(),
+            log_height: cohort.log_height + log_blowup,
+        });
+    }
+    for (commitment, cohort) in aux_commits.into_iter().zip(trace_order.cohorts()) {
+        commitments.push(CommitmentGroup {
+            root: commitment,
+            widths: aux_widths[cohort.range.clone()].to_vec(),
+            log_height: cohort.log_height + log_blowup,
+        });
+    }
     commitments.push(CommitmentGroup {
         root: quotient_commit,
         widths: quotient_widths,
@@ -411,26 +425,32 @@ where
 
     // 9. Per-AIR constraint evaluation and beta accumulation.
     //
-    // opened[g] has one matrix per AIR (for main/aux) or one matrix total (quotient).
+    // Each main or auxiliary cohort group has one matrix per AIR in that cohort. The quotient
+    // group has one matrix total.
     // Each matrix has N=2 rows: row 0 = local (z), row 1 = next (z·h).
     //
     // AIRs are in the proof's ordering (ascending height), so j indexes both
     // AIR and trace position directly.
-    debug_assert_eq!(opened[main_g].len(), proof_ordered_airs.len());
-    debug_assert_eq!(opened[aux_g].len(), proof_ordered_airs.len());
+    for (cohort_index, cohort) in trace_order.cohorts().iter().enumerate() {
+        debug_assert_eq!(opened[main_g + cohort_index].len(), cohort.range.len());
+        debug_assert_eq!(opened[aux_g + cohort_index].len(), cohort.range.len());
+    }
     let mut accumulated = EF::ZERO;
 
     for (j, air) in proof_ordered_airs.iter().enumerate() {
         let domain_j = instance_domains[j];
 
-        // opened[main_g][j] is a 2-row RowMajorMatrix (local, next) already truncated.
-        let main_window = RowWindow::from_view(&opened[main_g][j].as_view());
+        let (cohort_index, cohort_position) = trace_order.cohort_position(j);
+
+        // The cohort-local matrix is a 2-row RowMajorMatrix (local, next), already truncated.
+        let main_window =
+            RowWindow::from_view(&opened[main_g + cohort_index][cohort_position].as_view());
 
         // Extract aux trace opened values (reconstitute EF from base field components).
         // Row widths were validated against `air.aux_width() * EF::DIMENSION`
         // by `verify_aligned` upstream; reaching here with a mismatch would
         // indicate a framework bug.
-        let aux_mat = &opened[aux_g][j];
+        let aux_mat = &opened[aux_g + cohort_index][cohort_position];
         let aux_local = row_to_packed_ext::<F, EF>(&aux_mat.row_slice(0).expect("aux row 0"))
             .expect("aux row width should match: PCS verify_aligned validates this upstream");
         let aux_next = row_to_packed_ext::<F, EF>(&aux_mat.row_slice(1).expect("aux row 1"))

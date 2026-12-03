@@ -105,7 +105,10 @@ fn source(preprocessed_root: Word, main_root: Word, aux_root: Word, quotient_roo
     format!(
         r#"
         use {{
-            DOMAIN_OFFSET_PTR, LDE_DOMAIN_INFO_PTR, TMP2_PTR
+            AUX_TRACE_COHORTS_PTR, AUX_TRACE_COHORT_BLOCKS_PTR, DOMAIN_OFFSET_PTR,
+            LDE_DOMAIN_INFO_PTR, MAIN_TRACE_COHORTS_PTR, MAIN_TRACE_COHORT_BLOCKS_PTR,
+            NUM_TRACE_COHORTS_PTR, TMP2_PTR, TRACE_COHORT_DEPTHS_PTR,
+            TRACE_COHORT_INDEX_MASKS_PTR
         }} from miden::core::stark::constants
         use miden::core::sys::pvm::deep_queries
 
@@ -127,13 +130,20 @@ fn source(preprocessed_root: Word, main_root: Word, aux_root: Word, quotient_roo
             dropw
             push.1 mem_store.DOMAIN_OFFSET_PTR
 
+            # This synthetic proof has one full-depth main and auxiliary cohort.
+            push.1 mem_store.NUM_TRACE_COHORTS_PTR
+            push.{depth} mem_store.TRACE_COHORT_DEPTHS_PTR
+            push.{index_mask} mem_store.TRACE_COHORT_INDEX_MASKS_PTR
+            push.{main_blocks} mem_store.MAIN_TRACE_COHORT_BLOCKS_PTR
+            push.{aux_blocks} mem_store.AUX_TRACE_COHORT_BLOCKS_PTR
+
             # Commitment roots for all four groups.
             {preprocessed_root}
             push.{preprocessed_com_ptr} mem_storew_le dropw
             {main_root}
-            push.{main_com_ptr} mem_storew_le dropw
+            push.MAIN_TRACE_COHORTS_PTR mem_storew_le dropw
             {aux_root}
-            push.{aux_com_ptr} mem_storew_le dropw
+            push.AUX_TRACE_COHORTS_PTR mem_storew_le dropw
             {quotient_root}
             push.{quotient_com_ptr} mem_storew_le dropw
 
@@ -157,12 +167,13 @@ fn source(preprocessed_root: Word, main_root: Word, aux_root: Word, quotient_roo
         row_after = result_row_ptr + row_width,
         domain_generator = DOMAIN_GENERATOR,
         lde_size = 1u32 << FULL_DEPTH,
+        index_mask = (1u32 << FULL_DEPTH) - 1,
+        main_blocks = commitment_width("MAIN_CURRENT_PTR", "AUX_CURRENT_PTR") / EIDOS_RATE,
+        aux_blocks = commitment_width("AUX_CURRENT_PTR", "QUOTIENT_CURRENT_PTR") / EIDOS_RATE,
         preprocessed_root = masm_push_word(&preprocessed_root),
         preprocessed_com_ptr = preprocessed_com_ptr,
         main_root = masm_push_word(&main_root),
-        main_com_ptr = stark_constant("MAIN_TRACE_COM_PTR"),
         aux_root = masm_push_word(&aux_root),
-        aux_com_ptr = stark_constant("AUX_TRACE_COM_PTR"),
         quotient_root = masm_push_word(&quotient_root),
         quotient_com_ptr = stark_constant("COMPOSITION_POLY_COM_PTR"),
     )

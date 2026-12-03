@@ -355,6 +355,32 @@ fn two_traces_same_height() {
 }
 
 #[test]
+fn verifier_rejects_a_shorter_declared_height_within_one_physical_tree() {
+    let config = test_config();
+    let prover_statement = tiny_prover_statement(
+        vec![TinyAir::new([]), TinyAir::new([])],
+        vec![trace_of_height(16), trace_of_height(16)],
+        vec![(0, vec![Felt::from_u64(START)]), (1, vec![Felt::from_u64(START)])],
+    )
+    .expect("valid two-trace statement");
+    let (output, statement) = ProverInstance::new(&config, prover_statement, None)
+        .expect("no preprocessed columns")
+        .prove(test_challenger())
+        .expect("proving should succeed");
+    let verifier =
+        VerifierInstance::new(&config, &statement, None).expect("no preprocessed columns");
+    let _digest = verifier
+        .verify(&output.proof, test_challenger())
+        .expect("honest equal-height proof should verify");
+
+    let mut forged = output.proof;
+    forged.log_trace_heights[0] -= 1;
+    verifier
+        .verify(&forged, test_challenger())
+        .expect_err("a declared shorter trace must use a separately authenticated tree");
+}
+
+#[test]
 fn two_traces_different_heights() {
     let pv = vec![Felt::from_u64(START)];
     prove_and_verify(&TinyAir::new(vec![]), &pv, &[trace_of_height(4), trace_of_height(8)]);

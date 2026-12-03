@@ -339,9 +339,23 @@ where
             RowMajorMatrix::new(values, trace.width())
         })
         .collect();
-    let main_committed = trace_span!(target: "miden::vm::prove", "commit to main traces")
-        .in_scope(|| commit_traces(config, &instance_domains, main_traces));
-    channel.send_commitment(main_committed.root());
+    let main_committed =
+        trace_span!(target: "miden::vm::prove", "commit to main traces").in_scope(|| {
+            let mut traces = main_traces.into_iter();
+            let committed = trace_order
+                .cohorts()
+                .iter()
+                .map(|cohort| {
+                    let cohort_traces = traces.by_ref().take(cohort.range.len()).collect();
+                    commit_traces(config, &instance_domains[cohort.range.clone()], cohort_traces)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(traces.len(), 0);
+            committed
+        });
+    for committed in &main_committed {
+        channel.send_commitment(committed.root());
+    }
 
     // 2. Sample randomness, build aux traces, and commit them
     let max_num_randomness =
@@ -421,9 +435,23 @@ where
         })
         .collect();
 
-    let aux_committed = trace_span!(target: "miden::vm::prove", "commit to aux traces")
-        .in_scope(|| commit_traces(config, &instance_domains, aux_traces));
-    channel.send_commitment(aux_committed.root());
+    let aux_committed =
+        trace_span!(target: "miden::vm::prove", "commit to aux traces").in_scope(|| {
+            let mut traces = aux_traces.into_iter();
+            let committed = trace_order
+                .cohorts()
+                .iter()
+                .map(|cohort| {
+                    let cohort_traces = traces.by_ref().take(cohort.range.len()).collect();
+                    commit_traces(config, &instance_domains[cohort.range.clone()], cohort_traces)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(traces.len(), 0);
+            committed
+        });
+    for committed in &aux_committed {
+        channel.send_commitment(committed.root());
+    }
 
     // Observe aux values into the transcript (binds to Fiat-Shamir state).
     // When no AIR has aux columns, each entry is empty so nothing is sent.
@@ -470,8 +498,11 @@ where
             // Truncate the committed LDE to the AIR's native quotient evaluation domain gJ_j.
             // Since B >= D_j, the committed LDE on gK (size N*B) contains gJ_j as a prefix in
             // bit-reversed storage, so this is a zero-copy view.
-            let main_on_gj = main_committed.evals_on_quotient_domain(i, &this_quotient_eval_domain);
-            let aux_on_gj = aux_committed.evals_on_quotient_domain(i, &this_quotient_eval_domain);
+            let (cohort_index, position) = trace_order.cohort_position(i);
+            let main_on_gj = main_committed[cohort_index]
+                .evals_on_quotient_domain(position, &this_quotient_eval_domain);
+            let aux_on_gj = aux_committed[cohort_index]
+                .evals_on_quotient_domain(position, &this_quotient_eval_domain);
 
             // Preprocessed view: fetched only when this AIR declares preprocessed
             // columns. Resolve the committed trace via the inverse mapping
@@ -563,13 +594,13 @@ where
     let z_next = z * h;
 
     // 7. Open via PCS. The prover and verifier use the same group order:
-    // `[preprocessed?, main, aux, quotient]`.
-    let mut trees = Vec::with_capacity(4);
+    // `[preprocessed?, main cohorts..., aux cohorts..., quotient]`.
+    let mut trees = Vec::with_capacity(2 * trace_order.cohorts().len() + 2);
     if let Some(p) = preprocessed {
         trees.push(p.committed().tree());
     }
-    trees.push(main_committed.tree());
-    trees.push(aux_committed.tree());
+    trees.extend(main_committed.iter().map(commit::Committed::tree));
+    trees.extend(aux_committed.iter().map(commit::Committed::tree));
     trees.push(quotient_committed.tree());
 
     trace_span!(target: "miden::vm::prove", "open").in_scope(|| {

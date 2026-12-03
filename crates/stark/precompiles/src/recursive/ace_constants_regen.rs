@@ -275,6 +275,8 @@ fn compute() -> Result<GeneratedArtifacts, String> {
         deep_queries_masm: render_masm_deep_queries(
             "make regenerate-pvm-constants",
             "miden::core::sys::pvm::parameters",
+            geometry.main_widths(),
+            geometry.aux_widths(),
         ),
     })
 }
