@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    Stopper,
+    PackageSourceDebugContext, Stopper,
     continuation_stack::{Continuation, ContinuationStack},
     execution::{InternalBreakReason, execute_impl},
     tracer::{OperationHelperRegisters, Tracer},
@@ -143,9 +143,54 @@ fn clock_hook_failure_stops_execution_at_its_boundary(
     assert_eq!(tracer.starts, failure_clock + 1);
     assert_eq!(tracer.finalizations, failure_clock + usize::from(!fail_at_start));
     assert_eq!(stopper.0.get(), failure_clock);
-    if fail_at_start {
-        let start = if failure_clock < 2 { 0u32 } else { 5 };
-        assert_eq!(error.source_span(), Some(SourceSpan::new(source_file.id(), start..start + 4)));
-        assert_eq!(error.source_file().map(|file| file.id()), Some(source_file.id()));
+    let start = if failure_clock < 2 { 0u32 } else { 5 };
+    assert_eq!(error.source_span(), Some(SourceSpan::new(source_file.id(), start..start + 4)));
+    assert_eq!(error.source_file().map(|file| file.id()), Some(source_file.id()));
+}
+
+#[rstest]
+#[case::sync(false)]
+#[case::async_host(true)]
+#[tokio::test(flavor = "current_thread")]
+async fn cross_forest_dyn_finalization_uses_caller_source(#[case] run_async: bool) {
+    let (library, target_digest, _) = host_loaded_package_fixture(
+        Arc::new(DefaultSourceManager::default()),
+        vec![Operation::Incr],
+        true,
+    );
+    let (program, debug_info, source_manager, expected_span, source_file) =
+        dynamic_forest_call(target_digest, "dynexec");
+    let mut host = DefaultHost::default()
+        .with_source_manager(source_manager)
+        .with_library(Arc::new(library))
+        .unwrap();
+    let mut processor = FastProcessor::new(StackInputs::default());
+    let mut context = processor
+        .start_context(&program, Some(PackageSourceDebugContext::new_optional(&debug_info, None)))
+        .unwrap();
+    while !matches!(
+        context.continuation_stack().peek_continuation(),
+        Some(Continuation::StartNode(node)) if context.current_forest()[*node].is_dyn()
+    ) {
+        context = processor.step_sync(&mut host, context).unwrap().expect("expected dynexec");
     }
+
+    let mut tracer = FailingClockTracer {
+        fail_at_start: false,
+        failure_clock: processor.clk.as_usize(),
+        starts: 0,
+        finalizations: 0,
+    };
+
+    let error = if run_async {
+        processor.step_with_tracer(&mut host, context, &mut tracer).await
+    } else {
+        processor.step_with_tracer_sync(&mut host, context, &mut tracer)
+    }
+    .err()
+    .expect("expected the finalization hook to fail");
+
+    assert_matches!(error.kind(), ProcessorError::Internal("finalize hook failed"));
+    assert_eq!(error.source_span(), Some(expected_span));
+    assert_eq!(error.source_file().map(|file| file.id()), Some(source_file.id()));
 }

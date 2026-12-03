@@ -194,6 +194,7 @@ impl FastProcessor {
             },
             ControlFlow::Break(break_reason) => match break_reason {
                 BreakReason::Err(err) => Err(err),
+                BreakReason::ClockHook { error, .. } => Err(error.into()),
                 BreakReason::Stopped(_) => {
                     unreachable!("Execution never stops prematurely with NeverStopper")
                 },

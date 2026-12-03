@@ -134,11 +134,12 @@ impl ReplayProcessor {
         ) {
             let flow = match internal_break_reason {
                 InternalBreakReason::User(break_reason) => ControlFlow::Break(break_reason),
-                InternalBreakReason::Emit { op_idx: _, continuation, source_node_id } => {
+                InternalBreakReason::Emit { op_idx, continuation, source_node_id } => {
                     // Host events already ran while recording the witness. Only finish the clock.
                     finish_emit_op_execution(
                         continuation,
                         source_node_id,
+                        op_idx,
                         self,
                         continuation_stack,
                         current_forest,
@@ -146,7 +147,7 @@ impl ReplayProcessor {
                         stopper,
                     )
                 },
-                InternalBreakReason::LoadMastForestFromDyn { .. } => {
+                InternalBreakReason::LoadMastForestFromDyn { source_node_id, .. } => {
                     let (root_id, new_forest_id) =
                         self.mast_forest_resolution_replay.replay_resolution()?;
                     let forest =
@@ -158,6 +159,7 @@ impl ReplayProcessor {
                             package_debug_info: None,
                             source_node_id: None,
                         },
+                        source_node_id,
                         self,
                         current_forest,
                         &mut package_debug_info,
@@ -165,6 +167,7 @@ impl ReplayProcessor {
                         continuation_stack,
                         tracer,
                         stopper,
+                        host,
                     )
                 },
                 InternalBreakReason::LoadMastForestFromExternal { external_node_id, .. } => {
@@ -194,6 +197,9 @@ impl ReplayProcessor {
                 ControlFlow::Continue(()) => {},
                 ControlFlow::Break(BreakReason::Err(error)) => {
                     return Err(error.into_kind().into());
+                },
+                ControlFlow::Break(BreakReason::ClockHook { error, .. }) => {
+                    return Err(error.into());
                 },
                 // Reaching the fragment's stopping clock is successful replay.
                 ControlFlow::Break(BreakReason::Stopped(_)) => return Ok(()),

@@ -118,7 +118,7 @@ impl<'a, P, H: BaseHost, S, T, F> ExecutionState<'a, P, H, S, T, F> {
         err.into().with_context(self.package_source_context(), self.host, None)
     }
 
-    /// Runs the start hook before instruction mutations and resolves any failure at this boundary.
+    /// Runs the start hook before instruction mutations.
     ///
     /// Basic-block operations supply their block-relative index; structural node hooks use the
     /// source occurrence's first assembly operation.
@@ -139,11 +139,7 @@ impl<'a, P, H: BaseHost, S, T, F> ExecutionState<'a, P, H, S, T, F> {
             current_forest,
         ) {
             Ok(()) => ControlFlow::Continue(()),
-            Err(err) => ControlFlow::Break(BreakReason::Err(err.with_context(
-                self.package_source_context(),
-                self.host,
-                op_idx,
-            ))),
+            Err(error) => ControlFlow::Break(BreakReason::ClockHook { error, op_idx }),
         }
     }
 }
@@ -365,6 +361,32 @@ where
         inline_call_contexts,
     };
 
+    execute_source_continuations(&mut state, current_forest, source_debug_info).map_break(
+        |reason| match reason {
+            InternalBreakReason::User(reason) => {
+                InternalBreakReason::User(reason.with_clock_source(
+                    state.source_debug_info.as_deref(),
+                    state.current_source_node_id,
+                    state.host,
+                ))
+            },
+            reason => reason,
+        },
+    )
+}
+
+fn execute_source_continuations<P, H, S, T, F>(
+    state: &mut ExecutionState<'_, P, H, S, T, F>,
+    current_forest: &mut F,
+    source_debug_info: &mut Option<Arc<PackageDebugInfo>>,
+) -> ControlFlow<InternalBreakReason<F>>
+where
+    P: Processor,
+    H: BaseHost,
+    S: Stopper<Processor = P, Forest = F>,
+    T: Tracer<Processor = P, Forest = F>,
+    F: ExecutableMastForest + Clone,
+{
     while let Some((continuation, source_node_id)) =
         state.continuation_stack.pop_continuation_with_source_node_id()
     {
@@ -380,29 +402,29 @@ where
                 match node {
                     MastNode::Block(basic_block_node) => {
                         basic_block::execute_basic_block_node_from_start(
-                            &mut state,
+                            state,
                             basic_block_node,
                             node_id,
                             current_forest,
                         )?
                     },
                     MastNode::Join(join_node) => {
-                        join::start_join_node(&mut state, join_node, node_id, current_forest)
+                        join::start_join_node(state, join_node, node_id, current_forest)
                             .map_break(InternalBreakReason::from)?
                     },
                     MastNode::Split(split_node) => {
-                        split::start_split_node(&mut state, split_node, node_id, current_forest)
+                        split::start_split_node(state, split_node, node_id, current_forest)
                             .map_break(InternalBreakReason::from)?
                     },
                     MastNode::Loop(loop_node) => {
-                        r#loop::start_loop_node(&mut state, loop_node, node_id, current_forest)
+                        r#loop::start_loop_node(state, loop_node, node_id, current_forest)
                             .map_break(InternalBreakReason::from)?
                     },
                     MastNode::Call(call_node) => {
-                        call::start_call_node(&mut state, call_node, node_id, current_forest)
+                        call::start_call_node(state, call_node, node_id, current_forest)
                             .map_break(InternalBreakReason::from)?
                     },
-                    MastNode::Dyn(_) => r#dyn::start_dyn_node(&mut state, node_id, current_forest)?,
+                    MastNode::Dyn(_) => r#dyn::start_dyn_node(state, node_id, current_forest)?,
                     MastNode::External(_) => external::execute_external_node(
                         node_id,
                         state.current_source_node_id(),
@@ -412,23 +434,23 @@ where
                 }
             },
             Continuation::FinishJoin(node_id) => {
-                join::finish_join_node(&mut state, node_id, current_forest)
+                join::finish_join_node(state, node_id, current_forest)
                     .map_break(InternalBreakReason::from)?
             },
             Continuation::FinishSplit(node_id) => {
-                split::finish_split_node(&mut state, node_id, current_forest)
+                split::finish_split_node(state, node_id, current_forest)
                     .map_break(InternalBreakReason::from)?
             },
             Continuation::FinishLoop(node_id) => {
-                r#loop::finish_loop_node(&mut state, node_id, current_forest)
+                r#loop::finish_loop_node(state, node_id, current_forest)
                     .map_break(InternalBreakReason::from)?
             },
             Continuation::FinishCall(node_id) => {
-                call::finish_call_node(&mut state, node_id, current_forest)
+                call::finish_call_node(state, node_id, current_forest)
                     .map_break(InternalBreakReason::from)?
             },
             Continuation::FinishDyn(node_id) => {
-                r#dyn::finish_dyn_node(&mut state, node_id, current_forest)
+                r#dyn::finish_dyn_node(state, node_id, current_forest)
                     .map_break(InternalBreakReason::from)?
             },
             Continuation::ResumeBasicBlock { node_id, batch_index, op_idx_in_batch } => {
@@ -439,7 +461,7 @@ where
                 .map_break(InternalBreakReason::from)?;
 
                 basic_block::execute_basic_block_node_from_op_idx(
-                    &mut state,
+                    state,
                     basic_block_node,
                     node_id,
                     batch_index,
@@ -455,7 +477,7 @@ where
                 .map_break(InternalBreakReason::from)?;
 
                 basic_block::execute_basic_block_node_from_batch(
-                    &mut state,
+                    state,
                     basic_block_node,
                     node_id,
                     batch_index,
@@ -463,7 +485,7 @@ where
                 )?
             },
             Continuation::FinishBasicBlock(node_id) => {
-                basic_block::finish_basic_block(&mut state, node_id, current_forest)
+                basic_block::finish_basic_block(state, node_id, current_forest)
                     .map_break(InternalBreakReason::from)?
             },
             Continuation::EnterForest {
@@ -756,20 +778,20 @@ where
         continuation_after_stop,
         OperationHelperRegisters::Empty,
         current_forest,
+        None,
     )
 }
 
 /// This function marks the end of a clock cycle.
 ///
 /// Specifically, it
-/// 1. Calls `tracer.finish_clock_cycle()` to signal the end of the clock cycle to the tracer.
+/// 1. Calls `tracer.finalize_clock_cycle()` to signal the end of the clock cycle to the tracer.
 /// 2. Increments the processor's clock by 1.
 /// 3. Checks if execution should stop using the provided `stopper`, providing the computed
 ///    continuation (from `continuation_after_stop()`) to the `BreakReason::Stopped` variant.
 ///
-/// The `op_helper_registers` argument encodes the helper registers returned by [`execute_sync_op`]
-/// when executing synchronous operations; pass in the `Empty` variant otherwise. These registers
-/// are passed to the tracer when finalizing the clock cycle.
+/// Pass the helper registers from [`execute_op`] or `Empty` for cycles that produce no helpers.
+/// The optional block-relative operation index is carried only if the tracer fails.
 ///
 /// A continuation is computed using `continuation_after_stop()` in cases where simply resuming
 /// execution from the top of the continuation stack is not sufficient to continue execution
@@ -787,6 +809,7 @@ fn finalize_clock_cycle_with_continuation_and_op_helpers<P, S, T, F>(
     continuation_after_stop: impl FnOnce() -> Option<(Continuation<F>, Option<DebugSourceNodeId>)>,
     op_helper_registers: OperationHelperRegisters,
     current_forest: &F,
+    op_idx: Option<usize>,
 ) -> ControlFlow<BreakReason<F>>
 where
     P: Processor,
@@ -795,8 +818,9 @@ where
     F: ExecutableMastForest + Clone,
 {
     // Signal the end of clock cycle to tracer (before incrementing processor clock).
-    if let Err(e) = tracer.finalize_clock_cycle(processor, op_helper_registers, current_forest) {
-        return ControlFlow::Break(BreakReason::Err(e.into()));
+    if let Err(error) = tracer.finalize_clock_cycle(processor, op_helper_registers, current_forest)
+    {
+        return ControlFlow::Break(BreakReason::ClockHook { error, op_idx });
     }
 
     // Increment the processor clock.

@@ -2,7 +2,7 @@ use alloc::sync::Arc;
 use core::ops::ControlFlow;
 
 use miden_core::{FMP_ADDR, FMP_INIT_VALUE};
-use miden_mast_package::debug_info::PackageDebugInfo;
+use miden_mast_package::debug_info::{DebugSourceNodeId, PackageDebugInfo};
 
 use crate::{
     BaseHost, BreakReason, ContextId, Stopper,
@@ -265,6 +265,7 @@ where
 /// documentation of that enum variant for more details.
 pub(crate) fn finish_load_mast_forest_from_dyn_start<P, S, T, F>(
     resolved: ResolvedMastForest<F>,
+    source_node_id: Option<DebugSourceNodeId>,
     processor: &mut P,
     current_forest: &mut F,
     current_package_debug_info: &mut Option<Arc<PackageDebugInfo>>,
@@ -272,6 +273,7 @@ pub(crate) fn finish_load_mast_forest_from_dyn_start<P, S, T, F>(
     continuation_stack: &mut ContinuationStack<F>,
     tracer: &mut T,
     stopper: &S,
+    host: &impl BaseHost,
 ) -> ControlFlow<BreakReason<F>>
 where
     P: Processor,
@@ -285,14 +287,10 @@ where
         package_debug_info: new_package_debug_info,
         source_node_id: new_source_node_id,
     } = resolved;
-    // Save the old forest: the continuation from start_clock_cycle references nodes in it.
-    let old_forest = current_forest.clone();
-    let old_package_debug_info = current_package_debug_info.clone();
-
     // Push current forest to the continuation stack so that we can return to it
     continuation_stack.push_enter_forest_with_package_debug_info(
         current_forest.clone(),
-        old_package_debug_info,
+        current_package_debug_info.clone(),
         inline_call_contexts.len(),
         None,
     );
@@ -301,14 +299,13 @@ where
     continuation_stack
         .push_with_source_node_id(Continuation::StartNode(root_id), new_source_node_id);
 
-    // Set the new MAST forest as current
-    *current_forest = new_forest;
-    *current_package_debug_info = new_package_debug_info;
+    let old_forest = core::mem::replace(current_forest, new_forest);
+    let old_debug_info = core::mem::replace(current_package_debug_info, new_package_debug_info);
 
-    // Finalize the clock cycle corresponding to the DYN or DYNCALL operation. We pass the old
-    // forest because the continuation was set during start_clock_cycle, which referenced the old
-    // forest.
-    finalize_clock_cycle(processor, tracer, stopper, continuation_stack, &old_forest)?;
+    // DYN started this cycle in the caller's forest and source occurrence.
+    finalize_clock_cycle(processor, tracer, stopper, continuation_stack, &old_forest).map_break(
+        |reason| reason.with_clock_source(old_debug_info.as_deref(), source_node_id, host),
+    )?;
 
     tracer.record_mast_forest_resolution(root_id, current_forest);
 

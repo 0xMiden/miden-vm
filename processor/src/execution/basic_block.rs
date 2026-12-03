@@ -13,7 +13,7 @@ use crate::{
     operation::Operation,
     option_map_break_reason,
     processor::Processor,
-    tracer::Tracer,
+    tracer::{OperationHelperRegisters, Tracer},
 };
 
 // BASIC BLOCK PROCESSING
@@ -160,7 +160,7 @@ where
             // `Continuation::Respan` here instead, and execution was stopped after this RESPAN,
             // then the next call to `Processor::execute_impl()` would re-execute the RESPAN.
             let source_node_id = state.current_source_node_id();
-            finalize_clock_cycle_with_continuation(
+            finalize_clock_cycle_with_continuation_and_op_helpers(
                 state.processor,
                 state.tracer,
                 state.stopper,
@@ -171,7 +171,9 @@ where
                         source_node_id,
                     ))
                 },
+                OperationHelperRegisters::Empty,
                 current_forest,
+                Some(batch_offset_in_block),
             )
             .map_break(InternalBreakReason::from)?;
         }
@@ -314,6 +316,7 @@ where
             },
             operation_helpers,
             current_forest,
+            Some(op_idx_in_block),
         )
         .map_break(InternalBreakReason::from)?;
     }
@@ -364,6 +367,7 @@ fn get_continuation_after_executing_operation<F>(
 pub fn finish_emit_op_execution<P, S, T, F>(
     post_emit_continuation: Continuation<F>,
     source_node_id: Option<DebugSourceNodeId>,
+    op_idx: usize,
     processor: &mut P,
     continuation_stack: &mut ContinuationStack<F>,
     current_forest: &F,
@@ -382,14 +386,10 @@ where
     // `post_emit_continuation` on top of the continuation stack so that execution resumes at the
     // operation right after the `Emit`.
     //
-    // However, if the `stopper` stops execution in `finalize_clock_cycle_with_continuation()`, the
-    // stopper will already include the `post_emit_continuation` in the break reason (which the
-    // processor will then push onto the continuation stack). Hence, in this case, we do not need to
-    // push the `post_emit_continuation` ourselves. In other words, *only if* the
-    // `finalize_clock_cycle_with_continuation()` completes successfully do we need to push the
-    // `post_emit_continuation` ourselves.
-
-    finalize_clock_cycle_with_continuation(
+    // If the stopper stops execution here, it includes the `post_emit_continuation` in the break
+    // reason. Push the continuation ourselves only when the cycle completes and execution
+    // continues.
+    finalize_clock_cycle_with_continuation_and_op_helpers(
         processor,
         tracer,
         stopper,
@@ -398,7 +398,9 @@ where
             let post_emit_continuation = post_emit_continuation.clone();
             || Some((post_emit_continuation, source_node_id))
         },
+        OperationHelperRegisters::Empty,
         current_forest,
+        Some(op_idx),
     )?;
 
     continuation_stack.push_with_source_node_id(post_emit_continuation, source_node_id);

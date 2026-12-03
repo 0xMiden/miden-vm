@@ -10,8 +10,9 @@ use miden_core::{
 use miden_mast_package::debug_info::{DebugSourceNodeId, PackageDebugInfo};
 
 use crate::{
-    ExecutionError, FastProcessor, ProcessorError, SourceInlineCallContext, Stopper,
+    BaseHost, ExecutionError, FastProcessor, ProcessorError, SourceInlineCallContext, Stopper,
     continuation_stack::{Continuation, ContinuationStack},
+    errors::PackageSourceDebugContext,
 };
 
 // RESUME CONTEXT
@@ -178,6 +179,11 @@ fn check_if_continuation_stack_too_large<F>(
 pub(crate) enum BreakReason<F> {
     /// An execution error occurred
     Err(ExecutionError),
+    /// The tracer failed. Keep the operation index until execution can attach its source.
+    ClockHook {
+        error: ProcessorError,
+        op_idx: Option<usize>,
+    },
     /// Execution was stopped by a [`Stopper`]. Provides the continuation to add to the continuation
     /// stack before returning, if any. The mental model to have in mind when choosing the
     /// continuation to add on a call to `FastProcessor::increment_clk()` is:
@@ -188,4 +194,22 @@ pub(crate) enum BreakReason<F> {
     /// If yes, then `None` should be returned. If not, then the continuation that runs the next
     /// step in `FastProcessor::execute_impl()` should be returned.
     Stopped(Option<(Continuation<F>, Option<DebugSourceNodeId>)>),
+}
+
+impl<F> BreakReason<F> {
+    pub(crate) fn with_clock_source(
+        self,
+        debug_info: Option<&PackageDebugInfo>,
+        source_node_id: Option<DebugSourceNodeId>,
+        host: &(dyn BaseHost + '_),
+    ) -> Self {
+        match self {
+            Self::ClockHook { error, op_idx } => {
+                let context = debug_info
+                    .map(|info| PackageSourceDebugContext::new_optional(info, source_node_id));
+                Self::Err(error.with_context(context, host, op_idx))
+            },
+            reason => reason,
+        }
+    }
 }

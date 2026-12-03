@@ -315,6 +315,7 @@ impl FastProcessor {
                 Ok(ResumeOutcome::Halted { stack, kernel: context.kernel })
             },
             ControlFlow::Break(BreakReason::Err(err)) => Err(err),
+            ControlFlow::Break(BreakReason::ClockHook { error, .. }) => Err(error.into()),
             ControlFlow::Break(BreakReason::Stopped(maybe_continuation)) => {
                 let continuation_stack = &mut context.continuation_stack;
                 if let Some((continuation, source_node_id)) = maybe_continuation {
@@ -405,12 +406,16 @@ impl FastProcessor {
                     finish_emit_op_execution(
                         continuation,
                         source_node_id,
+                        op_idx,
                         self,
                         continuation_stack,
                         current_forest,
                         tracer,
                         stopper,
-                    )?;
+                    )
+                    .map_break(|reason| {
+                        reason.with_clock_source(current_package_debug_info, source_node_id, host)
+                    })?;
                 },
                 InternalBreakReason::LoadMastForestFromDyn { callee_hash, source_node_id } => {
                     let resolved =
@@ -433,6 +438,7 @@ impl FastProcessor {
 
                     finish_load_mast_forest_from_dyn_start(
                         resolved,
+                        source_node_id,
                         self,
                         current_forest,
                         package_debug_info,
@@ -440,6 +446,7 @@ impl FastProcessor {
                         continuation_stack,
                         tracer,
                         stopper,
+                        host,
                     )?;
                 },
                 InternalBreakReason::LoadMastForestFromExternal {
@@ -526,12 +533,16 @@ impl FastProcessor {
                     finish_emit_op_execution(
                         continuation,
                         source_node_id,
+                        op_idx,
                         self,
                         continuation_stack,
                         current_forest,
                         tracer,
                         stopper,
-                    )?;
+                    )
+                    .map_break(|reason| {
+                        reason.with_clock_source(current_package_debug_info, source_node_id, host)
+                    })?;
                 },
                 InternalBreakReason::LoadMastForestFromDyn { callee_hash, source_node_id } => {
                     let resolved = match self
@@ -555,6 +566,7 @@ impl FastProcessor {
 
                     finish_load_mast_forest_from_dyn_start(
                         resolved,
+                        source_node_id,
                         self,
                         current_forest,
                         package_debug_info,
@@ -562,6 +574,7 @@ impl FastProcessor {
                         continuation_stack,
                         tracer,
                         stopper,
+                        host,
                     )?;
                 },
                 InternalBreakReason::LoadMastForestFromExternal {
