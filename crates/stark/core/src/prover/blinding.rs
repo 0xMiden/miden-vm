@@ -3,7 +3,7 @@
 use alloc::vec::Vec;
 use core::alloc::Layout;
 
-use p3_field::{BasedVectorSpace, TwoAdicField};
+use p3_field::{BasedVectorSpace, ExtensionField, TwoAdicField};
 use p3_matrix::dense::RowMajorMatrix;
 use rand::{
     CryptoRng,
@@ -11,12 +11,11 @@ use rand::{
 };
 
 use super::ProverError;
-use crate::StarkConfig;
+use crate::{StarkConfig, pcs::PcsParams};
 
 /// Proving input that borrows the public configuration and the prover's private RNG.
 pub struct ZkConfig<'a, F, SC> {
     config: &'a SC,
-    log_h: u8,
     rng: &'a mut dyn CryptoRng,
     sample: fn(&mut dyn CryptoRng) -> F,
 }
@@ -25,10 +24,9 @@ impl<'a, F, SC> ZkConfig<'a, F, SC>
 where
     StandardUniform: Distribution<F>,
 {
-    pub(crate) fn new(config: &'a SC, log_h: u8, rng: &'a mut dyn CryptoRng) -> Self {
+    pub(crate) fn new(config: &'a SC, rng: &'a mut dyn CryptoRng) -> Self {
         Self {
             config,
-            log_h,
             rng,
             sample: |rng| StandardUniform.sample(rng),
         }
@@ -45,21 +43,40 @@ mod sealed {
     use super::*;
 
     pub trait Input<'a, F, SC> {
-        fn prepare(self) -> Result<(&'a SC, Option<Blinding<'a, F>>), ProverError>;
+        fn prepare<EF>(self) -> Result<(&'a SC, Option<Blinding<'a, F>>), ProverError>
+        where
+            F: TwoAdicField,
+            EF: ExtensionField<F>,
+            SC: StarkConfig<F, EF>;
     }
 
     impl<'a, F, SC> Input<'a, F, SC> for &'a SC {
-        fn prepare(self) -> Result<(&'a SC, Option<Blinding<'a, F>>), ProverError> {
+        fn prepare<EF>(self) -> Result<(&'a SC, Option<Blinding<'a, F>>), ProverError> {
             Ok((self, None))
         }
     }
 
     impl<'a, F, SC> Input<'a, F, SC> for ZkConfig<'a, F, SC> {
-        fn prepare(self) -> Result<(&'a SC, Option<Blinding<'a, F>>), ProverError> {
-            let h = 1usize.checked_shl(self.log_h.into()).ok_or(ProverError::BlindingCapacity)?;
+        fn prepare<EF>(self) -> Result<(&'a SC, Option<Blinding<'a, F>>), ProverError>
+        where
+            F: TwoAdicField,
+            EF: ExtensionField<F>,
+            SC: StarkConfig<F, EF>,
+        {
+            let h = mask_coefficients(self.config.pcs(), EF::DIMENSION)
+                .ok_or(ProverError::BlindingCapacity)?;
             Ok((self.config, Some(Blinding { h, rng: self.rng, sample: self.sample })))
         }
     }
+}
+
+/// Power-of-two mask budget per private base-field column for the STARK opening schedule.
+pub(crate) fn mask_coefficients(params: &PcsParams, extension_degree: usize) -> Option<usize> {
+    // The quotient at each PCS query can depend on the current and successor trace values.
+    let query_conditions = params.num_queries().checked_mul(2)?;
+    // The quotients at z and zω can depend on trace values at z, zω, and zω².
+    let ood_conditions = extension_degree.checked_mul(3)?;
+    query_conditions.checked_add(ood_conditions)?.checked_next_power_of_two()
 }
 
 pub struct Blinding<'a, F> {
@@ -132,7 +149,7 @@ pub(super) fn salt_matrix<F, EF, SC>(
 ) -> Result<RowMajorMatrix<F>, ProverError>
 where
     F: TwoAdicField,
-    EF: p3_field::ExtensionField<F>,
+    EF: ExtensionField<F>,
     SC: StarkConfig<F, EF>,
 {
     let width = config.blinding_salt_width();
@@ -144,7 +161,23 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::blinded_trace_height;
+    use super::{PcsParams, blinded_trace_height, mask_coefficients};
+
+    #[test]
+    fn mask_budget_follows_query_count() {
+        for (queries, expected) in [(2, 16), (27, 64), (29, 64), (30, 128)] {
+            let params = PcsParams::new(3, 2, 2, 0, 0, queries, 0).unwrap();
+            assert_eq!(mask_coefficients(&params, 2), Some(expected));
+        }
+    }
+
+    #[test]
+    fn mask_budget_overflow_is_rejected() {
+        for queries in [usize::MAX, usize::MAX / 2, usize::MAX / 2 - 3] {
+            let params = PcsParams::new(3, 2, 2, 0, 0, queries, 0).unwrap();
+            assert_eq!(mask_coefficients(&params, 2), None);
+        }
+    }
 
     #[test]
     fn quotient_degree_can_require_more_room_than_the_trace_mask() {

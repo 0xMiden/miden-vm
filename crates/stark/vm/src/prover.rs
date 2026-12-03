@@ -106,10 +106,7 @@ fn prove_vm(
             let mut config = eidos_config(params, config::RELATION_DIGEST);
             config.hash_lde_blocks = hash_lde_blocks;
             match rng {
-                Some(rng) => {
-                    let log_h = crate::setup::config::log_h(&params);
-                    prove_stark(&config, config.with_zk(log_h, rng), witness)
-                },
+                Some(rng) => prove_stark(&config, config.with_zk(rng), witness),
                 None => prove_stark(&config, &config, witness),
             }
         },

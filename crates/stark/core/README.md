@@ -61,8 +61,9 @@ See the "Mathematical background" in `src/prover/README.md` and
 
 Call `miden_stark::prove(&config, witness, setup, challenger)` for an ordinary
 proof. A supported configuration can also supply
-`config.with_zk(log_h, &mut rng)` as the first argument. The prover uses the
-original trace matrices to construct auxiliary rows in both modes.
+`config.with_zk(&mut rng)` as the first argument. The prover derives the
+per-column mask budget from the configured query count and the extension degree.
+It uses the original trace matrices to construct auxiliary rows in both modes.
 
 The payload carries a layout tag, the global coefficient capacity, original
 heights, and a private commitment permutation. A blinded prover interpolates

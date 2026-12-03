@@ -149,7 +149,7 @@ where
     MA: MultiAir<F, EF>,
     <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
 {
-    let (config, mut blinding) = config.prepare()?;
+    let (config, mut blinding) = config.prepare::<EF>()?;
     if blinding.is_some() && config.blinding_salt_width() == 0 {
         return Err(crate::ShapeError::UnsupportedBlinding.into());
     }

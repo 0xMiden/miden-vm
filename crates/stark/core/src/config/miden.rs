@@ -112,13 +112,12 @@ pub fn blake3_256_config(params: PcsParams, relation_digest: RelationDigest) -> 
 pub type EidosConfig = MidenStarkConfig<EidosLmcs, MidenEidosChallenger>;
 
 impl EidosConfig {
-    /// Select blinded proving with 2^log_h mask coefficients per private column.
+    /// Select blinded proving with a mask budget derived from the configured query count.
     pub fn with_zk<'a>(
         &'a self,
-        log_h: u8,
         rng: &'a mut dyn rand::CryptoRng,
     ) -> crate::ZkConfig<'a, Felt, Self> {
-        crate::ZkConfig::new(self, log_h, rng)
+        crate::ZkConfig::new(self, rng)
     }
 }
 

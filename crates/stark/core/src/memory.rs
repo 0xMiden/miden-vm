@@ -295,10 +295,9 @@ impl<const N: usize> ProverMemoryModel<N> {
     pub fn with_blinding<F: TwoAdicField, EF: ExtensionField<F>>(
         mut self,
         params: &PcsParams,
-        log_h: u8,
         salt_width: usize,
     ) -> Option<Self> {
-        self.h = 1usize.checked_shl(log_h.into())?;
+        self.h = crate::prover::blinding::mask_coefficients(params, EF::DIMENSION)?;
         let max_log = F::TWO_ADICITY
             .min(usize::BITS as usize - 1)
             .checked_sub(params.log_blowup().into())?;
