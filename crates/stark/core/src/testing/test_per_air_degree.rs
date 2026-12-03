@@ -322,6 +322,39 @@ fn blinded_mixed_height_proof_verifies_and_replays() {
 }
 
 #[test]
+fn invalid_blinded_trace_reports_degree_from_the_full_grid() {
+    use rand::{SeedableRng, rngs::StdRng};
+
+    use crate::{
+        ProverError, ZkConfig,
+        testing::configs::goldilocks_poseidon2::{test_challenger, test_config},
+    };
+
+    let air = PowerAir { power: 9 };
+    let log_degree = log_quotient_degree::<Felt, QuadFelt, _>(&air);
+    let mut trace = generate_pow_trace(9, Felt::from_u64(7), 16);
+    trace.values[1] += Felt::ONE;
+    let mut config = test_config();
+    config.lmcs = config.lmcs.with_salt_width(4);
+    let h = crate::prover::blinding::mask_coefficients(&config.pcs, 2).unwrap();
+    let capacity =
+        crate::prover::blinding::blinded_trace_height(16, log_degree, h, usize::MAX).unwrap();
+    let rows = capacity / 2;
+    let chunks = 1usize << log_degree;
+    let statement = Statement::new(TwoTraceMultiAir::new(vec![air]), vec![], vec![]).unwrap();
+    let witness = ProverStatement::new(statement, vec![trace]).unwrap();
+    let result = crate::prove(
+        ZkConfig::new(&config, &mut StdRng::seed_from_u64(3)),
+        witness,
+        None,
+        test_challenger(),
+    );
+    // This degree is higher than anything the compact interpolant could report.
+    assert!(matches!(result, Err(ProverError::QuotientDegreeTooHigh { degree, bound })
+        if degree >= (chunks + 1) * rows && bound <= (chunks + 1) * rows));
+}
+
+#[test]
 fn ordinary_excess_capacity_keeps_native_trace_commitment_depth() {
     use crate::{
         VerifierInstance,

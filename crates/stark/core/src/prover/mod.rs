@@ -76,6 +76,7 @@ pub(crate) mod quotient;
 use alloc::vec::Vec;
 
 use commit::commit_traces;
+use constraints::QuotientCosets;
 use p3_challenger::CanObserve;
 use p3_field::{BasedVectorSpace, ExtensionField, TwoAdicField};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
@@ -86,8 +87,8 @@ use tracing::{instrument, trace_span};
 use crate::{
     StarkConfig,
     air::{
-        BaseAir, InstanceError, LiftedAir, MultiAir, ProverStatement, ReductionError, Statement,
-        log2_strict_u8,
+        BaseAir, EvalInputs, InstanceError, LiftedAir, MultiAir, ProverStatement, ReductionError,
+        Statement, log2_strict_u8,
     },
     domain::{Coset, DomainError, LiftedDomain, log_quotient_degree},
     lmcs::Lmcs,
@@ -298,11 +299,33 @@ where
     channel.send_commitment(main_committed.root());
 
     // 2. Sample randomness, build aux traces, and commit them
+    let chunks = 1usize << log_quotient_degree;
+    let try_compact = chunks > 1
+        && blinding.as_ref().is_some_and(|mode| {
+            trace_order
+                .instance_indices()
+                .iter()
+                .zip(&instance_domains)
+                .all(|(&i, domain)| {
+                    let i = i as usize;
+                    log_quotient_degrees[i] < log_quotient_degree
+                        || quotient::eligibility::degree_fits_compact_grid::<F, EF, _>(
+                            &statement.airs()[i],
+                            trace_heights[i],
+                            domain.trace_height() / 2,
+                            mode.h,
+                            chunks,
+                        )
+                })
+        });
     let AuxiliaryTraces {
         matrices: mut aux_traces_ef,
         values: all_aux_values,
         challenges: randomness,
-    } = build_auxiliary(&statement, traces, preprocessed, &trace_order, &mut channel)?;
+        numerators_vanish,
+    } = build_auxiliary(&statement, traces, preprocessed, &trace_order, &mut channel, |i| {
+        try_compact && log_quotient_degrees[i] == log_quotient_degree
+    })?;
 
     // Commit matrices in commitment order while retaining scalar claims in statement order.
     trace_order.reorder_to_proof_in_place(&mut aux_traces_ef);
@@ -335,6 +358,14 @@ where
     let alpha: EF = channel.sample_algebra_element::<EF>();
     let beta: EF = channel.sample_algebra_element::<EF>();
 
+    // For maximal-degree AIRs, divisibility and the encoder's degree envelope put the
+    // quotient below (D+1)L. Every other AIR is interpolated from its full native grid
+    // of 2*d*m points, so even an invalid one's interpolant fits below D*L after lifting.
+    let cosets = if try_compact && numerators_vanish {
+        QuotientCosets::ReconstructionAndExtra { chunks }
+    } else {
+        QuotientCosets::All
+    };
     let accumulator = quotient::QuotientEvaluator {
         config,
         statement: &statement,
@@ -348,7 +379,7 @@ where
         challenges: &randomness,
         alpha,
     }
-    .aggregate(log_quotient_degree, extra_capacity, max_quotient_height, beta)?;
+    .aggregate(log_quotient_degree, extra_capacity, max_quotient_height, beta, cosets)?;
 
     // 5. Commit quotient.
     let quotient_committed =
@@ -409,6 +440,7 @@ struct AuxiliaryTraces<EF> {
     matrices: Vec<RowMajorMatrix<EF>>,
     values: Vec<Vec<EF>>,
     challenges: Vec<EF>,
+    numerators_vanish: bool,
 }
 
 fn build_auxiliary<F, EF, MA, L>(
@@ -417,6 +449,7 @@ fn build_auxiliary<F, EF, MA, L>(
     preprocessed: Option<&Preprocessed<F, L>>,
     trace_order: &TraceOrder,
     channel: &mut impl Channel<F = F>,
+    check_divisibility: impl Fn(usize) -> bool + Sync,
 ) -> Result<AuxiliaryTraces<EF>, ProverError>
 where
     F: TwoAdicField,
@@ -437,7 +470,7 @@ where
     // LDE/commit or by verification.
     let preprocessed_traces = preprocessed.map(Preprocessed::raw_traces);
     let aux_inputs = statement.aux_inputs();
-    let (matrices, values): (Vec<_>, Vec<_>) =
+    let (matrices, (values, vanishing)): (Vec<_>, (Vec<_>, Vec<_>)) =
         trace_span!(target: "miden::vm::prove", "build aux traces").in_scope(|| {
             airs.par_iter()
                 .zip(traces.into_par_iter())
@@ -464,7 +497,19 @@ where
                         air.num_aux_values(),
                         "aux values length mismatch"
                     );
-                    (trace, values)
+                    let vanishes = !check_divisibility(air_index)
+                        || quotient::eligibility::constraints_vanish_on_trace(
+                            air,
+                            &main,
+                            &trace,
+                            preprocessed_trace,
+                            EvalInputs {
+                                public_values: &air_inputs[air_index],
+                                challenges: &challenges[..num_randomness],
+                                aux_values: &values,
+                            },
+                        );
+                    (trace, (values, vanishes))
                 })
                 .unzip()
         });
@@ -483,7 +528,12 @@ where
         }
     }
 
-    Ok(AuxiliaryTraces { matrices, values, challenges })
+    Ok(AuxiliaryTraces {
+        matrices,
+        values,
+        challenges,
+        numerators_vanish: vanishing.into_iter().all(|v| v),
+    })
 }
 
 /// Errors from proving — runtime validation failures of caller-supplied data.
