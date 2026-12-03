@@ -74,7 +74,9 @@ use crate::{
                     AppliedLineageMutation, LineageMutation, LineageMutationKind, MutationSet,
                 },
             },
+            leaf_insert_error,
             persistent_hash::ensure_hash_scheme,
+            sort_removals_first,
         },
     },
 };
@@ -1133,22 +1135,16 @@ impl PersistentBackend {
         Ok(result)
     }
 
-    /// Converts the provided key-value `pairs` and current leaf values into the necessary updates
-    /// to be performed on the stored tree.
+    /// Computes the leaf updates, count deltas, and previous values needed for reversion.
     ///
-    /// The provided `pairs` must be sorted, else undefined behavior may result.
+    /// The pairs must be sorted by leaf index and contain at most one update per key.
     ///
     /// # Errors
-    ///
-    /// - [`BackendError::Merkle`] if something goes wrong with the merkle tree semantics.
-    /// - [`BackendError::Internal`] if construction would cause any given SMT leaf to exceed its
-    ///   maximum number of entries.
+    /// Returns [`BackendError::Merkle`] with [`MerkleError::TooManyLeafEntries`] if a leaf's final
+    /// entry count exceeds its capacity.
     ///
     /// # Panics
-    ///
-    /// - If a leaf was changed during the processing, but is empty when constructing the leaf and
-    ///   entry deltas.
-    /// - If the provided `pairs` vector is not sorted, but only with debug assertions enabled.
+    /// Panics in debug builds if the pairs are out of order.
     fn sorted_pairs_to_mutated_leaves(
         &self,
         pairs: Vec<(Word, Word)>,
@@ -1163,9 +1159,8 @@ impl PersistentBackend {
         let mut leaf_count_delta = 0isize;
         let mut entry_count_delta = 0isize;
 
-        // We rely on existing functionality here, but pass in our own closure to provide the
-        // forest-specific logic.
-        let accumulator = process_sorted_pairs_to_leaves(pairs, |leaf_pairs| {
+        let accumulator = process_sorted_pairs_to_leaves(pairs, |mut leaf_pairs| {
+            sort_removals_first(&mut leaf_pairs, &EMPTY_WORD);
             let leaf_index = LeafIndex::from(leaf_pairs[0].0);
 
             let maybe_old_leaf = leaf_map.get(&leaf_index.position()).and_then(Option::as_ref);
@@ -1189,7 +1184,7 @@ impl PersistentBackend {
                 if value != old_value_for_key {
                     new_leaf = self
                         .construct_prospective_leaf(new_leaf, &key, &value)
-                        .map_err(|e| MerkleError::InternalError(e.to_string()))?;
+                        .map_err(leaf_insert_error)?;
                     reversion_pairs.insert(key, old_value_for_key);
                     leaf_changed = true;
                 }

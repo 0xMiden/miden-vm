@@ -489,30 +489,20 @@ impl PartialMerkleTree {
     // UTILITY FUNCTIONS
     // --------------------------------------------------------------------------------------------
 
-    /// Utility to visualize a [PartialMerkleTree] in text.
+    /// Formats the root followed by the other stored nodes in order of depth and position.
     pub fn print(&self) -> Result<String, fmt::Error> {
         let indent = "  ";
         let mut s = String::new();
         s.push_str("root: ");
         s.push_str(&word_to_hex(&self.root())?);
         s.push('\n');
-        for d in 1..=self.max_depth() {
-            let entries = 2u64.pow(d.into());
-            for i in 0..entries {
-                let index = NodeIndex::new(d, i).expect("The index must always be valid");
-                let node = self.get_node(index);
-                let node = match node {
-                    Err(_) => continue,
-                    Ok(node) => node,
-                };
-
-                for _ in 0..d {
-                    s.push_str(indent);
-                }
-                s.push_str(&format!("({}, {}): ", index.depth(), index.position()));
-                s.push_str(&word_to_hex(&node)?);
-                s.push('\n');
+        for (index, node) in self.nodes.iter().filter(|(index, _)| !index.is_root()) {
+            for _ in 0..index.depth() {
+                s.push_str(indent);
             }
+            s.push_str(&format!("({}, {}): ", index.depth(), index.position()));
+            s.push_str(&word_to_hex(node)?);
+            s.push('\n');
         }
 
         Ok(s)

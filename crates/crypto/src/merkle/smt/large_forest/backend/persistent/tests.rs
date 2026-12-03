@@ -613,6 +613,40 @@ fn add_lineage() -> Result<()> {
 }
 
 #[test]
+fn forest_updates_check_the_final_leaf_size() {
+    use crate::merkle::{
+        MerkleError, int_to_node,
+        smt::{LargeSmtForestError, MAX_LEAF_ENTRIES},
+    };
+
+    let (_dir, backend) = default_backend().unwrap();
+    let mut forest = LargeSmtForest::new(backend).unwrap();
+    let lineage = LineageId::new([1; 32]);
+    let limit = MAX_LEAF_ENTRIES as u64;
+    let value = int_to_node(1);
+    // These keys differ only in their first field element, so all belong to leaf 0.
+    let entry = |i| (int_to_node(i), value);
+    let entries = SmtUpdateBatch::from((1..=limit).map(entry));
+    let original = forest.add_lineage(lineage, 1, entries).unwrap();
+
+    let mut batch = SmtUpdateBatch::empty();
+    batch.add_insert(int_to_node(0), value);
+    assert_matches!(
+        forest.update_tree(lineage, 2, batch.clone()),
+        Err(LargeSmtForestError::Merkle(MerkleError::TooManyLeafEntries { actual }))
+            if actual == MAX_LEAF_ENTRIES + 1
+    );
+    assert_eq!(forest.latest_root(lineage), Some(original.root()));
+    assert_eq!(forest.latest_version(lineage), Some(1));
+
+    // The inserted key sorts before the removed key.
+    batch.add_remove(int_to_node(limit));
+    let updated = forest.update_tree(lineage, 2, batch).unwrap();
+    let expected = Smt::with_entries((0..limit).map(entry)).unwrap();
+    assert_eq!(updated.root(), expected.root());
+}
+
+#[test]
 fn update_tree() -> Result<()> {
     let (_file, mut backend) = default_backend()?;
     let mut rng = ChaCha20Rng::from_seed([0x49; 32]);

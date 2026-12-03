@@ -48,6 +48,13 @@
 - Fixed `Smt::apply_mutations` and `Smt::apply_mutations_with_reversion` to handle a mutation set that replaces one key with another in a full leaf ([#4265](https://github.com/0xMiden/miden-vm/pull/4265)).
 - Fixed `Smt::compute_mutations` and `LargeSmt` batch updates to handle replacements in a full leaf. `Smt` leaves the tree unchanged if applying a mutation set returns an error ([#4266](https://github.com/0xMiden/miden-vm/pull/4266)).
 - [BREAKING] Removed `SourceManager::source` and `SourceManager::source_slice` because an update could invalidate the returned slices. Borrow text from the `Arc<SourceFile>` returned by `SourceManager::get` ([#4267](https://github.com/0xMiden/miden-vm/pull/4267)).
+- Fixed `LargeSmt::with_entries` to return `LargeSmtError::StorageNotEmpty` when storage already contains leaves ([#4286](https://github.com/0xMiden/miden-vm/pull/4286)).
+- Fixed `PartialMerkleTree::print` to visit only stored nodes, including in trees of depth 64 ([#4286](https://github.com/0xMiden/miden-vm/pull/4286)).
+- Fixed `MemoryStorage` to return `StorageError::Unsupported` when reading, writing, or removing an inner node at leaf depth ([#4286](https://github.com/0xMiden/miden-vm/pull/4286)).
+- Fixed `MemoryStorage::apply` to reject a batch if a subtree's storage index differs from its root index ([#4286](https://github.com/0xMiden/miden-vm/pull/4286)).
+- Fixed the persistent backend of `LargeSmtForest` to accept replacements in a full leaf and return `MerkleError::TooManyLeafEntries` when the final entry count exceeds its capacity ([#4286](https://github.com/0xMiden/miden-vm/pull/4286)).
+- Fixed `LargeSmt` to leave the tree unchanged if writing a batch or mutation set to storage fails ([#4286](https://github.com/0xMiden/miden-vm/pull/4286)).
+- Fixed `LargeSmt` to return `TooManyLeafEntries` when an insertion, batch, or mutation set would exceed a leaf's capacity ([#4286](https://github.com/0xMiden/miden-vm/pull/4286)).
 - Fixed `Subtree` lookups and mutations that could use the wrong node for an index outside the subtree. These calls now panic in all builds ([#4290](https://github.com/0xMiden/miden-vm/pull/4290)).
 
 ## v0.36.7 (2026-12-03)
