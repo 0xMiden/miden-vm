@@ -900,6 +900,23 @@ fn test_build_trace_returns_err_on_empty_memory_reads_replay() {
     );
 }
 
+#[test]
+fn missing_execution_context_is_invalid_replay() {
+    let mut witness = record_vm_witness(
+        &call_program(),
+        DEFAULT_STACK,
+        MIN_TRACE_LEN,
+        &mut DefaultHost::default(),
+    );
+    witness.trace_replay_mut().core_trace_contexts[0].replay.execution_context = Default::default();
+
+    let result = witness.build_trace(&miden_vm_stark::memory::default_budget());
+    assert!(matches!(
+        result,
+        Err(TraceGenerationError::InvalidReplay("no execution context recorded"))
+    ));
+}
+
 #[rstest]
 #[case::start_hook(true)]
 #[case::finalize_hook(false)]

@@ -21,9 +21,12 @@ pub enum TraceGenerationError {
 impl From<ProcessorError> for TraceGenerationError {
     fn from(error: ProcessorError) -> Self {
         match error {
-            // The shared execution engine checks node and continuation invariants. During replay
-            // those structures come from the witness, so failures belong to trace validation.
-            ProcessorError::Internal(reason) => Self::InvalidReplay(reason),
+            // The shared execution engine reads nodes, continuations, and operation replay records
+            // from the witness. Its invariant failures during replay are witness validation errors.
+            ProcessorError::Internal(reason)
+            | ProcessorError::Operation(OperationError::Internal(reason)) => {
+                Self::InvalidReplay(reason)
+            },
             error => Self::Replay(error),
         }
     }
@@ -31,6 +34,7 @@ impl From<ProcessorError> for TraceGenerationError {
 
 impl From<OperationError> for TraceGenerationError {
     fn from(error: OperationError) -> Self {
+        // Trace builders outside the shared execution engine preserve the operation failure.
         Self::Replay(error.into())
     }
 }
