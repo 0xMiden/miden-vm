@@ -878,13 +878,14 @@ fn equally_sized_public_setup_with_a_different_shift_is_rejected() {
 fn setup_grid_must_cover_the_blinded_projection() {
     use rand::{SeedableRng, rngs::StdRng};
 
-    let witness = row_counter_statement(vec![row_index_trace(8)]);
+    // Fit the query-derived mask and quotient without repeating the fixture's trace.
+    let witness = row_counter_statement(vec![row_index_trace(32)]);
     let mut config = test_config();
     config.lmcs = config.lmcs.with_salt_width(4);
     let setup = Preprocessed::build(witness.statement().airs(), &config).unwrap().unwrap();
     let mut rng = StdRng::seed_from_u64(12);
     let result = crate::prove(
-        crate::ZkConfig::new(&config, 0, &mut rng),
+        crate::ZkConfig::new(&config, &mut rng),
         witness,
         Some(&setup),
         test_challenger(),
@@ -894,8 +895,8 @@ fn setup_grid_must_cover_the_blinded_projection() {
         Err(crate::ProverError::Preprocessed(
             PreprocessedValidationError::InsufficientSetupGrid {
                 air: 0,
-                required: 128,
-                actual: 64
+                required: 512,
+                actual: 256
             },
         )),
     ));

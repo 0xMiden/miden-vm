@@ -36,7 +36,7 @@ pub fn budget_for(
     }
     if blinded {
         model = model
-            .with_blinding::<Felt, QuadFelt>(&params, crate::setup::config::log_h(&params), 4)
+            .with_blinding::<Felt, QuadFelt>(&params, 4)
             .expect("canonical VM blinding model fits");
     }
     ProvingBudget::new(model, limit_bytes)

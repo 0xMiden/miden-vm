@@ -296,13 +296,9 @@ fn blinded_mixed_height_proof_verifies_and_replays() {
 
     let run = |seed| {
         let mut rng = StdRng::seed_from_u64(seed);
-        let (output, statement) = crate::prove(
-            ZkConfig::new(&config, 3, &mut rng),
-            make_witness(),
-            None,
-            test_challenger(),
-        )
-        .unwrap();
+        let (output, statement) =
+            crate::prove(ZkConfig::new(&config, &mut rng), make_witness(), None, test_challenger())
+                .unwrap();
         assert_eq!(output.proof.log_trace_heights(), &[3, 4]);
         assert_eq!(output.proof.commitment_order, &[1, 0]);
         let verifier = VerifierInstance::new(&config, &statement, None).unwrap();
