@@ -294,6 +294,50 @@ mod tests {
         assert!(!debug_info.nodes().is_empty());
     }
 
+    #[cfg(feature = "std")]
+    #[test]
+    fn core_package_release_profile_trims_paths() {
+        let mut registry = miden_package_registry::InMemoryPackageRegistry::default();
+        let project = miden_assembly::Assembler::default()
+            .for_project_at_path(
+                concat!(env!("CARGO_MANIFEST_DIR"), "/asm/miden-project.toml"),
+                &mut registry,
+            )
+            .expect("core library manifest should load");
+        let release = project.project().get_profile("release").unwrap();
+
+        assert!(release.should_emit_debug_info());
+        assert!(release.should_trim_paths(), "core release profile must trim source paths");
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn core_package_debug_paths_are_portable() {
+        let core_lib = CoreLibrary::default();
+        let debug_info = core_lib
+            .package()
+            .debug_info()
+            .expect("embedded core library debug info should decode")
+            .expect("embedded core library should contain debug info");
+
+        let build_dir = env!("CARGO_MANIFEST_DIR").as_bytes();
+        assert!(
+            !CoreLibrary::SERIALIZED
+                .windows(build_dir.len())
+                .any(|window| window == build_dir),
+            "embedded core package contains the build directory"
+        );
+
+        assert!(!debug_info.files().is_empty());
+        for file in debug_info.files() {
+            let path = debug_info.get_string(file.path_idx).expect("source path should exist");
+            assert!(
+                std::path::Path::new(path.as_ref()).is_relative(),
+                "embedded core package contains an absolute source path: {path}"
+            );
+        }
+    }
+
     #[test]
     fn exported_procedures_have_type_signatures() {
         use miden_mast_package::PackageExport;
