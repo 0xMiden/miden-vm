@@ -131,23 +131,36 @@ The accepted Eidos model uses one shared family of programmable ideal
 inverse access. Merkle hashing, Fiat–Shamir, and raw Eidos and XOF calls
 share this family and retain Eidos's output folding and masking. Public
 setup uses the same modeled primitive.
-The private leaf hash absorbs four independently uniform Goldilocks elements
-in a dedicated, zero-padded final block. The simulator samples private leaf
-digests first and uses the resulting roots in the actual transcript and
-grinding schedule. On opening a leaf, it computes the chaining value from
-the simulated row and programs that input to a uniformly sampled permutation
-output with the preselected digest.
+
+For each private tree in each proof, the prover draws a fresh secret 256-bit
+ChaCha12 key from the caller's securely seeded private CSPRNG. Each chunk of
+the physical salt matrix uses its chunk index as the stream ID under that key.
+The prover accepts 64-bit words below the Goldilocks prime and redraws rejected
+words from the same stream. The hiding argument first replaces the caller's
+output with independent random bits, then replaces the ChaCha12 streams with
+independent random bytes. In this last hybrid, rejection sampling gives each
+leaf four independent uniform Goldilocks elements. Opening selected leaves
+reveals their salts in both the real proof and the hybrid.
+
+The private leaf hash absorbs these four elements in a dedicated, zero-padded
+final block. The simulator samples private leaf digests first and uses the
+resulting roots in the actual transcript and grinding schedule. On opening a
+leaf, it computes the chaining value from the simulated row and programs that
+input to a uniformly sampled permutation output with the preselected digest.
 [Eidos leaf hashing](../../crypto/src/hash/eidos/lmcs.rs)
 
 For `M` salted leaves and a classical budget of `Q` other primitive calls,
-the real-to-simulator error is at most `(M*Q + binom(M, 2)) / p^4`, with
-Goldilocks prime `p = 2^64 - 2^32 + 1`. The first term covers calls using a
-still-hidden salt block at any chaining value. The second covers duplicate
-salts. Count both honest and adversarial calls, including all attempted
-grinding lanes. There are three salted trees with `8N` leaves each for
+the error from simulating salted commitments in this hybrid is at most
+`(M*Q + binom(M, 2)) / p^4`, where `p = 2^64 - 2^32 + 1` is the Goldilocks
+prime. The first term covers calls using a still-hidden salt block at any
+chaining value. The second covers duplicate salts. Count both honest and
+adversarial calls, including all attempted grinding lanes. There are three
+salted trees with `8N` leaves each for
 coefficient capacity `N`. The field ceiling gives `M <= 3 * 2^32`. At
-`Q = 2^64`, the salt term is approximately `2^-158.4`, assuming independent
-uniform prover coins. With a caller-supplied CSPRNG, add its distinguishing
-advantage. [Domain ceiling](../core/src/domain.rs)
+`Q = 2^64`, the salt term is approximately `2^-158.4`. For the implemented
+prover, add the caller CSPRNG's distinguishing advantage and the advantage of
+distinguishing ChaCha12 streams from independent random bytes across all tree
+keys, stream IDs, and output bytes used in the proofs under consideration.
+[Domain ceiling](../core/src/domain.rs)
 
 The masked profile's soundness grade remains conjectured.

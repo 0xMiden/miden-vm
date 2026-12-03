@@ -126,6 +126,7 @@ impl Prover {
 
     /// Produces a native Eidos proof with the experimental blinded layout and caller-owned entropy.
     ///
+    /// Supply a securely seeded private RNG and use fresh randomness for each proof.
     /// Hiding is relative to the public proof shape and LogUp sums under the Eidos model.
     /// The VM must have an empty deferred precompile obligation.
     pub fn prove_zk(

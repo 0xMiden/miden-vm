@@ -1,12 +1,13 @@
 //! Per-proof entropy and the provisional native trace sizing rule.
 
-use alloc::vec::Vec;
 use core::alloc::Layout;
 
-use p3_field::{BasedVectorSpace, ExtensionField, TwoAdicField};
+use chacha20::ChaCha12Rng;
+use p3_field::{BasedVectorSpace, ExtensionField, PrimeField64, TwoAdicField};
 use p3_matrix::dense::RowMajorMatrix;
+use p3_maybe_rayon::prelude::*;
 use rand::{
-    CryptoRng,
+    CryptoRng, Rng, RngExt, SeedableRng,
     distr::{Distribution, StandardUniform},
 };
 
@@ -16,19 +17,36 @@ use crate::{StarkConfig, pcs::PcsParams};
 /// Proving input that borrows the public configuration and the prover's private RNG.
 pub struct ZkConfig<'a, F, SC> {
     config: &'a SC,
-    rng: &'a mut dyn CryptoRng,
-    sample: fn(&mut dyn CryptoRng) -> F,
+    randomness: PrivateRandomness<'a, F>,
 }
 
-impl<'a, F, SC> ZkConfig<'a, F, SC>
+struct PrivateRandomness<'a, F> {
+    rng: &'a mut dyn CryptoRng,
+    sample: fn(&mut dyn CryptoRng) -> F,
+    fill_salt_chunk: fn(&mut ChaCha12Rng, &mut [F]),
+}
+
+impl<'a, F: PrimeField64> PrivateRandomness<'a, F>
+where
+    StandardUniform: Distribution<F>,
+{
+    fn new(rng: &'a mut dyn CryptoRng) -> Self {
+        Self {
+            rng,
+            sample: |rng| StandardUniform.sample(rng),
+            fill_salt_chunk,
+        }
+    }
+}
+
+impl<'a, F: PrimeField64, SC> ZkConfig<'a, F, SC>
 where
     StandardUniform: Distribution<F>,
 {
     pub(crate) fn new(config: &'a SC, rng: &'a mut dyn CryptoRng) -> Self {
         Self {
             config,
-            rng,
-            sample: |rng| StandardUniform.sample(rng),
+            randomness: PrivateRandomness::new(rng),
         }
     }
 }
@@ -65,7 +83,7 @@ mod sealed {
         {
             let h = mask_coefficients(self.config.pcs(), EF::DIMENSION)
                 .ok_or(ProverError::BlindingCapacity)?;
-            Ok((self.config, Some(Blinding { h, rng: self.rng, sample: self.sample })))
+            Ok((self.config, Some(Blinding { h, randomness: self.randomness })))
         }
     }
 }
@@ -81,13 +99,12 @@ pub(crate) fn mask_coefficients(params: &PcsParams, extension_degree: usize) -> 
 
 pub struct Blinding<'a, F> {
     pub(super) h: usize,
-    rng: &'a mut dyn CryptoRng,
-    sample: fn(&mut dyn CryptoRng) -> F,
+    randomness: PrivateRandomness<'a, F>,
 }
 
 impl<F: TwoAdicField> Blinding<'_, F> {
     pub(super) fn draw(&mut self) -> F {
-        (self.sample)(self.rng)
+        (self.randomness.sample)(self.randomness.rng)
     }
 
     pub(super) fn draw_extension<EF: BasedVectorSpace<F>>(&mut self) -> EF {
@@ -124,14 +141,13 @@ pub(crate) fn blinded_trace_height(
 }
 
 #[cfg(test)]
-pub(super) fn test_blinding<F: TwoAdicField>(h: usize, rng: &mut dyn CryptoRng) -> Blinding<'_, F>
+pub(super) fn test_blinding<F: PrimeField64>(h: usize, rng: &mut dyn CryptoRng) -> Blinding<'_, F>
 where
     StandardUniform: Distribution<F>,
 {
     Blinding {
         h,
-        rng,
-        sample: |rng| StandardUniform.sample(rng),
+        randomness: PrivateRandomness::new(rng),
     }
 }
 
@@ -154,38 +170,47 @@ where
 {
     let width = config.blinding_salt_width();
     debug_assert!(width > 0);
+    let _span = tracing::trace_span!(target: "miden::vm::prove", "generate private leaf salts", height, width).entered();
     let len = matrix_size::<F>(height, width)?;
-    let values: Vec<_> = (0..len).map(|_| blinding.draw()).collect();
+    let mut values = F::zero_vec(len);
+    blinding.randomness.fill_tree_salts(&mut values);
     Ok(RowMajorMatrix::new(values, width))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{PcsParams, blinded_trace_height, mask_coefficients};
+// 512 KiB of Goldilocks elements per stream.
+const SALT_CHUNK_LEN: usize = 1 << 16;
 
-    #[test]
-    fn mask_budget_follows_query_count() {
-        for (queries, expected) in [(2, 16), (27, 64), (29, 64), (30, 128)] {
-            let params = PcsParams::new(3, 2, 2, 0, 0, queries, 0).unwrap();
-            assert_eq!(mask_coefficients(&params, 2), Some(expected));
-        }
-    }
-
-    #[test]
-    fn mask_budget_overflow_is_rejected() {
-        for queries in [usize::MAX, usize::MAX / 2, usize::MAX / 2 - 3] {
-            let params = PcsParams::new(3, 2, 2, 0, 0, queries, 0).unwrap();
-            assert_eq!(mask_coefficients(&params, 2), None);
-        }
-    }
-
-    #[test]
-    fn quotient_degree_can_require_more_room_than_the_trace_mask() {
-        // Four mask draws fit in 16 rows. A degree-eight quotient factor requires
-        // 32 rows and therefore 64 coefficient slots under the provisional convention.
-        assert_eq!(blinded_trace_height(16, 3, 4, 64), Some(64));
-        assert_eq!(blinded_trace_height(16, 3, 4, 32), None);
-        assert_eq!(blinded_trace_height(16, 0, 4, 32), Some(32));
-        assert_eq!(blinded_trace_height(16, 0, 3, 64), None);
+impl<F: Send> PrivateRandomness<'_, F> {
+    fn fill_tree_salts(&mut self, salts: &mut [F]) {
+        // A fresh private key per tree allows every tree to start its stream IDs at zero.
+        let mut key = [0; 32];
+        self.rng.fill_bytes(&mut key);
+        let fill = self.fill_salt_chunk;
+        salts.par_chunks_mut(SALT_CHUNK_LEN).enumerate().for_each(|(index, chunk)| {
+            let mut rng = ChaCha12Rng::from_seed(key);
+            // Physical chunk indices are unique under this key, regardless of scheduling.
+            rng.set_stream(index as u64);
+            fill(&mut rng, chunk);
+        });
     }
 }
+
+fn fill_salt_chunk<F: PrimeField64>(rng: &mut impl Rng, salts: &mut [F]) {
+    let mut words = [0u64; 512];
+    let mut filled = 0;
+    // Draw only as many bits as the field needs, then reject noncanonical candidates.
+    let mask = u64::MAX >> (F::ORDER_U64 - 1).leading_zeros();
+    while filled < salts.len() {
+        let count = words.len().min(salts.len() - filled);
+        rng.fill(&mut words[..count]);
+        for &word in &words[..count] {
+            if let Some(salt) = F::from_canonical_checked(word & mask) {
+                salts[filled] = salt;
+                filled += 1;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
