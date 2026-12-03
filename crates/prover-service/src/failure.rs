@@ -73,6 +73,7 @@ mod tests {
     #[test]
     fn proving_phases_preserve_service_failure_classification() {
         for (error, expected, grpc) in [
+            (ProverError::VmWitnessHasPrecompiles, ErrorCode::Internal, Code::Internal),
             (
                 ProverError::TraceGeneration(TraceGenerationError::TraceLenExceeded(1024)),
                 ErrorCode::ProverLimitExceeded,
