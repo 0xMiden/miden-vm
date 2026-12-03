@@ -10,8 +10,8 @@ use miden_core::{
 use miden_mast_package::debug_info::{DebugSourceNodeId, PackageDebugInfo};
 
 use crate::{
-    ExecutionError, FastProcessor, SourceInlineCallContext, Stopper,
-    continuation_stack::{Continuation, ContinuationStack},
+    Continuation, ExecutionError, FastProcessor, SourceInlineCallContext, Stopper,
+    continuation_stack::ContinuationStack,
 };
 
 // RESUME CONTEXT

@@ -1,13 +1,13 @@
 use miden_mast_package::debug_info::PackageDebugInfo;
 
 use crate::{
-    BaseHost, ExecutionError,
-    continuation_stack::{Continuation, ContinuationStack},
+    BaseHost, Continuation, ExecutionError, PackageSourceDebugContext,
+    continuation_stack::ContinuationStack,
     errors::{
-        OperationError, PackageSourceDebugContext, mast_forest_error_with_context,
+        OperationError, mast_forest_error_with_context,
         mast_forest_error_with_package_source_context, procedure_not_found_with_context,
-        procedure_not_found_with_package_source_context,
     },
+    procedure_not_found_with_package_source_context,
 };
 
 // HELPERS

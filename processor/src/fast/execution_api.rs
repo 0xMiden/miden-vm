@@ -11,17 +11,16 @@ use miden_mast_package::debug_info::{
 };
 
 use super::{
-    FastProcessor, NoopTracer,
+    NoopTracer,
     external::maybe_use_caller_error_context,
     step::{BreakReason, NeverStopper, ResumeContext, ResumeOutcome, StepStopper},
 };
 use crate::{
-    ExecutionError, ExecutionOutput, Host, LoadedMastForest, Stopper, SyncHost,
+    Continuation, ExecutionError, ExecutionOutput, FastProcessor, Host, LoadedMastForest,
+    PackageSourceDebugContext, SourceInlineCallContext, Stopper, SyncHost,
     advice::AdviceError,
-    continuation_stack::{Continuation, ContinuationStack, SourceInlineCallContext},
-    errors::{
-        MapExecErr, MapExecErrNoCtx, PackageSourceDebugContext, malformed_mast_forest_with_context,
-    },
+    continuation_stack::ContinuationStack,
+    errors::{MapExecErr, MapExecErrNoCtx, malformed_mast_forest_with_context},
     execution::{
         InternalBreakReason, execute_impl, finish_emit_op_execution,
         finish_load_mast_forest_from_dyn_start, finish_load_mast_forest_from_external,
@@ -668,7 +667,7 @@ impl FastProcessor {
                 })?
                 .ok_or_else(|| match (package_debug_info, source_node_id) {
                     (Some(debug_info), Some(source_node_id)) => {
-                        crate::errors::procedure_not_found_with_package_source_context(
+                        crate::procedure_not_found_with_package_source_context(
                             node_digest,
                             PackageSourceDebugContext::new(debug_info, source_node_id),
                             host,
@@ -743,7 +742,7 @@ impl FastProcessor {
                 } else {
                     return Err(match (package_debug_info, source_node_id) {
                         (Some(debug_info), Some(source_node_id)) => {
-                            crate::errors::procedure_not_found_with_package_source_context(
+                            crate::procedure_not_found_with_package_source_context(
                                 node_digest,
                                 PackageSourceDebugContext::new(debug_info, source_node_id),
                                 host,

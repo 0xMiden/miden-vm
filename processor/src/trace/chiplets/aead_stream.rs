@@ -2,11 +2,10 @@ use alloc::vec::Vec;
 use core::{borrow::BorrowMut, mem::size_of};
 
 use miden_air_definitions::vm::AeadStreamCols;
-use miden_core::{chiplets::eidos_compression, field::Field};
+use miden_core::{Felt, ZERO, chiplets::eidos_compression, field::Field};
 
 use super::{assert_u32, count_and8};
 use crate::{
-    Felt, ZERO,
     operation::OperationError,
     trace::{ChipletTraceFragment, trace_state::AeadStreamReplayEntry},
 };

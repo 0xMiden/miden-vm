@@ -5,14 +5,18 @@
 use alloc::sync::Arc;
 use core::ops::ControlFlow;
 
-use miden_core::mast::MastForest;
+use miden_core::{
+    Word,
+    advice::AdviceInputs,
+    mast::MastForest,
+    program::{ExecutionClaim, KernelDescriptor, Program, ProgramInfo, StackInputs, StackOutputs},
+};
 
 use self::private::ExecutionMode;
 use crate::{
-    AdviceInputs, AdviceProvider, ExecutionClaim, ExecutionError, ExecutionOptions,
-    ExecutionOutput, ExecutionWitness, FastProcessor, Host, KernelDescriptor,
-    PackageSourceDebugContext, ProcessorState, Program, ProgramInfo, ResumeContext, StackInputs,
-    StackOutputs, SyncHost, Word,
+    ExecutionError, ExecutionOptions, ExecutionOutput, ExecutionWitness, FastProcessor, Host,
+    PackageSourceDebugContext, ProcessorState, ResumeContext, SyncHost,
+    advice::AdviceProvider,
     errors::MapExecErrNoCtx,
     fast::{NoopTracer, ResumeOutcome},
     trace::execution_tracer::ExecutionTracer,
