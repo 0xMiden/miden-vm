@@ -5,11 +5,11 @@ use miden_core::{FMP_ADDR, FMP_INIT_VALUE};
 use miden_mast_package::debug_info::{DebugSourceNodeId, PackageDebugInfo};
 
 use crate::{
-    BaseHost, BreakReason, ContextId, MapExecErr, Stopper,
+    BaseHost, BreakReason, ContextId, Stopper,
     continuation_stack::{Continuation, ContinuationStack, SourceInlineCallContext},
     execution::{
-        ExecutionState, InternalBreakReason, finalize_clock_cycle,
-        finalize_clock_cycle_with_continuation, get_next_ctx_id,
+        ExecutionState, InternalBreakReason, ResolvedMastForest, callee_source_node_id,
+        finalize_clock_cycle, finalize_clock_cycle_with_continuation, get_next_ctx_id,
     },
     mast::{ExecutableMastForest, MastNode, MastNodeId},
     option_map_break_reason,
@@ -34,12 +34,9 @@ where
     T: Tracer<Processor = P, Forest = F>,
     F: ExecutableMastForest + Clone,
 {
-    state.tracer.start_clock_cycle(
-        state.processor,
-        Continuation::StartNode(current_node_id),
-        state.continuation_stack,
-        current_forest,
-    );
+    state
+        .start_clock_cycle(Continuation::StartNode(current_node_id), current_forest, None)
+        .map_break(InternalBreakReason::from)?;
 
     let dyn_node = option_map_break_reason(
         current_forest.get_node_by_id(current_node_id).and_then(|node| match node {
@@ -55,17 +52,20 @@ where
     let clk = state.processor.system().clock();
     let mem_addr = state.processor.stack().get(0);
 
-    let callee_hash =
-        match state.processor.memory_mut().read_word(read_ctx, mem_addr, clk).map_exec_err() {
-            Ok(w) => w,
-            Err(err) => {
-                return ControlFlow::Break(BreakReason::Err(err).into());
-            },
-        };
+    let callee_hash = match state.processor.memory_mut().read_word(read_ctx, mem_addr, clk) {
+        Ok(w) => w,
+        Err(err) => {
+            return ControlFlow::Break(
+                BreakReason::Err(state.error_with_current_context(err)).into(),
+            );
+        },
+    };
 
     // Drop the memory address from the stack. This needs to be done before saving the context.
-    if let Err(err) = state.processor.stack_mut().decrement_size().map_exec_err() {
-        return ControlFlow::Break(InternalBreakReason::from(BreakReason::Err(err)));
+    if let Err(err) = state.processor.stack_mut().decrement_size() {
+        return ControlFlow::Break(InternalBreakReason::from(BreakReason::Err(
+            state.error_with_current_context(err),
+        )));
     }
 
     // For dyncall,
@@ -82,13 +82,12 @@ where
         state.processor.system_mut().set_caller_hash(callee_hash);
 
         // Initialize the frame pointer in memory for the new context.
-        if let Err(err) = state
-            .processor
-            .memory_mut()
-            .write_element(new_ctx, FMP_ADDR, FMP_INIT_VALUE)
-            .map_exec_err()
+        if let Err(err) =
+            state.processor.memory_mut().write_element(new_ctx, FMP_ADDR, FMP_INIT_VALUE)
         {
-            return ControlFlow::Break(BreakReason::Err(err).into());
+            return ControlFlow::Break(
+                BreakReason::Err(state.error_with_current_context(err)).into(),
+            );
         }
         state
             .tracer
@@ -114,12 +113,15 @@ where
     // host).
     match current_forest.find_procedure_root(callee_hash) {
         Some(callee_id) => {
-            let source_node_id = match &state.source_debug_info {
-                Some(source_debug_info) => source_debug_info
-                    .unique_source_root_for_exec_node(callee_id)
-                    .unwrap_or_default(),
-                None => None,
-            };
+            let source_node_id =
+                match callee_source_node_id(state.source_debug_info.as_deref(), callee_id) {
+                    Ok(source_node_id) => source_node_id,
+                    Err(err) => {
+                        return ControlFlow::Break(
+                            BreakReason::Err(state.error_with_current_context(err)).into(),
+                        );
+                    },
+                };
             state
                 .continuation_stack
                 .push_with_source_node_id(Continuation::StartNode(callee_id), source_node_id);
@@ -162,12 +164,9 @@ where
     T: Tracer<Processor = P, Forest = F>,
     F: ExecutableMastForest + Clone,
 {
-    state.tracer.start_clock_cycle(
-        state.processor,
-        Continuation::StartNode(current_node_id),
-        state.continuation_stack,
-        current_forest,
-    );
+    state
+        .start_clock_cycle(Continuation::StartNode(current_node_id), current_forest, None)
+        .map_break(InternalBreakReason::from)?;
 
     let dyn_node = option_map_break_reason(
         current_forest.get_node_by_id(current_node_id).and_then(|node| match node {
@@ -183,17 +182,20 @@ where
     let clk = state.processor.system().clock();
     let mem_addr = state.processor.stack().get(0);
 
-    let callee_hash =
-        match state.processor.memory_mut().read_word(read_ctx, mem_addr, clk).map_exec_err() {
-            Ok(w) => w,
-            Err(err) => {
-                return ControlFlow::Break(BreakReason::Err(err).into());
-            },
-        };
+    let callee_hash = match state.processor.memory_mut().read_word(read_ctx, mem_addr, clk) {
+        Ok(w) => w,
+        Err(err) => {
+            return ControlFlow::Break(
+                BreakReason::Err(state.error_with_current_context(err)).into(),
+            );
+        },
+    };
 
     // Drop the memory address from the stack. This needs to be done before saving the context.
-    if let Err(err) = state.processor.stack_mut().decrement_size().map_exec_err() {
-        return ControlFlow::Break(InternalBreakReason::from(BreakReason::Err(err)));
+    if let Err(err) = state.processor.stack_mut().decrement_size() {
+        return ControlFlow::Break(InternalBreakReason::from(BreakReason::Err(
+            state.error_with_current_context(err),
+        )));
     }
 
     // For dyncall,
@@ -210,13 +212,12 @@ where
         state.processor.system_mut().set_caller_hash(callee_hash);
 
         // Initialize the frame pointer in memory for the new context.
-        if let Err(err) = state
-            .processor
-            .memory_mut()
-            .write_element(new_ctx, FMP_ADDR, FMP_INIT_VALUE)
-            .map_exec_err()
+        if let Err(err) =
+            state.processor.memory_mut().write_element(new_ctx, FMP_ADDR, FMP_INIT_VALUE)
         {
-            return ControlFlow::Break(BreakReason::Err(err).into());
+            return ControlFlow::Break(
+                BreakReason::Err(state.error_with_current_context(err)).into(),
+            );
         }
         state
             .tracer
@@ -262,11 +263,9 @@ where
 
 /// Function to be called after [`InternalBreakReason::LoadMastForestFromDyn`] is handled. See the
 /// documentation of that enum variant for more details.
-pub fn finish_load_mast_forest_from_dyn_start<P, S, T, F>(
-    root_id: MastNodeId,
-    new_forest: F,
-    new_package_debug_info: Option<Arc<PackageDebugInfo>>,
-    new_source_node_id: Option<DebugSourceNodeId>,
+pub(crate) fn finish_load_mast_forest_from_dyn_start<P, S, T, F>(
+    resolved: ResolvedMastForest<F>,
+    source_node_id: Option<DebugSourceNodeId>,
     processor: &mut P,
     current_forest: &mut F,
     current_package_debug_info: &mut Option<Arc<PackageDebugInfo>>,
@@ -274,6 +273,7 @@ pub fn finish_load_mast_forest_from_dyn_start<P, S, T, F>(
     continuation_stack: &mut ContinuationStack<F>,
     tracer: &mut T,
     stopper: &S,
+    host: &impl BaseHost,
 ) -> ControlFlow<BreakReason<F>>
 where
     P: Processor,
@@ -281,14 +281,16 @@ where
     T: Tracer<Processor = P, Forest = F>,
     F: ExecutableMastForest + Clone,
 {
-    // Save the old forest: the continuation from start_clock_cycle references nodes in it.
-    let old_forest = current_forest.clone();
-    let old_package_debug_info = current_package_debug_info.clone();
-
+    let ResolvedMastForest {
+        root_id,
+        forest: new_forest,
+        package_debug_info: new_package_debug_info,
+        source_node_id: new_source_node_id,
+    } = resolved;
     // Push current forest to the continuation stack so that we can return to it
     continuation_stack.push_enter_forest_with_package_debug_info(
         current_forest.clone(),
-        old_package_debug_info,
+        current_package_debug_info.clone(),
         inline_call_contexts.len(),
         None,
     );
@@ -297,14 +299,13 @@ where
     continuation_stack
         .push_with_source_node_id(Continuation::StartNode(root_id), new_source_node_id);
 
-    // Set the new MAST forest as current
-    *current_forest = new_forest;
-    *current_package_debug_info = new_package_debug_info;
+    let old_forest = core::mem::replace(current_forest, new_forest);
+    let old_debug_info = core::mem::replace(current_package_debug_info, new_package_debug_info);
 
-    // Finalize the clock cycle corresponding to the DYN or DYNCALL operation. We pass the old
-    // forest because the continuation was set during start_clock_cycle, which referenced the old
-    // forest.
-    finalize_clock_cycle(processor, tracer, stopper, continuation_stack, &old_forest)?;
+    // DYN started this cycle in the caller's forest and source occurrence.
+    finalize_clock_cycle(processor, tracer, stopper, continuation_stack, &old_forest).map_break(
+        |reason| reason.with_clock_source(old_debug_info.as_deref(), source_node_id, host),
+    )?;
 
     tracer.record_mast_forest_resolution(root_id, current_forest);
 
@@ -325,13 +326,8 @@ where
     T: Tracer<Processor = P, Forest = F>,
     F: ExecutableMastForest + Clone,
 {
+    state.start_clock_cycle(Continuation::FinishDyn(node_id), current_forest, None)?;
     state.inline_call_contexts.pop();
-    state.tracer.start_clock_cycle(
-        state.processor,
-        Continuation::FinishDyn(node_id),
-        state.continuation_stack,
-        current_forest,
-    );
 
     let dyn_node = option_map_break_reason(
         current_forest.get_node_by_id(node_id).and_then(|node| match node {
@@ -343,14 +339,10 @@ where
     // For dyncall, restore the context.
     if dyn_node.is_dyncall() {
         if let Err(e) = state.processor.stack_mut().restore_context() {
-            return ControlFlow::Break(BreakReason::Err(
-                state.operation_error_with_current_context(e),
-            ));
+            return ControlFlow::Break(BreakReason::Err(state.error_with_current_context(e)));
         }
         if let Err(e) = state.processor.system_mut().restore_call_state() {
-            return ControlFlow::Break(BreakReason::Err(
-                state.operation_error_with_current_context(e),
-            ));
+            return ControlFlow::Break(BreakReason::Err(state.error_with_current_context(e)));
         }
     }
 
