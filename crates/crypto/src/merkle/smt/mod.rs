@@ -10,6 +10,7 @@ use super::{EmptySubtreeRoots, InnerNodeInfo, MerkleError, NodeIndex, SparseMerk
 use crate::{
     EMPTY_WORD, Map, Set, Word,
     hash::eidos::Eidos,
+    map_entries_in_key_order,
     utils::{ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable},
 };
 
@@ -197,13 +198,9 @@ pub(crate) trait SparseMerkleTreeReader<const DEPTH: u8> {
             let old_leaf =
                 new_leaves.remove(&leaf_index.position()).unwrap_or_else(|| self.get_leaf(&key));
 
-            let new_leaf =
-                self.construct_prospective_leaf(old_leaf, &key, &value).map_err(|e| match e {
-                    SmtLeafError::TooManyLeafEntries { actual } => {
-                        MerkleError::TooManyLeafEntries { actual }
-                    },
-                    other => panic!("unexpected SmtLeaf::insert error: {other:?}"),
-                })?;
+            let new_leaf = self
+                .construct_prospective_leaf(old_leaf, &key, &value)
+                .map_err(leaf_insert_error)?;
 
             let mut new_child_hash = Self::hash_leaf(&new_leaf);
             new_leaves.insert(leaf_index.position(), new_leaf);
@@ -444,7 +441,7 @@ pub(crate) trait SparseMerkleTree<const DEPTH: u8>: SparseMerkleTreeReader<DEPTH
                     self.remove_inner_node(index);
                 },
                 Addition(node) => {
-                    self.insert_inner_node(index, node);
+                    self.set_inner_node(index, node);
                 },
             }
         }
@@ -513,6 +510,11 @@ pub(crate) trait SparseMerkleTree<const DEPTH: u8>: SparseMerkleTreeReader<DEPTH
             new_pairs: reverse_pairs,
             new_root: old_root,
         })
+    }
+
+    /// Writes an inner node when the caller does not need its previous value.
+    fn set_inner_node(&mut self, index: NodeIndex, node: InnerNode) {
+        self.insert_inner_node(index, node);
     }
 
     /// Updates the leaves and returns the previous value of each key in write order.
@@ -696,9 +698,8 @@ pub struct MutationSet<const DEPTH: u8, K: Eq + Hash, V> {
     old_root: Word,
     /// The set of nodes that need to be removed or added. The "effective" node at an index is the
     /// Merkle tree's existing node at that index, with the [`NodeMutation`] in this map at that
-    /// index overlaid, if any. Each [`NodeMutation::Addition`] corresponds to a
-    /// [`SparseMerkleTree::insert_inner_node()`] call, and each [`NodeMutation::Removal`]
-    /// corresponds to a [`SparseMerkleTree::remove_inner_node()`] call.
+    /// index overlaid, if any: [`NodeMutation::Addition`] writes the supplied node, and
+    /// [`NodeMutation::Removal`] removes the stored node.
     node_mutations: NodeMutations,
     /// The set of top-level key-value pairs we're prospectively adding to the tree, including
     /// adding empty values. The "effective" value for a key is the value in this Map, falling
@@ -764,6 +765,14 @@ impl<const DEPTH: u8, K: Eq + Hash, V> MutationSet<DEPTH, K, V> {
     }
 }
 
+#[inline]
+fn leaf_insert_error(error: SmtLeafError) -> MerkleError {
+    match error {
+        SmtLeafError::TooManyLeafEntries { actual } => MerkleError::TooManyLeafEntries { actual },
+        other => MerkleError::InternalError(other.to_string()),
+    }
+}
+
 /// Moves removals first so the final entry count determines whether a batch fits a leaf.
 fn sort_removals_first<K, V: PartialEq>(pairs: &mut [(K, V)], empty: &V) {
     pairs.sort_by_key(|(_, value)| value != empty);
@@ -826,20 +835,23 @@ impl Deserializable for NodeMutation {
     }
 }
 
-impl<const DEPTH: u8, K: Serializable + Eq + Hash, V: Serializable> Serializable
+impl<const DEPTH: u8, K: Serializable + Ord + Hash, V: Serializable> Serializable
     for MutationSet<DEPTH, K, V>
 {
     fn write_into<W: ByteWriter>(&self, target: &mut W) {
         target.write(self.old_root);
         target.write(self.new_root);
 
-        let inner_removals: Vec<_> = self
+        // Removals and additions are separate lists in the wire format, each ordered by node
+        // index.
+        let mut inner_removals: Vec<_> = self
             .node_mutations
             .iter()
             .filter(|(_, value)| matches!(value, NodeMutation::Removal))
             .map(|(key, _)| key)
             .collect();
-        let inner_additions: Vec<_> = self
+        inner_removals.sort_unstable();
+        let mut inner_additions: Vec<_> = self
             .node_mutations
             .iter()
             .filter_map(|(key, value)| match value {
@@ -847,12 +859,12 @@ impl<const DEPTH: u8, K: Serializable + Eq + Hash, V: Serializable> Serializable
                 _ => None,
             })
             .collect();
-
+        inner_additions.sort_unstable_by_key(|(key, _)| **key);
         target.write(inner_removals);
         target.write(inner_additions);
 
         target.write_usize(self.new_pairs.len());
-        target.write_many(&self.new_pairs);
+        target.write_many(map_entries_in_key_order(&self.new_pairs));
     }
 }
 

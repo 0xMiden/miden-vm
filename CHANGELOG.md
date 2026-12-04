@@ -22,7 +22,7 @@
 - [BREAKING] `TraceLenSummary::new` requires power-of-two padded heights. `padded_heights()` returns the array by value ([#4254](https://github.com/0xMiden/miden-vm/pull/4254)).
 - Applied the routine-logging changes from [#4238](https://github.com/0xMiden/miden-vm/pull/4238) to the current VM and STARK crates. Successful proving is silent at `INFO`; profiling remains available at `TRACE`.
 
-- [BREAKING] Changed `Host::get_mast_forest` and `SyncHost::get_mast_forest` to return `Result<Option<LoadedMastForest>, MastForestLoadError>`. Retrieval failures preserve their source in `ExecutionError::MastForestError`, while `Ok(None)` still reports a missing procedure ([#4237](https://github.com/0xMiden/miden-vm/pull/4237)).
+- [BREAKING] Changed `Host::get_mast_forest` and `SyncHost::get_mast_forest` to return `Result<Option<LoadedMastForest>, MastForestLoadError>`. Retrieval failures preserve their source in `ProcessorError::MastForestLoad`, while `Ok(None)` still reports a missing procedure ([#4237](https://github.com/0xMiden/miden-vm/pull/4237)).
 
 - Updated development and coverage to Rust 1.100 with Cargo dependency checks enforced in CI. Reduced dependencies in builds with fewer features while keeping MSRV at 1.96.1 ([#4234](https://github.com/0xMiden/miden-vm/pull/4234)).
 - [BREAKING] Restricted the visibility of public items that no workspace consumer or upstream user needs. Items used only within their defining crate are now `pub(crate)` or private, unused public re-exports were narrowed, and public helpers that only forwarded to another public entry point were removed. `DebugVarTracker` no longer replays recorded event maps: it tracks debug variables through the observed invocation only. The external API surface is smaller; downstream users must rely on the remaining public items ([#4236](https://github.com/0xMiden/miden-vm/pull/4236)).
@@ -31,6 +31,9 @@
 - [BREAKING] Replaced `FastProcessor::execute_by_step*` and `execute_mut*` with owned execution sessions. Sessions can step one cycle at a time or run to halt by mutable borrow. They retain inspectable state after halt, failure, or cancellation, and completed sessions expose their state until `finish()` exports outputs and the deferred precompile witness ([#4232](https://github.com/0xMiden/miden-vm/pull/4232)).
 - Increased in-memory SMT insert benchmark batches to 4,096 and 16,384 entries and fixed the SMT CodSpeed job at eight Rayon threads ([#4220](https://github.com/0xMiden/miden-vm/pull/4220)).
 - Added workspace test coverage collection with `make coverage` and CI reports on `next`/`main` pushes and manual runs ([#4218](https://github.com/0xMiden/miden-vm/pull/4218)).
+- [BREAKING] Inspect execution failures with `ExecutionError::kind()` or `into_kind()` to obtain the underlying `ProcessorError`. Invalid source occurrences return `ProcessorError::SourceContext`, retaining the debug graph lookup error or the mismatched entrypoint IDs. Host registration and library loading return `HostError` ([#4223](https://github.com/0xMiden/miden-vm/pull/4223)).
+- Driving a failed or interrupted session again returns `ProcessorError::SessionUnavailable` through `ExecutionError`, with a reason distinguishing the two cases ([#4223](https://github.com/0xMiden/miden-vm/pull/4223)).
+- [BREAKING] `VmWitness::build_trace` returns `TraceGenerationError`. `ProverError` preserves the underlying trace, VM proof, or precompile proof error. Replay stops at the first failing clock hook in a fragment ([#4223](https://github.com/0xMiden/miden-vm/pull/4223)).
 
 #### Fixes
 
@@ -44,6 +47,7 @@
 - Fixed `miden-format` leaving struct and enum bodies over the line limit when they contained comments or line breaks, or nested struct field types. Each field now gets its own line and long fields wrap, keeping comments and blank lines. Type items no longer get a space before `;` or `:` when wrapped ([#4126](https://github.com/0xMiden/miden-vm/pull/4126)).
 - [BREAKING] Rejected struct and enum types larger than `u32::MAX` bytes with an error instead of panicking (debug builds) or computing a wrapped size (release builds). Standalone arrays larger than `u32::MAX` bytes are now rejected too. This affects the assembler, the recursive type builder, and `Type` deserialization; the new fallible `StructType::try_from_parts` reports the error as `InvalidStructTypeError::SizeOverflow`, and `EnumType::new` as `InvalidEnumTypeError::SizeOverflow`. Valid enum layouts can grow to fit every variant and satisfy alignment requirements. For example, a `u32`-tagged enum with `[u8; 5]` and `u32` payload variants grows from 8 to 12 bytes ([#3983](https://github.com/0xMiden/miden-vm/pull/3983)).
 - [BREAKING] Fixed `mul.0` and `exp.0` leaving an extra element on the operand stack when executed at the minimum stack depth. MAST roots of procedures that use `mul.0` or `exp.0` change ([#4256](https://github.com/0xMiden/miden-vm/pull/4256)).
+- [BREAKING] Serializing a `MutationSet` now requires `K: Ord`. `Smt`, `MerkleStore`, and `MutationSet` write entries in a deterministic order. Existing payloads still decode ([#4268](https://github.com/0xMiden/miden-vm/pull/4268)).
 - Fixed `SourceContent` ordering to distinguish entries with the same URI and text in different languages ([#4265](https://github.com/0xMiden/miden-vm/pull/4265)).
 - Fixed `MerkleStore::add_merkle_path` to return the opening node as the root of an empty path. Updating at the root index with `MerkleStore::set_node` returns the replacement value as the new root ([#4144](https://github.com/0xMiden/miden-vm/issues/4144)).
 - Fixed `ExecutionOptions::new` to return `ExpectedCyclesTooBig` when rounding `expected_cycles` up to a power of two overflows ([#4151](https://github.com/0xMiden/miden-vm/issues/4151)).
@@ -52,6 +56,28 @@
 - Fixed `Smt::apply_mutations` and `Smt::apply_mutations_with_reversion` to handle a mutation set that replaces one key with another in a full leaf ([#4265](https://github.com/0xMiden/miden-vm/pull/4265)).
 - Fixed `Smt::compute_mutations` and `LargeSmt` batch updates to handle replacements in a full leaf. `Smt` leaves the tree unchanged if applying a mutation set returns an error ([#4266](https://github.com/0xMiden/miden-vm/pull/4266)).
 - [BREAKING] Removed `SourceManager::source` and `SourceManager::source_slice` because an update could invalidate the returned slices. Borrow text from the `Arc<SourceFile>` returned by `SourceManager::get` ([#4267](https://github.com/0xMiden/miden-vm/pull/4267)).
+- Fixed `LargeSmt::with_entries` to return `LargeSmtError::StorageNotEmpty` when storage already contains leaves ([#4286](https://github.com/0xMiden/miden-vm/pull/4286)).
+- Fixed `PartialMerkleTree::print` to visit only stored nodes, including in trees of depth 64 ([#4286](https://github.com/0xMiden/miden-vm/pull/4286)).
+- Fixed `MemoryStorage` to return `StorageError::Unsupported` when reading, writing, or removing an inner node at leaf depth ([#4286](https://github.com/0xMiden/miden-vm/pull/4286)).
+- Fixed `MemoryStorage::apply` to reject a batch if a subtree's storage index differs from its root index ([#4286](https://github.com/0xMiden/miden-vm/pull/4286)).
+- Fixed the persistent backend of `LargeSmtForest` to accept replacements in a full leaf and return `MerkleError::TooManyLeafEntries` when the final entry count exceeds its capacity ([#4286](https://github.com/0xMiden/miden-vm/pull/4286)).
+- Fixed `LargeSmt` to leave the tree unchanged if writing a batch or mutation set to storage fails ([#4286](https://github.com/0xMiden/miden-vm/pull/4286)).
+- Fixed `LargeSmt` to return `TooManyLeafEntries` when an insertion, batch, or mutation set would exceed a leaf's capacity ([#4286](https://github.com/0xMiden/miden-vm/pull/4286)).
+- Fixed `Subtree` lookups and mutations that could use the wrong node for an index outside the subtree. These calls now panic in all builds ([#4290](https://github.com/0xMiden/miden-vm/pull/4290)).
+
+## v0.36.7 (2026-12-03)
+
+#### Fixes
+
+- Enabled source path trimming in the embedded core library by correcting its manifest key ([#4295](https://github.com/0xMiden/miden-vm/pull/4295)).
+
+## v0.36.6 (2026-11-29)
+
+#### Fixes
+
+- Updated `crypto-bigint` to 0.7.11 and `ctutils` to 0.4.8 in the release and fuzz lockfiles, replacing yanked `crypto-bigint` 0.7.6 ([#4281](https://github.com/0xMiden/miden-vm/pull/4281)).
+- Updated `curve25519-dalek` to 5.1.0 to fix an AVX-512 scalar multiplication bug ([RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620), [#4280](https://github.com/0xMiden/miden-vm/pull/4280)).
+- Fixed path trimming keeping absolute source paths in packages, so builds from different checkout folders now produce the same package bytes ([#4258](https://github.com/0xMiden/miden-vm/pull/4258)).
 
 ## v1.0.0-rc.1 (2026-11-14)
 
@@ -188,7 +214,6 @@
 - `smt::get` returns the empty word for an absent key whose leaf holds a single pair for a different key, instead of failing an assertion ([#3979](https://github.com/0xMiden/miden-vm/pull/3979)).
 - [BREAKING] Closed a constraint gap in `MRUPDATE` by requiring the old and new Merkle paths to use the same sibling at each level. Existing VM proofs are incompatible with the updated verifier ([#4002](https://github.com/0xMiden/miden-vm/pull/4002)).
 - [BREAKING] Closed a constraint gap in loop control flow by requiring `REPEAT`, like `LOOP`, to enter the body before the loop's `END`. Existing VM proofs are incompatible with the updated verifier ([#4002](https://github.com/0xMiden/miden-vm/pull/4002)).
-
 ## v0.36.5 (2026-11-18)
 
 #### Changes

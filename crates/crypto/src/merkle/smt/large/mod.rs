@@ -243,10 +243,7 @@ use super::{
     EmptySubtreeRoots, InnerNode, InnerNodeInfo, LeafIndex, MerkleError, NodeIndex, NodeMutation,
     SMT_DEPTH, SmtLeaf, SmtProof, SparseMerkleTree, SparseMerkleTreeReader, Word,
 };
-use crate::{
-    EMPTY_WORD,
-    merkle::smt::{Map, full::concurrent::MutatedSubtreeLeaves},
-};
+use crate::EMPTY_WORD;
 
 mod error;
 pub use error::{LargeSmtError, LargeSmtResult};
@@ -300,20 +297,6 @@ const NUM_SUBTREE_LEVELS: usize = 6;
 /// * Construction is all-or-nothing: if the write fails we abort and rebuild from scratch, so we
 ///   allow larger batches that maximise I/O throughput instead of fine-grained rollback safety.
 const CONSTRUCTION_SUBTREE_BATCH_SIZE: usize = 10_000;
-
-// TYPES
-// ================================================================================================
-
-/// Result of loading leaves from storage: (leaf indices, map of leaf index to leaf).
-type LoadedLeaves = (Vec<u64>, Map<u64, Option<SmtLeaf>>);
-
-/// Result of processing key-value pairs into mutated leaves for subtree building:
-/// - `MutatedSubtreeLeaves`: Leaves organized for parallel subtree building
-/// - `Map<u64, SmtLeaf>`: Map of leaf index to mutated leaf node (for storage updates)
-/// - `Map<Word, Word>`: Changed key-value pairs
-/// - `isize`: Leaf count delta
-/// - `isize`: Entry count delta
-type MutatedLeaves = (MutatedSubtreeLeaves, Map<u64, SmtLeaf>, Map<Word, Word>, isize, isize);
 
 // LargeSmt
 // ================================================================================================

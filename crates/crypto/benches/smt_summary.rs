@@ -25,28 +25,66 @@ fn bench_batch(
     entries: &[(Word, Word)],
 ) {
     let original_root = tree.root();
-    let mutations = tree.compute_mutations(entries.iter().copied()).unwrap();
+    let compute = |tree: &Smt| tree.compute_mutations(black_box(entries.iter().copied())).unwrap();
+    let mutations = compute(tree);
     let reverse = tree.apply_mutations_with_reversion(mutations).unwrap();
     let updated_root = tree.root();
     assert_ne!(original_root, updated_root);
-    tree.apply_mutations(reverse.clone()).unwrap();
 
+    // Restore the tree outside the timed section so each iteration does the same work.
+    let restore = |tree: &mut Smt| {
+        assert_eq!(tree.root(), updated_root);
+        tree.apply_mutations(reverse.clone()).unwrap();
+        assert_eq!(tree.root(), original_root);
+    };
+    restore(tree);
+
+    bench_iterations(group, name, || {
+        let start = Instant::now();
+        let mutations = compute(tree);
+        tree.apply_mutations(mutations).unwrap();
+        let elapsed = start.elapsed();
+        restore(tree);
+        elapsed
+    });
+
+    bench_iterations(group, &format!("{name}_compute"), || {
+        let start = Instant::now();
+        let mutations = black_box(compute(tree));
+        let elapsed = start.elapsed();
+        assert_eq!(mutations.root(), updated_root);
+        elapsed
+    });
+
+    let forward = compute(tree);
+    bench_iterations(group, &format!("{name}_apply"), || {
+        let mutations = forward.clone();
+        let start = Instant::now();
+        tree.apply_mutations(mutations).unwrap();
+        let elapsed = start.elapsed();
+        restore(tree);
+        elapsed
+    });
+
+    bench_iterations(group, &format!("{name}_apply_with_reversion"), || {
+        let mutations = forward.clone();
+        let start = Instant::now();
+        let undo = tree.apply_mutations_with_reversion(mutations).unwrap();
+        let elapsed = start.elapsed();
+        assert_eq!(tree.root(), updated_root);
+        tree.apply_mutations(undo).unwrap();
+        assert_eq!(tree.root(), original_root);
+        elapsed
+    });
+}
+
+fn bench_iterations(
+    group: &mut BenchmarkGroup<'_, WallTime>,
+    name: &str,
+    mut iteration: impl FnMut() -> Duration,
+) {
     group.bench_function(name, |b| {
-        b.iter_custom(|iterations| {
-            let mut elapsed = Duration::ZERO;
-            for _ in 0..iterations {
-                let start = Instant::now();
-                let mutations = tree.compute_mutations(black_box(entries.iter().copied())).unwrap();
-                tree.apply_mutations(mutations).unwrap();
-                elapsed += start.elapsed();
-
-                // Restore the tree outside the timed section so each iteration does the same work.
-                assert_eq!(tree.root(), updated_root);
-                tree.apply_mutations(reverse.clone()).unwrap();
-                assert_eq!(tree.root(), original_root);
-            }
-            elapsed
-        });
+        b.iter_custom(|count| (0..count).map(|_| iteration()).sum());
     });
 }
 

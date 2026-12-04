@@ -5,7 +5,7 @@ use p3_maybe_rayon::prelude::*;
 
 use super::{
     CONSTRUCTION_SUBTREE_BATCH_SIZE, IN_MEMORY_DEPTH, LargeSmt, LargeSmtError, NUM_IN_MEMORY_NODES,
-    ROOT_MEMORY_INDEX, SMT_DEPTH, SmtStorage, SmtStorageReader, StorageError, Subtree,
+    ROOT_MEMORY_INDEX, SMT_DEPTH, SmtStorage, SmtStorageReader, Subtree,
 };
 use crate::{
     EMPTY_WORD, Word,
@@ -200,28 +200,25 @@ impl<S: SmtStorageReader> LargeSmt<S> {
 }
 
 impl<S: SmtStorage> LargeSmt<S> {
-    /// Returns a new [Smt] instantiated with leaves set as specified by the provided entries.
-    ///
-    /// If the `concurrent` feature is enabled, this function uses a parallel implementation to
-    /// process the entries efficiently, otherwise it defaults to the sequential implementation.
-    ///
-    /// All leaves omitted from the entries list are set to [Self::EMPTY_VALUE].
+    /// Creates a [LargeSmt] from the given entries in empty storage, building subtrees in parallel.
+    /// Keys omitted from `entries` map to [`Self::EMPTY_VALUE`].
     ///
     /// # Errors
-    /// Returns an error if the provided entries contain multiple values for the same key.
+    /// - Returns [`LargeSmtError::StorageNotEmpty`] if storage already contains leaves.
+    /// - Returns a storage error if reading the storage state fails.
+    /// - Returns an error if the input contains a duplicate key or a leaf would exceed
+    ///   [`MAX_LEAF_ENTRIES`](crate::merkle::smt::MAX_LEAF_ENTRIES).
+    ///
+    /// # Panics
+    /// Panics if writing the initial leaves or subtrees fails. Earlier writes may already have
+    /// reached storage.
     pub fn with_entries(
         storage: S,
         entries: impl IntoIterator<Item = (Word, Word)>,
     ) -> LargeSmtResult<Self> {
         let entries: Vec<(Word, Word)> = entries.into_iter().collect();
 
-        if storage.has_leaves()? {
-            return Err(StorageError::Unsupported(
-                "Cannot create SMT with non-empty storage".into(),
-            )
-            .into());
-        }
-        let mut tree = LargeSmt::new(storage)?;
+        let mut tree = Self::new(storage)?;
         if entries.is_empty() {
             return Ok(tree);
         }
