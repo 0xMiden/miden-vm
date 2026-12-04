@@ -118,14 +118,18 @@ ahead, even when the samples are far apart.
 
 Let `G = g^(Dm)`. The ordinary grid determines `R = Q mod (X^(Dm) - G)`.
 On the extra coset `X^(Dm) = -G`, so `(R - Q)/(2G)` determines the high
-coefficients. The prover checks the symbolic bound and tests divisibility on
-the original rows. If the bound fails it uses the full doubled grid for
-that AIR. If divisibility fails it uses full grids for all AIRs to preserve
-degree diagnostics.
+coefficients. If the symbolic degree bound exceeds the compact grid's
+capacity, the prover uses the full doubled grid for that AIR.
 
 The prover lifts each native coefficient at index `i` directly to `iL/m`,
 retaining the original challenge weights. It checks the aggregate degree
 before computing the chunk residues and sampling correlated masks.
+
+A low-degree interpolant alone cannot establish divisibility of the constraint
+numerator. Before returning a blinded proof, the prover runs the native verifier
+locally. This checks the quotient identity at the transcript's random
+out-of-domain point. It provides probabilistic rejection of invalid witnesses
+without evaluating every constraint on every original trace row.
 
 ### Transcript hiding under the accepted Eidos model
 
