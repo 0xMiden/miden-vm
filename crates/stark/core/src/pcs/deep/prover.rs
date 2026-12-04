@@ -8,7 +8,7 @@ use p3_maybe_rayon::prelude::*;
 use tracing::trace_span;
 
 use crate::{
-    domain::{Coset, LiftedDomain},
+    domain::{Coset, LiftedDomain, lift_rows},
     lmcs::{Lmcs, LmcsTree, row_list::RowList},
     pcs::{
         PcsParams,
@@ -290,14 +290,9 @@ fn accumulate_matrices<F: Field, EF: ExtensionField<F>, M: Matrix<F>>(
     matrices: &mut [(&M, &[EF])],
 ) -> Vec<EF> {
     matrices.sort_unstable_by_key(|(matrix, _)| matrix.height());
-    let n = matrices.last().unwrap().0.height();
-
-    let mut acc = EF::zero_vec(n);
-    let mut scratch: Vec<EF> = Vec::new();
+    let mut acc = EF::zero_vec(matrices.first().unwrap().0.height());
     let w = F::Packing::WIDTH;
     let mut packed_coeffs: Vec<EF::ExtensionPacking> = Vec::new();
-
-    let mut active_height = matrices.first().unwrap().0.height();
 
     for &(matrix, coeffs) in matrices.iter() {
         let height = matrix.height();
@@ -309,19 +304,7 @@ fn accumulate_matrices<F: Field, EF: ExtensionField<F>, M: Matrix<F>>(
             coeffs.len()
         );
 
-        // Upsample: [a, b] → [a, a, b, b] when height doubles
-        if height > active_height {
-            if scratch.len() < height {
-                scratch.resize(height, EF::ZERO);
-            }
-            let scaling_factor = height / active_height;
-            scratch[..height]
-                .par_chunks_mut(scaling_factor)
-                .zip(acc[..active_height].par_iter())
-                .for_each(|(chunk, &val)| chunk.fill(val));
-            // Only the active prefix is live; scratch is resized before reuse.
-            core::mem::swap(&mut acc, &mut scratch);
-        }
+        lift_rows(&mut acc, height);
 
         // SIMD path using horizontal packing.
         // Slice to matrix width to avoid packing alignment-padding coefficients.
@@ -340,12 +323,10 @@ fn accumulate_matrices<F: Field, EF: ExtensionField<F>, M: Matrix<F>>(
 
         matrix
             .rowwise_packed_dot_product::<EF>(&packed_coeffs)
-            .zip(acc[..height].par_iter_mut())
+            .zip(acc.par_iter_mut())
             .for_each(|(dot_result, acc_val)| {
                 *acc_val += dot_result;
             });
-
-        active_height = height;
     }
 
     acc

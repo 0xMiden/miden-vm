@@ -922,6 +922,19 @@ impl<F: TwoAdicField> Coset<F> for EvaluationDomain<F> {
     }
 }
 
+/// Lift bit-reversed evaluations by repeating each entry in a contiguous run.
+/// Both heights are powers of two and the target is at least the current height.
+pub(crate) fn lift_rows<T: Copy + Send + Sync>(rows: &mut Vec<T>, height: usize) {
+    if rows.len() != height {
+        let from = rows.len();
+        let _span =
+            tracing::trace_span!(target: "miden::vm::prove", "upsample states", from, to = height)
+                .entered();
+        let shift = p3_util::log2_strict_usize(height / from);
+        *rows = (0..height).into_par_iter().map(|i| rows[i >> shift]).collect();
+    }
+}
+
 // ============================================================================
 // Tests
 // ============================================================================

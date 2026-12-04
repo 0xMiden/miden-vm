@@ -15,6 +15,7 @@ use p3_util::{log2_strict_usize, reverse_bits_len};
 use tracing::trace_span;
 
 use crate::{
+    domain::lift_rows,
     lmcs::{
         BlockConsumerFactory, Lmcs, LmcsError, LmcsTree,
         merkle_witness::MerkleWitness,
@@ -643,45 +644,17 @@ where
     const { assert!(PF::WIDTH.is_power_of_two()) };
     const { assert!(PD::WIDTH.is_power_of_two()) };
     let final_height = validate_heights(matrices.iter().map(Matrix::height).chain([final_height]));
-    let mut states =
-        trace_span!(target: "miden::vm::prove", "alloc states", final_height, width = WIDTH)
-            .in_scope(|| iter::repeat_n(initial_state, final_height).collect::<Vec<_>>());
-    let mut scratch = Vec::new();
-    let mut active_height = matrices.first().map_or(final_height, Matrix::height);
+    let first = matrices.first().map_or(final_height, Matrix::height);
+    let mut states = trace_span!(target: "miden::vm::prove", "alloc states", first, width = WIDTH)
+        .in_scope(|| iter::repeat_n(initial_state, first).collect::<Vec<_>>());
     for matrix in matrices {
         let height = matrix.height();
-        upsample_states(&mut states, &mut scratch, active_height, height);
+        lift_rows(&mut states, height);
         trace_span!(target: "miden::vm::prove", "absorb matrix", height, width = matrix.width())
-            .in_scope(|| {
-                absorb_matrix::<PF, PD, _, _, _, _>(&mut states[..height], matrix, sponge)
-            });
-        active_height = height;
+            .in_scope(|| absorb_matrix::<PF, PD, _, _, _, _>(&mut states, matrix, sponge));
     }
-    upsample_states(&mut states, &mut scratch, active_height, final_height);
+    lift_rows(&mut states, final_height);
     states
-}
-
-fn upsample_states<D: Copy + Default + Send + Sync, const WIDTH: usize>(
-    states: &mut Vec<[D; WIDTH]>,
-    scratch: &mut Vec<[D; WIDTH]>,
-    from: usize,
-    to: usize,
-) {
-    if from == to {
-        return;
-    }
-    if scratch.is_empty() {
-        let final_height = states.len();
-        *scratch = trace_span!(target: "miden::vm::prove", "alloc scratch", final_height)
-            .in_scope(|| iter::repeat_n([D::default(); WIDTH], final_height).collect());
-    }
-    trace_span!(target: "miden::vm::prove", "upsample states", from, to).in_scope(|| {
-        scratch[..to]
-            .par_chunks_mut(to / from)
-            .zip(states[..from].par_iter())
-            .for_each(|(chunk, state)| chunk.fill(*state));
-    });
-    mem::swap(scratch, states);
 }
 
 /// Incorporate one matrix's row-wise contribution into the running per-leaf states.
