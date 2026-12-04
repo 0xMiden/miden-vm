@@ -66,6 +66,7 @@
 - Fixed RocksDB inner-node operations at leaf depth and subtree operations at unsupported root depths to return `StorageError::Unsupported` ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
 - Fixed RocksDB subtree writes to remove the cached root hash when a top-level subtree loses its root node ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
 - [BREAKING] Added `LargeSmtError::InconsistentStorage`. `LargeSmt::new` rejects nonzero counts in storage with no leaves. `load` and `load_with_root` check the stored counts against leaf presence and capacity, and require top-level subtree roots when leaves are present ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
+- Fixed `MemoryStorage` and `RocksDbStorage` to reject keys and leaves written at the wrong index and report misplaced leaves on reads ([#4294](https://github.com/0xMiden/miden-vm/pull/4294)).
 
 ## v0.36.7 (2026-12-03)
 

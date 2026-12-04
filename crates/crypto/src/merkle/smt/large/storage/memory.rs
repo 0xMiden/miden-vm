@@ -2,7 +2,7 @@ use alloc::{boxed::Box, vec::Vec};
 
 use super::{
     SmtStorage, SmtStorageReader, StorageError, StorageResult, StorageUpdateParts, StorageUpdates,
-    SubtreeUpdate, subtree_root_for_inner_node,
+    SubtreeUpdate, check_leaf, check_leaf_index, subtree_root_for_inner_node,
 };
 use crate::{
     EMPTY_WORD, Map, MapEntry, Word,
@@ -74,13 +74,16 @@ impl SmtStorageReader for MemoryStorage {
 
     /// Retrieves a single leaf node.
     fn get_leaf(&self, index: u64) -> StorageResult<Option<SmtLeaf>> {
-        Ok(self.leaves.get(&index).cloned())
+        let Some(leaf) = self.leaves.get(&index) else {
+            return Ok(None);
+        };
+        check_leaf(index, leaf)?;
+        Ok(Some(leaf.clone()))
     }
 
-    /// Retrieves multiple leaf nodes. Returns Ok(None) for indices not found.
+    /// Returns one leaf per requested index, using `None` for an absent row.
     fn get_leaves(&self, indices: &[u64]) -> StorageResult<Vec<Option<SmtLeaf>>> {
-        let leaves = indices.iter().map(|idx| self.leaves.get(idx).cloned()).collect();
-        Ok(leaves)
+        indices.iter().map(|&index| self.get_leaf(index)).collect()
     }
 
     /// Returns true if the storage has any leaves.
@@ -121,7 +124,10 @@ impl SmtStorageReader for MemoryStorage {
     fn iter_leaves(
         &self,
     ) -> StorageResult<Box<dyn Iterator<Item = StorageResult<(u64, SmtLeaf)>> + '_>> {
-        Ok(Box::new(self.leaves.iter().map(|(&k, v)| Ok((k, v.clone())))))
+        Ok(Box::new(self.leaves.iter().map(|(&index, leaf)| {
+            check_leaf(index, leaf)?;
+            Ok((index, leaf.clone()))
+        })))
     }
 
     /// Returns an iterator over all Subtrees in the storage.
@@ -171,9 +177,13 @@ impl SmtStorage for MemoryStorage {
     /// Panics in debug builds if `value` is `EMPTY_WORD`.
     fn insert_value(&mut self, index: u64, key: Word, value: Word) -> StorageResult<Option<Word>> {
         debug_assert_ne!(value, EMPTY_WORD);
+        check_leaf_index(index, key.into())?;
 
         match self.leaves.get_mut(&index) {
-            Some(leaf) => Ok(leaf.insert(key, value)?),
+            Some(leaf) => {
+                check_leaf(index, leaf)?;
+                Ok(leaf.insert(key, value)?)
+            },
             None => {
                 self.leaves.insert(index, SmtLeaf::Single((key, value)));
                 Ok(None)
@@ -181,17 +191,17 @@ impl SmtStorage for MemoryStorage {
         }
     }
 
-    /// Removes a key-value pair from the leaf at the given `index`.
+    /// Removes `key` from the leaf at `index` and returns its previous value, or `None` if the
+    /// key is absent. Removing the last entry also removes the leaf.
     ///
-    /// - If the leaf at `index` exists and the `key` is found within that leaf, the key-value pair
-    ///   is removed, and the old `Word` value is returned in `Ok(Some(Word))`.
-    /// - If the leaf at `index` exists but the `key` is not found within that leaf, `Ok(None)` is
-    ///   returned (as `leaf.get_value(&key)` would be `None`).
-    /// - If the leaf at `index` does not exist, `Ok(None)` is returned, as no value could be
-    ///   removed.
+    /// # Errors
+    /// Returns an error if `key` maps to another index or if the stored leaf is invalid for this
+    /// index.
     fn remove_value(&mut self, index: u64, key: Word) -> StorageResult<Option<Word>> {
+        check_leaf_index(index, key.into())?;
         let old_value = match self.leaves.entry(index) {
             MapEntry::Occupied(mut entry) => {
+                check_leaf(index, entry.get())?;
                 let (old_value, is_empty) = entry.get_mut().remove(key);
                 if is_empty {
                     entry.remove();
@@ -208,13 +218,22 @@ impl SmtStorage for MemoryStorage {
     ///
     /// If a leaf at a given index already exists, it is overwritten.
     fn set_leaves(&mut self, leaves_map: Map<u64, SmtLeaf>) -> StorageResult<()> {
+        for (&index, leaf) in &leaves_map {
+            check_leaf(index, leaf)?;
+        }
         self.leaves.extend(leaves_map);
         Ok(())
     }
 
     /// Removes a single leaf node.
     fn remove_leaf(&mut self, index: u64) -> StorageResult<Option<SmtLeaf>> {
-        Ok(self.leaves.remove(&index))
+        match self.leaves.entry(index) {
+            MapEntry::Occupied(entry) => {
+                check_leaf(index, entry.get())?;
+                Ok(Some(entry.remove()))
+            },
+            MapEntry::Vacant(_) => Ok(None),
+        }
     }
 
     /// Sets a single Subtree (representing deep nodes) by its root NodeIndex.
@@ -286,7 +305,8 @@ impl SmtStorage for MemoryStorage {
     /// Applies the leaf and subtree updates atomically.
     ///
     /// # Errors
-    /// Returns [`StorageError::Unsupported`] if a subtree's storage and root indices differ.
+    /// Returns [`StorageError::Unsupported`] if a leaf or subtree belongs to another index, or
+    /// [`StorageError::Leaf`] if a multiple-entry leaf is invalid.
     fn apply(&mut self, updates: StorageUpdates) -> StorageResult<()> {
         #[cfg(test)]
         if self.fail_apply {
@@ -300,7 +320,12 @@ impl SmtStorage for MemoryStorage {
             entry_count_delta: _,
         } = updates.into_parts();
 
-        // Check all subtree root indices before writing to either map.
+        // Check all addresses before writing to either map.
+        for (&index, leaf) in &leaf_updates {
+            if let Some(leaf) = leaf {
+                check_leaf(index, leaf)?;
+            }
+        }
         for update in &subtree_updates {
             if let SubtreeUpdate::Store { index, subtree } = update
                 && subtree.root_index() != *index
