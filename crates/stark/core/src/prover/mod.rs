@@ -84,10 +84,10 @@ use thiserror::Error;
 use tracing::{instrument, trace_span};
 
 use crate::{
-    StarkConfig,
+    StarkConfig, VerifierError, VerifierInstance,
     air::{
-        BaseAir, EvalInputs, InstanceError, LiftedAir, MultiAir, ProverStatement, ReductionError,
-        Statement, log2_strict_u8,
+        BaseAir, InstanceError, LiftedAir, MultiAir, ProverStatement, ReductionError, Statement,
+        log2_strict_u8,
     },
     domain::{Coset, DomainError, LiftedDomain, log_quotient_degree},
     lmcs::Lmcs,
@@ -108,8 +108,9 @@ use crate::{
 ///
 /// # Trust contract
 ///
-/// `prove` validates ONLY untrusted runtime inputs and returns typed
-/// [`ProverError`] on failure. AIR structural correctness is the
+/// `prove` validates untrusted runtime inputs and returns a typed [`ProverError`] on failure.
+/// For blinded proofs it also runs [`VerifierInstance::verify`] before returning the proof.
+/// AIR structural correctness is the
 /// implementer's contract — call [`crate::debug::assert_prover_setup`]
 /// from your test harness to enforce it in debug builds.
 ///
@@ -236,6 +237,8 @@ where
     };
 
     let (statement, traces) = prover_statement.into_parts();
+    // Replay from the same state, before observing any part of the statement.
+    let verifier_challenger = blinded.then(|| challenger.clone());
     // Observe the preprocessed commitment first (when present); it is part of
     // the statement and binds Fiat-Shamir before any other instance data.
     if let Some(preprocessed) = preprocessed {
@@ -303,10 +306,7 @@ where
         matrices: mut aux_traces_ef,
         values: all_aux_values,
         challenges: randomness,
-        numerators_vanish,
-    } = build_auxiliary(&statement, traces, preprocessed, &trace_order, &mut channel, |i| {
-        blinded && extra_samples[i] != 0
-    })?;
+    } = build_auxiliary(&statement, traces, preprocessed, &trace_order, &mut channel)?;
 
     // Commit matrices in commitment order while retaining scalar claims in statement order.
     trace_order.reorder_to_proof_in_place(&mut aux_traces_ef);
@@ -341,11 +341,6 @@ where
     let alpha: EF = channel.sample_algebra_element::<EF>();
     let beta: EF = channel.sample_algebra_element::<EF>();
 
-    // A non-divisible numerator cannot be interpolated from the sparse samples.
-    // Preserve the full-grid degree diagnostic before drawing quotient masks.
-    if !numerators_vanish {
-        extra_samples.fill(0);
-    }
     let accumulator = quotient::QuotientEvaluator {
         config,
         statement: &statement,
@@ -416,6 +411,16 @@ where
         log_trace_heights: trace_order.log_heights().to_vec(),
         transcript,
     };
+
+    // Sparse interpolation can produce a low-degree polynomial even for a non-divisible
+    // numerator. Check the authenticated quotient identity before releasing a blinded proof.
+    if let Some(challenger) = verifier_challenger {
+        let instance =
+            VerifierInstance::new(config, &statement, preprocessed.map(Preprocessed::commitment))?;
+        trace_span!(target: "miden::vm::prove", "self-verify blinded proof")
+            .in_scope(|| instance.verify(&proof, challenger))
+            .map_err(ProverError::SelfVerification)?;
+    }
     Ok((StarkOutput { digest, proof }, statement))
 }
 
@@ -423,7 +428,6 @@ struct AuxiliaryTraces<EF> {
     matrices: Vec<RowMajorMatrix<EF>>,
     values: Vec<Vec<EF>>,
     challenges: Vec<EF>,
-    numerators_vanish: bool,
 }
 
 fn build_auxiliary<F, EF, MA, L>(
@@ -432,7 +436,6 @@ fn build_auxiliary<F, EF, MA, L>(
     preprocessed: Option<&Preprocessed<F, L>>,
     trace_order: &TraceOrder,
     channel: &mut impl Channel<F = F>,
-    check_divisibility: impl Fn(usize) -> bool + Sync,
 ) -> Result<AuxiliaryTraces<EF>, ProverError>
 where
     F: TwoAdicField,
@@ -453,7 +456,7 @@ where
     // LDE/commit or by verification.
     let preprocessed_traces = preprocessed.map(Preprocessed::raw_traces);
     let aux_inputs = statement.aux_inputs();
-    let (matrices, (values, vanishing)): (Vec<_>, (Vec<_>, Vec<_>)) =
+    let (matrices, values): (Vec<_>, Vec<_>) =
         trace_span!(target: "miden::vm::prove", "build aux traces").in_scope(|| {
             airs.par_iter()
                 .zip(traces.into_par_iter())
@@ -480,19 +483,7 @@ where
                         air.num_aux_values(),
                         "aux values length mismatch"
                     );
-                    let vanishes = !check_divisibility(air_index)
-                        || quotient::eligibility::constraints_vanish_on_trace(
-                            air,
-                            &main,
-                            &trace,
-                            preprocessed_trace,
-                            EvalInputs {
-                                public_values: &air_inputs[air_index],
-                                challenges: &challenges[..num_randomness],
-                                aux_values: &values,
-                            },
-                        );
-                    (trace, (values, vanishes))
+                    (trace, values)
                 })
                 .unzip()
         });
@@ -511,15 +502,10 @@ where
         }
     }
 
-    Ok(AuxiliaryTraces {
-        matrices,
-        values,
-        challenges,
-        numerators_vanish: vanishing.into_iter().all(|v| v),
-    })
+    Ok(AuxiliaryTraces { matrices, values, challenges })
 }
 
-/// Errors from proving — runtime validation failures of caller-supplied data.
+/// Errors from validating inputs, constructing a proof, or verifying a blinded proof.
 /// The AIR's structural contract is trusted (see the crate-level trust model).
 #[derive(Debug, Error)]
 pub enum ProverError {
@@ -529,6 +515,8 @@ pub enum ProverError {
     Domain(#[from] DomainError),
     #[error(transparent)]
     Preprocessed(#[from] PreprocessedValidationError),
+    #[error("blinded proof failed self-verification: {0}")]
+    SelfVerification(#[source] VerifierError),
     #[error("blinded trace or quotient exceeds the supported polynomial capacity")]
     BlindingCapacity,
     #[error(transparent)]

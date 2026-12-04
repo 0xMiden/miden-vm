@@ -329,47 +329,42 @@ fn blinded_mixed_height_proof_verifies_and_replays() {
 }
 
 #[test]
-fn invalid_blinded_trace_reports_degree_from_the_full_grid() {
+fn blinded_prover_rejects_invalid_traces_at_both_quotient_degrees() {
     use rand::{SeedableRng, rngs::StdRng};
 
     use crate::{
-        ProverError, ZkConfig,
+        ProverError, VerifierError, ZkConfig,
         testing::configs::goldilocks_poseidon2::{test_challenger, test_config},
     };
 
-    let air = PowerAir { power: 9 };
-    let log_degree = log_quotient_degree::<Felt, QuadFelt, _>(&air);
-    let mut trace = generate_pow_trace(9, Felt::from_u64(7), 16);
-    trace.values[1] += Felt::ONE;
     for slack in [(0, 1), (1, 4)] {
         let mut config = test_config();
         config.pcs = config.pcs.with_rate_slack(slack.0, slack.1).unwrap();
         config.lmcs = config.lmcs.with_salt_width(4);
-        let h = config.pcs.mask_coefficients(2).unwrap();
-        let capacity = crate::prover::blinding::blinded_trace_height(
-            16,
-            log_degree,
-            h,
-            usize::MAX,
-            log_degree,
-            slack,
-        )
-        .unwrap();
-        let rows = capacity >> usize::from(slack.0 == 0);
-        let chunks = 1usize << log_degree;
-        let statement =
-            Statement::new(TwoTraceMultiAir::new(vec![PowerAir { power: 9 }]), vec![], vec![])
-                .unwrap();
-        let witness = ProverStatement::new(statement, vec![trace.clone()]).unwrap();
-        let result = crate::prove(
-            ZkConfig::new(&config, &mut StdRng::seed_from_u64(3)),
-            witness,
-            None,
-            test_challenger(),
-        );
-        // This degree is higher than anything the compact interpolant could report.
-        assert!(matches!(result, Err(ProverError::QuotientDegreeTooHigh { degree, bound })
-        if degree >= (chunks + 1) * rows && bound <= (chunks + 1) * rows));
+
+        let prove = |corrupt: usize| {
+            let airs = TwoTraceMultiAir::new(vec![PowerAir { power: 9 }, PowerAir { power: 2 }]);
+            let statement = Statement::new(airs, vec![], vec![]).unwrap();
+            let mut traces = vec![
+                generate_pow_trace(9, Felt::from_u64(7), 64),
+                generate_pow_trace(2, Felt::from_u64(11), 16),
+            ];
+            traces[corrupt].values[1] += Felt::ONE;
+            crate::prove(
+                ZkConfig::new(&config, &mut StdRng::seed_from_u64(3)),
+                ProverStatement::new(statement, traces).unwrap(),
+                None,
+                test_challenger(),
+            )
+        };
+
+        assert!(matches!(prove(0), Err(ProverError::QuotientDegreeTooHigh { .. })));
+        // The quadratic AIR's interpolant fits below the eight-chunk aggregate bound even
+        // for an invalid trace. Only the quotient identity exposes the mismatch.
+        assert!(matches!(
+            prove(1),
+            Err(ProverError::SelfVerification(VerifierError::ConstraintMismatch))
+        ));
     }
 }
 
