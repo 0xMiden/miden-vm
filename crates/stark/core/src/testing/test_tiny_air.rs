@@ -13,7 +13,9 @@ use crate::{
         ProverStatement, Statement, WindowAccess,
     },
     domain::DomainError,
+    lmcs::LmcsError,
     order::{ShapeError, TraceOrder},
+    pcs::{DeepError, PcsError},
     proof::{TranscriptData, TranscriptError},
     testing::configs::goldilocks_poseidon2::{
         Felt, QuadFelt, TestMultiAir, generate_pow4_trace, prove_and_verify, test_challenger,
@@ -367,7 +369,7 @@ fn two_traces_same_height() {
 }
 
 #[test]
-fn verifier_rejects_a_shorter_declared_height_within_one_physical_tree() {
+fn verifier_rejects_a_tall_physical_tree_for_a_shorter_declared_cohort() {
     let config = test_config();
     let prover_statement = tiny_prover_statement(
         vec![TinyAir::new([]).with_aux_period(8), TinyAir::new([])],
@@ -377,18 +379,21 @@ fn verifier_rejects_a_shorter_declared_height_within_one_physical_tree() {
     .expect("valid two-trace statement");
     let (output, statement) = ProverInstance::new(&config, prover_statement, None)
         .expect("no preprocessed columns")
-        .prove_with_legacy_shared_commitment(test_challenger(), vec![3, 4])
-        .expect("legacy-layout attack proof should be constructible");
+        .prove_with_physical_commitment_heights(test_challenger(), vec![3, 4])
+        .expect("physical-height attack proof should be constructible");
     assert_eq!(output.proof.log_trace_heights, [3, 4]);
     let verifier =
         VerifierInstance::new(&config, &statement, None).expect("no preprocessed columns");
     let err = verifier
         .verify(&output.proof, test_challenger())
         .expect_err("a declared shorter trace must use a separately authenticated tree");
-    assert!(
-        matches!(err, VerifierError::Pcs(_)),
-        "expected PCS authentication failure: {err}"
-    );
+    assert!(matches!(
+        err,
+        VerifierError::Pcs(PcsError::DeepError(DeepError::LmcsError {
+            source: LmcsError::RootMismatch,
+            tree: 0,
+        }))
+    ));
 }
 
 #[test]

@@ -107,7 +107,7 @@ where
 
     /// Returns a prefix view without checking its physical LDE height.
     ///
-    /// This is reserved for the prover's legacy-layout regression constructor.
+    /// This is reserved for the prover's physical-height regression constructor.
     pub(super) fn evals_on_quotient_domain_unchecked(
         &self,
         m: usize,

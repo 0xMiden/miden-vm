@@ -166,10 +166,10 @@ where
         prove(self, challenger, None)
     }
 
-    /// Constructs a proof with transcript-bound heights that differ from the physical trace
-    /// heights while retaining the legacy single-tree commitment layout.
+    /// Constructs a proof whose transcript-bound heights differ from the physical commitment
+    /// heights while retaining the current per-cohort commitment layout.
     #[cfg(test)]
-    pub(crate) fn prove_with_legacy_shared_commitment(
+    pub(crate) fn prove_with_physical_commitment_heights(
         self,
         challenger: SC::Challenger,
         log_trace_heights: Vec<u8>,
@@ -265,19 +265,22 @@ where
     let trace_heights: Vec<usize> = traces.iter().map(Matrix::height).collect();
     let physical_trace_order = TraceOrder::from_trace_heights::<F, EF, _>(airs, &trace_heights)
         .expect("prover setup and AIR contracts should ensure valid trace heights");
-    let legacy_shared_commitment = declared_order_override.is_some();
+    let physical_height_override = declared_order_override.is_some();
     let trace_order = declared_order_override.unwrap_or_else(|| physical_trace_order.clone());
-    if legacy_shared_commitment {
-        assert!(preprocessed.is_none(), "legacy test proofs do not support preprocessing");
+    if physical_height_override {
+        assert!(
+            preprocessed.is_none(),
+            "physical-height test proofs do not support preprocessing"
+        );
         assert_eq!(
             trace_order.instance_indices(),
             physical_trace_order.instance_indices(),
-            "legacy test proof must preserve physical proof order"
+            "physical-height test proof must preserve physical proof order"
         );
         assert_eq!(
             trace_order.max_log_height(),
             physical_trace_order.max_log_height(),
-            "legacy test proof must preserve the maximum trace height"
+            "physical-height test proof must preserve the maximum trace height"
         );
     }
 
@@ -379,16 +382,18 @@ where
         .collect();
     let main_committed =
         trace_span!(target: "miden::vm::prove", "commit to main traces").in_scope(|| {
-            if legacy_shared_commitment {
-                return Vec::from([commit_traces(config, &physical_instance_domains, main_traces)]);
-            }
             let mut traces = main_traces.into_iter();
             let committed = trace_order
                 .cohorts()
                 .iter()
                 .map(|cohort| {
                     let cohort_traces = traces.by_ref().take(cohort.range.len()).collect();
-                    commit_traces(config, &instance_domains[cohort.range.clone()], cohort_traces)
+                    let domains = if physical_height_override {
+                        &physical_instance_domains[cohort.range.clone()]
+                    } else {
+                        &instance_domains[cohort.range.clone()]
+                    };
+                    commit_traces(config, domains, cohort_traces)
                 })
                 .collect::<Vec<_>>();
             assert_eq!(traces.len(), 0);
@@ -478,16 +483,18 @@ where
 
     let aux_committed =
         trace_span!(target: "miden::vm::prove", "commit to aux traces").in_scope(|| {
-            if legacy_shared_commitment {
-                return Vec::from([commit_traces(config, &physical_instance_domains, aux_traces)]);
-            }
             let mut traces = aux_traces.into_iter();
             let committed = trace_order
                 .cohorts()
                 .iter()
                 .map(|cohort| {
                     let cohort_traces = traces.by_ref().take(cohort.range.len()).collect();
-                    commit_traces(config, &instance_domains[cohort.range.clone()], cohort_traces)
+                    let domains = if physical_height_override {
+                        &physical_instance_domains[cohort.range.clone()]
+                    } else {
+                        &instance_domains[cohort.range.clone()]
+                    };
+                    commit_traces(config, domains, cohort_traces)
                 })
                 .collect::<Vec<_>>();
             assert_eq!(traces.len(), 0);
@@ -542,19 +549,15 @@ where
             // Truncate the committed LDE to the AIR's native quotient evaluation domain gJ_j.
             // Since B >= D_j, the committed LDE on gK (size N*B) contains gJ_j as a prefix in
             // bit-reversed storage, so this is a zero-copy view.
-            let (cohort_index, position) = if legacy_shared_commitment {
-                (0, i)
-            } else {
-                trace_order.cohort_position(i)
-            };
-            let main_on_gj = if legacy_shared_commitment {
+            let (cohort_index, position) = trace_order.cohort_position(i);
+            let main_on_gj = if physical_height_override {
                 main_committed[cohort_index]
                     .evals_on_quotient_domain_unchecked(position, &this_quotient_eval_domain)
             } else {
                 main_committed[cohort_index]
                     .evals_on_quotient_domain(position, &this_quotient_eval_domain)
             };
-            let aux_on_gj = if legacy_shared_commitment {
+            let aux_on_gj = if physical_height_override {
                 aux_committed[cohort_index]
                     .evals_on_quotient_domain_unchecked(position, &this_quotient_eval_domain)
             } else {
