@@ -1,5 +1,6 @@
 //! Per-proof entropy and native trace sizing.
 
+use alloc::vec::Vec;
 use core::alloc::Layout;
 
 use chacha20::ChaCha12Rng;
@@ -86,13 +87,22 @@ mod sealed {
                 .pcs()
                 .mask_coefficients(EF::DIMENSION)
                 .ok_or(ProverError::BlindingCapacity)?;
-            Ok((self.config, Some(Blinding { h, randomness: self.randomness })))
+            Ok((
+                self.config,
+                Some(Blinding {
+                    h,
+                    randomness: self.randomness,
+                    tails: Vec::new(),
+                }),
+            ))
         }
     }
 }
 
 pub struct Blinding<'a, F> {
     pub(super) h: usize,
+    /// Coefficients above each native interpolation prefix, in private commitment order.
+    pub(super) tails: Vec<Vec<F>>,
     randomness: PrivateRandomness<'a, F>,
 }
 
@@ -149,6 +159,7 @@ where
     StandardUniform: Distribution<F>,
 {
     Blinding {
+        tails: Vec::new(),
         h,
         randomness: PrivateRandomness::new(rng),
     }

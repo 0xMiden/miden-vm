@@ -65,7 +65,7 @@ fn deep_quotient_end_to_end() {
         trace_trees,
         [z1, z2],
         0,
-        false,
+        None,
         &mut prover_channel,
     );
     // Sample domain indices. The LMCS tree is indexed by domain order.
@@ -160,7 +160,7 @@ fn rate_slack_preserves_high_coefficients_in_lifted_openings() {
         &[&tree],
         points,
         0,
-        false,
+        None,
         &mut prover,
     );
     let (_, transcript) = prover.finalize();

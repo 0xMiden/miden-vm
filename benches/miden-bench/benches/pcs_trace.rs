@@ -100,7 +100,7 @@ fn main() {
             [z1, z2],
             trace_trees,
             0,
-            false,
+            None,
             &mut channel,
         );
         let elapsed = start.elapsed();

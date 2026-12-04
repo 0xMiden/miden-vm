@@ -403,7 +403,7 @@ where
             [z, z_next],
             &trees,
             setup_stride,
-            blinded,
+            blinding.as_ref().map(|mode| mode.tails.as_slice()),
             &mut channel,
         )
     });

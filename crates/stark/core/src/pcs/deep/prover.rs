@@ -1,5 +1,4 @@
 use alloc::vec::Vec;
-use core::iter::zip;
 
 use p3_field::{
     ExtensionField, Field, FieldArray, HornerIter, PackedFieldExtension, PackedValue, TwoAdicField,
@@ -13,7 +12,10 @@ use crate::{
     lmcs::{Lmcs, LmcsTree, row_list::RowList},
     pcs::{
         PcsParams,
-        deep::{DeepParams, interpolate::PointQuotients},
+        deep::{
+            DeepParams,
+            interpolate::{PointQuotients, RowPrefix},
+        },
     },
     transcript::ProverChannel,
     util::align::aligned_widths,
@@ -42,32 +44,6 @@ pub struct DeepPoly<EF> {
     pub(crate) deep_evals: Vec<EF>,
 }
 
-/// A natural stride in a two-adic coset is a prefix in bit-reversed storage.
-struct Prefix<'a, M> {
-    inner: &'a M,
-    height: usize,
-}
-
-impl<F: Field, M: Matrix<F>> Matrix<F> for Prefix<'_, M> {
-    fn width(&self) -> usize {
-        self.inner.width()
-    }
-    fn height(&self) -> usize {
-        self.height
-    }
-    unsafe fn row_unchecked(
-        &self,
-        row: usize,
-    ) -> impl IntoIterator<Item = F, IntoIter = impl Iterator<Item = F> + Send + Sync> {
-        // Safety: the prefix never exceeds the underlying matrix height.
-        unsafe { self.inner.row_unchecked(row) }
-    }
-    unsafe fn row_slice_unchecked(&self, row: usize) -> impl core::ops::Deref<Target = [F]> {
-        // Safety: the prefix never exceeds the underlying matrix height.
-        unsafe { self.inner.row_slice_unchecked(row) }
-    }
-}
-
 impl<EF> DeepPoly<EF> {
     /// Construct `Q(X)` by evaluating trace trees at the opening points.
     ///
@@ -86,7 +62,7 @@ impl<EF> DeepPoly<EF> {
         trace_trees: &[&L::Tree<M>],
         eval_points: [EF; N],
         setup_stride: u8,
-        blinded: bool,
+        tails: Option<&[Vec<L::F>]>,
         channel: &mut Ch,
     ) -> Self
     where
@@ -96,43 +72,33 @@ impl<EF> DeepPoly<EF> {
         M: Matrix<L::F>,
         Ch: ProverChannel<F = L::F, Commitment = L::Commitment>,
     {
+        let blinded = tails.is_some();
         let alignment = trace_trees[0].alignment();
         let last_group = trace_trees.len() - 1;
-        let matrices: Vec<Vec<&M>> = trace_trees
+        let views: Vec<_> = trace_trees
             .iter()
             .enumerate()
-            .map(|(i, tree)| {
+            .flat_map(|(i, tree)| {
                 assert_eq!(tree.alignment(), alignment);
                 let query_only = usize::from(i == last_group && blinded);
-                tree.leaves()[..tree.leaves().len() - query_only].iter().collect()
+                let stride = if i == 0 { setup_stride } else { 0 };
+                tree.leaves()[..tree.leaves().len() - query_only]
+                    .iter()
+                    .map(move |inner| RowPrefix { height: inner.height() >> stride, inner })
             })
             .collect();
-
+        let matrices: Vec<_> = views.iter().collect();
         let coset_points = domain.lde_coset().bit_reversed_points();
         let quotient = PointQuotients::new(FieldArray::from(eval_points), &coset_points);
-        // A single m-point prefix aliases X^m to a constant. For positive slack use
-        // 2m evaluations per matrix for OOD interpolation, keeping the full LDE for DEEP.
-        let log_blowup = domain.log_blowup() - u8::from(pcs.rate_slack().0 != 0);
-        let params = pcs.deep;
-        let mut deep = if setup_stride == 0 {
-            let evals = quotient.batch_eval_lifted(&matrices, &coset_points, log_blowup);
-            Self::from_evals::<L, M, N, Ch>(params, alignment, &matrices, evals, &quotient, channel)
-        } else {
-            let views: Vec<Vec<_>> = matrices
-                .iter()
-                .enumerate()
-                .map(|(i, group)| {
-                    let stride = if i == 0 { setup_stride } else { 0 };
-                    group
-                        .iter()
-                        .map(|&inner| Prefix { height: inner.height() >> stride, inner })
-                        .collect()
-                })
-                .collect();
-            let refs: Vec<Vec<_>> = views.iter().map(|group| group.iter().collect()).collect();
-            let evals = quotient.batch_eval_lifted(&refs, &coset_points, log_blowup);
-            Self::from_evals::<L, _, N, Ch>(params, alignment, &refs, evals, &quotient, channel)
-        };
+        // A generic PCS caller can supply only the LDE. In that case a positive
+        // rate slack needs a doubled interpolation prefix to avoid aliasing.
+        let high = tails.filter(|_| pcs.rate_slack().0 != 0).unwrap_or_default();
+        let extra = u8::from(pcs.rate_slack().0 != 0 && high.is_empty());
+        let evals =
+            quotient.batch_eval_lifted(&matrices, &coset_points, domain.log_blowup() - extra, high);
+        let mut deep = Self::from_evals::<L, _, N, Ch>(
+            pcs.deep, alignment, &matrices, evals, &quotient, channel,
+        );
         if blinded {
             let scale: EF = channel.sample_algebra_element();
             let leaves = trace_trees[last_group].leaves();
@@ -151,14 +117,11 @@ impl<EF> DeepPoly<EF> {
     /// Construct `Q(X)` from committed matrices and batched evaluations at N opening points.
     ///
     /// # Arguments
-    /// - `trace_trees`: Trace trees used to derive alignment and matrix groups. All trees must
-    ///   share the same alignment; mixed alignments are not supported.
+    /// - `matrices`: Matrices in commitment order, with a common alignment.
     /// - `batched_evals`: One row per matrix, each row holding `FieldArray<EF, N>` per column.
     ///   Widths match the unpadded matrices; alignment padding is applied lazily during channel
     ///   writes and Horner reduction.
     /// - `quotient`: Precomputed `1/(zⱼ − xᵢ)` for all opening points zⱼ and domain points xᵢ.
-    ///
-    /// Returns the constructed `DeepPoly` and the (unaligned) `batched_evals` for test inspection.
     ///
     /// Columns are reduced with a random `α` using Horner
     /// (`f_red(X) = Σᵢ α^{W−1−i} · fᵢ(X)`). This lets the verifier stream the
@@ -170,7 +133,7 @@ impl<EF> DeepPoly<EF> {
     fn from_evals<L, M, const N: usize, Ch>(
         params: DeepParams,
         alignment: usize,
-        matrices_groups: &[Vec<&M>],
+        matrices: &[&M],
         batched_evals: RowList<FieldArray<EF, N>>,
         quotient: &PointQuotients<L::F, EF, N>,
         channel: &mut Ch,
@@ -211,10 +174,7 @@ impl<EF> DeepPoly<EF> {
         let point_quotient = &quotient.point_quotient;
         let n = point_quotient.len();
 
-        let group_sizes: Vec<usize> = matrices_groups.iter().map(Vec::len).collect();
-        let widths: Vec<usize> =
-            matrices_groups.iter().flat_map(|g| g.iter().map(|m| m.width())).collect();
-
+        let widths: Vec<_> = matrices.iter().map(|m| m.width()).collect();
         // Align each matrix width so padding is explicit in the transcript.
         let aligned_widths = aligned_widths(widths, alignment);
 
@@ -254,50 +214,14 @@ impl<EF> DeepPoly<EF> {
 
         let deep_evals = trace_span!(target: "miden::vm::prove", "DEEP reduce + assemble")
             .in_scope(|| {
-                // Fast path: when every matrix has the same height (the common single-AIR /
-                // uniform-height case for `prove_*`), accumulate every group directly into one
-                // shared buffer.
-                let uniform_height =
-                    matrices_groups.iter().flat_map(|g| g.iter()).all(|m| m.height() == n);
-
-                let mut neg_f_reduced = if uniform_height {
-                    let mut neg_column_coeffs_iter = neg_column_coeffs.iter();
-                    let mut acc = EF::zero_vec(n);
-                    let mut packed_coeffs: Vec<EF::ExtensionPacking> = Vec::new();
-                    for (matrices_group, &size) in zip(matrices_groups.iter(), &group_sizes) {
-                        let group_coeffs: Vec<&Vec<EF>> =
-                            neg_column_coeffs_iter.by_ref().take(size).collect();
-                        for (&matrix, coeffs) in zip(matrices_group, group_coeffs.iter()) {
-                            let active_coeffs = &coeffs[..matrix.width()];
-                            packed_coeffs.clear();
-                            packed_coeffs.extend(active_coeffs.chunks(w).map(|chunk| {
-                                if chunk.len() == w {
-                                    EF::ExtensionPacking::from_ext_slice(chunk)
-                                } else {
-                                    let mut padded = EF::zero_vec(w);
-                                    padded[..chunk.len()].copy_from_slice(chunk);
-                                    EF::ExtensionPacking::from_ext_slice(&padded)
-                                }
-                            }));
-                            matrix
-                                .rowwise_packed_dot_product::<EF>(&packed_coeffs)
-                                .zip(acc.par_iter_mut())
-                                .for_each(|(dot_result, acc_val)| {
-                                    *acc_val += dot_result;
-                                });
-                        }
-                    }
-                    acc
-                } else {
-                    // Preserve commitment-order coefficients when reordering matrices.
-                    let mut matrices: Vec<_> = matrices_groups
-                        .iter()
-                        .flatten()
-                        .copied()
-                        .zip(neg_column_coeffs.iter().map(Vec::as_slice))
-                        .collect();
-                    accumulate_matrices(&mut matrices)
-                };
+                // Keep each matrix paired with its commitment-order coefficients when
+                // sorting by height. Equal heights require no lifting or scratch space.
+                let mut pairs: Vec<_> = matrices
+                    .iter()
+                    .copied()
+                    .zip(neg_column_coeffs.iter().map(Vec::as_slice))
+                    .collect();
+                let mut neg_f_reduced = accumulate_matrices(&mut pairs);
 
                 // Pre-compute βʲ for all N points
                 let point_coeffs: [EF; N] =
@@ -430,6 +354,7 @@ fn accumulate_matrices<F: Field, EF: ExtensionField<F>, M: Matrix<F>>(
 #[cfg(test)]
 mod tests {
     use alloc::vec;
+    use core::iter::zip;
 
     use p3_field::{PrimeCharacteristicRing, dot_product};
     use p3_matrix::dense::RowMajorMatrix;

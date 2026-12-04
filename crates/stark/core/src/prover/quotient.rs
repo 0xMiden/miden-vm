@@ -316,29 +316,34 @@ where
 {
     let height = pcs.lde_height();
     let width = reconstruction.quotient_degree() * EF::DIMENSION;
-    let elements = matrix_size::<F>(height, width)?;
+    matrix_size::<F>(height, width)?;
+    let mut blinding = blinding;
+    let mut chunks = chunk_coefficients(
+        config.dft(),
+        quotient,
+        reconstruction,
+        degree_bound,
+        blinding.as_deref_mut(),
+    )?;
+    let high = chunks.values.split_off(reconstruction.trace_height() * width);
+    let (chunks, _) = super::lde::coefficient_lde(chunks, &high, *reconstruction.lifted(), None);
     let Some(blinding) = blinding else {
-        let lde = quotient_chunk_lde_from_coefficients(config, quotient, reconstruction);
-        return Ok(Committed::new(config.lmcs().build_aligned_tree(vec![lde])));
+        return Ok(Committed::new(
+            config.lmcs().build_aligned_tree(vec![chunks.bit_reverse_rows()]),
+        ));
     };
+    blinding.tails.push(high);
 
-    let mut chunks =
-        chunk_coefficients(config.dft(), quotient, reconstruction, degree_bound, Some(blinding))?;
-    chunks.values.resize(elements, F::ZERO);
-    let chunks = config.dft().coset_dft_batch(chunks, pcs.lde_shift()).bit_reverse_rows();
-
-    let mask_elements = matrix_size::<F>(height, EF::DIMENSION)?;
+    matrix_size::<F>(height, EF::DIMENSION)?;
     let mask_height = config
         .pcs()
         .coefficient_bound(pcs.log_trace_height())
         .filter(|&n| n <= height)
         .ok_or(ProverError::BlindingCapacity)?;
     let mut mask: Vec<F> = (0..mask_height * EF::DIMENSION).map(|_| blinding.draw()).collect();
-    mask.resize(mask_elements, F::ZERO);
-    let mask = config
-        .dft()
-        .coset_dft_batch(RowMajorMatrix::new(mask, EF::DIMENSION), pcs.lde_shift())
-        .bit_reverse_rows();
+    let high = mask.split_off(pcs.trace_height() * EF::DIMENSION);
+    let (mask, _) =
+        super::lde::coefficient_lde(RowMajorMatrix::new(mask, EF::DIMENSION), &high, *pcs, None);
     let salt = salt_matrix(config, height, blinding)?;
 
     Ok(Committed::new(
@@ -377,7 +382,10 @@ where
     let basis = reconstruction.recomposition_inputs();
     // Reduce modulo X^(LD) - G, then evaluate the D blocks as a polynomial in X^L
     // at the D reconstruction nodes. The high coefficients are the correlated mask tail.
-    let tail = if blinding.is_some() { rows } else { 0 };
+    // Only the overflow and the h random rows can contribute to a chunk's high block.
+    let tail = blinding
+        .as_ref()
+        .map_or(0, |mode| mode.h.max(degree_bound.saturating_sub(grid)));
     let mut coeffs = EF::zero_vec(matrix_size::<EF>(rows + tail, chunks)?);
     let g = basis.first_shift.exp_u64(chunks as u64);
     let (low, high) = q.split_at_mut(grid);
@@ -426,6 +434,7 @@ where
 }
 
 /// Decompose an ordinary quotient in coefficient form and evaluate its chunks on the PCS grid.
+#[cfg(any(test, feature = "testing"))]
 pub fn quotient_chunk_lde_from_coefficients<F, EF, SC>(
     config: &SC,
     q: Vec<EF>,

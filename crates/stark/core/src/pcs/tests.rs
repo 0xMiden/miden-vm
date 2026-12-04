@@ -82,7 +82,7 @@ fn run_pcs_case(params: &PcsParams, trees: &[TestTree], seed: u64) -> Result<(),
         eval_points,
         &trace_trees,
         0,
-        false,
+        None,
         &mut prover_channel,
     );
     let (prover_digest, transcript) = prover_channel.finalize();
