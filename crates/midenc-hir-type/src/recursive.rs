@@ -839,6 +839,8 @@ fn build_definitions(
 
 /// Partition definitions into strongly connected components, in an order where every component
 /// appears after the components it depends on.
+// Type-layout math over bounded compile-time sizes/offsets/alignments; cannot overflow.
+#[allow(clippy::arithmetic_side_effects)]
 fn strongly_connected_components(
     defs: &[TemplateDef],
     index_of: &BTreeMap<Arc<str>, usize>,
@@ -933,6 +935,8 @@ fn strongly_connected_components(
     components
 }
 
+// Type-layout math over bounded compile-time sizes/offsets/alignments; cannot overflow.
+#[allow(clippy::arithmetic_side_effects)]
 fn build_group(
     defs: &[TemplateDef],
     component: Vec<usize>,

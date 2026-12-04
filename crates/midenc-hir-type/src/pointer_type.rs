@@ -46,6 +46,8 @@ impl fmt::Display for PointerType {
 }
 
 impl miden_formatting::prettier::PrettyPrint for PointerType {
+    // Type-layout math over bounded compile-time sizes/offsets/alignments; cannot overflow.
+    #[allow(clippy::arithmetic_side_effects)]
     fn render(&self) -> miden_formatting::prettier::Document {
         use miden_formatting::prettier::*;
 

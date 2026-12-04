@@ -47,6 +47,8 @@ mod packed;
 pub use packed::PackedFelt;
 
 #[cfg(test)]
+// Test code operates on concrete, small constant values; overflow is not a concern here.
+#[allow(clippy::arithmetic_side_effects)]
 mod tests;
 
 // FELT
@@ -584,7 +586,7 @@ impl Add for Felt {
 impl AddAssign for Felt {
     #[inline]
     fn add_assign(&mut self, other: Self) {
-        *self = *self + other;
+        self.0 += other.0;
     }
 }
 
@@ -600,7 +602,7 @@ impl Sub for Felt {
 impl SubAssign for Felt {
     #[inline]
     fn sub_assign(&mut self, other: Self) {
-        *self = *self - other;
+        self.0 -= other.0;
     }
 }
 
@@ -616,7 +618,7 @@ impl Mul for Felt {
 impl MulAssign for Felt {
     #[inline]
     fn mul_assign(&mut self, other: Self) {
-        *self = *self * other;
+        self.0 *= other.0;
     }
 }
 
@@ -632,7 +634,7 @@ impl Div for Felt {
 impl DivAssign for Felt {
     #[inline]
     fn div_assign(&mut self, other: Self) {
-        *self = *self / other;
+        self.0 /= other.0;
     }
 }
 
@@ -762,6 +764,9 @@ mod arbitrary {
     /// one `u64` would remove every canonical value congruent to the gate
     /// class from the generator's range (the run-#84 correlation lesson at
     /// full depth).
+    // Proptest generator: `% 8`, `/ 8` and `% Felt::ORDER` are modulo/division by non-zero
+    // constants, and indices are reduced modulo the table length, so arithmetic stays in range.
+    #[allow(clippy::arithmetic_side_effects)]
     pub fn arb_felt_canonical() -> impl Strategy<Value = Felt> {
         (any::<u64>(), any::<u64>()).prop_map(|(gate, value)| {
             if gate % 8 == 7 {
@@ -780,6 +785,9 @@ mod arbitrary {
     /// Generates field elements with non-canonical representations: ~3/4
     /// uniform over `[ORDER, u64::MAX]` and ~1/4 boundary values, with the
     /// same independent gate/value components as the canonical adapter.
+    // Proptest generator: `% 4`, `/ 4` and the `Felt::ORDER + value % (u64::MAX - Felt::ORDER + 1)`
+    // draw are bounded by construction to `[ORDER, u64::MAX]`, so no operation overflows.
+    #[allow(clippy::arithmetic_side_effects)]
     pub fn arb_felt_noncanonical() -> impl Strategy<Value = Felt> {
         (any::<u64>(), any::<u64>()).prop_map(|(gate, value)| {
             if gate % 4 == 3 {

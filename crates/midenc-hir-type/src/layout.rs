@@ -52,6 +52,8 @@ impl Type {
     ///   part will be a type that attempts to preserve, to the extent possible, the original type
     ///   structure, but will fall back to an array of bytes if a larger type must be split down the
     ///   middle somewhere.
+    // Type-layout math over bounded compile-time sizes/offsets/alignments; cannot overflow.
+    #[allow(clippy::arithmetic_side_effects)]
     pub fn split(self, n: usize) -> (Type, Option<Type>) {
         if n == 0 {
             return (self, None);
@@ -427,6 +429,8 @@ impl Type {
     }
 
     /// Returns the size in bits of this type, without alignment padding.
+    // Type-layout math over bounded compile-time sizes/offsets/alignments; cannot overflow.
+    #[allow(clippy::arithmetic_side_effects)]
     pub fn size_in_bits(&self) -> usize {
         match self {
             // These types have no representation in memory
@@ -524,6 +528,8 @@ impl Type {
     }
 
     /// Returns the size in field elements of this type
+    // Type-layout math over bounded compile-time sizes/offsets/alignments; cannot overflow.
+    #[allow(clippy::arithmetic_side_effects)]
     pub fn size_in_felts(&self) -> usize {
         let bytes = self.size_in_bytes();
         let trailing = bytes % FELT_SIZE;
@@ -531,6 +537,8 @@ impl Type {
     }
 
     /// Returns the size in words of this type
+    // Type-layout math over bounded compile-time sizes/offsets/alignments; cannot overflow.
+    #[allow(clippy::arithmetic_side_effects)]
     pub fn size_in_words(&self) -> usize {
         let bytes = self.size_in_bytes();
         let trailing = bytes % WORD_SIZE;

@@ -34,6 +34,8 @@ macro_rules! alignable_impl {
         #[allow(unstable_name_collisions)]
         impl Alignable for $ty {
             #[inline]
+            // Type-layout math over bounded compile-time sizes/offsets/alignments; cannot overflow.
+            #[allow(clippy::arithmetic_side_effects)]
             fn align_offset(self, align: Self) -> Self {
                 self.align_up(align) - self
             }

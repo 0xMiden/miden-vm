@@ -74,6 +74,9 @@ pub trait ByteWriter: Sized {
     ///
     /// # Panics
     /// Panics if the value could not be written into `self`.
+    // vint64 encoding: `length` is `1..=9`, and in the non-special case (`length != 9`) the shifts
+    // and `length - 1` stay within the 64-bit value whose width `usize_encoded_len` just computed.
+    #[allow(clippy::arithmetic_side_effects)]
     fn write_usize(&mut self, value: usize) {
         // convert the value into a u64 so that we always get 8 bytes from to_le_bytes() call
         let value = value as u64;
@@ -145,7 +148,11 @@ impl ByteWriter for alloc::vec::Vec<u8> {
 pub(super) fn usize_encoded_len(value: u64) -> usize {
     let zeros = value.leading_zeros() as usize;
     let len = zeros.saturating_sub(1) / 7;
-    9 - core::cmp::min(len, 8)
+    // `min(len, 8)` is `0..=8`, so `9 - min(..)` is `1..=9` and cannot underflow.
+    #[allow(clippy::arithmetic_side_effects)]
+    {
+        9 - core::cmp::min(len, 8)
+    }
 }
 
 #[cfg(all(test, feature = "std"))]

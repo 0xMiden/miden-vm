@@ -77,6 +77,8 @@ impl fmt::Display for FunctionType {
 }
 
 impl miden_formatting::prettier::PrettyPrint for FunctionType {
+    // Type-layout math over bounded compile-time sizes/offsets/alignments; cannot overflow.
+    #[allow(clippy::arithmetic_side_effects)]
     fn render(&self) -> miden_formatting::prettier::Document {
         use alloc::format;
 

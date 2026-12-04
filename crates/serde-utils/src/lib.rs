@@ -225,6 +225,8 @@ where
         self.1.write_into(target);
     }
 
+    // Size hints sum bounded in-memory part sizes; the total cannot overflow `usize`.
+    #[allow(clippy::arithmetic_side_effects)]
     fn get_size_hint(&self) -> usize {
         self.0.get_size_hint() + self.1.get_size_hint()
     }
@@ -242,6 +244,8 @@ where
         self.2.write_into(target);
     }
 
+    // Size hints sum bounded in-memory part sizes; the total cannot overflow `usize`.
+    #[allow(clippy::arithmetic_side_effects)]
     fn get_size_hint(&self) -> usize {
         self.0.get_size_hint() + self.1.get_size_hint() + self.2.get_size_hint()
     }
@@ -261,6 +265,8 @@ where
         self.3.write_into(target);
     }
 
+    // Size hints sum bounded in-memory part sizes; the total cannot overflow `usize`.
+    #[allow(clippy::arithmetic_side_effects)]
     fn get_size_hint(&self) -> usize {
         self.0.get_size_hint()
             + self.1.get_size_hint()
@@ -285,6 +291,8 @@ where
         self.4.write_into(target);
     }
 
+    // Size hints sum bounded in-memory part sizes; the total cannot overflow `usize`.
+    #[allow(clippy::arithmetic_side_effects)]
     fn get_size_hint(&self) -> usize {
         self.0.get_size_hint()
             + self.1.get_size_hint()
@@ -312,6 +320,8 @@ where
         self.5.write_into(target);
     }
 
+    // Size hints sum bounded in-memory part sizes; the total cannot overflow `usize`.
+    #[allow(clippy::arithmetic_side_effects)]
     fn get_size_hint(&self) -> usize {
         self.0.get_size_hint()
             + self.1.get_size_hint()
@@ -393,6 +403,8 @@ impl<T: Serializable> Serializable for Option<T> {
         }
     }
 
+    // Size hints sum bounded in-memory part sizes; the total cannot overflow `usize`.
+    #[allow(clippy::arithmetic_side_effects)]
     fn get_size_hint(&self) -> usize {
         size_of::<bool>() + self.as_ref().map(Serializable::get_size_hint).unwrap_or(0)
     }
@@ -403,6 +415,8 @@ impl<T: Serializable, const C: usize> Serializable for [T; C] {
         target.write_many(self)
     }
 
+    // Size hints sum bounded in-memory part sizes; the total cannot overflow `usize`.
+    #[allow(clippy::arithmetic_side_effects)]
     fn get_size_hint(&self) -> usize {
         let mut size = 0;
         for item in self {
@@ -420,6 +434,8 @@ impl<T: Serializable> Serializable for [T] {
         }
     }
 
+    // Size hints sum bounded in-memory part sizes; the total cannot overflow `usize`.
+    #[allow(clippy::arithmetic_side_effects)]
     fn get_size_hint(&self) -> usize {
         let mut size = self.len().get_size_hint();
         for element in self {
@@ -435,6 +451,8 @@ impl<T: Serializable> Serializable for Vec<T> {
         target.write_many(self);
     }
 
+    // Size hints sum bounded in-memory part sizes; the total cannot overflow `usize`.
+    #[allow(clippy::arithmetic_side_effects)]
     fn get_size_hint(&self) -> usize {
         let mut size = self.len().get_size_hint();
         for item in self {
@@ -450,6 +468,8 @@ impl<K: Serializable, V: Serializable> Serializable for BTreeMap<K, V> {
         target.write_many(self);
     }
 
+    // Size hints sum bounded in-memory part sizes; the total cannot overflow `usize`.
+    #[allow(clippy::arithmetic_side_effects)]
     fn get_size_hint(&self) -> usize {
         let mut size = self.len().get_size_hint();
         for item in self {
@@ -465,6 +485,8 @@ impl<T: Serializable> Serializable for BTreeSet<T> {
         target.write_many(self);
     }
 
+    // Size hints sum bounded in-memory part sizes; the total cannot overflow `usize`.
+    #[allow(clippy::arithmetic_side_effects)]
     fn get_size_hint(&self) -> usize {
         let mut size = self.len().get_size_hint();
         for item in self {
@@ -480,6 +502,8 @@ impl Serializable for str {
         target.write_many(self.as_bytes());
     }
 
+    // Size hints sum bounded in-memory part sizes; the total cannot overflow `usize`.
+    #[allow(clippy::arithmetic_side_effects)]
     fn get_size_hint(&self) -> usize {
         self.len().get_size_hint() + self.len()
     }
@@ -811,6 +835,8 @@ impl<T: Serializable> Serializable for VecDeque<T> {
         }
     }
 
+    // Size hints sum bounded in-memory part sizes; the total cannot overflow `usize`.
+    #[allow(clippy::arithmetic_side_effects)]
     fn get_size_hint(&self) -> usize {
         let mut size = self.len().get_size_hint();
         for item in self {

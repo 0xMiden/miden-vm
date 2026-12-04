@@ -13,6 +13,7 @@ xclippy = [
     "clippy", "--workspace", "--all-targets", "--all-features", "--",
     "-Wclippy::all",
     # Lints that currently pass in the codebase:
+    "-Wclippy::arithmetic_side_effects",
     "-Wclippy::await_holding_lock",
     "-Wclippy::char_lit_as_u8",
     "-Wclippy::checked_conversions",

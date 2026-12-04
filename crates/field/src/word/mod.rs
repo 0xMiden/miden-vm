@@ -28,6 +28,8 @@ use super::Felt;
 use crate::utils::bytes_to_hex_string;
 
 #[cfg(test)]
+// Test code operates on concrete, small constant values; overflow is not a concern here.
+#[allow(clippy::arithmetic_side_effects)]
 mod tests;
 
 // WORD
@@ -67,6 +69,9 @@ impl Distribution<Word> for StandardUniform {
 
 // Compile-time assertions to ensure `Word` has the same layout as `[Felt; 4]`. This is relied upon
 // in `as_elements_array`/`as_elements_array_mut`.
+// The `2 * ` / `3 * size_of` factors are evaluated in const context, where any overflow is a
+// compile error rather than a runtime side effect.
+#[allow(clippy::arithmetic_side_effects)]
 const _: () = {
     assert!(Word::NUM_ELEMENTS == 4, "Word::NUM_ELEMENTS is assumed to be 4");
     assert!(Word::SERIALIZED_SIZE == 32, "Word::SERIALIZED_SIZE is assumed to be 32");
@@ -143,6 +148,10 @@ impl Word {
     /// );
     /// ```
     #[cfg(not(all(target_family = "wasm", miden)))]
+    // `const fn` parsing a hex string of at most 64 characters: every operation is bounded by
+    // construction (nibbles are `0..=15`, `inibble * 4` is `0..=60`, indices stay within the
+    // 4-element `felts` array) and const evaluation turns any overflow into a compile error.
+    #[allow(clippy::arithmetic_side_effects)]
     pub const fn parse(hex: &str) -> Result<Self, &'static str> {
         const fn parse_hex_digit(digit: u8) -> Result<u8, &'static str> {
             match digit {
@@ -246,6 +255,9 @@ impl Word {
 
     /// Returns all elements of multiple words as a slice.
     pub fn words_as_elements(words: &[Self]) -> &[Felt] {
+        // `words` is an existing slice, so its length times the fixed 4 elements per word is the
+        // element count of memory that already exists and therefore fits in `usize`.
+        #[allow(clippy::arithmetic_side_effects)]
         let len = words.len() * Self::NUM_ELEMENTS;
         unsafe { slice::from_raw_parts(words.as_ptr() as *const Felt, len) }
     }

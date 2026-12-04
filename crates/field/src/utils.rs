@@ -4,6 +4,9 @@ use core::fmt::Write;
 use thiserror::Error;
 
 /// Renders an array of bytes as hex into a String.
+// `N` is a compile-time array length; `N + 2` is a capacity hint (the "0x" prefix) and cannot
+// realistically overflow `usize`. An overcount would only waste a reservation, never misbehave.
+#[allow(clippy::arithmetic_side_effects)]
 pub fn bytes_to_hex_string<const N: usize>(data: [u8; N]) -> String {
     let mut s = String::with_capacity(N + 2);
 
@@ -29,6 +32,10 @@ pub enum HexParseError {
 }
 
 /// Parses a hex string into an array of bytes of known size.
+// All arithmetic here is bounded by construction: `N` is a compile-time array length, the match
+// arms guarantee each nibble is in `0..=15` (so `v - b'0'`, `v - b'a' + 10` etc. stay in range),
+// and `(high << 4) + low` combines two nibbles into a single byte that fits in `u8`.
+#[allow(clippy::arithmetic_side_effects)]
 pub fn hex_to_bytes<const N: usize>(value: &str) -> Result<[u8; N], HexParseError> {
     let expected: usize = (N * 2) + 2;
     if value.len() != expected {
