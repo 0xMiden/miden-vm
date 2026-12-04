@@ -78,16 +78,6 @@ impl PvmOodGeometry {
             + self.quotient
     }
 
-    #[cfg(feature = "constants-tools")]
-    pub(crate) fn main_widths(&self) -> &[usize] {
-        &self.main
-    }
-
-    #[cfg(feature = "constants-tools")]
-    pub(crate) fn aux_widths(&self) -> &[usize] {
-        &self.aux
-    }
-
     /// Felts in one out-of-domain row.
     fn row_felts(&self) -> usize {
         self.query_row_felts() * EXT_DEGREE

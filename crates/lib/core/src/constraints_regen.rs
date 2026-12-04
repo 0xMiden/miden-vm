@@ -183,8 +183,7 @@ fn compute_artifacts() -> io::Result<ComputedArtifacts> {
         vm_deep_queries: render_masm_deep_queries(
             "make regenerate-constraints",
             "miden::core::sys::vm::parameters",
-            &vm_geometry.main_widths,
-            &vm_geometry.aux_widths,
+            MIDEN_AIR_COUNT,
         ),
         vm_parameters,
         fri_parameters,

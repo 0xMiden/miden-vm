@@ -11,11 +11,9 @@ use std::string::String;
 pub fn render_masm_deep_queries(
     generated_by: &str,
     parameters_module: &str,
-    main_widths: &[usize],
-    aux_widths: &[usize],
+    num_airs: usize,
 ) -> String {
-    assert_eq!(main_widths.len(), aux_widths.len());
-    assert!(!main_widths.is_empty());
+    assert!(num_airs > 0);
 
     let mut row_readers = String::new();
     for group in ["preprocessed", "quotient"] {
@@ -31,7 +29,7 @@ pub fn render_masm_deep_queries(
             &include_str!("templates/deep_query_trace_cohorts.masm")
                 .replace("{{group}}", group)
                 .replace("{{GROUP}}", &group.to_ascii_uppercase())
-                .replace("{{num_airs}}", &main_widths.len().to_string()),
+                .replace("{{num_airs}}", &num_airs.to_string()),
         );
         row_readers.push('\n');
     }

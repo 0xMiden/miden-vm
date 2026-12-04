@@ -262,7 +262,6 @@ where
 ///
 /// # Returns
 /// `Ok((StarkOutput { digest, proof }, statement))`, or a [`ProverError`] if validation fails.
-#[cfg(not(test))]
 fn prove<F, EF, MA, SC>(
     instance: ProverInstance<'_, F, EF, MA, SC>,
     challenger: SC::Challenger,
@@ -274,22 +273,12 @@ where
     MA: MultiAir<F, EF>,
     <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
 {
-    prove_inner(instance, challenger)
-}
-
-#[cfg(test)]
-fn prove<F, EF, MA, SC>(
-    instance: ProverInstance<'_, F, EF, MA, SC>,
-    challenger: SC::Challenger,
-) -> Result<(StarkOutput<F, EF, SC>, Statement<F, EF, MA>), ProverError>
-where
-    F: TwoAdicField,
-    EF: ExtensionField<F>,
-    SC: StarkConfig<F, EF>,
-    MA: MultiAir<F, EF>,
-    <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
-{
-    prove_inner(instance, challenger, None)
+    prove_inner(
+        instance,
+        challenger,
+        #[cfg(test)]
+        None,
+    )
 }
 
 #[cfg(test)]
