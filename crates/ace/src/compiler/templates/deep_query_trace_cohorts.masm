@@ -40,15 +40,13 @@ proc read_{{group}}_cohort_row(
     state: types::EidosState,
     evaluation: types::HornerState,
 ) -> (word, types::HornerState)
-    repeat.{{GROUP}}_ROW_DOUBLE_WORDS
-        mem_load.TRACE_COHORT_BLOCK_COUNT_PTR neq.0
-        if.true
-            adv_pipe
-            horner_eval_base
-            exec.eidos::compress
-            mem_load.TRACE_COHORT_BLOCK_COUNT_PTR sub.1
-            mem_store.TRACE_COHORT_BLOCK_COUNT_PTR
-        end
+    mem_load.TRACE_COHORT_BLOCK_COUNT_PTR neq.0
+    while.true
+        adv_pipe
+        horner_eval_base
+        exec.eidos::compress
+        mem_load.TRACE_COHORT_BLOCK_COUNT_PTR sub.1
+        dup mem_store.TRACE_COHORT_BLOCK_COUNT_PTR neq.0
     end
     mem_load.TRACE_COHORT_BLOCK_COUNT_PTR assertz
 

@@ -498,7 +498,7 @@ fn render_vm_parameters(
     .unwrap();
 
     output.push_str(
-        "\n# Query-row blocks and LMCS leaf frames, in commitment-group order.\n\
+        "\n# Query-row blocks and fixed LMCS leaf frames, in commitment-group order.\n\
                      # Each block contains eight base felts.\n",
     );
     for (group, width) in [
@@ -515,21 +515,23 @@ fn render_vm_parameters(
                 ),
             ));
         }
-        let encoded_len = u32::try_from(width).map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("VM {group} LMCS encoded length exceeds u32"),
-            )
-        })?;
-        let cv = Eidos::init_chaining_word(LMCS_LEAF, encoded_len);
         writeln!(output, "pub const {group}_ROW_DOUBLE_WORDS = {}", width / EIDOS_BLOCK_WIDTH)
             .unwrap();
-        writeln!(
-            output,
-            "pub const {group}_LMCS_INIT_CV = [{}, {}, {}, {}]",
-            cv[0], cv[1], cv[2], cv[3]
-        )
-        .unwrap();
+        if matches!(group, "PREPROCESSED" | "QUOTIENT") {
+            let encoded_len = u32::try_from(width).map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("VM {group} LMCS encoded length exceeds u32"),
+                )
+            })?;
+            let cv = Eidos::init_chaining_word(LMCS_LEAF, encoded_len);
+            writeln!(
+                output,
+                "pub const {group}_LMCS_INIT_CV = [{}, {}, {}, {}]",
+                cv[0], cv[1], cv[2], cv[3]
+            )
+            .unwrap();
+        }
     }
 
     writeln!(output, "\n# VM ACE READ addresses derived from InputLayout.").unwrap();

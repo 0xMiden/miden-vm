@@ -15,8 +15,6 @@ use {
 } from miden::core::stark::constants
 use miden::core::stark::types
 use {
-    AUX_ROW_DOUBLE_WORDS,
-    MAIN_ROW_DOUBLE_WORDS,
     PREPROCESSED_INDEX_MASK,
     PREPROCESSED_LMCS_INIT_CV,
     PREPROCESSED_ROW_DOUBLE_WORDS,
@@ -232,15 +230,13 @@ proc read_main_cohort_row(
     state: types::EidosState,
     evaluation: types::HornerState,
 ) -> (word, types::HornerState)
-    repeat.MAIN_ROW_DOUBLE_WORDS
-        mem_load.TRACE_COHORT_BLOCK_COUNT_PTR neq.0
-        if.true
-            adv_pipe
-            horner_eval_base
-            exec.eidos::compress
-            mem_load.TRACE_COHORT_BLOCK_COUNT_PTR sub.1
-            mem_store.TRACE_COHORT_BLOCK_COUNT_PTR
-        end
+    mem_load.TRACE_COHORT_BLOCK_COUNT_PTR neq.0
+    while.true
+        adv_pipe
+        horner_eval_base
+        exec.eidos::compress
+        mem_load.TRACE_COHORT_BLOCK_COUNT_PTR sub.1
+        dup mem_store.TRACE_COHORT_BLOCK_COUNT_PTR neq.0
     end
     mem_load.TRACE_COHORT_BLOCK_COUNT_PTR assertz
 
@@ -291,15 +287,13 @@ proc read_aux_cohort_row(
     state: types::EidosState,
     evaluation: types::HornerState,
 ) -> (word, types::HornerState)
-    repeat.AUX_ROW_DOUBLE_WORDS
-        mem_load.TRACE_COHORT_BLOCK_COUNT_PTR neq.0
-        if.true
-            adv_pipe
-            horner_eval_base
-            exec.eidos::compress
-            mem_load.TRACE_COHORT_BLOCK_COUNT_PTR sub.1
-            mem_store.TRACE_COHORT_BLOCK_COUNT_PTR
-        end
+    mem_load.TRACE_COHORT_BLOCK_COUNT_PTR neq.0
+    while.true
+        adv_pipe
+        horner_eval_base
+        exec.eidos::compress
+        mem_load.TRACE_COHORT_BLOCK_COUNT_PTR sub.1
+        dup mem_store.TRACE_COHORT_BLOCK_COUNT_PTR neq.0
     end
     mem_load.TRACE_COHORT_BLOCK_COUNT_PTR assertz
 

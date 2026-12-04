@@ -3,7 +3,7 @@
 
 use alloc::{borrow::Cow, vec, vec::Vec};
 
-use p3_field::{Algebra, PrimeCharacteristicRing};
+use p3_field::{Algebra, Field, PrimeCharacteristicRing, TwoAdicField};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 
 use crate::{
@@ -39,6 +39,8 @@ struct TinyAir {
     aux_offset: Felt,
     /// Repeat a shorter valid auxiliary trace to this AIR's physical trace height.
     aux_period: Option<usize>,
+    /// Multiplicative cycle used by the issue #60 counterexample.
+    cyclic_multiplier: Option<Felt>,
 }
 
 impl TinyAir {
@@ -57,6 +59,7 @@ impl TinyAir {
             num_public_values: 1,
             aux_offset: Felt::ZERO,
             aux_period: None,
+            cyclic_multiplier: None,
         }
     }
 
@@ -64,11 +67,18 @@ impl TinyAir {
         self.aux_period = Some(period);
         self
     }
+
+    fn cyclic(multiplier: Felt) -> Self {
+        Self {
+            cyclic_multiplier: Some(multiplier),
+            ..Self::new([])
+        }
+    }
 }
 
 impl BaseAir<Felt> for TinyAir {
     fn width(&self) -> usize {
-        1
+        if self.cyclic_multiplier.is_some() { 2 } else { 1 }
     }
 
     fn num_public_values(&self) -> usize {
@@ -102,12 +112,13 @@ impl LiftedAir<Felt, QuadFelt> for TinyAir {
         _aux_inputs: &[Felt],
         challenges: &[QuadFelt],
     ) -> (RowMajorMatrix<QuadFelt>, Vec<QuadFelt>) {
+        let initial = challenges[0] + QuadFelt::from(air_inputs.iter().copied().sum::<Felt>());
+        if self.cyclic_multiplier.is_some() {
+            return (RowMajorMatrix::new(vec![initial; main.height()], 1), vec![initial]);
+        }
         let period = self.aux_period.unwrap_or_else(|| main.height());
         assert_eq!(main.height() % period, 0, "aux period must divide the physical trace");
-        let (mut trace, values) = tiny_aux(
-            period,
-            challenges[0] + QuadFelt::from(air_inputs.iter().copied().sum::<Felt>()),
-        );
+        let (mut trace, values) = tiny_aux(period, initial);
         trace.values = trace.values.repeat(main.height() / period);
         trace.values[0] += QuadFelt::from(self.aux_offset);
         (trace, values)
@@ -125,9 +136,20 @@ impl LiftedAir<Felt, QuadFelt> for TinyAir {
         // First row: main[0] is the sum of this AIR's public values.
         builder.when_first_row().assert_eq(local[0], public_sum.clone());
 
-        // Transition: main_next = main^4
-        let main_pow4: AB::Expr = local[0].into().exp_power_of_2(2);
-        builder.when_transition().assert_eq(next[0], main_pow4);
+        if let Some(multiplier) = self.cyclic_multiplier {
+            let multiplier: AB::Expr = multiplier.into();
+            builder
+                .when_transition()
+                .assert_eq(next[0], Into::<AB::Expr>::into(local[0]) * multiplier.clone());
+            builder.assert_one(Into::<AB::Expr>::into(local[0]) * local[1]);
+            builder
+                .when_last_row()
+                .assert_eq(Into::<AB::Expr>::into(local[0]) * multiplier, public_sum.clone());
+        } else {
+            // Transition: main_next = main^4
+            let main_pow4: AB::Expr = local[0].into().exp_power_of_2(2);
+            builder.when_transition().assert_eq(next[0], main_pow4);
+        }
 
         // Periodic column constraints: first and last row see 1
         for p in &periodic {
@@ -148,8 +170,12 @@ impl LiftedAir<Felt, QuadFelt> for TinyAir {
             .when_first_row()
             .assert_eq_ext(aux_local_ef.clone(), challenge + public_sum_ext);
 
-        let aux_pow4: AB::ExprEF = aux_local_ef.exp_power_of_2(2);
-        builder.when_transition().assert_eq_ext(aux_next[0].into(), aux_pow4);
+        if self.cyclic_multiplier.is_some() {
+            builder.when_transition().assert_eq_ext(aux_next[0].into(), aux_local_ef);
+        } else {
+            let aux_pow4: AB::ExprEF = aux_local_ef.exp_power_of_2(2);
+            builder.when_transition().assert_eq_ext(aux_next[0].into(), aux_pow4);
+        }
     }
 }
 
@@ -187,6 +213,18 @@ fn repeated_trace(logical_height: usize, physical_height: usize) -> RowMajorMatr
     assert_eq!(physical_height % logical_height, 0);
     let trace = trace_of_height(logical_height);
     RowMajorMatrix::new(trace.values.repeat(physical_height / logical_height), trace.width())
+}
+
+fn cyclic_trace(log_height: u8) -> RowMajorMatrix<Felt> {
+    let multiplier = Felt::two_adic_generator(log_height as usize);
+    let mut value = Felt::from_u64(START);
+    let mut values = Vec::with_capacity((1 << log_height) * 2);
+    for _ in 0..1 << log_height {
+        values.extend([value, value.inverse()]);
+        value *= multiplier;
+    }
+    assert_eq!(value, Felt::from_u64(START));
+    RowMajorMatrix::new(values, 2)
 }
 
 #[test]
@@ -392,6 +430,61 @@ fn verifier_rejects_a_tall_physical_tree_for_a_shorter_declared_cohort() {
         VerifierError::Pcs(PcsError::DeepError(DeepError::LmcsError {
             source: LmcsError::RootMismatch,
             tree: 0,
+        }))
+    ));
+}
+
+#[test]
+fn verifier_rejects_issue_60_non_lifted_cyclic_codeword() {
+    let config = test_config();
+    let multiplier = Felt::two_adic_generator(3);
+    let prover_statement = tiny_prover_statement(
+        vec![TinyAir::cyclic(multiplier), TinyAir::new([])],
+        vec![cyclic_trace(3), trace_of_height(8)],
+        vec![(0, vec![Felt::from_u64(START)]), (1, vec![Felt::from_u64(START)])],
+    )
+    .expect("valid height-eight cyclic counterexample");
+    let (output, statement) = ProverInstance::new(&config, prover_statement, None)
+        .expect("no preprocessed columns")
+        .prove_with_physical_commitment_heights(test_challenger(), vec![2, 3])
+        .expect("physical-height attack proof should be constructible");
+    let verifier =
+        VerifierInstance::new(&config, &statement, None).expect("no preprocessed columns");
+    let err = verifier
+        .verify(&output.proof, test_challenger())
+        .expect_err("the height-eight cycle has no native height-four witness");
+    assert!(matches!(
+        err,
+        VerifierError::Pcs(PcsError::DeepError(DeepError::LmcsError {
+            source: LmcsError::RootMismatch,
+            tree: 0,
+        }))
+    ));
+}
+
+#[test]
+fn verifier_rejects_only_auxiliary_cohort_committed_at_tall_height() {
+    let config = test_config();
+    let prover_statement = tiny_prover_statement(
+        vec![TinyAir::new([]).with_aux_period(8), TinyAir::new([])],
+        vec![repeated_trace(8, 16), trace_of_height(16)],
+        vec![(0, vec![Felt::from_u64(START)]), (1, vec![Felt::from_u64(START)])],
+    )
+    .expect("valid two-trace statement");
+    let (output, statement) = ProverInstance::new(&config, prover_statement, None)
+        .expect("no preprocessed columns")
+        .prove_with_physical_aux_commitment_heights(test_challenger(), vec![3, 4])
+        .expect("auxiliary-height attack proof should be constructible");
+    let verifier =
+        VerifierInstance::new(&config, &statement, None).expect("no preprocessed columns");
+    let err = verifier
+        .verify(&output.proof, test_challenger())
+        .expect_err("the short auxiliary cohort must use its native-height tree");
+    assert!(matches!(
+        err,
+        VerifierError::Pcs(PcsError::DeepError(DeepError::LmcsError {
+            source: LmcsError::RootMismatch,
+            tree: 2,
         }))
     ));
 }

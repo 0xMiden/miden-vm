@@ -104,16 +104,16 @@ impl PvmOodGeometry {
     /// coordinates above, while out-of-domain transport expands every evaluation once more in
     /// [`Self::row_felts`].
     #[cfg(feature = "constants-tools")]
-    pub(crate) fn deep_query_groups(&self) -> [(&'static str, &'static str, usize); 4] {
+    pub(crate) fn deep_query_groups(&self) -> [(&'static str, Option<&'static str>, usize); 4] {
         [
             (
                 "PREPROCESSED_ROW_DOUBLE_WORDS",
-                "PREPROCESSED_LMCS_INIT_CV",
+                Some("PREPROCESSED_LMCS_INIT_CV"),
                 self.preprocessed.iter().sum(),
             ),
-            ("MAIN_ROW_DOUBLE_WORDS", "MAIN_LMCS_INIT_CV", self.main.iter().sum()),
-            ("AUX_ROW_DOUBLE_WORDS", "AUX_LMCS_INIT_CV", self.aux.iter().sum()),
-            ("QUOTIENT_ROW_DOUBLE_WORDS", "QUOTIENT_LMCS_INIT_CV", self.quotient),
+            ("MAIN_ROW_DOUBLE_WORDS", None, self.main.iter().sum()),
+            ("AUX_ROW_DOUBLE_WORDS", None, self.aux.iter().sum()),
+            ("QUOTIENT_ROW_DOUBLE_WORDS", Some("QUOTIENT_LMCS_INIT_CV"), self.quotient),
         ]
     }
 }

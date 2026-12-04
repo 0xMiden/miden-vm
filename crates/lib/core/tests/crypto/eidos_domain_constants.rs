@@ -301,8 +301,6 @@ fn masm_initial_chaining_words_match_rust() {
     for parameters in [VM_PARAMETERS, PVM_PARAMETERS] {
         for (cv_name, blocks_name) in [
             ("PREPROCESSED_LMCS_INIT_CV", "PREPROCESSED_ROW_DOUBLE_WORDS"),
-            ("MAIN_LMCS_INIT_CV", "MAIN_ROW_DOUBLE_WORDS"),
-            ("AUX_LMCS_INIT_CV", "AUX_ROW_DOUBLE_WORDS"),
             ("QUOTIENT_LMCS_INIT_CV", "QUOTIENT_ROW_DOUBLE_WORDS"),
         ] {
             let blocks = u32::try_from(masm_scalar(parameters, blocks_name))

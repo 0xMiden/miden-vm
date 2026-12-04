@@ -102,12 +102,13 @@ where
             self.tree.leaves()[m].height(),
             "eval_domain LDE height must match matrix m's tree height",
         );
-        self.evals_on_quotient_domain_unchecked(m, eval_domain)
+        self.tree.leaves()[m].split_rows(eval_domain.size()).0.bit_reverse_rows()
     }
 
     /// Returns a prefix view without checking its physical LDE height.
     ///
     /// This is reserved for the prover's physical-height regression constructor.
+    #[cfg(test)]
     pub(super) fn evals_on_quotient_domain_unchecked(
         &self,
         m: usize,

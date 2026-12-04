@@ -92,11 +92,8 @@ pub const DOMAIN_OFFSET_INV_PTR = 3223322636
 ### Address storing the trace-domain generator.
 pub const TRACE_DOMAIN_GENERATOR_PTR = 3223322637
 
-### Word-alignment padding before commitments: 2 felts at 3223322638..3223322640.
+### Unused before the composition commitment: 10 felts at 3223322638..3223322648.
 
-### Temporary words used while main and auxiliary cohort commitments are absorbed.
-pub const MAIN_TRACE_COM_PTR = 3223322640
-pub const AUX_TRACE_COM_PTR = 3223322644
 pub const COMPOSITION_POLY_COM_PTR = 3223322648
 
 ### Address to store the OOD evaluation point `z` and its power `z^N` (`N = trace_len`).

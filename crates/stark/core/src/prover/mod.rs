@@ -163,7 +163,7 @@ where
     where
         <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
     {
-        prove(self, challenger, None)
+        prove(self, challenger)
     }
 
     /// Constructs a proof whose transcript-bound heights differ from the physical commitment
@@ -180,7 +180,23 @@ where
         let declared_order =
             TraceOrder::from_log_heights::<F, EF, _>(self.statement.airs(), log_trace_heights)
                 .expect("test-declared trace heights must be valid for the AIRs");
-        prove(self, challenger, Some(declared_order))
+        prove_with_declared_order(self, challenger, declared_order, true, true)
+    }
+
+    /// Constructs a proof with native main commitments and physical-height auxiliary commitments.
+    #[cfg(test)]
+    pub(crate) fn prove_with_physical_aux_commitment_heights(
+        self,
+        challenger: SC::Challenger,
+        log_trace_heights: Vec<u8>,
+    ) -> Result<(StarkOutput<F, EF, SC>, Statement<F, EF, MA>), ProverError>
+    where
+        <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
+    {
+        let declared_order =
+            TraceOrder::from_log_heights::<F, EF, _>(self.statement.airs(), log_trace_heights)
+                .expect("test-declared trace heights must be valid for the AIRs");
+        prove_with_declared_order(self, challenger, declared_order, false, true)
     }
 
     /// Borrow the STARK configuration.
@@ -246,11 +262,70 @@ where
 ///
 /// # Returns
 /// `Ok((StarkOutput { digest, proof }, statement))`, or a [`ProverError`] if validation fails.
-#[instrument(target = "miden::vm::prove", level = "trace", name = "prove", skip_all)]
+#[cfg(not(test))]
 fn prove<F, EF, MA, SC>(
     instance: ProverInstance<'_, F, EF, MA, SC>,
+    challenger: SC::Challenger,
+) -> Result<(StarkOutput<F, EF, SC>, Statement<F, EF, MA>), ProverError>
+where
+    F: TwoAdicField,
+    EF: ExtensionField<F>,
+    SC: StarkConfig<F, EF>,
+    MA: MultiAir<F, EF>,
+    <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
+{
+    prove_inner(instance, challenger)
+}
+
+#[cfg(test)]
+fn prove<F, EF, MA, SC>(
+    instance: ProverInstance<'_, F, EF, MA, SC>,
+    challenger: SC::Challenger,
+) -> Result<(StarkOutput<F, EF, SC>, Statement<F, EF, MA>), ProverError>
+where
+    F: TwoAdicField,
+    EF: ExtensionField<F>,
+    SC: StarkConfig<F, EF>,
+    MA: MultiAir<F, EF>,
+    <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
+{
+    prove_inner(instance, challenger, None)
+}
+
+#[cfg(test)]
+fn prove_with_declared_order<F, EF, MA, SC>(
+    instance: ProverInstance<'_, F, EF, MA, SC>,
+    challenger: SC::Challenger,
+    trace_order: TraceOrder,
+    main_physical: bool,
+    aux_physical: bool,
+) -> Result<(StarkOutput<F, EF, SC>, Statement<F, EF, MA>), ProverError>
+where
+    F: TwoAdicField,
+    EF: ExtensionField<F>,
+    SC: StarkConfig<F, EF>,
+    MA: MultiAir<F, EF>,
+    <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
+{
+    prove_inner(
+        instance,
+        challenger,
+        Some(PhysicalCommitmentOverride { trace_order, main_physical, aux_physical }),
+    )
+}
+
+#[cfg(test)]
+struct PhysicalCommitmentOverride {
+    trace_order: TraceOrder,
+    main_physical: bool,
+    aux_physical: bool,
+}
+
+#[instrument(target = "miden::vm::prove", level = "trace", name = "prove", skip_all)]
+fn prove_inner<F, EF, MA, SC>(
+    instance: ProverInstance<'_, F, EF, MA, SC>,
     mut challenger: SC::Challenger,
-    declared_order_override: Option<TraceOrder>,
+    #[cfg(test)] declared_order_override: Option<PhysicalCommitmentOverride>,
 ) -> Result<(StarkOutput<F, EF, SC>, Statement<F, EF, MA>), ProverError>
 where
     F: TwoAdicField,
@@ -265,9 +340,17 @@ where
     let trace_heights: Vec<usize> = traces.iter().map(Matrix::height).collect();
     let physical_trace_order = TraceOrder::from_trace_heights::<F, EF, _>(airs, &trace_heights)
         .expect("prover setup and AIR contracts should ensure valid trace heights");
-    let physical_height_override = declared_order_override.is_some();
-    let trace_order = declared_order_override.unwrap_or_else(|| physical_trace_order.clone());
-    if physical_height_override {
+    #[cfg(test)]
+    let (trace_order, main_physical, aux_physical) = match declared_order_override.as_ref() {
+        Some(override_) => {
+            (&override_.trace_order, override_.main_physical, override_.aux_physical)
+        },
+        None => (&physical_trace_order, false, false),
+    };
+    #[cfg(not(test))]
+    let trace_order = &physical_trace_order;
+    #[cfg(test)]
+    if declared_order_override.is_some() {
         assert!(
             preprocessed.is_none(),
             "physical-height test proofs do not support preprocessing"
@@ -306,11 +389,17 @@ where
         .iter()
         .map(|&log_h| max_lde_domain.try_sub_domain(log_h))
         .collect::<Result<_, _>>()?;
-    let physical_instance_domains: Vec<_> = physical_trace_order
-        .log_heights_proof()
-        .iter()
-        .map(|&log_h| max_lde_domain.try_sub_domain(log_h))
-        .collect::<Result<_, _>>()?;
+    #[cfg(test)]
+    let physical_instance_domains = declared_order_override
+        .as_ref()
+        .map(|_| {
+            physical_trace_order
+                .log_heights_proof()
+                .iter()
+                .map(|&log_h| max_lde_domain.try_sub_domain(log_h))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?;
 
     // Observe the preprocessed commitment first (when present); it is part of
     // the statement and binds Fiat-Shamir before any other instance data.
@@ -365,7 +454,15 @@ where
         .iter()
         .map(|&instance_idx| {
             let trace = &traces[instance_idx as usize];
-            let src = &trace.values;
+            #[cfg(test)]
+            let trace_height = if declared_order_override.is_some() && !main_physical {
+                1usize << trace_order.log_heights()[instance_idx as usize]
+            } else {
+                trace.height()
+            };
+            #[cfg(not(test))]
+            let trace_height = trace.height();
+            let src = &trace.values[..trace_height * trace.width()];
             let mut values = Vec::with_capacity(src.len() * blowup);
             #[cfg(feature = "concurrent")]
             if current_num_threads() == 1 {
@@ -388,11 +485,14 @@ where
                 .iter()
                 .map(|cohort| {
                     let cohort_traces = traces.by_ref().take(cohort.range.len()).collect();
-                    let domains = if physical_height_override {
-                        &physical_instance_domains[cohort.range.clone()]
+                    #[cfg(test)]
+                    let domains = if main_physical {
+                        &physical_instance_domains.as_ref().unwrap()[cohort.range.clone()]
                     } else {
                         &instance_domains[cohort.range.clone()]
                     };
+                    #[cfg(not(test))]
+                    let domains = &instance_domains[cohort.range.clone()];
                     commit_traces(config, domains, cohort_traces)
                 })
                 .collect::<Vec<_>>();
@@ -489,11 +589,14 @@ where
                 .iter()
                 .map(|cohort| {
                     let cohort_traces = traces.by_ref().take(cohort.range.len()).collect();
-                    let domains = if physical_height_override {
-                        &physical_instance_domains[cohort.range.clone()]
+                    #[cfg(test)]
+                    let domains = if aux_physical {
+                        &physical_instance_domains.as_ref().unwrap()[cohort.range.clone()]
                     } else {
                         &instance_domains[cohort.range.clone()]
                     };
+                    #[cfg(not(test))]
+                    let domains = &instance_domains[cohort.range.clone()];
                     commit_traces(config, domains, cohort_traces)
                 })
                 .collect::<Vec<_>>();
@@ -550,20 +653,28 @@ where
             // Since B >= D_j, the committed LDE on gK (size N*B) contains gJ_j as a prefix in
             // bit-reversed storage, so this is a zero-copy view.
             let (cohort_index, position) = trace_order.cohort_position(i);
-            let main_on_gj = if physical_height_override {
+            #[cfg(test)]
+            let main_on_gj = if main_physical {
                 main_committed[cohort_index]
                     .evals_on_quotient_domain_unchecked(position, &this_quotient_eval_domain)
             } else {
                 main_committed[cohort_index]
                     .evals_on_quotient_domain(position, &this_quotient_eval_domain)
             };
-            let aux_on_gj = if physical_height_override {
+            #[cfg(not(test))]
+            let main_on_gj = main_committed[cohort_index]
+                .evals_on_quotient_domain(position, &this_quotient_eval_domain);
+            #[cfg(test)]
+            let aux_on_gj = if aux_physical {
                 aux_committed[cohort_index]
                     .evals_on_quotient_domain_unchecked(position, &this_quotient_eval_domain)
             } else {
                 aux_committed[cohort_index]
                     .evals_on_quotient_domain(position, &this_quotient_eval_domain)
             };
+            #[cfg(not(test))]
+            let aux_on_gj = aux_committed[cohort_index]
+                .evals_on_quotient_domain(position, &this_quotient_eval_domain);
 
             // Preprocessed view: fetched only when this AIR declares preprocessed
             // columns. Resolve the committed trace via the inverse mapping

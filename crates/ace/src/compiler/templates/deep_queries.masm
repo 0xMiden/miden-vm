@@ -15,8 +15,6 @@ use {
 } from miden::core::stark::constants
 use miden::core::stark::types
 use {
-    AUX_ROW_DOUBLE_WORDS,
-    MAIN_ROW_DOUBLE_WORDS,
     PREPROCESSED_INDEX_MASK,
     PREPROCESSED_LMCS_INIT_CV,
     PREPROCESSED_ROW_DOUBLE_WORDS,

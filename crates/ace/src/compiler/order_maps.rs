@@ -420,9 +420,16 @@ pub fn render_trace_cohort_staging(
         });
     }
     for (&main, &aux) in main_widths.iter().zip(aux_widths) {
-        if main == 0 || aux == 0 || !main.is_multiple_of(8) || !aux.is_multiple_of(8) {
+        if main == 0
+            || aux == 0
+            || !main.is_multiple_of(8)
+            || !aux.is_multiple_of(8)
+            || main / 8 > u8::MAX as usize
+            || aux / 8 > u8::MAX as usize
+        {
             return Err(AceError::InvalidInputLayout {
-                message: "trace cohort widths must be positive multiples of eight".into(),
+                message: "trace cohort widths must be positive multiples of eight with at most 255 blocks"
+                    .into(),
             });
         }
     }
@@ -557,5 +564,11 @@ mod tests {
         render_proof_order_maps(MAX_ORDER_AIRS).expect("the maximum AIR count must render");
         assert!(render_proof_order_maps(1).is_err());
         assert!(render_proof_order_maps(MAX_ORDER_AIRS + 1).is_err());
+    }
+
+    #[test]
+    fn trace_cohort_staging_rejects_widths_that_do_not_fit_u8_blocks() {
+        assert!(render_trace_cohort_staging(&[8, 256 * 8], &[8, 8], 3).is_err());
+        assert!(render_trace_cohort_staging(&[8, 8], &[8, 256 * 8], 3).is_err());
     }
 }
