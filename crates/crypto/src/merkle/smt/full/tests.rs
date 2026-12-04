@@ -596,6 +596,25 @@ fn test_mutations_revert() {
     assert_eq!(smt, original, "SMT with applied revert mutations did not match original SMT");
 }
 
+#[test]
+fn applying_an_explicit_empty_inner_node_removes_it() {
+    let key = Word::new([ONE; 4]);
+    let original = Smt::with_entries([(key, key)]).unwrap();
+    let mut tree = original.clone();
+    let mut mutations = tree.compute_mutations([(key, EMPTY_WORD)]).unwrap();
+
+    // A decoded set can add the empty node where compute_mutations emits a removal.
+    let empty_root = EmptySubtreeRoots::get_inner_node(SMT_DEPTH, 0);
+    mutations
+        .node_mutations
+        .insert(NodeIndex::root(), NodeMutation::Addition(empty_root));
+
+    let reverse = apply_mutations(&mut tree, mutations);
+    assert_eq!(tree, Smt::new());
+    tree.apply_mutations(reverse).unwrap();
+    assert_eq!(tree, original);
+}
+
 fn shared_leaf_key(i: usize) -> Word {
     Word::new([ONE, ONE, Felt::new_unchecked(i as u64), ONE])
 }

@@ -441,7 +441,7 @@ pub(crate) trait SparseMerkleTree<const DEPTH: u8>: SparseMerkleTreeReader<DEPTH
                     self.remove_inner_node(index);
                 },
                 Addition(node) => {
-                    self.insert_inner_node(index, node);
+                    self.set_inner_node(index, node);
                 },
             }
         }
@@ -510,6 +510,11 @@ pub(crate) trait SparseMerkleTree<const DEPTH: u8>: SparseMerkleTreeReader<DEPTH
             new_pairs: reverse_pairs,
             new_root: old_root,
         })
+    }
+
+    /// Writes an inner node when the caller does not need its previous value.
+    fn set_inner_node(&mut self, index: NodeIndex, node: InnerNode) {
+        self.insert_inner_node(index, node);
     }
 
     /// Updates the leaves and returns the previous value of each key in write order.
@@ -693,9 +698,8 @@ pub struct MutationSet<const DEPTH: u8, K: Eq + Hash, V> {
     old_root: Word,
     /// The set of nodes that need to be removed or added. The "effective" node at an index is the
     /// Merkle tree's existing node at that index, with the [`NodeMutation`] in this map at that
-    /// index overlaid, if any. Each [`NodeMutation::Addition`] corresponds to a
-    /// [`SparseMerkleTree::insert_inner_node()`] call, and each [`NodeMutation::Removal`]
-    /// corresponds to a [`SparseMerkleTree::remove_inner_node()`] call.
+    /// index overlaid, if any: [`NodeMutation::Addition`] writes the supplied node, and
+    /// [`NodeMutation::Removal`] removes the stored node.
     node_mutations: NodeMutations,
     /// The set of top-level key-value pairs we're prospectively adding to the tree, including
     /// adding empty values. The "effective" value for a key is the value in this Map, falling

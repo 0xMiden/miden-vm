@@ -581,6 +581,14 @@ impl SparseMerkleTree<SMT_DEPTH> for Smt {
         self.root = root;
     }
 
+    fn set_inner_node(&mut self, index: NodeIndex, node: InnerNode) {
+        if node == EmptySubtreeRoots::get_inner_node(SMT_DEPTH, index.depth()) {
+            self.inner_nodes.remove(&index);
+        } else {
+            self.inner_nodes.entry(index).insert_entry(node);
+        }
+    }
+
     fn insert_inner_node(&mut self, index: NodeIndex, inner_node: InnerNode) -> Option<InnerNode> {
         if inner_node == EmptySubtreeRoots::get_inner_node(SMT_DEPTH, index.depth()) {
             self.remove_inner_node(index)
