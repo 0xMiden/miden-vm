@@ -137,6 +137,7 @@ where
     );
 
     let params = FriParams {
+        rate_slack: (0, 1),
         fold: FRI_FOLD_ARITY_4,
         log_final_degree,
         folding_pow_bits: 0,

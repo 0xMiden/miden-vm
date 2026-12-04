@@ -58,7 +58,7 @@ pub fn open_with_channel<F, EF, L, M, Ch, const N: usize>(
     // ─────────────────────────────────────────────────────────────────────────
     let deep_poly = trace_span!(target: "miden::vm::prove", "DEEP quotient").in_scope(|| {
         DeepPoly::from_trees::<L, M, N, Ch>(
-            params.deep,
+            params,
             domain,
             trace_trees,
             eval_points,

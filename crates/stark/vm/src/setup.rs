@@ -15,7 +15,6 @@ pub mod config {
     /// Creates the Eidos configuration bound to the VM transcript domain.
     pub fn eidos_config(params: PcsParams, relation_digest: RelationDigest) -> EidosConfig {
         miden_stark::config::eidos_config(params, relation_digest, STARK_TRANSCRIPT)
-            .with_log_preprocessed_expansion(miden_air::vm::config::EIDOS_LOG_SETUP_EXPANSION)
     }
 
     #[cfg(test)]

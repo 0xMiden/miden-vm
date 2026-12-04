@@ -96,7 +96,7 @@ impl Prover {
     /// Pass it to [`VmWitness::build_trace`] to use the same budget when materializing a trace
     /// for diagnostics.
     pub fn trace_budget(&self) -> VmTraceBudget {
-        miden_vm_stark::memory::budget_for(self.max_prover_memory_bytes, self.hash_fn, false)
+        miden_vm_stark::memory::canonical_budget(self.max_prover_memory_bytes)
     }
 
     /// Sets the maximum modelled peak memory, in bytes, for proving a precompile witness.
@@ -230,11 +230,8 @@ impl Prover {
         witness: VmWitness,
         rng: Option<&mut dyn rand::CryptoRng>,
     ) -> Result<VmProof, ProverError> {
-        let budget = miden_vm_stark::memory::budget_for(
-            self.max_prover_memory_bytes,
-            self.hash_fn,
-            rng.is_some(),
-        );
+        let budget =
+            miden_vm_stark::memory::budget_for(self.max_prover_memory_bytes, rng.is_some());
         let trace = witness.build_trace(&budget).map_err(ProverError::TraceGeneration)?;
         match rng {
             Some(rng) => miden_vm_stark::prover::prove_zk(trace, rng),

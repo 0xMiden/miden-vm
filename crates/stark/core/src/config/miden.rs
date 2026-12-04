@@ -60,7 +60,7 @@ pub fn relation_digest(protocol_id: u64, circuit_digest: &Word) -> RelationDiges
 /// caller-supplied relation digest into the prototype challenger; this function
 /// adds the actual PCS parameters used by that config.
 pub fn observe_protocol_params(params: &PcsParams, challenger: &mut impl CanObserve<Felt>) {
-    // Observe the eight PCS parameters, including a trailing zero.
+    // Keep the final element zero for ordinary proofs and bind both slack bytes otherwise.
     challenger.observe(Felt::new_unchecked(params.num_queries() as u64));
     challenger.observe(Felt::new_unchecked(params.query_pow_bits() as u64));
     challenger.observe(Felt::new_unchecked(params.deep_pow_bits() as u64));
@@ -68,7 +68,9 @@ pub fn observe_protocol_params(params: &PcsParams, challenger: &mut impl CanObse
     challenger.observe(Felt::new_unchecked(params.log_blowup() as u64));
     challenger.observe(Felt::new_unchecked(params.log_final_degree() as u64));
     challenger.observe(Felt::new_unchecked(1_u64 << params.log_folding_arity()));
-    challenger.observe(Felt::ZERO);
+    let (num, den) = params.rate_slack();
+    let slack = if num == 0 { 0 } else { u16::from_be_bytes([num, den]) };
+    challenger.observe(Felt::new_unchecked(u64::from(slack)));
 }
 
 // BLAKE3

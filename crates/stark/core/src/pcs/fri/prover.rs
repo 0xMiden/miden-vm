@@ -102,14 +102,13 @@ where
     {
         let log_arity = params.fold.log_arity();
         let arity = params.fold.arity();
-        let log_blowup = domain.log_blowup();
         let mut subgroup = *domain.lde_coset().subgroup();
 
         let mut folded_trees = Vec::new();
 
         debug_assert_eq!(evals.len(), subgroup.size(), "evals length must match subgroup size");
         let final_poly_degree = params.final_poly_degree(domain);
-        let final_domain_size = final_poly_degree << log_blowup;
+        let num_rounds = params.num_rounds(domain);
 
         // ─────────────────────────────────────────────────────────────────────────
         // Precompute s_inv for all cosets
@@ -142,8 +141,7 @@ where
         reverse_slice_index_bits(&mut s_invs);
 
         let mut folded_evals = evals;
-        while subgroup.size() > final_domain_size {
-            let round = folded_trees.len();
+        for round in 0..num_rounds {
             let domain_size = subgroup.size();
             let folded_subgroup = subgroup.shrink(log_arity);
 
@@ -214,23 +212,21 @@ where
         // ─────────────────────────────────────────────────────────────────────────
         // Extract final polynomial coefficients
         // ─────────────────────────────────────────────────────────────────────────
-        // The remaining evaluations are on a domain of size `final_domain_size`.
-        // The polynomial has degree < `final_poly_degree` where
-        // `final_poly_degree = final_domain_size / blowup`. We extract its coefficients:
-        // 1. Take the first `final_poly_degree` evaluations (others are redundant due to blowup)
-        // 2. Convert from bit-reversed to standard order
-        // 3. Apply inverse DFT to get coefficients
-        // 4. Reverse to descending degree order for direct Horner evaluation
-        //
-        // The polynomial has degree < final_poly_degree, so it is determined by that many
-        // evaluations. In bit-reversed order, the first final_poly_degree entries form a
-        // valid sub-coset (the "squaring prefix" property), so iDFT on them recovers the
-        // polynomial exactly.
-        folded_evals.truncate(final_poly_degree);
+        // Every power-of-two prefix in bit-reversed order is a subgroup. Interpolate
+        // on the smallest one that fits the permitted (possibly non-power-of-two) length.
+        let interpolation_len = final_poly_degree.next_power_of_two();
+        assert!(interpolation_len <= folded_evals.len());
+        folded_evals.truncate(interpolation_len);
         reverse_slice_index_bits(&mut folded_evals);
 
         let mut final_poly = debug_span!(target: "miden::vm::prove", "idft final poly")
             .in_scope(|| Radix2DFTSmallBatch::default().idft_algebra(folded_evals));
+
+        assert!(
+            final_poly[final_poly_degree..].iter().all(|c| c.is_zero()),
+            "folded polynomial exceeds the configured degree bound"
+        );
+        final_poly.truncate(final_poly_degree);
 
         // Store in descending degree order [cₙ, ..., c₁, c₀] so the verifier
         // can evaluate via Horner without reversing.

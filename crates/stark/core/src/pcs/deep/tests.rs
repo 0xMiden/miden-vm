@@ -34,7 +34,8 @@ fn deep_quotient_end_to_end() {
     let lde_height = 1 << log_lde_height as usize;
     let max_domain: LiftedDomain<Felt> = canonical_domain(log_lde_height - log_blowup, log_blowup);
 
-    let params = DeepParams { deep_pow_bits: 1 };
+    let pcs = crate::pcs::PcsParams::new(log_blowup, 2, 2, 0, 1, 5, 0).unwrap();
+    let params = pcs.deep;
     // Two random opening points
     let z1: QuadFelt = rng.sample(StandardUniform);
     let z2: QuadFelt = rng.sample(StandardUniform);
@@ -59,7 +60,7 @@ fn deep_quotient_end_to_end() {
     let mut prover_channel = prover_channel_with_commitment(&commitment);
     let trace_trees: &[&_] = &[&tree];
     let deep_poly = DeepPoly::from_trees::<BaseLmcs, _, 2, _>(
-        params,
+        &pcs,
         &max_domain,
         trace_trees,
         [z1, z2],
@@ -120,4 +121,60 @@ fn deep_quotient_end_to_end() {
         &mut reparse_channel,
     )
     .expect("DeepProof re-parse should succeed");
+}
+
+/// Interpolating on just m points would turn X^m into the constant shift^m.
+/// Check the actual opening claims for both a short and a full-height column.
+#[test]
+fn rate_slack_preserves_high_coefficients_in_lifted_openings() {
+    use p3_field::PrimeCharacteristicRing;
+
+    use crate::domain::Coset;
+
+    let pcs = crate::pcs::PcsParams::new(3, 2, 7, 0, 0, 3, 0)
+        .unwrap()
+        .with_rate_slack(5, 64)
+        .unwrap();
+    let domain = canonical_domain::<Felt>(6, pcs.log_blowup());
+    let matrices = [5, 6]
+        .into_iter()
+        .map(|log_m| {
+            let native = domain.try_sub_domain(log_m).unwrap();
+            let evals = native
+                .lde_coset()
+                .points()
+                .into_iter()
+                .map(|x| x.exp_power_of_2(usize::from(log_m)))
+                .collect();
+            RowMajorMatrix::new_col(evals)
+        })
+        .collect();
+    let tree = test_lmcs().build_aligned_tree(matrices);
+    let commitment = tree.root();
+    let mut prover = prover_channel_with_commitment(&commitment);
+    let mut rng = SmallRng::seed_from_u64(42);
+    let points: [QuadFelt; 2] = rng.sample(StandardUniform);
+    DeepPoly::from_trees::<BaseLmcs, _, 2, _>(
+        &pcs,
+        &domain,
+        &[&tree],
+        points,
+        0,
+        false,
+        &mut prover,
+    );
+    let (_, transcript) = prover.finalize();
+    let mut reader = verifier_channel_with_commitment(&transcript, &commitment);
+    let proof = DeepProof::<Felt, QuadFelt>::read_from_channel(
+        pcs.deep,
+        &[(commitment, tree.aligned_widths())],
+        2,
+        &mut reader,
+    )
+    .unwrap();
+    for matrix in &proof.evals[0] {
+        for (row, point) in points.iter().enumerate() {
+            assert_eq!(matrix.values[row * matrix.width], point.exp_power_of_2(6));
+        }
+    }
 }

@@ -231,6 +231,10 @@ mod tests {
             "the transcript must encode [queries, query PoW, DEEP PoW, folding PoW, blowup log, \
              final-degree log, folding arity, padding]",
         );
+        let mut blinded = RecordingChallenger::default();
+        observe_protocol_params(&params.with_rate_slack(5, 64).unwrap(), &mut blinded);
+        assert_eq!(&blinded.0[..7], &challenger.0[..7]);
+        assert_eq!(blinded.0[7], Felt::new_unchecked(0x0540));
     }
 
     #[test]

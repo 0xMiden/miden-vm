@@ -5,10 +5,8 @@ use chacha20::ChaCha12Rng;
 use miden_crypto::Felt;
 use rand::{Rng, SeedableRng, TryRng, rand_core::utils, rngs::StdRng};
 
-use super::{
-    PcsParams, PrivateRandomness, SALT_CHUNK_LEN, blinded_trace_height, fill_salt_chunk,
-    mask_coefficients,
-};
+use super::{PrivateRandomness, SALT_CHUNK_LEN, blinded_trace_height, fill_salt_chunk};
+use crate::pcs::PcsParams;
 
 #[test]
 fn each_tree_uses_a_fresh_key_and_each_chunk_its_own_stream() {
@@ -66,17 +64,17 @@ fn salt_sampling_rejects_noncanonical_words_across_refills() {
 
 #[test]
 fn mask_budget_follows_query_count() {
-    for (queries, expected) in [(2, 16), (27, 64), (29, 64), (30, 128)] {
+    for (queries, expected) in [(2, 10), (27, 60), (28, 62), (29, 64), (30, 66)] {
         let params = PcsParams::new(3, 2, 2, 0, 0, queries, 0).unwrap();
-        assert_eq!(mask_coefficients(&params, 2), Some(expected));
+        assert_eq!(params.mask_coefficients(2), Some(expected));
     }
 }
 
 #[test]
 fn mask_budget_overflow_is_rejected() {
-    for queries in [usize::MAX, usize::MAX / 2, usize::MAX / 2 - 3] {
+    for queries in [usize::MAX, usize::MAX / 2, usize::MAX / 2 - 2] {
         let params = PcsParams::new(3, 2, 2, 0, 0, queries, 0).unwrap();
-        assert_eq!(mask_coefficients(&params, 2), None);
+        assert_eq!(params.mask_coefficients(2), None);
     }
 }
 
@@ -84,8 +82,22 @@ fn mask_budget_overflow_is_rejected() {
 fn quotient_degree_can_require_more_room_than_the_trace_mask() {
     // Four mask draws fit in 16 rows. A degree-eight quotient factor requires
     // 32 rows and therefore 64 coefficient slots under the provisional convention.
-    assert_eq!(blinded_trace_height(16, 3, 4, 64), Some(64));
-    assert_eq!(blinded_trace_height(16, 3, 4, 32), None);
-    assert_eq!(blinded_trace_height(16, 0, 4, 32), Some(32));
-    assert_eq!(blinded_trace_height(16, 0, 3, 64), None);
+    let doubled = |log_d, h, max| blinded_trace_height(16, log_d, h, max, 3, (0, 1));
+    assert_eq!(doubled(3, 4, 64), Some(64));
+    assert_eq!(doubled(3, 4, 32), None);
+    assert_eq!(doubled(0, 4, 32), Some(32));
+    assert_eq!(doubled(0, 3, 64), Some(32));
+    assert_eq!(doubled(0, 0, 64), None);
+}
+
+#[test]
+fn rate_slack_respects_native_and_lifted_bounds() {
+    let rows = |n, log_d, h| blinded_trace_height(n, log_d, h, 1 << 28, 3, (5, 64));
+    assert_eq!(rows(64, 3, 62), Some(16384));
+    assert_eq!(rows(128, 3, 62), Some(8192));
+    assert_eq!(rows(8192, 3, 62), Some(8192));
+    assert_eq!(rows(8192, 3, 66), Some(8192));
+    assert_eq!(rows(64, 1, 62), Some(1024));
+    assert_eq!(rows(65536, 1, 62), Some(65536));
+    assert_eq!(rows(8, 3, 62), None);
 }

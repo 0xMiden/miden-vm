@@ -11,8 +11,6 @@ pub use miden_stark::{config::RelationDigest, pcs::PcsParams};
 
 /// Base-two logarithm of the low-degree extension blowup used by canonical VM proofs.
 pub const LOG_BLOWUP: u8 = 3;
-/// Fixed extra capacity of the Eidos public setup.
-pub const EIDOS_LOG_SETUP_EXPANSION: u8 = 1;
 /// Log2 of the FRI folding arity (arity = 4).
 pub const LOG_FOLDING_ARITY: u8 = 2;
 /// Log2 of the final polynomial degree (degree = 128).
@@ -32,13 +30,23 @@ const QUERY_POW_BITS: usize = 17;
 /// These are protocol constants. They must not depend on the process environment or benchmark
 /// settings because the same factory is used by production provers and verifiers.
 pub fn pcs_params() -> PcsParams {
+    params_with_queries(NUM_QUERIES)
+}
+
+/// Native Eidos masking admits 69 coefficients for every 64 ordinary coefficients.
+/// One additional query compensates for the higher FRI rate.
+pub fn zk_pcs_params() -> PcsParams {
+    params_with_queries(28).with_rate_slack(5, 64).expect("valid VM rate slack")
+}
+
+fn params_with_queries(queries: usize) -> PcsParams {
     PcsParams::new(
         LOG_BLOWUP,
         LOG_FOLDING_ARITY,
         LOG_FINAL_DEGREE,
         FOLDING_POW_BITS,
         DEEP_POW_BITS,
-        NUM_QUERIES,
+        queries,
         QUERY_POW_BITS,
     )
     .expect("invalid PCS parameters")
@@ -81,10 +89,10 @@ pub const BLAKE3_PREPROCESSED_COMMITMENT: [u8; 32] = [
     199, 30, 220, 145, 185, 5, 104, 155, 67, 55, 138, 126,
 ];
 pub const EIDOS_PREPROCESSED_COMMITMENT: [u64; 4] = [
-    3268285702132900039,
-    8900192918451096095,
-    8654797968353347570,
-    6450789483337207225,
+    1070440981155119101,
+    2022626773377316756,
+    6941685244114430330,
+    5172579525468662096,
 ];
 pub const KECCAK_PREPROCESSED_COMMITMENT: [u64; 4] = [
     8953595915908445159,

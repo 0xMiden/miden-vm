@@ -54,64 +54,47 @@ pub(crate) struct FriParams {
     /// Determines the folding arity (2, 4, or 8).
     pub(crate) fold: FriFold,
 
-    /// Log₂ of the final polynomial degree.
+    /// Log₂ of the ordinary terminal coefficient target.
     ///
-    /// Folding stops when degree reaches `2^log_final_degree`.
+    /// The target determines the number of rounds before applying rate slack.
     /// Final polynomial coefficients are sent in descending degree order
     /// `[cₙ, ..., c₁, c₀]` for direct Horner evaluation by the verifier.
     pub(crate) log_final_degree: u8,
+
+    /// Relative slack in the terminal coefficient count, expressed as a fraction.
+    pub(crate) rate_slack: (u8, u8),
 
     /// Grinding bits before each folding challenge.
     pub(crate) folding_pow_bits: usize,
 }
 
 impl FriParams {
-    /// Compute the number of folding rounds for an LDE codeword evaluated on `domain`.
-    ///
-    /// Each round reduces the domain by `2^log_folding_factor`. We fold until the domain
-    /// size reaches `2^(log_final_degree + log_blowup)`, at which point the polynomial
-    /// degree is at most `2^log_final_degree`.
-    ///
-    /// Uses `div_ceil` to round up, ensuring we always reach the target degree even if
-    /// the domain size doesn't divide evenly by the folding factor. `PcsParams::new`
-    /// rejects parameter sets whose target final domain is too small to be reachable by
-    /// fixed-arity folding for all valid domains.
-    #[inline]
-    pub fn num_rounds<F: TwoAdicField>(&self, domain: &LiftedDomain<F>) -> usize {
-        // Maximum domain size needed to accommodate a degree-`2^log_final_degree` polynomial
-        // after folding `num_rounds` times.
-        let log_max_final_size = u16::from(self.log_final_degree) + u16::from(domain.log_blowup());
-        // Number of domain squarings required to reach a domain of size at most
-        // `log_max_final_size`. `saturating_sub` covers the degenerate "LDE already at or
-        // below target" case.
-        let num_steps = u16::from(domain.log_lde_height()).saturating_sub(log_max_final_size);
-        // Divide the number of steps by the folding factor to get the number of rounds.
-        // Round up so the final domain is ≤ `2^log_max_final_size` even when the
-        // folding factor doesn't divide `num_steps` evenly. The last round may
-        // overshoot, leaving the actual final degree strictly below the bound —
-        // see [`final_poly_degree`](Self::final_poly_degree).
-        num_steps.div_ceil(u16::from(self.fold.log_arity())) as usize
+    /// The LDE blowup cancels when comparing the initial and terminal domain sizes.
+    /// Keep the ordinary folding schedule even when the coefficient bound has slack.
+    pub(super) fn rounds(&self, log_rows: u8) -> usize {
+        usize::from(log_rows.saturating_sub(self.log_final_degree).div_ceil(self.fold.log_arity()))
     }
 
-    /// Compute the final polynomial degree after folding the codeword evaluated on `domain`.
-    ///
-    /// After `num_rounds` folding rounds, the LDE domain shrinks from
-    /// `2^domain.log_lde_height()` to `2^(log_lde_height − num_rounds × log_folding_factor)`.
-    /// The polynomial degree is then `domain_size / blowup`.
-    ///
-    /// Due to `div_ceil` in `num_rounds`, the actual final degree may be smaller than
-    /// `2^log_final_degree` when the folding doesn't divide evenly.
+    #[inline]
+    pub fn num_rounds<F: TwoAdicField>(&self, domain: &LiftedDomain<F>) -> usize {
+        self.rounds(domain.log_trace_height())
+    }
+
+    /// Round the extra coefficients up once, after all full-arity folds. The ordinary
+    /// target can overshoot by up to log_arity - 1 bits, with a minimum of one coefficient.
+    pub(super) fn final_len(&self, log_rows: u8) -> usize {
+        let log_fold = self.rounds(log_rows) * usize::from(self.fold.log_arity());
+        let ordinary = 1usize << usize::from(log_rows).saturating_sub(log_fold);
+        let (num, den) = self.rate_slack;
+        // A validated LDE of blowup >= 2 has space for twice the ordinary count.
+        let extra = (ordinary as u128 * u128::from(num)).div_ceil(u128::from(den));
+        ordinary + extra as usize
+    }
+
+    /// Number of terminal coefficients read or written on the wire.
     #[inline]
     pub fn final_poly_degree<F: TwoAdicField>(&self, domain: &LiftedDomain<F>) -> usize {
-        let num_rounds = self.num_rounds(domain);
-        // log of the final domain size: starting LDE shrunk by num_rounds folds of
-        // factor 2^log_arity.
-        let log_final_domain_size = (domain.log_lde_height() as usize)
-            .saturating_sub(num_rounds * self.fold.log_arity() as usize);
-        let log_final_poly_degree =
-            log_final_domain_size.saturating_sub(domain.log_blowup() as usize);
-        // Poly degree = final domain size / blowup.
-        1 << log_final_poly_degree
+        self.final_len(domain.log_trace_height())
     }
 }
 

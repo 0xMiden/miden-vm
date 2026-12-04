@@ -63,6 +63,7 @@ pub const TEST_PCS_PARAMS: PcsParams = PcsParams {
     log_blowup: 3,
     deep: DeepParams { deep_pow_bits: 0 },
     fri: FriParams {
+        rate_slack: (0, 1),
         fold: FRI_FOLD_ARITY_4,
         log_final_degree: 2,
         folding_pow_bits: 0,
@@ -76,6 +77,7 @@ pub const BENCH_PCS_PARAMS: PcsParams = PcsParams {
     log_blowup: 2,
     deep: DeepParams { deep_pow_bits: 0 },
     fri: FriParams {
+        rate_slack: (0, 1),
         fold: FRI_FOLD_ARITY_4,
         log_final_degree: 8,
         folding_pow_bits: 0,
@@ -89,6 +91,7 @@ pub const QC_PCS_PARAMS: PcsParams = PcsParams {
     log_blowup: 1,
     deep: DeepParams { deep_pow_bits: 0 },
     fri: FriParams {
+        rate_slack: (0, 1),
         fold: FRI_FOLD_ARITY_4,
         log_final_degree: 0,
         folding_pow_bits: 0,

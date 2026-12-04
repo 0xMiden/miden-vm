@@ -41,6 +41,7 @@ p3-challenger.workspace = true
 p3-security.workspace = true
 
 [dev-dependencies]
+p3-dft.workspace = true
 miden-air-definitions = { workspace = true, features = ["compiler", "testing"] }
 insta.workspace = true
 miden-ace = { workspace = true, features = ["testing"] }

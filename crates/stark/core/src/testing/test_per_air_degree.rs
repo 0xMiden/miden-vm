@@ -291,34 +291,41 @@ fn blinded_mixed_height_proof_verifies_and_replays() {
         )
         .unwrap()
     };
-    let mut config = test_config();
-    config.lmcs = config.lmcs.with_salt_width(4);
+    for slack in [(0, 1), (1, 4)] {
+        let mut config = test_config();
+        config.pcs = config.pcs.with_rate_slack(slack.0, slack.1).unwrap();
+        config.lmcs = config.lmcs.with_salt_width(4);
 
-    let run = |seed| {
-        let mut rng = StdRng::seed_from_u64(seed);
-        let (output, statement) =
-            crate::prove(ZkConfig::new(&config, &mut rng), make_witness(), None, test_challenger())
-                .unwrap();
-        assert_eq!(output.proof.log_trace_heights(), &[3, 4]);
-        assert_eq!(output.proof.commitment_order, &[1, 0]);
-        let verifier = VerifierInstance::new(&config, &statement, None).unwrap();
-        let digest = verifier.verify(&output.proof, test_challenger()).unwrap();
-        assert_eq!(digest, output.digest);
-        let (proof, replay) =
-            StarkProof::from_data(&verifier, &output.proof, test_challenger()).unwrap();
-        assert_eq!(digest, replay);
-        assert_eq!(proof.air_order(), vec![1, 0]);
-        assert_eq!(
-            proof.all_aux_values,
-            vec![vec![QuadFelt::from_u8(11)], vec![QuadFelt::from_u8(7)]]
-        );
-        let mut relabeled = output.proof;
-        relabeled.layout = 0;
-        assert!(verifier.verify(&relabeled, test_challenger()).is_err());
-        proof.main_commit
-    };
+        let run = |seed| {
+            let mut rng = StdRng::seed_from_u64(seed);
+            let (output, statement) = crate::prove(
+                ZkConfig::new(&config, &mut rng),
+                make_witness(),
+                None,
+                test_challenger(),
+            )
+            .unwrap();
+            assert_eq!(output.proof.log_trace_heights(), &[3, 4]);
+            assert_eq!(output.proof.commitment_order, &[1, 0]);
+            let verifier = VerifierInstance::new(&config, &statement, None).unwrap();
+            let digest = verifier.verify(&output.proof, test_challenger()).unwrap();
+            assert_eq!(digest, output.digest);
+            let (proof, replay) =
+                StarkProof::from_data(&verifier, &output.proof, test_challenger()).unwrap();
+            assert_eq!(digest, replay);
+            assert_eq!(proof.air_order(), vec![1, 0]);
+            assert_eq!(
+                proof.all_aux_values,
+                vec![vec![QuadFelt::from_u8(11)], vec![QuadFelt::from_u8(7)]]
+            );
+            let mut relabeled = output.proof;
+            relabeled.layout = 0;
+            assert!(verifier.verify(&relabeled, test_challenger()).is_err());
+            proof.main_commit
+        };
 
-    assert_ne!(run(3), run(4));
+        assert_ne!(run(3), run(4));
+    }
 }
 
 #[test]
@@ -334,24 +341,36 @@ fn invalid_blinded_trace_reports_degree_from_the_full_grid() {
     let log_degree = log_quotient_degree::<Felt, QuadFelt, _>(&air);
     let mut trace = generate_pow_trace(9, Felt::from_u64(7), 16);
     trace.values[1] += Felt::ONE;
-    let mut config = test_config();
-    config.lmcs = config.lmcs.with_salt_width(4);
-    let h = crate::prover::blinding::mask_coefficients(&config.pcs, 2).unwrap();
-    let capacity =
-        crate::prover::blinding::blinded_trace_height(16, log_degree, h, usize::MAX).unwrap();
-    let rows = capacity / 2;
-    let chunks = 1usize << log_degree;
-    let statement = Statement::new(TwoTraceMultiAir::new(vec![air]), vec![], vec![]).unwrap();
-    let witness = ProverStatement::new(statement, vec![trace]).unwrap();
-    let result = crate::prove(
-        ZkConfig::new(&config, &mut StdRng::seed_from_u64(3)),
-        witness,
-        None,
-        test_challenger(),
-    );
-    // This degree is higher than anything the compact interpolant could report.
-    assert!(matches!(result, Err(ProverError::QuotientDegreeTooHigh { degree, bound })
+    for slack in [(0, 1), (1, 4)] {
+        let mut config = test_config();
+        config.pcs = config.pcs.with_rate_slack(slack.0, slack.1).unwrap();
+        config.lmcs = config.lmcs.with_salt_width(4);
+        let h = config.pcs.mask_coefficients(2).unwrap();
+        let capacity = crate::prover::blinding::blinded_trace_height(
+            16,
+            log_degree,
+            h,
+            usize::MAX,
+            log_degree,
+            slack,
+        )
+        .unwrap();
+        let rows = capacity >> usize::from(slack.0 == 0);
+        let chunks = 1usize << log_degree;
+        let statement =
+            Statement::new(TwoTraceMultiAir::new(vec![PowerAir { power: 9 }]), vec![], vec![])
+                .unwrap();
+        let witness = ProverStatement::new(statement, vec![trace.clone()]).unwrap();
+        let result = crate::prove(
+            ZkConfig::new(&config, &mut StdRng::seed_from_u64(3)),
+            witness,
+            None,
+            test_challenger(),
+        );
+        // This degree is higher than anything the compact interpolant could report.
+        assert!(matches!(result, Err(ProverError::QuotientDegreeTooHigh { degree, bound })
         if degree >= (chunks + 1) * rows && bound <= (chunks + 1) * rows));
+    }
 }
 
 #[test]

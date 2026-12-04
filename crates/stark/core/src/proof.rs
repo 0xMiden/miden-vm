@@ -57,7 +57,7 @@ pub struct StarkProofData<F: TwoAdicField, EF: ExtensionField<F>, SC: StarkConfi
 fn read_layout<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
     let tag = u8::deserialize(deserializer)?;
     match tag {
-        0 | 1 => Ok(tag),
+        0..=2 => Ok(tag),
         _ => Err(serde::de::Error::custom("unknown STARK proof layout")),
     }
 }
@@ -88,10 +88,11 @@ where
 {
     /// Whether the proof uses blinded commitments. Verification authenticates this choice.
     pub fn is_blinded(&self) -> bool {
-        self.layout == 1
+        self.layout != 0
     }
 
-    /// Log₂ of the global coefficient capacity. Verification authenticates this value.
+    /// Log₂ of the power-of-two domain before LDE expansion. The rate-slack layout
+    /// derives the accepted coefficient count separately from its PCS parameters.
     pub fn log_capacity(&self) -> u8 {
         self.log_capacity
     }
@@ -230,10 +231,15 @@ where
     let preprocessed = instance.preprocessed_commitment();
     let mut order =
         TraceOrder::from_log_heights::<F, EF, _>(statement.airs(), data.log_trace_heights.clone())?;
+    let slack = config.pcs().rate_slack().0 != 0;
+    let blinded = data.is_blinded();
+    if blinded && config.blinding_salt_width() == 0 {
+        return Err(ShapeError::UnsupportedBlinding.into());
+    }
     let extra = match data.layout {
-        0 => 0,
-        1 if config.blinding_salt_width() != 0 => 1,
-        1 => return Err(ShapeError::UnsupportedBlinding.into()),
+        0 if !slack => 0,
+        1 if !slack => 1,
+        2 if slack => 0,
         tag => return Err(ShapeError::InvalidLayout(tag).into()),
     };
     let minimum = order.max_log_height() + extra;
@@ -244,7 +250,7 @@ where
         }
         .into());
     }
-    if extra != 0 {
+    if blinded {
         order.use_commitment_order(data.commitment_order.clone())?;
         check_repetition::<F, EF, _>(statement.airs(), &order, data.log_capacity - extra)?;
     } else if data.commitment_order != order.instance_indices() {
@@ -321,8 +327,8 @@ where
             salt_width: 0,
         });
     }
-    let salt_width = if extra != 0 { config.blinding_salt_width() } else { 0 };
-    let private_depth = if extra != 0 {
+    let salt_width = if blinded { config.blinding_salt_width() } else { 0 };
+    let private_depth = if blinded {
         pcs.log_lde_height()
     } else {
         order.max_log_height() + log_blowup
@@ -349,7 +355,7 @@ where
             widths: vec![reconstruction.quotient_degree() * EF::DIMENSION],
             log_height: pcs.log_lde_height(),
             setup_stride: 0,
-            mask: extra != 0,
+            mask: blinded,
             salt_width,
         },
     ]);

@@ -176,12 +176,21 @@ where
         .into());
     }
 
-    let extra_capacity = u8::from(blinding.is_some());
+    let slack = config.pcs().rate_slack();
+    let blinded = blinding.is_some();
+    if !blinded && slack.0 != 0 {
+        return Err(crate::ShapeError::UnsupportedBlinding.into());
+    }
+    // Layout 1 reserves a doubled domain. Layout 2 only extends the quotient scratch grid.
+    let extra_capacity = u8::from(blinded && slack.0 == 0);
+    let layout = if slack.0 != 0 { 2 } else { extra_capacity };
+    let extra_grid = u8::from(blinded);
     let mut native_logs = trace_order.log_heights().to_vec();
     if let Some(blinding) = &blinding {
         let max_log = F::TWO_ADICITY
             .min(usize::BITS as usize - 1)
             .checked_sub(log_blowup.into())
+            .and_then(|bits| bits.checked_sub(usize::from(slack.0 != 0)))
             .ok_or(ProverError::BlindingCapacity)?;
         let max_height = 1usize << max_log;
         for (i, log) in native_logs.iter_mut().enumerate() {
@@ -190,6 +199,8 @@ where
                 log_quotient_degrees[i],
                 blinding.h,
                 max_height,
+                log_quotient_degree,
+                slack,
             )
             .ok_or(ProverError::BlindingCapacity)?;
             *log = log2_strict_u8(capacity);
@@ -235,16 +246,11 @@ where
     // `Statement::observe` absorbs statement-owned inputs. The protocol then
     // binds the instance count and each log trace height in instance order.
     statement.observe(&mut challenger, trace_order.log_heights());
-    crate::proof::observe_shape::<F, _>(
-        &trace_order,
-        extra_capacity,
-        log_capacity,
-        &mut challenger,
-    );
+    crate::proof::observe_shape::<F, _>(&trace_order, layout, log_capacity, &mut challenger);
 
     let mut channel = ProverTranscript::new(challenger);
 
-    let max_quotient_height = max_eval_domain.size() << extra_capacity;
+    let max_quotient_height = max_eval_domain.size() << extra_grid;
     let degree_bound = if let Some(blinding) = &blinding {
         trace_order
             .instance_indices()
@@ -252,7 +258,7 @@ where
             .zip(&instance_domains)
             .map(|(&i, domain)| {
                 let i = i as usize;
-                let m = domain.trace_height() / 2;
+                let m = domain.trace_height() >> extra_capacity;
                 let r = m / trace_heights[i];
                 let d = 1usize << log_quotient_degrees[i];
                 let delta = (d + 1) * (blinding.h - 1) + 1 + r;
@@ -282,8 +288,12 @@ where
             trace.clone()
         })
         .collect();
-    let main_committed = trace_span!(target: "miden::vm::prove", "commit to main traces")
-        .in_scope(|| commit_traces(config, &instance_domains, main_traces, blinding.as_mut()))?;
+    let needs_extra =
+        |j: usize| log_quotient_degrees[trace_order.instance_indices()[j] as usize] == log_blowup;
+    let (main_committed, main_extra) =
+        trace_span!(target: "miden::vm::prove", "commit to main traces").in_scope(|| {
+            commit_traces(config, &instance_domains, main_traces, blinding.as_mut(), needs_extra)
+        })?;
     channel.send_commitment(main_committed.root());
 
     // 2. Sample randomness, build aux traces, and commit them
@@ -300,7 +310,7 @@ where
                         || quotient::eligibility::degree_fits_compact_grid::<F, EF, _>(
                             &statement.airs()[i],
                             trace_heights[i],
-                            domain.trace_height() / 2,
+                            domain.trace_height() >> extra_capacity,
                             mode.h,
                             chunks,
                         )
@@ -330,8 +340,10 @@ where
         })
         .collect::<Result<_, ProverError>>()?;
 
-    let aux_committed = trace_span!(target: "miden::vm::prove", "commit to aux traces")
-        .in_scope(|| commit_traces(config, &instance_domains, aux_traces, blinding.as_mut()))?;
+    let (aux_committed, aux_extra) =
+        trace_span!(target: "miden::vm::prove", "commit to aux traces").in_scope(|| {
+            commit_traces(config, &instance_domains, aux_traces, blinding.as_mut(), needs_extra)
+        })?;
     channel.send_commitment(aux_committed.root());
 
     // Observe aux values into the transcript (binds to Fiat-Shamir state).
@@ -361,13 +373,16 @@ where
         domains: &instance_domains,
         degrees: &log_quotient_degrees,
         main: &main_committed,
+        main_extra: &main_extra,
+        aux_extra: &aux_extra,
         aux: &aux_committed,
         preprocessed,
         aux_values: &all_aux_values,
         challenges: &randomness,
         alpha,
     }
-    .aggregate(log_quotient_degree, extra_capacity, max_quotient_height, beta, cosets)?;
+    .aggregate(log_quotient_degree, extra_grid, max_quotient_height, beta, cosets)?;
+    drop((main_extra, aux_extra));
 
     // 5. Commit quotient.
     let quotient_committed =
@@ -408,14 +423,14 @@ where
             [z, z_next],
             &trees,
             setup_stride,
-            extra_capacity != 0,
+            blinded,
             &mut channel,
         )
     });
 
     let (digest, transcript) = channel.finalize();
     let proof = StarkProofData {
-        layout: extra_capacity,
+        layout,
         log_capacity,
         commitment_order: trace_order.instance_indices().to_vec(),
         log_trace_heights: trace_order.log_heights().to_vec(),

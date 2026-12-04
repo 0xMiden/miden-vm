@@ -11,7 +11,7 @@ use p3_field::{
     BasedVectorSpace, ExtensionField, Field, TwoAdicField, par_add_scaled_slice_in_place,
     par_scale_slice_in_place,
 };
-use p3_matrix::{bitrev::BitReversibleMatrix, dense::RowMajorMatrix};
+use p3_matrix::{Matrix, bitrev::BitReversibleMatrix, dense::RowMajorMatrix};
 use p3_maybe_rayon::prelude::*;
 
 use super::{
@@ -52,6 +52,8 @@ where
     pub(super) degrees: &'a [u8],
     pub(super) main: &'a Committed<F, RowMajorMatrix<F>, SC::Lmcs>,
     pub(super) aux: &'a Committed<F, RowMajorMatrix<F>, SC::Lmcs>,
+    pub(super) main_extra: &'a [Option<RowMajorMatrix<F>>],
+    pub(super) aux_extra: &'a [Option<RowMajorMatrix<F>>],
     pub(super) preprocessed: Option<&'a Preprocessed<F, SC::Lmcs>>,
     pub(super) aux_values: &'a [Vec<EF>],
     pub(super) challenges: &'a [EF],
@@ -134,22 +136,116 @@ where
         extra_capacity: u8,
         cosets: QuotientCosets,
     ) -> Result<Vec<EF>, ProverError> {
-        let AirPosition { air: index, private, setup } = position;
-        let air = &self.statement.airs()[index];
-        let log_rows = self.domains[private].log_trace_height() - extra_capacity;
-        let native = self.domains[private].with_row_subgroup(log_rows);
-        let evaluation_log = self.degrees[index] + extra_capacity;
-        let private_grid = native.evaluation_domain(evaluation_log);
-        let public_grid = native
-            .project_rows(log_rows - self.order.log_heights()[index])
-            .evaluation_domain(evaluation_log);
+        let domain = self.domains[position.private];
+        let slack = self.config.pcs().rate_slack().0 != 0;
+        let log_rows = domain.log_trace_height() - if slack { 0 } else { extra_capacity };
+        let native = domain.with_row_subgroup(log_rows);
+        let evaluation_log = self.degrees[position.air] + extra_capacity;
+        if evaluation_log <= native.log_blowup() {
+            return self.evaluate_grid(
+                &position,
+                native.evaluation_domain(evaluation_log),
+                cosets,
+                None,
+            );
+        }
 
-        let main = self.main.evals_on_quotient_domain(private, &private_grid);
-        let aux = self.aux.evals_on_quotient_domain(private, &private_grid);
-        let public = self
-            .preprocessed
-            .zip(setup)
-            .map(|(setup, slot)| setup.committed().evals_on_quotient_domain(slot, &public_grid));
+        // D = blowup. The committed grid contains the even cosets. Its first odd
+        // neighbour has the same row rotation, so the regular evaluator applies to it too.
+        if let QuotientCosets::ReconstructionAndExtra { chunks } = cosets {
+            let mut samples = self.evaluate_grid(
+                &position,
+                native.evaluation_domain(evaluation_log - 1),
+                QuotientCosets::All,
+                None,
+            )?;
+            let extra = self.evaluate_grid(
+                &position,
+                native.odd_lde_coset().evaluation_domain(0),
+                QuotientCosets::All,
+                Some((
+                    self.main_extra[position.private].as_ref().expect("extra main coset"),
+                    self.aux_extra[position.private].as_ref().expect("extra auxiliary coset"),
+                )),
+            )?;
+            // Interleave in place from the back so no unread reconstruction value is lost.
+            samples.resize(matrix_size::<EF>(extra.len(), chunks + 1)?, EF::ZERO);
+            for (row, value) in extra.into_iter().enumerate().rev() {
+                let src = row * chunks;
+                let dst = row * (chunks + 1);
+                samples.copy_within(src..src + chunks, dst);
+                samples[dst + chunks] = value;
+            }
+            return Ok(samples);
+        }
+
+        // If the divisibility or symbolic check failed, reproduce the full-grid diagnostic.
+        // The 2m-point prefix interpolates the already shifted polynomial, so extend it
+        // without adding another shift. Only this fallback needs the doubled allocation.
+        let wide = LiftedDomain::try_with_extra_capacity(log_rows + 1, domain.log_blowup(), 1)?
+            .with_row_subgroup(log_rows);
+        debug_assert_eq!(wide.lde_shift(), native.lde_shift());
+        let grid = wide.evaluation_domain(evaluation_log);
+        let expand = |tree: &Committed<F, RowMajorMatrix<F>, SC::Lmcs>| {
+            let prefix =
+                tree.evals_on_quotient_domain(position.private, &native.evaluation_domain(1));
+            matrix_size::<F>(grid.size(), prefix.width())?;
+            Ok::<_, ProverError>(
+                self.config
+                    .dft()
+                    .lde_batch(prefix.to_row_major_matrix(), usize::from(evaluation_log - 1))
+                    .bit_reverse_rows(),
+            )
+        };
+        self.evaluate_grid(&position, grid, cosets, Some((&expand(self.main)?, &expand(self.aux)?)))
+    }
+
+    /// A shifted scratch grid also needs its own public, periodic and selector evaluations.
+    fn evaluate_grid(
+        &self,
+        position: &AirPosition,
+        private_grid: EvaluationDomain<F>,
+        cosets: QuotientCosets,
+        scratch: Option<(&RowMajorMatrix<F>, &RowMajorMatrix<F>)>,
+    ) -> Result<Vec<EF>, ProverError> {
+        let AirPosition { air: index, private, setup } = *position;
+        let air = &self.statement.airs()[index];
+        let public_grid = private_grid
+            .lifted()
+            .project_rows(private_grid.log_trace_height() - self.order.log_heights()[index])
+            .evaluation_domain(private_grid.log_quotient_degree());
+        let public_scratch;
+        let (main, aux, public) = if let Some((main, aux)) = scratch {
+            public_scratch = air
+                .preprocessed_trace()
+                .map(|table| {
+                    matrix_size::<F>(public_grid.size(), table.width)?;
+                    Ok::<_, ProverError>(
+                        self.config
+                            .dft()
+                            .coset_lde_batch(
+                                table,
+                                usize::from(public_grid.log_quotient_degree()),
+                                public_grid.shift(),
+                            )
+                            .bit_reverse_rows(),
+                    )
+                })
+                .transpose()?;
+            (
+                main.as_view().bit_reverse_rows(),
+                aux.as_view().bit_reverse_rows(),
+                public_scratch.as_ref().map(|m| m.as_view().bit_reverse_rows()),
+            )
+        } else {
+            (
+                self.main.evals_on_quotient_domain(private, &private_grid),
+                self.aux.evals_on_quotient_domain(private, &private_grid),
+                self.preprocessed.zip(setup).map(|(setup, slot)| {
+                    setup.committed().evals_on_quotient_domain(slot, &public_grid)
+                }),
+            )
+        };
         let periodic = PeriodicLde::build(&public_grid, air.periodic_columns_matrix());
         let layout = get_constraint_layout::<F, EF, _>(air);
         let vanishing_inverses = private_grid.inv_vanishing_evals();
@@ -328,8 +424,12 @@ where
     let chunks = config.dft().coset_dft_batch(chunks, pcs.lde_shift()).bit_reverse_rows();
 
     let mask_elements = matrix_size::<F>(height, EF::DIMENSION)?;
-    let mut mask: Vec<F> =
-        (0..pcs.trace_height() * EF::DIMENSION).map(|_| blinding.draw()).collect();
+    let mask_height = config
+        .pcs()
+        .coefficient_bound(pcs.log_trace_height())
+        .filter(|&n| n <= height)
+        .ok_or(ProverError::BlindingCapacity)?;
+    let mut mask: Vec<F> = (0..mask_height * EF::DIMENSION).map(|_| blinding.draw()).collect();
     mask.resize(mask_elements, F::ZERO);
     let mask = config
         .dft()

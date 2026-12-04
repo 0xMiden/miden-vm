@@ -14,6 +14,8 @@ pub enum PcsParamsError {
     InvalidFoldingArity(u8),
     #[error("log_blowup must be > 0")]
     ZeroBlowup,
+    #[error("rate slack must be less than one and leave room for a full-arity final fold")]
+    InvalidRateSlack,
     #[error("num_queries must be > 0")]
     ZeroQueries,
     #[error(
@@ -92,10 +94,63 @@ impl PcsParams {
         Ok(Self {
             log_blowup,
             deep: DeepParams { deep_pow_bits },
-            fri: FriParams { fold, log_final_degree, folding_pow_bits },
+            fri: FriParams {
+                fold,
+                log_final_degree,
+                folding_pow_bits,
+                rate_slack: (0, 1),
+            },
             num_queries,
             query_pow_bits,
         })
+    }
+
+    /// Permit a relative increase in the coefficient bound on the same evaluation grid.
+    ///
+    /// The terminal coefficient count rounds up after folding. Restricting the slack to
+    /// less than one keeps a double-length interpolation prefix sufficient at every height.
+    ///
+    /// # Errors
+    /// Returns [`PcsParamsError::InvalidRateSlack`] for an invalid fraction or if folding
+    /// can consume more bits than the ordinary coefficient count has before adding slack.
+    pub fn with_rate_slack(
+        mut self,
+        numerator: u8,
+        denominator: u8,
+    ) -> Result<Self, PcsParamsError> {
+        if numerator >= denominator
+            || (numerator != 0 && self.log_final_degree() < self.log_folding_arity() - 1)
+        {
+            return Err(PcsParamsError::InvalidRateSlack);
+        }
+        self.fri.rate_slack = if numerator == 0 {
+            (0, 1)
+        } else {
+            (numerator, denominator)
+        };
+        Ok(self)
+    }
+
+    /// Relative degree slack as a numerator and denominator, before FRI rounding.
+    pub fn rate_slack(&self) -> (u8, u8) {
+        self.fri.rate_slack
+    }
+
+    /// Number of initial coefficients admitted by the terminal FRI polynomial.
+    /// Returns `None` if the LDE or coefficient count cannot be represented.
+    pub fn coefficient_bound(&self, log_rows: u8) -> Option<usize> {
+        let domain_size = 1usize.checked_shl(u32::from(log_rows) + u32::from(self.log_blowup))?;
+        let log_fold = self.fri.rounds(log_rows) * usize::from(self.log_folding_arity());
+        let stride = 1usize.checked_shl(log_fold as u32)?;
+        let count = self.fri.final_len(log_rows).checked_mul(stride)?;
+        (count <= domain_size).then_some(count)
+    }
+
+    /// Random coefficients per private base-field column for two trace openings.
+    /// Each query needs the current and successor rows. Quotient openings at z and zω
+    /// also need zω², for three extension-field points in total.
+    pub fn mask_coefficients(&self, extension_degree: usize) -> Option<usize> {
+        self.num_queries.checked_mul(2)?.checked_add(extension_degree.checked_mul(3)?)
     }
 
     /// Log₂ of the blowup factor.
@@ -144,6 +199,21 @@ impl PcsParams {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coefficient_bound_rounds_at_the_terminal_polynomial() {
+        let ordinary = PcsParams::new(3, 2, 7, 0, 0, 28, 0).unwrap();
+        assert_eq!(ordinary.rate_slack(), (0, 1));
+        assert_eq!(ordinary.coefficient_bound(17), Some(1 << 17));
+        let params = ordinary.with_rate_slack(5, 64).unwrap();
+        assert_eq!(params.coefficient_bound(16), Some(69 * 1024));
+        assert_eq!(params.coefficient_bound(17), Some(138 * 1024));
+        assert_eq!(params.coefficient_bound(5), Some(35));
+        assert_eq!(params.coefficient_bound(u8::MAX), None);
+        assert!(ordinary.with_rate_slack(1, 0).is_err());
+        assert!(ordinary.with_rate_slack(1, 1).is_err());
+        assert!(PcsParams::new(1, 3, 1, 0, 0, 2, 0).unwrap().with_rate_slack(1, 2).is_err());
+    }
 
     #[test]
     fn rejects_final_target_too_small_for_fixed_arity_folding() {

@@ -11,7 +11,10 @@ use tracing::trace_span;
 use crate::{
     domain::{Coset, LiftedDomain},
     lmcs::{Lmcs, LmcsTree, row_list::RowList},
-    pcs::deep::{DeepParams, interpolate::PointQuotients},
+    pcs::{
+        PcsParams,
+        deep::{DeepParams, interpolate::PointQuotients},
+    },
     transcript::ProverChannel,
     util::align::aligned_widths,
 };
@@ -78,7 +81,7 @@ impl<EF> DeepPoly<EF> {
     ///   virtually lifted to the max domain during batched evaluation.
     /// - At least one trace tree must have height `domain.lde_height()`.
     pub fn from_trees<L, M, const N: usize, Ch>(
-        params: DeepParams,
+        pcs: &PcsParams,
         domain: &LiftedDomain<L::F>,
         trace_trees: &[&L::Tree<M>],
         eval_points: [EF; N],
@@ -107,7 +110,10 @@ impl<EF> DeepPoly<EF> {
 
         let coset_points = domain.lde_coset().bit_reversed_points();
         let quotient = PointQuotients::new(FieldArray::from(eval_points), &coset_points);
-        let log_blowup = domain.log_blowup();
+        // A single m-point prefix aliases X^m to a constant. For positive slack use
+        // 2m evaluations per matrix for OOD interpolation, keeping the full LDE for DEEP.
+        let log_blowup = domain.log_blowup() - u8::from(pcs.rate_slack().0 != 0);
+        let params = pcs.deep;
         let mut deep = if setup_stride == 0 {
             let evals = quotient.batch_eval_lifted(&matrices, &coset_points, log_blowup);
             Self::from_evals::<L, M, N, Ch>(params, alignment, &matrices, evals, &quotient, channel)

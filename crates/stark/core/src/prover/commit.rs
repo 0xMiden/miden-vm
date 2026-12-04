@@ -119,7 +119,9 @@ where
 ///
 /// The per-coset FFT writes rows in bit-reversed order for the LMCS.
 ///
-/// Returns a [`Committed`] wrapper providing:
+/// Returns the committed traces and, for masked traces whose quotient grid would exceed the
+/// commitment domain, one private scratch coset in the same matrix order. Only the former
+/// enters the transcript. The [`Committed`] wrapper provides:
 /// - Commitment root via [`Committed::root()`]
 /// - Underlying LMCS tree via [`Committed::tree()`]
 /// - Quotient domain views via [`Committed::evals_on_quotient_domain()`]
@@ -145,7 +147,8 @@ pub(super) fn commit_traces<F, EF, SC>(
     domains: &[LiftedDomain<F>],
     mut traces: Vec<RowMajorMatrix<F>>,
     blinding: Option<&mut Blinding<'_, F>>,
-) -> Result<Committed<F, RowMajorMatrix<F>, SC::Lmcs>, ProverError>
+    needs_extra: impl Fn(usize) -> bool,
+) -> Result<(Committed<F, RowMajorMatrix<F>, SC::Lmcs>, Vec<Option<RowMajorMatrix<F>>>), ProverError>
 where
     F: TwoAdicField,
     EF: ExtensionField<F>,
@@ -161,8 +164,16 @@ where
     let last = (blinding.is_none() && config.hash_lde_blocks())
         .then(|| traces.pop().expect("nonempty traces"));
     let mut ldes = Vec::with_capacity(traces.len());
+    let mut extra = Vec::new();
+    let slack = blinding.is_some() && config.pcs().rate_slack().0 != 0;
     for (idx, (trace, domain)) in traces.into_iter().zip(domains).enumerate() {
-        ldes.push(trace_lde(config, idx, trace, domain, blinding.as_deref_mut(), None));
+        let shift = (slack && needs_extra(idx)).then(|| domain.odd_lde_coset().lde_shift());
+        let (lde, scratch) =
+            trace_lde(config, idx, trace, domain, blinding.as_deref_mut(), shift, None);
+        ldes.push(lde);
+        if slack {
+            extra.push(scratch);
+        }
     }
     let tree = if let Some(trace) = last {
         let idx = ldes.len();
@@ -172,14 +183,14 @@ where
             width: trace.width(),
         };
         config.lmcs().build_aligned_tree_with_blocks(ldes, dimensions, |make_consumer| {
-            trace_lde(config, idx, trace, domain, None, make_consumer)
+            trace_lde(config, idx, trace, domain, None, None, make_consumer).0
         })
     } else {
         let height = domains.last().expect("nonempty domains").lde_height();
         let salt = blinding.map(|mode| salt_matrix(config, height, mode)).transpose()?;
         config.lmcs().build_aligned_with_optional_salt(ldes, salt)
     };
-    Ok(Committed::new(tree))
+    Ok((Committed::new(tree), extra))
 }
 
 fn trace_lde<F, EF, SC>(
@@ -188,8 +199,9 @@ fn trace_lde<F, EF, SC>(
     trace: RowMajorMatrix<F>,
     domain: &LiftedDomain<F>,
     blinding: Option<&mut Blinding<'_, F>>,
+    extra_shift: Option<F>,
     make_consumer: Option<BlockConsumerFactory<'_, F>>,
-) -> RowMajorMatrix<F>
+) -> (RowMajorMatrix<F>, Option<RowMajorMatrix<F>>)
 where
     F: TwoAdicField,
     EF: ExtensionField<F>,
@@ -198,19 +210,28 @@ where
     let width = trace.width();
     let log_trace_height = domain.log_trace_height();
     let shift = domain.lde_shift();
-    let log_blowup = domain.log_blowup().into();
-    trace_span!(target: "miden::vm::prove", "LDE", trace = idx, log_height = log_trace_height, width)
+    let log_blowup = usize::from(domain.log_blowup());
+    let mut extra = None;
+    let lde = trace_span!(target: "miden::vm::prove", "LDE", trace = idx, log_height = log_trace_height, width)
         .in_scope(|| {
             let dft = config.dft();
             if let Some(blinding) = blinding {
                 let n = trace.height();
-                let coefficient_added_bits = usize::from(log_trace_height) - log2_strict_usize(n);
+                // The coefficient transform still needs 2m slots to write (X^m - 1)ρ.
+                // With rate slack those slots occupy one of the LDE expansion bits.
+                let scratch_bit = usize::from(config.pcs().rate_slack().0 != 0);
+                let coefficient_added_bits = usize::from(log_trace_height) + scratch_bit - log2_strict_usize(n);
                 dft.coset_lde_batch_with_expanded_coefficients(
                     trace,
                     coefficient_added_bits,
-                    log_blowup,
+                    log_blowup - scratch_bit,
                     shift,
-                    |coeffs, layout| blind_trace_coefficients(coeffs, layout, n, blinding),
+                    |coeffs, layout| {
+                        blind_trace_coefficients(coeffs, layout, n, blinding);
+                        if let Some(c) = extra_shift {
+                            extra = Some(extra_coset(dft, coeffs, layout, blinding.h, c));
+                        }
+                    },
                 )
                 .bit_reverse_rows()
             } else if let Some(make_consumer) = make_consumer {
@@ -219,7 +240,38 @@ where
             } else {
                 coefficient_lde(dft.idft_batch(trace), &[], *domain, None).0
             }
-        })
+        });
+    (lde, extra)
+}
+
+/// On c·H_m, X^m = c^m. Reduce the same masked coefficients used by the commitment
+/// modulo X^m - c^m before evaluating them with a single m-point coset FFT.
+fn extra_coset<F: TwoAdicField>(
+    dft: &impl TwoAdicSubgroupDft<F, Evaluations: BitReversibleMatrix<F, BitRev = RowMajorMatrix<F>>>,
+    coeffs: &RowMajorMatrixViewMut<'_, F>,
+    layout: Layout,
+    h: usize,
+    c: F,
+) -> RowMajorMatrix<F> {
+    let m = coeffs.height() / 2;
+    let width = coeffs.width;
+    let log_capacity = log2_strict_usize(2 * m);
+    let row = |i: usize| {
+        let physical = match layout {
+            Layout::Natural => i,
+            Layout::BitReversed => reverse_bits_len(i, log_capacity),
+        };
+        &coeffs.values[physical * width..(physical + 1) * width]
+    };
+    let mut residue = Vec::with_capacity(m * width);
+    let factor = c.exp_power_of_2(log_capacity - 1);
+    for i in 0..h {
+        residue.extend(row(i).iter().zip(row(m + i)).map(|(&lo, &hi)| lo + factor * hi));
+    }
+    for i in h..m {
+        residue.extend_from_slice(row(i));
+    }
+    dft.coset_dft_batch(RowMajorMatrix::new(residue, width), c).bit_reverse_rows()
 }
 
 /// Replace the zero-extended coefficients of w with those of w(Y^r) + (Y^m - 1)ρ(Y).
@@ -317,12 +369,47 @@ mod tests {
         let config = crate::testing::configs::goldilocks_poseidon2::test_config();
         let mut rng = StdRng::seed_from_u64(13);
         let mut blinding = crate::prover::blinding::test_blinding(8, &mut rng);
-        let lde = trace_lde(&config, 0, make_matrix(), &domain, Some(&mut blinding), None);
+        let (lde, _) =
+            trace_lde(&config, 0, make_matrix(), &domain, Some(&mut blinding), None, None);
         for (i, point) in domain.lde_coset().bit_reversed_points().into_iter().enumerate() {
             for column in 0..2 {
                 assert_eq!(lde.values[2 * i + column], evaluate(&coeffs, column, point));
             }
         }
+    }
+
+    #[test]
+    fn separate_coset_matches_the_doubled_grid_with_repetition() {
+        use rand::{SeedableRng, rngs::StdRng};
+
+        let mut config = crate::testing::configs::goldilocks_poseidon2::test_config();
+        let trace = RowMajorMatrix::new((1..=12).map(Felt::from_u64).collect(), 3);
+        // Four original rows repeated on a native 16-row domain under a larger lift.
+        let native = LiftedDomain::<Felt>::try_canonical(7, 3).unwrap().try_sub_domain(4).unwrap();
+        let wide = LiftedDomain::<Felt>::try_with_extra_capacity(5, 3, 1).unwrap();
+        assert_eq!(wide.lde_shift(), native.lde_shift());
+        let mut rng = StdRng::seed_from_u64(91);
+        let mut mode = crate::prover::blinding::test_blinding(5, &mut rng);
+        let (full, _) = trace_lde(&config, 0, trace.clone(), &wide, Some(&mut mode), None, None);
+
+        config.pcs = config.pcs.with_rate_slack(5, 64).unwrap();
+        let mut rng = StdRng::seed_from_u64(91);
+        let mut mode = crate::prover::blinding::test_blinding(5, &mut rng);
+        let (even, extra) = trace_lde(
+            &config,
+            0,
+            trace,
+            &native,
+            Some(&mut mode),
+            Some(native.odd_lde_coset().lde_shift()),
+            None,
+        );
+        // In bit-reversed order the first m odd points follow all Bm even points.
+        let (expected, odd) = full.values.split_at(native.lde_height() * full.width);
+        assert_eq!(even.values, expected);
+        let extra = extra.unwrap();
+        assert_eq!(extra.height(), native.trace_height());
+        assert_eq!(extra.values, &odd[..native.trace_height() * full.width]);
     }
 
     #[test]

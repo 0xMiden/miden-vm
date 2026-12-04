@@ -41,6 +41,9 @@ pub struct ProofSecurityParameters {
     pub protocol_params: ProtocolParams,
     /// Log2 of the configured final FRI polynomial degree.
     pub log_final_degree: u32,
+    /// Extra coefficients above the row count admitted by the actual FRI terminal length,
+    /// including rounding to a whole number of folding blocks.
+    pub fri_degree_slack: u64,
     /// Instance shape derived from the proof and its commitment scheme.
     pub instance_shape: InstanceShape,
     /// Verified proof-hash configuration, which also selects the Fiat-Shamir challenger.
@@ -67,7 +70,7 @@ pub const CHALLENGE_FIELD_BITS: u64 = EXTENSION_DEGREE as u64 * fixed::floor_log
 /// the cardinality of the field in which the polynomials are defined instead.
 pub const EIDOS_CHALLENGE_SAMPLE_BITS: u64 = fixed::from_bits(63 * EXTENSION_DEGREE as u32);
 
-/// Computes conjectured security bounds for the proof's hash and challenger configuration.
+/// Computes conjectured security bounds for the ordinary, zero-slack PCS.
 ///
 /// Eidos root-counting bounds use its 126-bit sampling support. The FRI query rate still uses
 /// `instance.field_bits`, and the commitment cap uses `instance.collision_resistance`.
@@ -77,35 +80,78 @@ pub fn security_report_with_hash(
     air: &AirShape,
     hash_fn: HashFunction,
 ) -> SecurityReport {
-    match hash_fn {
-        HashFunction::Eidos => {},
-        HashFunction::Blake3_256 | HashFunction::Keccak => {
-            return p3_security::budget::security_report(params, instance, air);
-        },
+    security_report_with_slack(params, instance, air, hash_fn, 0)
+}
+
+fn security_report_with_slack(
+    params: &ProtocolParams,
+    instance: &InstanceShape,
+    air: &AirShape,
+    hash_fn: HashFunction,
+    slack: u64,
+) -> SecurityReport {
+    let mut sampling_instance = *instance;
+    let eidos = hash_fn == HashFunction::Eidos;
+    if eidos {
+        sampling_instance.field_bits = EIDOS_CHALLENGE_SAMPLE_BITS;
     }
-    let sampling_instance = InstanceShape {
-        field_bits: EIDOS_CHALLENGE_SAMPLE_BITS,
-        ..*instance
-    };
     let report = p3_security::budget::security_report(params, &sampling_instance, air);
     let cap = instance.cap();
+    if !eidos && slack == 0 {
+        return report;
+    }
+    // Folding and DEEP batching charge the physical LDE size, which is unchanged. The
+    // Plonky3 OOD bound is max(d(H + combo - 1) + H - 1, (c + 1)H + combo - 1).
+    // Enlarging polynomial capacity from H to K increases the first term by at most
+    // d(K - H) and the second by K - H (the selector and vanishing degrees still use H).
+    // Both therefore grow by at most K/H. Round up the loss in bits.
+    let (ood_loss, per_query) = if slack == 0 || cap == 0 {
+        (0, fixed::bits_per_query(params.log_blowup, instance.field_bits))
+    } else {
+        let log_rows = instance.log_max_height;
+        let rows = 1u64 << log_rows;
+        let k = rows + slack;
+        let loss = fixed::ceil_log2(k) - fixed::from_bits(log_rows);
+        // Plonky3's random-words bound uses b = log2(|LDE| / K). Round b down for
+        // the positive term and up inside the subtracted log2(1 + (log2(e) + b)/field_bits).
+        let log_lde = fixed::from_bits(log_rows + params.log_blowup);
+        let lower = log_lde.saturating_sub(fixed::ceil_log2(k));
+        let upper = log_lde.saturating_sub(fixed::floor_log2(k));
+        let field = instance.field_bits;
+        let correction = fixed::ceil_log2(field + fixed::LOG2_E + upper) - fixed::floor_log2(field);
+        (loss, lower.saturating_sub(correction))
+    };
     let query_bits = u64::from(params.num_queries)
-        * fixed::bits_per_query(params.log_blowup, instance.field_bits)
-        + fixed::from_bits(params.query_pow_bits);
+        .saturating_mul(per_query)
+        .saturating_add(fixed::from_bits(params.query_pow_bits));
     SecurityReport::new((*report.terms()).map(|term| match term.label {
         QUERY_LABEL => SecurityTerm::new(QUERY_LABEL, query_bits.min(cap)),
         COLLISION_LABEL => SecurityTerm::new(COLLISION_LABEL, cap),
         // OOD rejection removes only base-field points. At most 2^63 of the 2^126 Eidos
         // candidates are in the base field; one Q16 unit conservatively covers this conditioning.
-        OUT_OF_DOMAIN_LABEL => SecurityTerm::new(OUT_OF_DOMAIN_LABEL, term.bits.saturating_sub(1)),
+        OUT_OF_DOMAIN_LABEL => SecurityTerm::new(
+            OUT_OF_DOMAIN_LABEL,
+            term.bits.saturating_sub(ood_loss + u64::from(eidos)),
+        ),
         _ => term,
     }))
 }
 
-/// Maps PCS parameters onto the protocol parameters the round budget reads.
+/// Extra coefficients accepted after rounding the terminal polynomial to an integer length.
+/// The row height and PCS configuration must come from successful verification.
+pub fn fri_degree_slack(params: &PcsParams, log_rows: u32) -> u64 {
+    if params.rate_slack().0 == 0 {
+        return 0;
+    }
+    let log = u8::try_from(log_rows).expect("verified row height");
+    let bound = params.coefficient_bound(log).expect("verified FRI geometry");
+    bound as u64 - (1u64 << log_rows)
+}
+
+/// Maps the ordinary PCS parameters onto the protocol parameters the round budget reads.
 ///
-/// The transcript observes every field of [`PcsParams`], so computing a proof's security level
-/// under these parameters uses the parameters it was actually produced with.
+/// The additional coefficient count depends on the verified height and is recorded separately
+/// in [`ProofSecurityParameters::fri_degree_slack`].
 pub fn protocol_params(params: &PcsParams) -> ProtocolParams {
     ProtocolParams {
         log_blowup: u32::from(params.log_blowup()),
@@ -165,11 +211,17 @@ impl ProofSecurityParameters {
     /// instance, and AIR shapes. Callers must use parameters returned by the verifier that
     /// authenticated the proof rather than values assembled independently.
     pub fn conjectured_security_report(&self) -> SecurityReport {
-        let report = security_report_with_hash(
+        let mut air = self.air_shape;
+        if self.blinded {
+            // S = R + gamma * d introduces one further degree-one batching challenge.
+            air.num_deep_terms = air.num_deep_terms.map(|n| n + 1);
+        }
+        let report = security_report_with_slack(
             &self.protocol_params,
             &self.instance_shape,
-            &self.air_shape,
+            &air,
             self.hash_fn,
+            self.fri_degree_slack,
         );
         let correction = lookup_boundary_correction(
             self.num_lookup_boundary_terms,
@@ -195,7 +247,7 @@ impl ProofSecurityParameters {
     /// base-field OOD points. Lookup challenges follow the main-trace commitment, so each
     /// list-decoding candidate is composed with the lookup term charged its own list size.
     pub fn proven_security_report(&self) -> Option<ProvenSecurityReport> {
-        if self.blinded {
+        if self.blinded || self.fri_degree_slack != 0 {
             return None;
         }
         use p3_security::{

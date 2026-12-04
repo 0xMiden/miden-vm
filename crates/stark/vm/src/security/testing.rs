@@ -45,6 +45,7 @@ pub fn conjectured_security_level(
     super::mvm_security_parameters_from_protocol(
         protocol,
         u32::from(config::pcs_params().log_final_degree()),
+        0,
         log_max_height,
         num_kernel_procedures,
         COMMITMENT_ALIGNMENT,
