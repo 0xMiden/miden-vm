@@ -76,7 +76,6 @@ pub(crate) mod quotient;
 use alloc::vec::Vec;
 
 use commit::commit_traces;
-use constraints::QuotientCosets;
 use p3_challenger::CanObserve;
 use p3_field::{BasedVectorSpace, ExtensionField, TwoAdicField};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
@@ -184,7 +183,7 @@ where
     // Layout 1 reserves a doubled domain. Layout 2 only extends the quotient scratch grid.
     let extra_capacity = u8::from(blinded && slack.0 == 0);
     let layout = if slack.0 != 0 { 2 } else { extra_capacity };
-    let extra_grid = u8::from(blinded);
+
     let mut native_logs = trace_order.log_heights().to_vec();
     if let Some(blinding) = &blinding {
         let max_log = F::TWO_ADICITY
@@ -250,26 +249,29 @@ where
 
     let mut channel = ProverTranscript::new(challenger);
 
-    let max_quotient_height = max_eval_domain.size() << extra_grid;
-    let degree_bound = if let Some(blinding) = &blinding {
-        trace_order
-            .instance_indices()
-            .iter()
-            .zip(&instance_domains)
-            .map(|(&i, domain)| {
-                let i = i as usize;
-                let m = domain.trace_height() >> extra_capacity;
-                let r = m / trace_heights[i];
-                let d = 1usize << log_quotient_degrees[i];
-                let delta = (d + 1) * (blinding.h - 1) + 1 + r;
-                let lift = max_lde_domain.trace_height() / domain.trace_height();
-                1 + lift * (d * m + delta - 1)
-            })
-            .max()
-            .expect("validated AIR count")
-    } else {
-        max_eval_domain.size()
-    };
+    // Keep the tail bound in native coordinates until the final degree check. Each
+    // additional native coefficient lifts by L/m, independently of the repetition m/n.
+    // A zero count selects full interpolation for that AIR. Ordinary proofs use no tail.
+    let mut extra_samples = Vec::new();
+    let mut degree_bound = max_eval_domain.size();
+    if let Some(mode) = &blinding {
+        for (i, &log) in native_logs.iter().enumerate() {
+            let m = 1usize << (log - extra_capacity);
+            let d = 1usize << log_quotient_degrees[i];
+            let delta = (d + 1) * (mode.h - 1) + 1 + m / trace_heights[i];
+            let lift = max_eval_domain.trace_height() / m;
+            degree_bound = degree_bound.max(1 + lift * (d * m + delta - 1));
+            let count = delta.next_power_of_two();
+            let fits = quotient::eligibility::degree_fits_compact_grid::<F, EF, _>(
+                &statement.airs()[i],
+                trace_heights[i],
+                m,
+                mode.h,
+                d * m + count,
+            );
+            extra_samples.push(if fits { count } else { 0 });
+        }
+    }
 
     // 1. Commit all main traces (trace order — ascending height).
     let main_traces = trace_order
@@ -297,32 +299,13 @@ where
     channel.send_commitment(main_committed.root());
 
     // 2. Sample randomness, build aux traces, and commit them
-    let chunks = 1usize << log_quotient_degree;
-    let try_compact = chunks > 1
-        && blinding.as_ref().is_some_and(|mode| {
-            trace_order
-                .instance_indices()
-                .iter()
-                .zip(&instance_domains)
-                .all(|(&i, domain)| {
-                    let i = i as usize;
-                    log_quotient_degrees[i] < log_quotient_degree
-                        || quotient::eligibility::degree_fits_compact_grid::<F, EF, _>(
-                            &statement.airs()[i],
-                            trace_heights[i],
-                            domain.trace_height() >> extra_capacity,
-                            mode.h,
-                            chunks,
-                        )
-                })
-        });
     let AuxiliaryTraces {
         matrices: mut aux_traces_ef,
         values: all_aux_values,
         challenges: randomness,
         numerators_vanish,
     } = build_auxiliary(&statement, traces, preprocessed, &trace_order, &mut channel, |i| {
-        try_compact && log_quotient_degrees[i] == log_quotient_degree
+        blinded && extra_samples[i] != 0
     })?;
 
     // Commit matrices in commitment order while retaining scalar claims in statement order.
@@ -358,14 +341,11 @@ where
     let alpha: EF = channel.sample_algebra_element::<EF>();
     let beta: EF = channel.sample_algebra_element::<EF>();
 
-    // For maximal-degree AIRs, divisibility and the encoder's degree envelope put the
-    // quotient below (D+1)L. Every other AIR is interpolated from its full native grid
-    // of 2*d*m points, so even an invalid one's interpolant fits below D*L after lifting.
-    let cosets = if try_compact && numerators_vanish {
-        QuotientCosets::ReconstructionAndExtra { chunks }
-    } else {
-        QuotientCosets::All
-    };
+    // A non-divisible numerator cannot be interpolated from the sparse samples.
+    // Preserve the full-grid degree diagnostic before drawing quotient masks.
+    if !numerators_vanish {
+        extra_samples.fill(0);
+    }
     let accumulator = quotient::QuotientEvaluator {
         config,
         statement: &statement,
@@ -381,7 +361,7 @@ where
         challenges: &randomness,
         alpha,
     }
-    .aggregate(log_quotient_degree, extra_grid, max_quotient_height, beta, cosets)?;
+    .aggregate(&max_eval_domain, beta, &extra_samples)?;
     drop((main_extra, aux_extra));
 
     // 5. Commit quotient.

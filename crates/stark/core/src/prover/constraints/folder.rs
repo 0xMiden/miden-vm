@@ -1,81 +1,45 @@
 //! SIMD-optimized constraint folder for prover evaluation.
 //!
 //! [`ProverConstraintFolder`] collects base and extension constraints during `air.eval()`,
-//! then combines them via [`Self::finalize_constraints`] using decomposed alpha powers
-//! and batched linear combinations.
+//! then combines them via [`ProverConstraintFolder::finalize_constraints`] using decomposed alpha
+//! powers and batched linear combinations.
 
 use alloc::vec::Vec;
-use core::marker::PhantomData;
 
-use p3_field::{Algebra, BasedVectorSpace, ExtensionField, Field, PackedField};
+use p3_field::{Algebra, BasedVectorSpace, ExtensionField, Field};
 
 use crate::{
     air::{AirBuilder, ExtensionBuilder, PermutationAirBuilder, RowWindow},
     selectors::Selectors,
 };
 
-/// Packed constraint folder for SIMD-optimized prover evaluation.
-///
-/// Uses packed types to evaluate constraints on multiple domain points simultaneously:
-/// - `P`: Packed base field (e.g., `PackedGoldilocks`)
-/// - `PE`: Packed extension field - must be `Algebra<EF> + Algebra<P> + BasedVectorSpace<P>`
-///
-/// Collects constraints during `air.eval()` into separate base/ext vectors, then
-/// combines them in [`Self::finalize_constraints`] using decomposed alpha powers and
-/// `Algebra::batched_linear_combination` for efficient SIMD accumulation.
-///
-/// # Type Parameters
-/// - `F`: Base field scalar
-/// - `EF`: Extension field scalar
-/// - `P`: Packed base field (with `P::Scalar = F`)
-/// - `PE`: Packed extension field (must implement appropriate algebra traits)
-pub(super) struct ProverConstraintFolder<'a, F, EF, P, PE>
-where
-    F: Field,
-    EF: ExtensionField<F>,
-    P: PackedField<Scalar = F>,
-    PE: Algebra<EF> + Algebra<P> + BasedVectorSpace<P> + Copy + Send + Sync,
-{
+/// Collect packed base and extension constraints separately. The quotient evaluator folds
+/// these vectors with alpha powers.
+pub(super) struct ProverConstraintFolder<'a, F: Field, EF: ExtensionField<F>> {
     /// Main trace two-row window (packed base field)
-    pub main: RowWindow<'a, P>,
+    pub main: RowWindow<'a, F::Packing>,
     /// Preprocessed trace two-row window (packed base field); empty when the
     /// AIR declares no preprocessed columns.
-    pub preprocessed: RowWindow<'a, P>,
+    pub preprocessed: RowWindow<'a, F::Packing>,
     /// Aux/permutation trace two-row window (packed extension field)
-    pub aux: RowWindow<'a, PE>,
+    pub aux: RowWindow<'a, EF::ExtensionPacking>,
     /// Randomness for aux trace (packed extension field)
-    pub packed_randomness: &'a [PE],
+    pub packed_randomness: &'a [EF::ExtensionPacking],
     /// Public values (base field scalars)
     pub public_values: &'a [F],
     /// Periodic column values (packed base field)
-    pub periodic_values: &'a [P],
+    pub periodic_values: &'a [F::Packing],
     /// Permutation values (packed extension field)
-    pub permutation_values: &'a [PE],
+    pub permutation_values: &'a [EF::ExtensionPacking],
     /// Constraint selectors (packed base field)
-    pub selectors: Selectors<P>,
-    /// Base-field alpha powers, reordered to match base constraint emission order.
-    /// `base_alpha_powers[d][j]` = d-th basis coefficient of alpha power for j-th base constraint.
-    pub base_alpha_powers: &'a [Vec<F>],
-    /// Extension-field alpha powers, reordered to match ext constraint emission order.
-    pub ext_alpha_powers: &'a [EF],
-    /// Current constraint index (debug-only bookkeeping)
-    pub constraint_index: usize,
-    /// Total expected constraint count (debug-only bookkeeping)
-    pub constraint_count: usize,
+    pub selectors: Selectors<F::Packing>,
     /// Collected base-field constraints for this row
-    pub base_constraints: Vec<P>,
+    pub base_constraints: Vec<F::Packing>,
     /// Collected extension-field constraints for this row
-    pub ext_constraints: Vec<PE>,
-    pub _phantom: PhantomData<EF>,
+    pub ext_constraints: Vec<EF::ExtensionPacking>,
 }
 
-impl<'a, F, EF, P, PE> ProverConstraintFolder<'a, F, EF, P, PE>
-where
-    F: Field,
-    EF: ExtensionField<F>,
-    P: PackedField<Scalar = F>,
-    PE: Algebra<EF> + Algebra<P> + BasedVectorSpace<P> + Copy + Send + Sync,
-{
+impl<'a, F: Field, EF: ExtensionField<F>> ProverConstraintFolder<'a, F, EF> {
     /// Combine all collected constraints with their pre-computed alpha powers.
     ///
     /// Base constraints use `Algebra::batched_linear_combination` per basis dimension,
@@ -87,40 +51,39 @@ where
     /// `alpha` into base-field coordinates turns the base-field fold into a small number
     /// of packed dot-products, avoiding repeated cross-field promotions.
     #[inline]
-    pub fn finalize_constraints(self) -> PE {
-        debug_assert_eq!(self.constraint_index, self.constraint_count);
+    pub fn finalize_constraints(
+        self,
+        base_alpha_powers: &[Vec<F>],
+        ext_alpha_powers: &[EF],
+    ) -> EF::ExtensionPacking {
         debug_assert_eq!(
             self.base_constraints.len(),
-            self.base_alpha_powers.first().map_or(0, Vec::len)
+            base_alpha_powers.first().map_or(0, Vec::len)
         );
-        debug_assert_eq!(self.ext_constraints.len(), self.ext_alpha_powers.len());
+        debug_assert_eq!(self.ext_constraints.len(), ext_alpha_powers.len());
 
         // Base constraints: D independent base-field dot products
         let base = &self.base_constraints;
-        let base_powers = self.base_alpha_powers;
-        let acc = PE::from_basis_coefficients_fn(|d| {
-            P::batched_linear_combination(base, &base_powers[d])
+        let acc = EF::ExtensionPacking::from_basis_coefficients_fn(|d| {
+            F::Packing::batched_linear_combination(base, &base_alpha_powers[d])
         });
 
         // Extension constraints: EF-coefficient dot product
-        acc + PE::batched_linear_combination(&self.ext_constraints, self.ext_alpha_powers)
+        acc + EF::ExtensionPacking::batched_linear_combination(
+            &self.ext_constraints,
+            ext_alpha_powers,
+        )
     }
 }
 
-impl<'a, F, EF, P, PE> AirBuilder for ProverConstraintFolder<'a, F, EF, P, PE>
-where
-    F: Field,
-    EF: ExtensionField<F>,
-    P: PackedField<Scalar = F>,
-    PE: Algebra<EF> + Algebra<P> + BasedVectorSpace<P> + Copy + Send + Sync,
-{
+impl<'a, F: Field, EF: ExtensionField<F>> AirBuilder for ProverConstraintFolder<'a, F, EF> {
     type F = F;
-    type Expr = P;
-    type Var = P;
-    type PreprocessedWindow = RowWindow<'a, P>;
-    type MainWindow = RowWindow<'a, P>;
+    type Expr = F::Packing;
+    type Var = F::Packing;
+    type PreprocessedWindow = RowWindow<'a, F::Packing>;
+    type MainWindow = RowWindow<'a, F::Packing>;
     type PublicVar = F;
-    type PeriodicVar = P;
+    type PeriodicVar = F::Packing;
 
     #[inline]
     fn main(&self) -> Self::MainWindow {
@@ -150,14 +113,12 @@ where
     #[inline]
     fn assert_zero<I: Into<Self::Expr>>(&mut self, x: I) {
         self.base_constraints.push(x.into());
-        self.constraint_index += 1;
     }
 
     #[inline]
     fn assert_zeros<const N: usize, I: Into<Self::Expr>>(&mut self, array: [I; N]) {
         let expr_array = array.map(Into::into);
         self.base_constraints.extend(expr_array);
-        self.constraint_index += N;
     }
 
     #[inline]
@@ -171,16 +132,10 @@ where
     }
 }
 
-impl<'a, F, EF, P, PE> ExtensionBuilder for ProverConstraintFolder<'a, F, EF, P, PE>
-where
-    F: Field,
-    EF: ExtensionField<F>,
-    P: PackedField<Scalar = F>,
-    PE: Algebra<EF> + Algebra<P> + BasedVectorSpace<P> + Copy + Send + Sync,
-{
+impl<'a, F: Field, EF: ExtensionField<F>> ExtensionBuilder for ProverConstraintFolder<'a, F, EF> {
     type EF = EF;
-    type ExprEF = PE;
-    type VarEF = PE;
+    type ExprEF = EF::ExtensionPacking;
+    type VarEF = EF::ExtensionPacking;
 
     #[inline]
     fn assert_zero_ext<I>(&mut self, x: I)
@@ -188,20 +143,15 @@ where
         I: Into<Self::ExprEF>,
     {
         self.ext_constraints.push(x.into());
-        self.constraint_index += 1;
     }
 }
 
-impl<'a, F, EF, P, PE> PermutationAirBuilder for ProverConstraintFolder<'a, F, EF, P, PE>
-where
-    F: Field,
-    EF: ExtensionField<F>,
-    P: PackedField<Scalar = F>,
-    PE: Algebra<EF> + Algebra<P> + BasedVectorSpace<P> + Copy + Send + Sync,
+impl<'a, F: Field, EF: ExtensionField<F>> PermutationAirBuilder
+    for ProverConstraintFolder<'a, F, EF>
 {
-    type MP = RowWindow<'a, PE>;
-    type RandomVar = PE;
-    type PermutationVar = PE;
+    type MP = RowWindow<'a, EF::ExtensionPacking>;
+    type RandomVar = EF::ExtensionPacking;
+    type PermutationVar = EF::ExtensionPacking;
 
     #[inline]
     fn permutation(&self) -> Self::MP {

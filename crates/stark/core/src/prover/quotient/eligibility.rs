@@ -19,7 +19,7 @@ use crate::{
     domain::{Coset, TwoAdicSubgroup},
 };
 
-/// Bound each numerator before interpolating its quotient on `(chunks + 1) * rows` points.
+/// Bound each numerator before interpolating its quotient on the selected points.
 /// Exact division by the vanishing polynomial removes `rows` degrees. The symbolic degree
 /// multiple used for the quotient layout counts transition selectors as constants, so it cannot
 /// establish this bound for an AIR that multiplies several such selectors.
@@ -28,7 +28,7 @@ pub(in crate::prover) fn degree_fits_compact_grid<F, EF, A>(
     original_height: usize,
     rows: usize,
     mask_coefficients: usize,
-    chunks: usize,
+    samples: usize,
 ) -> bool
 where
     F: Field,
@@ -36,7 +36,7 @@ where
 {
     let repeats = rows / original_height;
     let witness_degree = rows.saturating_add(mask_coefficients - 1);
-    let limit = chunks.saturating_add(2).saturating_mul(rows);
+    let limit = samples.saturating_add(rows);
     let mut builder = SymbolicAirBuilder::<F>::new(air.air_layout());
     eval_air(air, &mut builder);
     let base = builder.base_constraints();
@@ -256,14 +256,18 @@ mod tests {
         aux.values[0] += Felt::ONE;
         assert!(!check(&main, &aux));
         aux.values[0] -= Felt::ONE;
-        main.values[0] = Felt::ONE;
-        assert!(!check(&main, &aux));
+        for row in 0..main.height() {
+            let transition = row * main.width + 2;
+            main.values[transition] += Felt::ONE;
+            assert!(!check(&main, &aux));
+            main.values[transition] -= Felt::ONE;
+        }
     }
 
     #[test]
     fn high_transition_powers_vanish_on_the_trace_but_can_exceed_the_grid() {
         let main = selector_trace();
-        // For n=4, m=8, D=2 the strict numerator bound is 32. The last-row selector
+        // For n=4, m=8, 24 samples give a strict numerator bound of 32. The last-row selector
         // times the transition raised to 2^s has degree 6 + 2 * 2^s.
         for (s, fits) in [(3, true), (4, false), (usize::BITS, false)] {
             let air = SelectorAir { transition_squarings: s };
@@ -279,7 +283,12 @@ mod tests {
                     aux_values: &values
                 },
             ));
-            assert_eq!(degree_fits_compact_grid::<Felt, Felt, _>(&air, 4, 8, 2, 2), fits);
+            assert_eq!(degree_fits_compact_grid::<Felt, Felt, _>(&air, 4, 8, 2, 24), fits);
+            if s == 3 {
+                // Degree 22 needs at least 15 quotient samples after division by X^8 - 1.
+                assert!(!degree_fits_compact_grid::<Felt, Felt, _>(&air, 4, 8, 2, 14));
+                assert!(degree_fits_compact_grid::<Felt, Felt, _>(&air, 4, 8, 2, 15));
+            }
         }
     }
 }

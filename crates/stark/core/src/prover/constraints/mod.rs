@@ -9,7 +9,6 @@ pub(crate) mod layout;
 mod packed_row_bitrev;
 
 use alloc::vec::Vec;
-use core::marker::PhantomData;
 
 use folder::ProverConstraintFolder;
 use p3_field::{
@@ -41,9 +40,10 @@ type PackedExt<F, EF> = <EF as ExtensionField<F>>::ExtensionPacking;
 #[derive(Clone, Copy)]
 pub(super) enum QuotientCosets {
     All,
-    /// The `chunks` even cosets of the doubled grid, followed by its first odd coset.
-    ReconstructionAndExtra {
-        chunks: usize,
+    /// A subcoset of the evaluation grid. Rotation still uses the original row stride.
+    Subcoset {
+        offset: usize,
+        stride: usize,
     },
 }
 
@@ -51,19 +51,7 @@ impl QuotientCosets {
     pub(super) fn sample_count(self, full_size: usize) -> usize {
         match self {
             Self::All => full_size,
-            Self::ReconstructionAndExtra { chunks } => full_size / (2 * chunks) * (chunks + 1),
-        }
-    }
-
-    /// Map a compact output slot to the corresponding natural index in the full grid.
-    pub(super) fn grid_index(self, sample: usize) -> usize {
-        match self {
-            Self::All => sample,
-            Self::ReconstructionAndExtra { chunks } => {
-                let row = sample / (chunks + 1);
-                let column = sample % (chunks + 1);
-                row * (2 * chunks) + if column == chunks { 1 } else { 2 * column }
-            },
+            Self::Subcoset { stride, .. } => full_size / stride,
         }
     }
 }
@@ -78,7 +66,7 @@ impl QuotientCosets {
 /// precomputed `1 / Z_H` value, and write the result:
 ///
 /// `output[i] = folded_constraints(x) / Z_{H_j}(x)`, with `x` the point at
-/// natural index `cosets.grid_index(i)`.
+/// the grid index selected by `cosets`.
 ///
 /// `inv_z_h` is a length-`s` slice: `Z_{H_j}(x)` takes only `s` distinct
 /// values over the grid by periodicity, so batch-inverting them once suffices
@@ -166,7 +154,6 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
 
     // ─── Decompose alpha powers by constraint layout ───
     let aux_ef_width = air.aux_width();
-    let constraint_count = layout.total_constraints();
     let base_count = layout.base_indices.len();
     let ext_count = layout.ext_indices.len();
     let (base_alpha_powers, ext_alpha_powers) = layout.decompose_alpha(alpha);
@@ -223,10 +210,10 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
                     }
                     sels.packed_at::<P<F>>(i_start % public_height)
                 },
-                QuotientCosets::ReconstructionAndExtra { .. } => {
+                QuotientCosets::Subcoset { offset, stride } => {
                     for (lane, row) in rows.iter_mut().enumerate() {
                         // Unused lanes in the final pack duplicate the last real point.
-                        *row = cosets.grid_index(i_start + lane.min(chunk.len() - 1));
+                        *row = offset + stride * (i_start + lane.min(chunk.len() - 1));
                     }
                     let pack = |values: &[F]| {
                         P::<F>::from_fn(|lane| values[rows[lane] & (public_height - 1)])
@@ -288,29 +275,23 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
             let periodic_values: Vec<P<F>> = periodic_lde.packed_values_at(rows).collect();
 
             // Build packed folder and evaluate constraints
-            let mut folder: ProverConstraintFolder<'_, F, EF, P<F>, PE<F, EF>> =
-                ProverConstraintFolder {
-                    main: RowWindow::from_view(&main_mat),
-                    preprocessed,
-                    aux: RowWindow::from_view(&aux_mat),
-                    packed_randomness: &packed_randomness,
-                    public_values,
-                    periodic_values: &periodic_values,
-                    permutation_values: &packed_perm_values,
-                    selectors,
-                    base_alpha_powers: &base_alpha_powers,
-                    ext_alpha_powers: &ext_alpha_powers,
-                    constraint_index: 0,
-                    constraint_count,
-                    base_constraints: Vec::with_capacity(base_count),
-                    ext_constraints: Vec::with_capacity(ext_count),
-                    _phantom: PhantomData,
-                };
+            let mut folder: ProverConstraintFolder<'_, F, EF> = ProverConstraintFolder {
+                main: RowWindow::from_view(&main_mat),
+                preprocessed,
+                aux: RowWindow::from_view(&aux_mat),
+                packed_randomness: &packed_randomness,
+                public_values,
+                periodic_values: &periodic_values,
+                permutation_values: &packed_perm_values,
+                selectors,
+                base_constraints: Vec::with_capacity(base_count),
+                ext_constraints: Vec::with_capacity(ext_count),
+            };
 
             #[cfg(debug_assertions)]
             crate::air::debug::check_builder_shape(air, &folder);
             air.eval(&mut folder, &data);
-            let folded = folder.finalize_constraints();
+            let folded = folder.finalize_constraints(&base_alpha_powers, &ext_alpha_powers);
 
             // Unpack the folded result, multiply by 1/Z_H (modular indexing since Z_H
             // takes only D_j distinct values on gJ_j), and write into the output chunk.
