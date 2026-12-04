@@ -222,6 +222,9 @@ impl Subtree {
     }
 
     /// Returns the inner node at the given global index, if it exists.
+    ///
+    /// # Panics
+    /// Panics if `index` is outside this subtree.
     pub fn get_inner_node(&self, index: NodeIndex) -> Option<InnerNode> {
         let local_index = Self::global_to_local(index, self.root_index);
         self.get_by_local_index(local_index)
@@ -230,7 +233,7 @@ impl Subtree {
     /// Converts a global NodeIndex to a local subtree index.
     ///
     /// # Panics
-    /// Panics if `global.depth() < base.depth()`.
+    /// Panics unless `global` is `base` or a descendant fewer than `SUBTREE_DEPTH` levels below it.
     pub(crate) fn global_to_local(global: NodeIndex, base: NodeIndex) -> u8 {
         assert!(
             global.depth() >= base.depth(),
@@ -240,6 +243,11 @@ impl Subtree {
         );
 
         let relative_depth = global.depth() - base.depth();
+        assert!(
+            relative_depth < SUBTREE_DEPTH
+                && global.position() >> relative_depth == base.position(),
+            "Node {global:?} is outside the subtree rooted at {base:?}"
+        );
         let level_mask = (1u64 << relative_depth) - 1;
         let local_position = (global.position() & level_mask) as u8;
         level_mask as u8 + local_position
@@ -289,6 +297,9 @@ impl Subtree {
     ///
     /// - `NodeMutation::Addition(node)` inserts or updates a node
     /// - `NodeMutation::Removal` removes a node
+    ///
+    /// # Panics
+    /// Panics if a mutation's index is outside this subtree.
     pub fn apply_mutations<'a>(
         &mut self,
         mutations: impl IntoIterator<Item = (&'a NodeIndex, &'a NodeMutation)>,
@@ -311,6 +322,9 @@ impl Subtree {
     /// more efficient when applying multiple changes.
     ///
     /// Returns the previous node at this index, if any.
+    ///
+    /// # Panics
+    /// Panics if `index` is outside this subtree.
     pub fn insert_inner_node(
         &mut self,
         index: NodeIndex,
@@ -330,6 +344,9 @@ impl Subtree {
     /// more efficient when applying multiple changes.
     ///
     /// Returns the removed node, if any.
+    ///
+    /// # Panics
+    /// Panics if `index` is outside this subtree.
     pub(crate) fn remove_inner_node(&mut self, index: NodeIndex) -> Option<InnerNode> {
         let local_index = Self::global_to_local(index, self.root_index);
         let previous = self.get_by_local_index(local_index);

@@ -162,6 +162,10 @@ cargo bench --locked --profile optimized -p miden-crypto --bench smt_summary \
 ```
 
 `SMT_BENCH_SIZE` and `SMT_BENCH_BATCH_SIZE` override the tree and batch sizes.
+The `insert` and `update` cases time `compute_mutations` and `apply_mutations` together.
+The `_compute` cases time mutation preparation alone. The `_apply` and `_apply_with_reversion`
+cases clone the prepared set before timing and restore the tree afterwards. The
+`_apply_with_reversion` timings include building the reverse set.
 
 The separate executable measures `LargeSmt` with memory or RocksDB storage:
 

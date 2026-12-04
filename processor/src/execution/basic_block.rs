@@ -5,7 +5,6 @@ use miden_mast_package::debug_info::DebugSourceNodeId;
 use crate::{
     BaseHost, BreakReason, Stopper,
     continuation_stack::{Continuation, ContinuationStack},
-    errors::PackageSourceDebugContext,
     execution::{
         ExecutionState, InternalBreakReason, execute_op, finalize_clock_cycle_with_continuation,
         finalize_clock_cycle_with_continuation_and_op_helpers,
@@ -14,7 +13,7 @@ use crate::{
     operation::Operation,
     option_map_break_reason,
     processor::Processor,
-    tracer::Tracer,
+    tracer::{OperationHelperRegisters, Tracer},
 };
 
 // BASIC BLOCK PROCESSING
@@ -35,12 +34,9 @@ where
     T: Tracer<Processor = P, Forest = F>,
     F: ExecutableMastForest + Clone,
 {
-    state.tracer.start_clock_cycle(
-        state.processor,
-        Continuation::StartNode(node_id),
-        state.continuation_stack,
-        current_forest,
-    );
+    state
+        .start_clock_cycle(Continuation::StartNode(node_id), current_forest, None)
+        .map_break(InternalBreakReason::from)?;
 
     // Finalize the clock cycle corresponding to the SPAN operation.
     let source_node_id = state.current_source_node_id();
@@ -148,12 +144,13 @@ where
     {
         {
             // Start clock cycle corresponding to the RESPAN operation before the batch.
-            state.tracer.start_clock_cycle(
-                state.processor,
-                Continuation::Respan { node_id, batch_index },
-                state.continuation_stack,
-                current_forest,
-            );
+            state
+                .start_clock_cycle(
+                    Continuation::Respan { node_id, batch_index },
+                    current_forest,
+                    Some(batch_offset_in_block),
+                )
+                .map_break(InternalBreakReason::from)?;
 
             // Finalize the clock cycle corresponding to the RESPAN operation.
             //
@@ -163,7 +160,7 @@ where
             // `Continuation::Respan` here instead, and execution was stopped after this RESPAN,
             // then the next call to `Processor::execute_impl()` would re-execute the RESPAN.
             let source_node_id = state.current_source_node_id();
-            finalize_clock_cycle_with_continuation(
+            finalize_clock_cycle_with_continuation_and_op_helpers(
                 state.processor,
                 state.tracer,
                 state.stopper,
@@ -174,7 +171,9 @@ where
                         source_node_id,
                     ))
                 },
+                OperationHelperRegisters::Empty,
                 current_forest,
+                Some(batch_offset_in_block),
             )
             .map_break(InternalBreakReason::from)?;
         }
@@ -209,12 +208,7 @@ where
     T: Tracer<Processor = P, Forest = F>,
     F: ExecutableMastForest + Clone,
 {
-    state.tracer.start_clock_cycle(
-        state.processor,
-        Continuation::FinishBasicBlock(node_id),
-        state.continuation_stack,
-        current_forest,
-    );
+    state.start_clock_cycle(Continuation::FinishBasicBlock(node_id), current_forest, None)?;
 
     // Finalize the clock cycle corresponding to the END operation.
     finalize_clock_cycle_with_continuation(
@@ -259,12 +253,13 @@ where
     for (op_idx_in_batch, op) in batch.ops().iter().enumerate().skip(start_op_idx) {
         let op_idx_in_block = batch_offset_in_block + op_idx_in_batch;
 
-        state.tracer.start_clock_cycle(
-            state.processor,
-            Continuation::ResumeBasicBlock { node_id, batch_index, op_idx_in_batch },
-            state.continuation_stack,
-            current_forest,
-        );
+        state
+            .start_clock_cycle(
+                Continuation::ResumeBasicBlock { node_id, batch_index, op_idx_in_batch },
+                current_forest,
+                Some(op_idx_in_block),
+            )
+            .map_break(InternalBreakReason::from)?;
 
         // Execute the operation.
         let operation_helpers = match op {
@@ -287,23 +282,14 @@ where
             },
             _ => {
                 // If the operation is not an Emit, we execute it normally.
-                let source_debug_info = state.source_debug_info.clone();
-                let package_source_context = source_debug_info.as_deref().map(|debug_info| {
-                    PackageSourceDebugContext::new_optional(
-                        debug_info,
-                        state.current_source_node_id(),
-                    )
-                });
-                match execute_op(
-                    state.processor,
-                    op,
-                    op_idx_in_block,
-                    state.host,
-                    state.tracer,
-                    package_source_context,
-                ) {
+                match execute_op(state.processor, op, state.tracer) {
                     Ok(operation_helpers) => operation_helpers,
                     Err(err) => {
+                        let err = err.with_context(
+                            state.package_source_context(),
+                            state.host,
+                            Some(op_idx_in_block),
+                        );
                         return ControlFlow::Break(BreakReason::Err(err).into());
                     },
                 }
@@ -330,6 +316,7 @@ where
             },
             operation_helpers,
             current_forest,
+            Some(op_idx_in_block),
         )
         .map_break(InternalBreakReason::from)?;
     }
@@ -380,6 +367,7 @@ fn get_continuation_after_executing_operation<F>(
 pub fn finish_emit_op_execution<P, S, T, F>(
     post_emit_continuation: Continuation<F>,
     source_node_id: Option<DebugSourceNodeId>,
+    op_idx: usize,
     processor: &mut P,
     continuation_stack: &mut ContinuationStack<F>,
     current_forest: &F,
@@ -398,14 +386,10 @@ where
     // `post_emit_continuation` on top of the continuation stack so that execution resumes at the
     // operation right after the `Emit`.
     //
-    // However, if the `stopper` stops execution in `finalize_clock_cycle_with_continuation()`, the
-    // stopper will already include the `post_emit_continuation` in the break reason (which the
-    // processor will then push onto the continuation stack). Hence, in this case, we do not need to
-    // push the `post_emit_continuation` ourselves. In other words, *only if* the
-    // `finalize_clock_cycle_with_continuation()` completes successfully do we need to push the
-    // `post_emit_continuation` ourselves.
-
-    finalize_clock_cycle_with_continuation(
+    // If the stopper stops execution here, it includes the `post_emit_continuation` in the break
+    // reason. Push the continuation ourselves only when the cycle completes and execution
+    // continues.
+    finalize_clock_cycle_with_continuation_and_op_helpers(
         processor,
         tracer,
         stopper,
@@ -414,7 +398,9 @@ where
             let post_emit_continuation = post_emit_continuation.clone();
             || Some((post_emit_continuation, source_node_id))
         },
+        OperationHelperRegisters::Empty,
         current_forest,
+        Some(op_idx),
     )?;
 
     continuation_stack.push_with_source_node_id(post_emit_continuation, source_node_id);

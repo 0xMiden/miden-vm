@@ -12,7 +12,7 @@ use crate::merkle::{
 pub enum SubtreeUpdate {
     /// Store or update a subtree at the specified index.
     Store {
-        /// The index where the subtree should be stored.
+        /// The storage index, which must equal the subtree's root index.
         index: NodeIndex,
         /// The subtree data to store.
         subtree: Subtree,

@@ -9,12 +9,12 @@ use crate::{
     merkle::{
         EmptySubtreeRoots, MerkleError,
         smt::{
-            Map, MutationSet, NodeMutation, SmtLeafError, SmtProofError, SparseMerkleTree,
-            SparseMerkleTreeReader, full::MAX_LEAF_ENTRIES,
+            InnerNode, Map, MutationSet, NodeMutation, SmtLeafError, SmtProofError,
+            SparseMerkleTree, SparseMerkleTreeReader, full::MAX_LEAF_ENTRIES,
         },
         store::MerkleStore,
     },
-    utils::{Deserializable, DeserializationError, Serializable},
+    utils::{ByteWriter, Deserializable, DeserializationError, Serializable},
 };
 
 // SMT
@@ -596,6 +596,25 @@ fn test_mutations_revert() {
     assert_eq!(smt, original, "SMT with applied revert mutations did not match original SMT");
 }
 
+#[test]
+fn applying_an_explicit_empty_inner_node_removes_it() {
+    let key = Word::new([ONE; 4]);
+    let original = Smt::with_entries([(key, key)]).unwrap();
+    let mut tree = original.clone();
+    let mut mutations = tree.compute_mutations([(key, EMPTY_WORD)]).unwrap();
+
+    // A decoded set can add the empty node where compute_mutations emits a removal.
+    let empty_root = EmptySubtreeRoots::get_inner_node(SMT_DEPTH, 0);
+    mutations
+        .node_mutations
+        .insert(NodeIndex::root(), NodeMutation::Addition(empty_root));
+
+    let reverse = apply_mutations(&mut tree, mutations);
+    assert_eq!(tree, Smt::new());
+    tree.apply_mutations(reverse).unwrap();
+    assert_eq!(tree, original);
+}
+
 fn shared_leaf_key(i: usize) -> Word {
     Word::new([ONE, ONE, Felt::new_unchecked(i as u64), ONE])
 }
@@ -712,6 +731,51 @@ fn test_apply_mutations_leaves_tree_unchanged_on_error() {
         Err(MerkleError::TooManyLeafEntries { actual }) if actual == MAX_LEAF_ENTRIES + 1
     );
     assert_eq!(smt, original);
+}
+
+#[test]
+fn test_smt_serialization_canonicalizes_entry_order() {
+    let key =
+        |low, high| Word::new([Felt::new_unchecked(low), ONE, ONE, Felt::new_unchecked(high)]);
+    let value = Word::new([ONE; Word::NUM_ELEMENTS]);
+    // Eight leaves with two entries each. The most significant key element orders the leaves.
+    let entries: Vec<_> =
+        (0..8).flat_map(|high| [(key(1, high), value), (key(7, high), value)]).collect();
+    let legacy_entries: Vec<_> = entries.iter().rev().copied().collect();
+
+    let smt = Smt::read_from_bytes(&legacy_entries.to_bytes()).unwrap();
+
+    assert_eq!(smt.to_bytes(), entries.to_bytes());
+}
+
+#[test]
+fn test_mutation_set_serialization_canonicalizes_entry_order() {
+    let value = Word::new([ONE; Word::NUM_ELEMENTS]);
+    let node = InnerNode { left: value, right: value };
+    let encode = |positions: &[u64]| {
+        let removals: Vec<_> = positions.iter().map(|&i| NodeIndex::new(5, i).unwrap()).collect();
+        let additions: Vec<_> =
+            positions.iter().map(|&i| (NodeIndex::new(5, i + 16).unwrap(), &node)).collect();
+        let pairs: Vec<_> = positions
+            .iter()
+            .map(|&i| (Word::new([ONE, ONE, ONE, Felt::new_unchecked(i)]), value))
+            .collect();
+        let mut bytes = Vec::new();
+        bytes.write(EMPTY_WORD);
+        bytes.write(value);
+        bytes.write(removals);
+        bytes.write(additions);
+        bytes.write(pairs);
+        bytes
+    };
+    let mut positions: Vec<_> = (0..16).collect();
+    let canonical = encode(&positions);
+    positions.reverse();
+    let legacy = encode(&positions);
+
+    let decoded = MutationSet::<SMT_DEPTH, Word, Word>::read_from_bytes(&legacy).unwrap();
+
+    assert_eq!(decoded.to_bytes(), canonical);
 }
 
 #[test]
