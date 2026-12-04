@@ -1,4 +1,5 @@
 use {
+    AUX_TRACE_COHORTS_PTR,
     DEEP_POW_BITS_PTR,
     FOLDING_POW_BITS_PTR,
     HOOK_COMPUTE_DEEP_COMPOSITION_POLYNOMIAL_QUERIES_PTR,
@@ -6,23 +7,61 @@ use {
     HOOK_OBSERVE_AUX_TRACE_PTR,
     HOOK_PROCESS_PUBLIC_INPUTS_PTR,
     HOOK_PROCESS_ROW_OOD_EVALUATIONS_PTR,
+    MAIN_TRACE_COHORTS_PTR,
     NUM_QUERIES_PTR,
     NUM_QUERIES_MAX,
+    NUM_TRACE_COHORTS_PTR,
     QUERY_POW_BITS_PTR,
     ROOT_UNITY,
 } from miden::core::stark::constants
 use miden::core::stark::types
+use miden::core::stark::random_coin
 
 # Accepted transcript-bound security-parameter envelope for the recursive verifier. These bounds
 # also define the domain over which its returned descriptor may be passed to the common estimator.
 const NUM_QUERIES_MIN = 7
 const POW_BITS_MAX = 31
 
+#! Stores and absorbs every main-trace cohort commitment, then flushes before auxiliary randomness
+#! is sampled.
+pub proc observe_main_trace_commitments()
+    push.MAIN_TRACE_COHORTS_PTR
+    mem_load.NUM_TRACE_COHORTS_PTR
+    repeat.16
+        dup neq.0
+        if.true
+            padw adv_loadw
+            dup.5 mem_storew_le
+            exec.random_coin::observe_word
+            swap add.4 swap sub.1
+        end
+    end
+    assertz drop
+    exec.random_coin::flush_buffer
+end
+
+#! Stores and absorbs every auxiliary-trace cohort commitment without disturbing the following aux
+#! values.
+pub proc observe_aux_trace_commitments()
+    push.AUX_TRACE_COHORTS_PTR
+    mem_load.NUM_TRACE_COHORTS_PTR
+    repeat.16
+        dup neq.0
+        if.true
+            padw adv_loadw
+            dup.5 mem_storew_le
+            exec.random_coin::observe_word
+            swap add.4 swap sub.1
+        end
+    end
+    assertz drop
+end
+
 #! Loads the proof's security parameters from advice into the generic verifier context.
 #!
-#! Advice order: [num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits].
-#! Inputs:  [...]
-#! Outputs: [...]
+#! Advice order is [num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits].
+#! Input stack [...]
+#! Output stack [...]
 pub proc load_security_params()
     adv_push mem_store.NUM_QUERIES_PTR
     adv_push mem_store.QUERY_POW_BITS_PTR
@@ -33,8 +72,8 @@ end
 #! Compute the LDE domain generator from the log2 of its size.
 #! Requires log_domain_size in 1..=32.
 #!
-#! Input: [log2(domain_size), ..]
-#! Output: [domain_gen, ..]
+#! Input stack [log2(domain_size), ..]
+#! Output stack [domain_gen, ..]
 pub proc compute_lde_generator(log_domain_size: u8) -> felt
     push.32
     swap
@@ -52,8 +91,8 @@ end
 #! `Felt::GENERATOR^(2^(TWO_ADICITY - log_lde_order))`.
 #! Requires log_domain_size in 1..=32.
 #!
-#! Input: [log2(domain_size), ..]
-#! Output: [domain_shift, ..]
+#! Input stack [log2(domain_size), ..]
+#! Output stack [domain_shift, ..]
 pub proc compute_lde_shift(log_domain_size: u8) -> felt
     push.32
     swap
@@ -71,8 +110,8 @@ end
 #! The instance-specific wrapper validates shape and stores these parameters before calling the
 #! generic verifier.
 #!
-#! Input: [...]
-#! Output: [...]
+#! Input stack [...]
+#! Output stack [...]
 pub proc validate_inputs()
     # The query upper bound is a soft restriction imposed by the current verifier memory layout.
     mem_load.NUM_QUERIES_PTR
@@ -92,10 +131,10 @@ end
 
 #! Executes the constraints evaluation check.
 #!
-#! Inputs:  [...]
-#! Outputs: [...]
+#! Input stack [...]
+#! Output stack [...]
 #!
-#! Invocation: exec
+#! Invoke with `exec`.
 pub proc execute_constraint_evaluation_check()
     push.HOOK_EXECUTE_CONSTRAINT_EVALUATION_CHECK_PTR dynexec
 end
@@ -105,18 +144,18 @@ end
 #!
 #! For AIRs without an auxiliary trace, the implementation should be a no-op.
 #!
-#! Inputs:  [...]
-#! Outputs: [...]
+#! Input stack [...]
+#! Output stack [...]
 #!
-#! Invocation: exec
+#! Invoke with `exec`.
 pub proc observe_aux_trace()
     push.HOOK_OBSERVE_AUX_TRACE_PTR dynexec
 end
 
 #! Stores digests of dynamically executed procedures.
 #!
-#! Input: [D0(4), D1(4), D2(4), D3(4), D4(4), ...]
-#! Output: [...]
+#! Input stack [D0(4), D1(4), D2(4), D3(4), D4(4), ...]
+#! Output stack [...]
 pub proc store_dynamically_executed_procedures(hooks: types::VerifierHooks)
     mem_storew_le.HOOK_OBSERVE_AUX_TRACE_PTR dropw
     mem_storew_le.HOOK_PROCESS_PUBLIC_INPUTS_PTR dropw
@@ -128,8 +167,8 @@ end
 
 #! Computes x! for small x.
 #!
-#! Input:  [x]
-#! Output: [x!]
+#! Input stack [x]
+#! Output stack [x!]
 pub proc factorial(value: u8) -> felt
     push.1 swap
     dup neq.0

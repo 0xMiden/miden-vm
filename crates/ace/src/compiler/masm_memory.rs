@@ -46,6 +46,7 @@ impl MasmMemoryLayout {
         let ood_start = literal(constants, "OOD_EVALUATIONS_PTR")?;
         let query_row_start = literal(constants, "CURRENT_TRACE_ROW_PTR")?;
         let scatter = literal(constants, "OOD_SCATTER_TABLE_PTR")?;
+        let scatter_limit = literal(constants, "MAIN_TRACE_COHORTS_PTR")?;
         let fri_start = literal(constants, "FRI_COM_PTR")?;
         let num_queries_max = literal(constants, "NUM_QUERIES_MAX")?;
         let query_row_limit = num_queries_max
@@ -63,14 +64,15 @@ impl MasmMemoryLayout {
                  anchors must be eight-felt aligned",
             ));
         }
-        if !(scatter < relation_state_start
+        if !(scatter < scatter_limit
+            && scatter_limit <= relation_state_start
             && relation_state_start < challenges_start
             && challenges_start < query_row_start
             && query_row_start < query_row_limit)
         {
             return Err(invalid(
-                "memory anchors must order dispatch storage, relation state, ACE data, query row, \
-                 and FRI data without overlap",
+                "memory anchors must order dispatch storage, cohort storage, relation state, ACE \
+                 data, query row, and FRI data without overlap",
             ));
         }
         let beta = inputs
@@ -115,7 +117,7 @@ impl MasmMemoryLayout {
             return Err(invalid("ACE streams and query rows must be eight-felt aligned"));
         }
         for (name, start, len, limit) in [
-            ("OOD dispatch table", scatter, extents.scatter_felts, relation_state_start),
+            ("OOD dispatch table", scatter, extents.scatter_felts, scatter_limit),
             ("relation state", relation_state_start, extents.state_felts, ace_inputs_start),
             ("ACE stream", layout.stream_start, extents.stream_felts, query_row_start),
             ("query row", query_row_start, extents.query_row_felts, query_row_limit),
@@ -185,13 +187,14 @@ mod tests {
         pub const OOD_EVALUATIONS_PTR = 4104
         pub const CURRENT_TRACE_ROW_PTR = 8192
         pub const OOD_SCATTER_TABLE_PTR = 768
+        pub const MAIN_TRACE_COHORTS_PTR = 852
         pub const FRI_COM_PTR = 10240
         pub const NUM_QUERIES_MAX = 8";
     const EXTENTS: MasmMemoryExtents = MasmMemoryExtents {
         state_felts: 8,
         stream_felts: 128,
         query_row_felts: 64,
-        scatter_felts: 128,
+        scatter_felts: 64,
     };
 
     fn inputs(num_public: usize) -> InputLayout {
@@ -230,7 +233,7 @@ mod tests {
         let stream = 8192 - (public_start + EXT_DEGREE * inputs.total_inputs);
         // FRI's eight query records occupy 32 felts before its commitment anchor.
         let row = 10240 - 32 - 8192;
-        let scatter = 1024 - 768;
+        let scatter = 852 - 768;
         let exact = MasmMemoryExtents {
             state_felts: state,
             stream_felts: stream,
@@ -274,6 +277,7 @@ mod tests {
             ("8192", "4294967296", "literal"),
             ("8192", "8193", "aligned"),
             ("OOD_SCATTER_TABLE_PTR = 768", "OOD_SCATTER_TABLE_PTR = 769", "aligned"),
+            ("MAIN_TRACE_COHORTS_PTR = 852", "MAIN_TRACE_COHORTS_PTR = 768", "order"),
             ("OOD_SCATTER_TABLE_PTR = 768", "OOD_SCATTER_TABLE_PTR = 1024", "order"),
             ("8192", "2048", "order"),
             ("NUM_QUERIES_MAX = 8", "NUM_QUERIES_MAX = 4096", "FRI queries"),

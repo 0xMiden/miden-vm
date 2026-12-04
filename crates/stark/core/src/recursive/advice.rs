@@ -75,8 +75,12 @@ where
     L::Commitment: Copy + Into<[u64; 4]>,
 {
     let pcs = &stark.pcs_proof;
-    advice_stack.extend_from_slice(&commitment_felts(stark.main_commit));
-    advice_stack.extend_from_slice(&commitment_felts(stark.aux_commit));
+    for &commitment in &stark.main_commits {
+        advice_stack.extend_from_slice(&commitment_felts(commitment));
+    }
+    for &commitment in &stark.aux_commits {
+        advice_stack.extend_from_slice(&commitment_felts(commitment));
+    }
     for aux_values in &stark.all_aux_values {
         advice_stack.extend_from_slice(&challenge_felts(aux_values));
     }

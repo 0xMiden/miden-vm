@@ -275,6 +275,7 @@ fn compute() -> Result<GeneratedArtifacts, String> {
         deep_queries_masm: render_masm_deep_queries(
             "make regenerate-pvm-constants",
             "miden::core::sys::pvm::parameters",
+            NUM_CHIPLETS,
         ),
     })
 }
@@ -455,7 +456,7 @@ fn render_pvm_parameters(
     }
 
     output.push_str(
-        "\n# Query-row blocks and LMCS leaf frames, in commitment-group order.\n\
+        "\n# Query-row blocks and fixed LMCS leaf frames, in commitment-group order.\n\
                      # Each block contains eight base felts.\n",
     );
     for (blocks_name, init_cv_name, width) in geometry.deep_query_groups() {
@@ -464,11 +465,13 @@ fn render_pvm_parameters(
                 "PVM {blocks_name} width {width} must be a positive multiple of {EIDOS_BLOCK_WIDTH}"
             ));
         }
-        let encoded_len = u32::try_from(width)
-            .map_err(|_| format!("PVM {init_cv_name} LMCS encoded length exceeds u32"))?;
-        let init_cv = Eidos::init_chaining_word(LMCS_LEAF, encoded_len);
         writeln!(output, "pub const {blocks_name} = {}", width / EIDOS_BLOCK_WIDTH).unwrap();
-        writeln!(output, "pub const {init_cv_name} = {}", masm_word_literal(init_cv)).unwrap();
+        if let Some(init_cv_name) = init_cv_name {
+            let encoded_len = u32::try_from(width)
+                .map_err(|_| format!("PVM {init_cv_name} LMCS encoded length exceeds u32"))?;
+            let init_cv = Eidos::init_chaining_word(LMCS_LEAF, encoded_len);
+            writeln!(output, "pub const {init_cv_name} = {}", masm_word_literal(init_cv)).unwrap();
+        }
     }
     Ok(output)
 }

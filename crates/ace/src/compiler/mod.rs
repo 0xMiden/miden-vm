@@ -39,7 +39,7 @@ pub use self::{
     masm::{MasmConstraintsEvalConfig, render_masm_constraints_eval},
     masm_memory::{MasmMemoryExtents, MasmMemoryLayout},
     ood_scatter::OodScatterPlan,
-    order_maps::render_proof_order_maps,
+    order_maps::{render_proof_order_maps, render_trace_cohort_staging},
     pipeline::{
         AceArtifacts, AceConfig, LayoutKind, build_ace_circuit_for_air, build_ace_dag_for_air,
         build_canonical_multi_air_ace_circuit,

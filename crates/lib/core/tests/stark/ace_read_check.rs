@@ -34,10 +34,6 @@ pub(super) fn assert_proof_stream_read_sections(
     claim: &[u64],
 ) {
     const MAIN_OFFSET: usize = 11;
-    const AUX_COMMIT_OFFSET: usize = 15;
-    const AUX_VALUES_OFFSET: usize = 19;
-    const QUOTIENT_COMMIT_OFFSET: usize = 27;
-    const OOD_OFFSET: usize = 33;
     let ood_evaluations_ptr = stark_constant("OOD_EVALUATIONS_PTR");
     let aux_bus_boundary_ptr = vm_layout_const("AUX_BUS_BOUNDARY_PTR");
     let ood_felts = usize::try_from(aux_bus_boundary_ptr - ood_evaluations_ptr)
@@ -57,30 +53,49 @@ pub(super) fn assert_proof_stream_read_sections(
         );
     }
 
-    for (memory, stream) in [
-        (stark_constant("MAIN_TRACE_COM_PTR"), MAIN_OFFSET),
-        (stark_constant("AUX_TRACE_COM_PTR"), AUX_COMMIT_OFFSET),
-        (stark_constant("COMPOSITION_POLY_COM_PTR"), QUOTIENT_COMMIT_OFFSET),
+    let heights = staged_log_heights(read);
+    let mut cohort_heights = heights.clone();
+    cohort_heights.sort_unstable();
+    cohort_heights.dedup();
+    let cohort_count = cohort_heights.len();
+    assert_eq!(
+        read(stark_constant("NUM_TRACE_COHORTS_PTR")),
+        Felt::from_usize(cohort_count),
+        "staged cohort count differs from the declared heights"
+    );
+    let aux_commit_offset = MAIN_OFFSET + 4 * cohort_count;
+    let aux_values_offset = aux_commit_offset + 4 * cohort_count;
+    let quotient_commit_offset = aux_values_offset + 2 * MIDEN_AIR_COUNT;
+    let ood_offset = quotient_commit_offset + 6;
+
+    for (memory, stream, commitments) in [
+        (stark_constant("MAIN_TRACE_COHORTS_PTR"), MAIN_OFFSET, cohort_count),
+        (stark_constant("AUX_TRACE_COHORTS_PTR"), aux_commit_offset, cohort_count),
+        (stark_constant("COMPOSITION_POLY_COM_PTR"), quotient_commit_offset, 1),
     ] {
-        for i in 0..4 {
-            assert_eq!(
-                read(memory + i as u32),
-                Felt::new_unchecked(proof_stream[stream + i]),
-                "commitment stream mismatch at memory {memory}, limb {i}"
-            );
+        for commitment in 0..commitments {
+            for i in 0..4 {
+                let memory = memory + (4 * commitment + i) as u32;
+                let stream = stream + 4 * commitment + i;
+                assert_eq!(
+                    read(memory),
+                    Felt::new_unchecked(proof_stream[stream]),
+                    "commitment stream mismatch at memory {memory}, limb {i}"
+                );
+            }
         }
     }
     // The proof submits both the boundary values and the trace segments in the height-sorted
     // proof order, and the verifier scatters them to the canonical addresses the ACE circuit
     // reads. Both oracles below are computed from the wire stream through that permutation, so
     // a scatter that dropped, duplicated, or mis-targeted a segment fails here.
-    let order = proof_order(&staged_log_heights(read));
+    let order = proof_order(&heights);
 
     for (position, &air) in order.iter().enumerate() {
         for coordinate in 0..2 {
             assert_eq!(
                 read(aux_bus_boundary_ptr + (2 * air + coordinate) as u32),
-                Felt::new_unchecked(proof_stream[AUX_VALUES_OFFSET + 2 * position + coordinate]),
+                Felt::new_unchecked(proof_stream[aux_values_offset + 2 * position + coordinate]),
                 "aux-boundary value from proof position {position} is not at AIR {air}"
             );
         }
@@ -92,7 +107,7 @@ pub(super) fn assert_proof_stream_read_sections(
         2 * geometry.row_felts() as usize,
         "the OOD region no longer holds exactly the two-row frame"
     );
-    let wire: Vec<Felt> = proof_stream[OOD_OFFSET..OOD_OFFSET + ood_felts]
+    let wire: Vec<Felt> = proof_stream[ood_offset..ood_offset + ood_felts]
         .iter()
         .map(|value| Felt::new_unchecked(*value))
         .collect();

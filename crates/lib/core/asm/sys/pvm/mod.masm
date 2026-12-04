@@ -90,6 +90,7 @@ pub proc load_air_context()
     # The heights are stored above and unchanged from here on. Derive both inverse maps once: the
     # ingest scatters use pos_by_id; selector setup and fold-coefficient staging use id_by_pos.
     exec.ood_frames::stage_proof_order_maps
+    exec.ood_frames::stage_trace_cohorts
 
     # Route each chiplet's canonical out-of-domain destination to its proof-order stream position.
     exec.ood_frames::stage_ood_scatter_table

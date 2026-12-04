@@ -43,8 +43,6 @@ const GENERIC_REGIONS: &[(&str, i64, u64)] = &[
     ("TRACE_LENGTH_PTR", 0, 1),
     ("FRI_QUERIES_ADDRESS_PTR", 0, 1),
     ("LOG_TRACE_LENGTH_PTR", 0, 1),
-    ("MAIN_TRACE_COM_PTR", 0, 4),
-    ("AUX_TRACE_COM_PTR", 0, 4),
     ("COMPOSITION_POLY_COM_PTR", 0, 4),
     ("OOD_POINT_PTR", 0, 4),
     ("ZERO_WORD_PTR", 0, 4),
@@ -71,17 +69,25 @@ const GENERIC_REGIONS: &[(&str, i64, u64)] = &[
     ("HOOK_OBSERVE_AUX_TRACE_PTR", 0, 4),
     ("RANDOM_COIN_INPUT_LENGTH_PTR", 0, 1),
     ("RANDOM_COIN_OUTPUT_LENGTH_PTR", 0, 1),
-    ("Word-alignment padding before commitments", 0, 2),
+    ("Unused before the composition commitment", 0, 10),
     ("LOG_AIR_TRACE_LENGTHS_PTR", 0, 16),
     ("Unused after AIR heights", 0, 4),
     ("RELATION_DIGEST_PTR", 0, 4),
-    ("Unused after the relation digest", 0, 4),
+    ("NUM_TRACE_COHORTS_PTR", 0, 1),
+    ("Unused after the cohort count", 0, 3),
     ("PREPROCESSED_TRACE_COM_PTR", 0, 4),
     ("RANDOM_COIN_COUNTER_PTR", 0, 1),
     ("Unused before proof-order maps", 0, 10),
     ("PROOF_ORDER_POSITIONS_PTR", 0, 16),
     ("PROOF_ORDER_IDS_PTR", 0, 16),
-    ("OOD_SCATTER_TABLE_PTR", 0, 324),
+    ("OOD_SCATTER_TABLE_PTR", 0, 84),
+    ("MAIN_TRACE_COHORTS_PTR", 0, 64),
+    ("AUX_TRACE_COHORTS_PTR", 0, 64),
+    ("TRACE_COHORT_DEPTHS_PTR", 0, 16),
+    ("TRACE_COHORT_INDEX_MASKS_PTR", 0, 16),
+    ("MAIN_TRACE_COHORT_BLOCKS_PTR", 0, 16),
+    ("AUX_TRACE_COHORT_BLOCKS_PTR", 0, 16),
+    ("Unused after trace cohort storage", 0, 48),
     ("AUX_RAND_ELEM_PTR", 0, 8),
     // One word per accepted query grows backward; FRI layers and the remainder grow forward.
     (
@@ -735,11 +741,12 @@ fn verifier_memory_layout_is_complete_dense_and_disjoint() {
         assert_eq!(allocation.lo % 4, 0, "{name} must support word loads and stores");
     }
     let table = generic_regions.iter().find(|r| r.name == "OOD_SCATTER_TABLE_PTR").unwrap();
-    assert_eq!(table.hi + 1, state_start);
+    assert_eq!(table.hi + 1, address("stark", "MAIN_TRACE_COHORTS_PTR"));
     assert_eq!(table.lo % 4, 0);
     // Distinct lengths in every segment maximize the digest array; three full groups
     // maximize the packed records: 4 header felts + 8n record felts + 4(3n + 1) digest felts.
-    // This must fit for every supported AIR count.
+    // The most fragmented supported shape exceeds the fixed reservation. Generation must reject
+    // such a relation instead of overwriting the cohort commitment storage.
     let n = miden_ace::MAX_ORDER_AIRS;
     let widths: Vec<_> = (1..=3 * n + 1).map(|i| 4 * i).collect();
     let plan = miden_ace::compiler::OodScatterPlan::new(
@@ -749,7 +756,7 @@ fn verifier_memory_layout_is_complete_dense_and_disjoint() {
         widths[3 * n],
     )
     .unwrap();
-    assert!(plan.table_felts() as u64 <= table.hi - table.lo + 1);
+    assert!(plan.table_felts() as u64 > table.hi - table.lo + 1);
     let relation_region_refs: Vec<_> = relation_regions.iter().collect();
     assert_contexts_disjoint(&canonical_generic_regions, &relation_region_refs);
 

@@ -63,7 +63,7 @@ fn public_input_transcript_matches_rust_challenger() {
         "
         use miden::core::sys::vm
         use {{
-            DEEP_POW_BITS_PTR, FOLDING_POW_BITS_PTR, MAIN_TRACE_COM_PTR, NUM_QUERIES_PTR,
+            DEEP_POW_BITS_PTR, FOLDING_POW_BITS_PTR, NUM_QUERIES_PTR,
             QUERY_POW_BITS_PTR
         }} from miden::core::stark::constants
         use miden::core::stark::random_coin
@@ -90,7 +90,6 @@ fn public_input_transcript_matches_rust_challenger() {
 
             # Main-trace commitment, then squeeze (the squeeze flushes the buffered stream).
             padw adv_loadw
-            mem_storew_le.MAIN_TRACE_COM_PTR
             exec.random_coin::observe_word
             exec.random_coin::eidos_squeeze_word
             push.{SQUEEZED_WORD_PTR} mem_storew_le

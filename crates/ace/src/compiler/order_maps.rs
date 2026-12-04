@@ -12,7 +12,7 @@
 //! keys with a fixed comparator network (`cswap` is one VM operation, so the pass is branch-free
 //! and data-oblivious), and unpacks the sorted keys with `u32and`.
 
-use std::{format, string::String, vec::Vec};
+use std::{fmt::Write as _, format, string::String, vec::Vec};
 
 use crate::{
     AceError, MAX_ORDER_AIRS,
@@ -399,6 +399,149 @@ pub fn render_proof_order_maps(num_airs: usize) -> Result<String, AceError> {
     ))
 }
 
+/// Renders the relation-specific pass that derives native-height commitment cohorts.
+///
+/// Widths are aligned base-field widths in canonical AIR order. The generated procedure writes
+/// one LDE depth, index mask, and main/aux row-block count per cohort. It must run after
+/// `stage_proof_order_maps` and before the OOD dispatch table is used.
+pub fn render_trace_cohort_staging(
+    main_widths: &[usize],
+    aux_widths: &[usize],
+    log_blowup: u8,
+) -> Result<String, AceError> {
+    let num_airs = main_widths.len();
+    if !(2..=MAX_ORDER_AIRS).contains(&num_airs) || aux_widths.len() != num_airs {
+        return Err(AceError::InvalidInputLayout {
+            message: format!(
+                "trace cohorts need 2..={MAX_ORDER_AIRS} equally sized width lists, got {} and {}",
+                main_widths.len(),
+                aux_widths.len(),
+            ),
+        });
+    }
+    for (&main, &aux) in main_widths.iter().zip(aux_widths) {
+        if main == 0
+            || aux == 0
+            || !main.is_multiple_of(8)
+            || !aux.is_multiple_of(8)
+            || main / 8 > u8::MAX as usize
+            || aux / 8 > u8::MAX as usize
+        {
+            return Err(AceError::InvalidInputLayout {
+                message: "trace cohort widths must be positive multiples of eight with at most 255 blocks"
+                    .into(),
+            });
+        }
+    }
+
+    let main_blocks: Vec<_> = main_widths.iter().map(|width| width / 8).collect();
+    let aux_blocks: Vec<_> = aux_widths.iter().map(|width| width / 8).collect();
+    let mut out = String::new();
+    out.push_str(&render_width_lookup("main", &main_blocks));
+    out.push('\n');
+    out.push_str(&render_width_lookup("aux", &aux_blocks));
+    out.push_str(
+        r#"
+
+#! Converts an LDE tree depth into its low-bit query-index mask.
+proc trace_depth_to_index_mask(depth: u8) -> u32
+    dup eq.32
+    if.true
+        drop push.0xffffffff
+    else
+        pow2 u32assert u32overflowing_sub.1 assertz
+    end
+end
+
+#! Derives commitment cohorts from the height-sorted AIR order.
+#!
+#! Stores each cohort's LDE depth and aligned main and auxiliary row sizes. Equal-height AIRs stay
+#! in one cohort, matching the native `TraceOrder` grouping.
+pub proc stage_trace_cohorts()
+"#,
+    );
+
+    render_first_cohort(&mut out, log_blowup);
+    for proof_position in 1..num_airs {
+        render_next_cohort(&mut out, proof_position, log_blowup);
+    }
+    out.push_str("end\n");
+    Ok(out)
+}
+
+fn render_width_lookup(group: &str, blocks: &[usize]) -> String {
+    let mut out = String::new();
+    writeln!(out, "#! Returns the aligned {group} row size for one canonical AIR id.").unwrap();
+    writeln!(out, "proc load_{group}_trace_blocks(air_id: u8) -> u8").unwrap();
+    for (air_id, block_count) in blocks.iter().enumerate().take(blocks.len() - 1) {
+        writeln!(out, "    dup eq.{air_id}").unwrap();
+        writeln!(out, "    if.true").unwrap();
+        writeln!(out, "        drop push.{block_count}").unwrap();
+        writeln!(out, "    else").unwrap();
+    }
+    let last = blocks.len() - 1;
+    writeln!(out, "    dup eq.{last} assert.err=\"invalid canonical AIR id\"").unwrap();
+    writeln!(out, "    drop push.{}", blocks[last]).unwrap();
+    for _ in 0..blocks.len() - 1 {
+        writeln!(out, "    end").unwrap();
+    }
+    writeln!(out, "end").unwrap();
+    out
+}
+
+fn render_first_cohort(out: &mut String, log_blowup: u8) {
+    writeln!(
+        out,
+        r#"    mem_load.PROOF_ORDER_IDS_PTR
+    dup exec.load_main_trace_blocks mem_store.MAIN_TRACE_COHORT_BLOCKS_PTR
+    exec.load_aux_trace_blocks mem_store.AUX_TRACE_COHORT_BLOCKS_PTR
+
+    mem_load.PROOF_ORDER_IDS_PTR push.LOG_AIR_TRACE_LENGTHS_PTR add mem_load
+    add.{log_blowup}
+    dup mem_store.TRACE_COHORT_DEPTHS_PTR
+    exec.trace_depth_to_index_mask mem_store.TRACE_COHORT_INDEX_MASKS_PTR
+    push.1 mem_store.NUM_TRACE_COHORTS_PTR"#,
+    )
+    .unwrap();
+}
+
+fn render_next_cohort(out: &mut String, proof_position: usize, log_blowup: u8) {
+    writeln!(
+        out,
+        r#"
+    # Proof position {proof_position} either extends the current cohort or starts the next one.
+    push.PROOF_ORDER_IDS_PTR add.{proof_position} mem_load
+    push.LOG_AIR_TRACE_LENGTHS_PTR add mem_load add.{log_blowup}
+    dup
+    mem_load.NUM_TRACE_COHORTS_PTR sub.1 push.TRACE_COHORT_DEPTHS_PTR add mem_load
+    neq
+    if.true
+        dup
+        mem_load.NUM_TRACE_COHORTS_PTR push.TRACE_COHORT_DEPTHS_PTR add mem_store
+        exec.trace_depth_to_index_mask
+        mem_load.NUM_TRACE_COHORTS_PTR push.TRACE_COHORT_INDEX_MASKS_PTR add mem_store
+
+        push.PROOF_ORDER_IDS_PTR add.{proof_position} mem_load exec.load_main_trace_blocks
+        mem_load.NUM_TRACE_COHORTS_PTR push.MAIN_TRACE_COHORT_BLOCKS_PTR add mem_store
+        push.PROOF_ORDER_IDS_PTR add.{proof_position} mem_load exec.load_aux_trace_blocks
+        mem_load.NUM_TRACE_COHORTS_PTR push.AUX_TRACE_COHORT_BLOCKS_PTR add mem_store
+        mem_load.NUM_TRACE_COHORTS_PTR add.1 mem_store.NUM_TRACE_COHORTS_PTR
+    else
+        drop
+        mem_load.NUM_TRACE_COHORTS_PTR sub.1 push.MAIN_TRACE_COHORT_BLOCKS_PTR add
+        dup mem_load
+        push.PROOF_ORDER_IDS_PTR add.{proof_position} mem_load exec.load_main_trace_blocks add
+        swap mem_store
+
+        mem_load.NUM_TRACE_COHORTS_PTR sub.1 push.AUX_TRACE_COHORT_BLOCKS_PTR add
+        dup mem_load
+        push.PROOF_ORDER_IDS_PTR add.{proof_position} mem_load exec.load_aux_trace_blocks add
+        swap mem_store
+    end"#,
+    )
+    .unwrap();
+}
+
 fn describe(stack: &Stack) -> String {
     stack.items.iter().rev().cloned().collect::<Vec<_>>().join(", ")
 }
@@ -421,5 +564,11 @@ mod tests {
         render_proof_order_maps(MAX_ORDER_AIRS).expect("the maximum AIR count must render");
         assert!(render_proof_order_maps(1).is_err());
         assert!(render_proof_order_maps(MAX_ORDER_AIRS + 1).is_err());
+    }
+
+    #[test]
+    fn trace_cohort_staging_rejects_widths_that_do_not_fit_u8_blocks() {
+        assert!(render_trace_cohort_staging(&[8, 256 * 8], &[8, 8], 3).is_err());
+        assert!(render_trace_cohort_staging(&[8, 8], &[8, 256 * 8], 3).is_err());
     }
 }

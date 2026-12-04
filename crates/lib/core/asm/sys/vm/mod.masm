@@ -100,6 +100,7 @@ pub proc load_air_context()
     # unchanged from here on, so both run once per proof; auxiliary-boundary placement, selector
     # setup, and fold-coefficient staging reuse the same maps.
     exec.ood_frames::stage_proof_order_maps
+    exec.ood_frames::stage_trace_cohorts
     exec.ood_frames::stage_ood_scatter_table
 
     exec.store_relation_digest

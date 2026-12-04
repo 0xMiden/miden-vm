@@ -104,6 +104,18 @@ where
         );
         self.tree.leaves()[m].split_rows(eval_domain.size()).0.bit_reverse_rows()
     }
+
+    /// Returns a prefix view without checking its physical LDE height.
+    ///
+    /// This is reserved for the prover's physical-height regression constructor.
+    #[cfg(test)]
+    pub(super) fn evals_on_quotient_domain_unchecked(
+        &self,
+        m: usize,
+        eval_domain: &EvaluationDomain<F>,
+    ) -> BitReversedMatrixView<RowMajorMatrixView<'_, F>> {
+        self.tree.leaves()[m].split_rows(eval_domain.size()).0.bit_reverse_rows()
+    }
 }
 
 // ============================================================================

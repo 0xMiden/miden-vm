@@ -25,8 +25,8 @@ pub const NUM_QUERIES_MAX = 150
 ## the query-row buffer, which ends before FRI_COM_PTR - 4 * NUM_QUERIES_MAX.
 ## Generators check the relation's actual extents against these bounds.
 ## Generation reads RELATION_STATE_START, AUX_RAND_ELEM_PTR, OOD_EVALUATIONS_PTR,
-## CURRENT_TRACE_ROW_PTR, OOD_SCATTER_TABLE_PTR, FRI_COM_PTR and NUM_QUERIES_MAX as decimal
-## u32 literals. Keep those declarations literal.
+## CURRENT_TRACE_ROW_PTR, OOD_SCATTER_TABLE_PTR, MAIN_TRACE_COHORTS_PTR, FRI_COM_PTR and
+## NUM_QUERIES_MAX as decimal u32 literals. Keep those declarations literal.
 ## The FRI generator also reads the decimal FRI_FORWARD_REGION_SIZE comment.
 pub const RELATION_STATE_START = 3223323136
 
@@ -92,11 +92,8 @@ pub const DOMAIN_OFFSET_INV_PTR = 3223322636
 ### Address storing the trace-domain generator.
 pub const TRACE_DOMAIN_GENERATOR_PTR = 3223322637
 
-### Word-alignment padding before commitments: 2 felts at 3223322638..3223322640.
+### Unused before the composition commitment: 10 felts at 3223322638..3223322648.
 
-### Addresses to store the commitments to main, auxiliary and constraints composition polynomials traces
-pub const MAIN_TRACE_COM_PTR = 3223322640
-pub const AUX_TRACE_COM_PTR = 3223322644
 pub const COMPOSITION_POLY_COM_PTR = 3223322648
 
 ### Address to store the OOD evaluation point `z` and its power `z^N` (`N = trace_len`).
@@ -154,7 +151,9 @@ pub const HOOK_OBSERVE_AUX_TRACE_PTR = 3223322728
 
 ### Relation metadata for this verifier instance.
 pub const RELATION_DIGEST_PTR = 3223322732
-### Unused after the relation digest: 4 felts at 3223322736..3223322740.
+### Number of distinct native-height cohorts in proof order.
+pub const NUM_TRACE_COHORTS_PTR = 3223322736
+### Unused after the cohort count: 3 felts at 3223322737..3223322740.
 pub const PREPROCESSED_TRACE_COM_PTR = 3223322740
 
 ### Per-AIR log-height scratch, with sixteen scalar cells. Each relation assigns meaning to
@@ -188,9 +187,19 @@ pub const PROOF_ORDER_POSITIONS_PTR = 3223322780
 pub const PROOF_ORDER_IDS_PTR = 3223322796
 
 ### OOD dispatch storage: row pointer, packed destination/pipe pairs, then pipe-procedure digests.
-### Occupies the rest of the generic frame, up to RELATION_STATE_START. Each generator checks
-### its scatter plan fits this reservation, independently of the relation's AIR count.
+### Each generator checks its scatter plan fits before the cohort commitment storage.
 pub const OOD_SCATTER_TABLE_PTR = 3223322812
+
+### Cohort commitments and metadata remain available for DEEP-query authentication.
+### The scatter table ends at this literal generation-time boundary.
+pub const MAIN_TRACE_COHORTS_PTR = 3223322896
+pub const AUX_TRACE_COHORTS_PTR = MAIN_TRACE_COHORTS_PTR + 64
+pub const TRACE_COHORT_DEPTHS_PTR = AUX_TRACE_COHORTS_PTR + 64
+pub const TRACE_COHORT_INDEX_MASKS_PTR = TRACE_COHORT_DEPTHS_PTR + 16
+pub const MAIN_TRACE_COHORT_BLOCKS_PTR = TRACE_COHORT_INDEX_MASKS_PTR + 16
+pub const AUX_TRACE_COHORT_BLOCKS_PTR = MAIN_TRACE_COHORT_BLOCKS_PTR + 16
+
+### Unused after trace cohort storage: 48 felts at 3223323088..3223323136.
 
 ## FRI
 ##

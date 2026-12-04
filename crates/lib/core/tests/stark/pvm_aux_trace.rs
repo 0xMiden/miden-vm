@@ -77,7 +77,7 @@ fn hook_source(log_heights: &LogHeights) -> String {
     format!(
         r#"
         use {{
-            AUX_TRACE_COM_PTR, LOG_AIR_TRACE_LENGTHS_PTR,
+            LOG_AIR_TRACE_LENGTHS_PTR,
             RANDOM_COIN_COUNTER_PTR, RANDOM_COIN_CV_PTR, RANDOM_COIN_INPUT_BUF_PTR,
             RANDOM_COIN_INPUT_LENGTH_PTR, RANDOM_COIN_OUTPUT_LENGTH_PTR, RANDOM_COIN_OUTPUT_WORD_PTR
         }} from miden::core::stark::constants
@@ -88,14 +88,16 @@ fn hook_source(log_heights: &LogHeights) -> String {
         begin
             {}
             exec.ood_frames::stage_proof_order_maps
+            exec.ood_frames::stage_trace_cohorts
             exec.aux_trace::observe_aux_trace
-            mem_load.RANDOM_COIN_INPUT_LENGTH_PTR push.4 assert_eq
+            mem_load.RANDOM_COIN_INPUT_LENGTH_PTR push.{input_len} assert_eq
             mem_load.RANDOM_COIN_OUTPUT_LENGTH_PTR assertz
             mem_load.RANDOM_COIN_COUNTER_PTR assertz
             {samples}
         end
         "#,
         setup_masm(log_heights),
+        input_len = (4 * num_trace_cohorts(log_heights) + 2 * log_heights.len()) % 8,
         samples = (0..NUM_SAMPLES)
             .map(|i| format!("exec.random_coin::sample_felt mem_store.{}", SAMPLES_PTR + i as u32))
             .collect::<Vec<_>>()
@@ -208,10 +210,17 @@ fn proof_ordered_normalized_sums(values: &[QuadFelt], log_heights: &[u8]) -> Vec
     order.into_iter().map(|i| values[i]).collect()
 }
 
+fn num_trace_cohorts(log_heights: &[u8]) -> usize {
+    let mut heights = log_heights.to_vec();
+    heights.sort_unstable();
+    heights.dedup();
+    heights.len()
+}
+
 fn advice(normalized_sums: &[QuadFelt], log_heights: &[u8]) -> Vec<u64> {
     let ordered = proof_ordered_normalized_sums(normalized_sums, log_heights);
-    COMMITMENT
-        .into_iter()
+    (0..num_trace_cohorts(log_heights))
+        .flat_map(|_| COMMITMENT)
         .chain(ordered.iter().flat_map(|value| {
             value
                 .as_basis_coefficients_slice()
@@ -290,13 +299,6 @@ fn pvm_aux_hook_matches_independent_transcript_and_fixed_boundary_oracles() {
                      the address the circuit reads"
                 );
             }
-        }
-        for (i, expected) in COMMITMENT.into_iter().enumerate() {
-            assert_eq!(
-                read_memory_felt(&hook_output, stark_constant("AUX_TRACE_COM_PTR") + i as u32),
-                Felt::new_unchecked(expected),
-                "{case}: aux commitment coordinate {i} mismatch"
-            );
         }
     }
 }
@@ -411,6 +413,7 @@ fn generated_logup_stage_matches_rust_for_every_air_count() {
         let (mut challenger, alpha, beta) = sampled_challenges();
         let correction = fixed_boundary_correction(alpha, beta);
         let heights = &EQUAL_EIDOS_BYTE_PAIR_HEIGHTS[..n];
+        let cohort_count = num_trace_cohorts(heights);
         let sums = balanced_normalized_sums(correction, heights);
         let mut advice = advice(&sums, heights);
         challenger
@@ -424,12 +427,14 @@ fn generated_logup_stage_matches_rust_for_every_air_count() {
         let guards = [base - 1, base + 2 * n as u32];
         let mut source = format!(
             "{stage}\n\
-             use {{PROOF_ORDER_IDS_PTR, RANDOM_COIN_CV_PTR, RANDOM_COIN_INPUT_BUF_PTR,\n\
+             use {{NUM_TRACE_COHORTS_PTR, PROOF_ORDER_IDS_PTR, RANDOM_COIN_CV_PTR,\n\
+             RANDOM_COIN_INPUT_BUF_PTR,\n\
              RANDOM_COIN_INPUT_LENGTH_PTR, RANDOM_COIN_OUTPUT_LENGTH_PTR,\n\
              RANDOM_COIN_OUTPUT_WORD_PTR, RANDOM_COIN_COUNTER_PTR}} from miden::core::stark::constants\n\
              {maps}\nbegin\n{}\nexec.stage_proof_order_maps\n",
             setup_masm(&EQUAL_EIDOS_BYTE_PAIR_HEIGHTS),
         );
+        writeln!(source, "push.{cohort_count} mem_store.NUM_TRACE_COHORTS_PTR").unwrap();
         for address in guards {
             writeln!(source, "push.777 mem_store.{address}").unwrap();
         }
@@ -442,7 +447,7 @@ fn generated_logup_stage_matches_rust_for_every_air_count() {
             source,
             "mem_load.RANDOM_COIN_INPUT_LENGTH_PTR push.{} assert_eq\n\
              mem_load.RANDOM_COIN_OUTPUT_LENGTH_PTR assertz",
-            (4 + 2 * n) % 8,
+            (4 * cohort_count + 2 * n) % 8,
         )
         .unwrap();
         for address in guards {
@@ -477,7 +482,7 @@ fn generated_logup_stage_matches_rust_for_every_air_count() {
         // Corrupt each coordinate of the final pair, including the odd-count scalar tail.
         for coordinate in 0..2 {
             let mut corrupted = advice.clone();
-            let index = 4 + 2 * n - 2 + coordinate;
+            let index = 4 * cohort_count + 2 * n - 2 + coordinate;
             corrupted[index] =
                 (Felt::new_unchecked(corrupted[index]) + Felt::ONE).as_canonical_u64();
             expect_assert_error_message!(build_test!(&rejection_source, &[], &corrupted));
