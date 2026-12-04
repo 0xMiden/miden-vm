@@ -3,7 +3,6 @@ use miden_core::{
     field::{BasedVectorSpace, PrimeCharacteristicRing, QuadFelt},
     proof::{MAX_STARK_PROOF_BYTES, PrecompileProof},
 };
-use miden_crypto::hash::eidos::BLOCK_LEN as EIDOS_RATE;
 use miden_processor::{ProcessorError, operation::OperationError};
 use miden_serde_utils::deserialize_schema_exact;
 use miden_stark::{
