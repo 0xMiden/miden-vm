@@ -326,6 +326,16 @@ impl<S: SmtStorage> LargeSmt<S> {
         Self::check_for_duplicate_keys(&sorted_kv_pairs)?;
 
         let leaf_map = self.load_leaves_for_pairs(&sorted_kv_pairs)?;
+        self.insert_batch_with_leaves(sorted_kv_pairs, leaf_map)
+    }
+
+    /// Applies pairs sorted by leaf index, with each key appearing once. The map holds the
+    /// stored leaf or `None` for each affected index.
+    pub(super) fn insert_batch_with_leaves(
+        &mut self,
+        sorted_kv_pairs: Vec<(Word, Word)>,
+        leaf_map: Map<u64, Option<SmtLeaf>>,
+    ) -> LargeSmtResult<Word> {
         let MutatedLeaves {
             subtree_leaves: mut leaves,
             leaves_by_index,

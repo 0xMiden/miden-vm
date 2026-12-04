@@ -25,6 +25,8 @@ pub use rocksdb::{
 };
 
 mod memory;
+#[cfg(test)]
+pub(super) use memory::StorageOp;
 pub use memory::{MemoryStorage, MemoryStorageSnapshot};
 
 mod updates;
