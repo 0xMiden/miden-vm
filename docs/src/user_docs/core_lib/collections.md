@@ -15,7 +15,7 @@ Module `miden::core::collections::mmr` contains procedures for manipulating [Mer
 
 Procedure signatures, cycle counts, and detailed stack notes are generated from the MASM comments and kept in sync by CI:
 
-- [`crates/lib/core/docs/collections/mmr.md`](https://github.com/0xMiden/miden-vm/blob/next/crates/lib/core/docs/collections/mmr.md)
+- `crates/lib/core/docs/collections/mmr.md` (in the repository)
 
 `mmr_ptr` is a pointer to the `mmr` data structure, which is defined as:
 1. `mmr_ptr[0]` contains the number of leaves in the MMR
@@ -40,4 +40,4 @@ Module `miden::core::collections::sorted_array` contains procedures for searchin
 
 Procedure signatures, cycle counts, and detailed stack notes are generated from the MASM comments and kept in sync by CI:
 
-- [`crates/lib/core/docs/collections/sorted_array.md`](https://github.com/0xMiden/miden-vm/blob/next/crates/lib/core/docs/collections/sorted_array.md)
+- `crates/lib/core/docs/collections/sorted_array.md` (in the repository)
