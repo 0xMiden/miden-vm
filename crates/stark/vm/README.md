@@ -110,14 +110,22 @@ capacity. The security estimate charges the accepted rate of `69/512` and
 the extra DEEP batching challenge. With 28 queries and grinding, the query
 term is about 96.6 bits. Other terms can lower the overall estimate.
 
-For maximal-degree AIRs with `D > 1`, the blinded prover can evaluate the
-constraints on `D + 1` cosets of size `m`. The first `D` give the quotient
-residues used for chunk reconstruction. One extra coset recovers the high
-coefficients needed to correlate the masks. The prover checks divisibility
-on the original trace rows and bounds the numerator degree symbolically.
-If either check fails, it evaluates the full `2D` cosets so the degree
-diagnostic sees the same polynomial as full-grid interpolation. Lower-degree
-AIRs use their own full native grids before lifting into the aggregate.
+Each AIR uses its ordinary `Dm` quotient grid and a power-of-two subset of
+one additional coset large enough to recover the overflow. Lower-degree AIRs
+read these samples from their committed LDE. At full blowup the prover uses
+a separate uncommitted coset. The successor is always one native trace row
+ahead, even when the samples are far apart.
+
+Let `G = g^(Dm)`. The ordinary grid determines `R = Q mod (X^(Dm) - G)`.
+On the extra coset `X^(Dm) = -G`, so `(R - Q)/(2G)` determines the high
+coefficients. The prover checks the symbolic bound and tests divisibility on
+the original rows. If the bound fails it uses the full doubled grid for
+that AIR. If divisibility fails it uses full grids for all AIRs to preserve
+degree diagnostics.
+
+The prover lifts each native coefficient at index `i` directly to `iL/m`,
+retaining the original challenge weights. It checks the aggregate degree
+before computing the chunk residues and sampling correlated masks.
 
 ### Transcript hiding under the accepted Eidos model
 
