@@ -16,7 +16,7 @@ use miden_air_definitions::shared::geometry::NUM_OOD_POINTS;
 use miden_core::proof::HashFunction;
 #[cfg(test)]
 use miden_stark::security::security_report_with_hash;
-use miden_stark::security::{CHALLENGE_FIELD_BITS, protocol_params};
+use miden_stark::security::{CHALLENGE_FIELD_BITS, fri_degree_slack, protocol_params};
 pub use miden_stark::{
     grinding::GrindingSchedule,
     pcs::PcsParams,
@@ -70,6 +70,7 @@ pub fn proof_security_parameters(
 ) -> ProofSecurityParameters {
     mvm_security_parameters_from_protocol(
         protocol_params(pcs_params, grinding),
+        fri_degree_slack(pcs_params, log_max_height),
         log_max_height,
         num_kernel_procedures,
         alignment,
@@ -79,6 +80,7 @@ pub fn proof_security_parameters(
 
 fn mvm_security_parameters_from_protocol(
     protocol_params: ProtocolParams,
+    fri_degree_slack: u64,
     log_max_height: u32,
     num_kernel_procedures: u32,
     alignment: usize,
@@ -87,6 +89,7 @@ fn mvm_security_parameters_from_protocol(
     ProofSecurityParameters {
         blinded: false,
         protocol_params,
+        fri_degree_slack,
         instance_shape: InstanceShape {
             log_max_height,
             field_bits: CHALLENGE_FIELD_BITS,
@@ -123,6 +126,53 @@ mod tests {
             ood_pow_bits: params.ood_pow_bits,
             deep_pow_bits: params.deep_pow_bits,
             folding_pow_bits: params.folding_grinding.uniform_bits().unwrap() as u32,
+        }
+    }
+
+    #[test]
+    fn masked_security_charges_the_rounded_fri_rate() {
+        use p3_security::budget::report::{
+            DEEP_COMPOSITION_LABEL, FOLDING_LABEL, OUT_OF_DOMAIN_LABEL,
+        };
+
+        let base = PcsParams::new(3, 2, 7, 28).unwrap();
+        // At even heights the terminal polynomial has 64 ordinary coefficients, so a
+        // requested 9/128 increase rounds up to 5/64. Odd heights can represent it exactly.
+        for (log_rows, numerator, denominator, accepted) in
+            [(16, 5, 64, 138u64), (17, 5, 64, 138), (16, 9, 128, 138), (17, 9, 128, 137)]
+        {
+            let params = |pcs: &PcsParams| {
+                proof_security_parameters(
+                    pcs,
+                    &config::grinding(),
+                    log_rows,
+                    0,
+                    COMMITMENT_ALIGNMENT,
+                    HashFunction::Eidos,
+                )
+            };
+            let ordinary = params(&base).conjectured_security_report();
+            let mut masked = params(&base.with_rate_slack(numerator, denominator).unwrap());
+            masked.blinded = true;
+            assert_eq!(masked.fri_degree_slack, (accepted - 128) << (log_rows - 7));
+            assert!(masked.proven_security_report().is_none());
+            let report = masked.conjectured_security_report();
+            let bits = |r: &SecurityReport, label: &str| {
+                r.terms().iter().find(|term| term.label == label).unwrap().bits
+            };
+            let rate = accepted as f64 / 1024.0;
+            let field_bits = CHALLENGE_FIELD_BITS as f64 / fixed::ONE as f64;
+            let cutoff = rate * (1.0 + (core::f64::consts::E / rate).log2() / field_bits);
+            let expected = 17.0 - 28.0 * cutoff.log2();
+            let actual = bits(&report, QUERY_LABEL) as f64 / fixed::ONE as f64;
+            assert!((0.0..0.002).contains(&(expected - actual)));
+            assert_eq!(report.security_level(), 96);
+            assert_eq!(bits(&report, FOLDING_LABEL), bits(&ordinary, FOLDING_LABEL));
+            assert_eq!(bits(&report, LOOKUP_LABEL), bits(&ordinary, LOOKUP_LABEL));
+            assert!(bits(&report, OUT_OF_DOMAIN_LABEL) < bits(&ordinary, OUT_OF_DOMAIN_LABEL));
+            assert!(
+                bits(&report, DEEP_COMPOSITION_LABEL) < bits(&ordinary, DEEP_COMPOSITION_LABEL)
+            );
         }
     }
 

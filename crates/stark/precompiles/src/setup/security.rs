@@ -12,7 +12,7 @@
 use miden_core::proof::HashFunction;
 #[cfg(test)]
 use miden_stark::security::COMMITMENT_ALIGNMENT;
-use miden_stark::security::{CHALLENGE_FIELD_BITS, protocol_params};
+use miden_stark::security::{CHALLENGE_FIELD_BITS, fri_degree_slack, protocol_params};
 pub use miden_stark::{
     grinding::GrindingSchedule,
     pcs::PcsParams,
@@ -69,6 +69,7 @@ pub fn proof_security_parameters(
     ProofSecurityParameters {
         blinded: false,
         protocol_params: protocol_params(pcs_params, grinding),
+        fri_degree_slack: fri_degree_slack(pcs_params, log_max_height),
         instance_shape: InstanceShape {
             log_max_height,
             field_bits: CHALLENGE_FIELD_BITS,

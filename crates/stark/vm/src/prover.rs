@@ -68,7 +68,11 @@ fn prove_vm(
         return Err(ProvingError::BlindedPrecompiles);
     }
     let trace_len_summary = trace.trace_len_summary();
-    let params = config::pcs_params();
+    let params = if rng.is_some() {
+        config::zk_pcs_params()
+    } else {
+        config::pcs_params()
+    };
     tracing::event!(
         target: "miden::vm::prove",
         tracing::Level::TRACE,
@@ -79,7 +83,7 @@ fn prove_vm(
         trace_len_summary.eidos_compression_rows(),
         trace_len_summary.byte_pair_lookup_rows(),
         trace_len_summary.padded_trace_len(),
-        crate::memory::budget_for(u64::MAX, hash_fn, rng.is_some()).prover_peak_bytes(&trace_len_summary.padded_heights())
+        crate::memory::budget_for(u64::MAX, rng.is_some()).prover_peak_bytes(&trace_len_summary.padded_heights())
     );
 
     let (public_values, aux_inputs) = trace.public_inputs().to_air_inputs();

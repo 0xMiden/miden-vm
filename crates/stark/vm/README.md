@@ -47,13 +47,13 @@ live in `miden_stark::{config,security}`.
 
 The Eidos VM prover accepts a caller-owned cryptographic RNG and uses the existing
 trace builder. The verifier accepts the blinded layout for an empty deferred
-precompile obligation. Ordinary recursive verification uses the same public And8
-setup root, projecting its queries onto the even leaves of that setup. The
-recursive advice boundary accepts the canonical ordinary layout.
+precompile obligation. Both layouts use the ordinary And8 setup root and
+query its leaves directly. The recursive advice boundary accepts only the
+ordinary layout (tag 0). Native blinded proofs use tag 2.
 
 ### Restricting the lifted relation to original blocks
 
-Let `L = N / 2` be the global AIR row count in a blinded proof. An AIR at
+Let `L` be the largest repeated trace height in a blinded proof. An AIR at
 original height `n` uses selectors at `X^(L/n)` and rotates by the global
 `L`-row generator. Public tables, periodic columns and first/last row constraints
 repeat with period `n`. Every block uses the same public inputs and auxiliary
@@ -89,11 +89,26 @@ needs this cancellation.
 
 ### Encoder sizing
 
-The provisional encoder uses `m = n*r` repeated rows and `K = 2m`
-coefficient slots. The witness mask needs `h <= m`. The degree envelope for
-the AIR quotient also needs `(D+1)(h-1) + 1 + r <= m`. Proving checks the
-interpolated aggregate quotient against its exclusive degree bound before
-sampling any quotient mask. The capacity convention awaits protocol sign-off.
+An AIR of height `n` repeats its rows `r` times to reach `m = n*r`. The
+subsequent lift to `L` multiplies degrees by `L/m`. Repetition gives the
+encoder room for the masks, while lifting preserves the relative degree.
+The committed LDE has `8m` points before lifting.
+
+Let `D` be the AIR's ordinary quotient chunk count. The compiler checks that
+counting transition selectors as degree one raises the maximum constraint
+degree by at most one. Each ordinary factor has degree at most `m+h-1`,
+and each transition contributes `r`. Since `r <= m+h-1`, the quotient has
+degree below `Dm + delta`, where `delta = (D+1)(h-1) + r + 1`. The prover
+chooses the smallest power-of-two repetition with `h <= 5m/64` and
+`delta <= m`. AIRs using all global chunks also require `delta <= 5m/64`.
+For smaller AIRs the unused chunks absorb the overflow.
+
+The verifier derives the ordinary terminal length from the public height and
+folding schedule, then multiplies by `69/64` and rounds up. The VM's 64 or 128
+coefficients become 69 or 138. The independent DEEP mask fills the resulting
+capacity. The security estimate charges the accepted rate of `69/512` and
+the extra DEEP batching challenge. With 28 queries and grinding, the query
+term is about 96.6 bits. Other terms can lower the overall estimate.
 
 For maximal-degree AIRs with `D > 1`, the blinded prover can evaluate the
 constraints on `D + 1` cosets of size `m`. The first `D` give the quotient
@@ -110,10 +125,10 @@ The hiding claim is relative to the public proof shape and the LogUp sums.
 The simulator receives the sums for the sampled lookup challenges. AIR-level
 LogUp privacy is deferred.
 
-For 27 queries, forming quotient values requires masked witness rows at each
-query and its successor and at `z, zω, zω²`. That is at most 54 base points and
-three quadratic points per native base-field column, hence at most 60 base-field
-conditions. The VM rounds this bound up to `h = 64`. The mask vanishing factor is
+For 28 queries, forming quotient values requires masked witness rows at each
+query and its successor and at `z, zω, zω²`. That is at most 56 base points and
+three quadratic points per native base-field column, hence at most 62 base-field
+conditions. The prover uses `h = 2 * queries + 3 * extension_degree = 62`. The mask vanishing factor is
 nonzero at those points after projection to each native domain. Interpolation
 over distinct base points and quadratic minimal polynomials gives jointly
 uniform mask evaluations, with repeated or conjugate points sharing conditions.
@@ -126,8 +141,8 @@ reconstruction node the matching chunk equals the quotient and the other chunks
 vary freely. To recover the two base-field limbs of the quotient at an OOD
 point, evaluate it there and at its conjugate using the same AIR challenges.
 Conjugating the masked trace limb evaluations supplies the extra inputs. Each
-independent chunk mask has at most 31 conditions per base-field limb from the
-27 query points and the two quadratic OOD points.
+independent chunk mask has at most 32 conditions per base-field limb from the
+28 query points and the two quadratic OOD points.
 
 The independent full-capacity DEEP mask `R` makes the polynomial
 `S = R + γd` given to FRI uniform, where `d` is the DEEP composition. The
@@ -164,8 +179,7 @@ the error from simulating salted commitments in this hybrid is at most
 prime. The first term covers calls using a still-hidden salt block at any
 chaining value. The second covers duplicate salts. Count both honest and
 adversarial calls, including all attempted grinding lanes. There are three
-salted trees with `8N` leaves each for
-coefficient capacity `N`. The field ceiling gives `M <= 3 * 2^32`. At
+salted trees with `8L` leaves each. The field ceiling gives `M <= 3 * 2^32`. At
 `Q = 2^64`, the salt term is approximately `2^-158.4`. For the implemented
 prover, add the caller CSPRNG's distinguishing advantage and the advantage of
 distinguishing ChaCha12 streams from independent random bytes across all tree

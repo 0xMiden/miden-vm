@@ -1,4 +1,4 @@
-//! Per-proof entropy and the provisional native trace sizing rule.
+//! Per-proof entropy and native trace sizing.
 
 use core::alloc::Layout;
 
@@ -12,7 +12,7 @@ use rand::{
 };
 
 use super::ProverError;
-use crate::{StarkConfig, pcs::PcsParams};
+use crate::StarkConfig;
 
 /// Proving input that borrows the public configuration and the prover's private RNG.
 pub struct ZkConfig<'a, F, SC> {
@@ -81,20 +81,14 @@ mod sealed {
             EF: ExtensionField<F>,
             SC: StarkConfig<F, EF>,
         {
-            let h = mask_coefficients(self.config.pcs(), EF::DIMENSION)
+            let h = self
+                .config
+                .pcs()
+                .mask_coefficients(EF::DIMENSION)
                 .ok_or(ProverError::BlindingCapacity)?;
             Ok((self.config, Some(Blinding { h, randomness: self.randomness })))
         }
     }
-}
-
-/// Power-of-two mask budget per private base-field column for the STARK opening schedule.
-pub(crate) fn mask_coefficients(params: &PcsParams, extension_degree: usize) -> Option<usize> {
-    // The quotient at each PCS query can depend on the current and successor trace values.
-    let query_conditions = params.num_queries().checked_mul(2)?;
-    // The quotients at z and zω can depend on trace values at z, zω, and zω².
-    let ood_conditions = extension_degree.checked_mul(3)?;
-    query_conditions.checked_add(ood_conditions)?.checked_next_power_of_two()
 }
 
 pub struct Blinding<'a, F> {
@@ -112,32 +106,41 @@ impl<F: TwoAdicField> Blinding<'_, F> {
     }
 }
 
-/// Compute coefficient capacity using the proposed K = 2m convention. The mask
-/// has room if h <= m. The independent degree condition ensures the quotient
-/// of this AIR fits on a complete grid of 2Dm points.
+/// Choose the smallest native domain whose masked columns and quotient fit after lifting.
+/// A constraint with at most d+1 ordinary factors and at most d+2 factors including transitions
+/// has quotient degree at most dm + (d+1)(h-1) + m/n. The VM compiler checks this envelope.
+/// Lower-degree AIRs have the gap to the global chunk count, but still need their own grid.
+/// Zero slack uses the generic doubled domain, with twice as many slots as repeated rows.
 pub(crate) fn blinded_trace_height(
     n: usize,
     log_quotient_degree: u8,
     h: usize,
     max_height: usize,
+    max_log_quotient_degree: u8,
+    slack: (u8, u8),
 ) -> Option<usize> {
-    if !n.is_power_of_two() || n < 2 || !h.is_power_of_two() {
+    if !n.is_power_of_two() || n < 2 || h == 0 {
         return None;
     }
     let d = 1usize.checked_shl(log_quotient_degree.into())?;
+    let chunks = 1usize.checked_shl(max_log_quotient_degree.into())?;
     let tail = d.checked_add(1)?.checked_mul(h - 1)?.checked_add(1)?;
-    let mut m = n.max(h);
-    loop {
-        let capacity = m.checked_mul(2)?;
-        if capacity > max_height {
-            return None;
-        }
+    let mut m = n.max(h.checked_next_power_of_two()?);
+    while m <= max_height {
         let delta = tail.checked_add(m / n)?;
-        if delta <= m {
-            return Some(capacity);
+        if slack.0 == 0 {
+            if delta <= m {
+                return m.checked_mul(2).filter(|&capacity| capacity <= max_height);
+            }
+        } else {
+            let room = (m as u128 * u128::from(slack.0) / u128::from(slack.1)) as usize;
+            if h <= room && delta <= m && (d < chunks || delta <= room) {
+                return Some(m);
+            }
         }
-        m = capacity;
+        m = m.checked_mul(2)?;
     }
+    None
 }
 
 #[cfg(test)]

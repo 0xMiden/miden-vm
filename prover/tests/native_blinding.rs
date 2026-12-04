@@ -31,10 +31,13 @@ fn native_eidos_blinded_execution() {
     let WitnessOutput { claim, witness: first, .. } = witness(7);
     let mut rng = StdRng::seed_from_u64(5);
     let proof = prover.prove_zk(first, &mut rng).unwrap();
-    assert_eq!(proof.vm().proof.bytes()[0], 1);
+    assert_eq!(proof.vm().proof.bytes()[0], 2);
     let outcome = verifier.verify(&claim, &proof).unwrap();
     assert!(outcome.is_complete());
     assert!(outcome.vm_security_parameters().blinded);
+    assert_eq!(outcome.vm_security_parameters().protocol_params.num_queries, 28);
+    assert_eq!(outcome.vm_security_parameters().fri_degree_slack, 5 * 1024);
+    assert!(outcome.vm_security_parameters().conjectured_security_level() >= 96);
     assert_eq!(outcome.vm_security_parameters().proven_security_level(), None);
 
     let altered = |bytes| {
@@ -48,14 +51,14 @@ fn native_eidos_blinded_execution() {
     };
     assert!(verifier.verify(&claim, &altered(vec![])).is_err());
     let mut bytes = proof.vm().proof.bytes().to_vec();
-    for tag in [0, 0xff] {
+    for tag in [0, 1, 0xff] {
         bytes[0] = tag;
         assert!(verifier.verify(&claim, &altered(bytes.clone())).is_err());
     }
 
     let (ordinary, _) = witness(7).witness.into_parts();
     let (blinded, _) = witness(7).witness.into_parts();
-    let budget = miden_vm_stark::memory::budget_for(u64::MAX, HashFunction::Eidos, true);
+    let budget = miden_vm_stark::memory::budget_for(u64::MAX, true);
     let ordinary = ordinary.build_trace(&prover.trace_budget()).unwrap();
     let blinded = blinded.build_trace(&budget).unwrap();
     let heights = ordinary.trace_len_summary().padded_heights();

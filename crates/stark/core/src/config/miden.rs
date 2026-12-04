@@ -69,6 +69,8 @@ pub fn protocol_challenger<SC: StarkConfig<Felt, QuadFelt>>(config: &SC) -> SC::
 /// auxiliary, composition, and OOD difficulties, and the explicit schedule length.
 /// A uniform schedule sets the flag and length to zero. An explicit schedule sets the flag to
 /// one and the uniform fold difficulty to zero, then appends one felt per entry in fold order.
+/// Blinded configurations append the packed slack numerator and denominator followed by
+/// zeros through the next eight-felt boundary. Ordinary configurations end at the schedule.
 fn observe_protocol_params(
     params: PcsParams,
     grinding: &GrindingSchedule,
@@ -93,6 +95,16 @@ fn observe_protocol_params(
     challenger.observe(felt(entries.len()));
     for &bits in entries {
         challenger.observe(Felt::from_u8(bits));
+    }
+    let (num, den) = params.rate_slack();
+    if num != 0 {
+        // Complete the Eidos block containing the blinded header extension. All hash
+        // configurations use the same field encoding. The uniform header has 12 felts.
+        const BLOCK: usize = miden_crypto::hash::eidos::BLOCK_LEN;
+        let mut suffix = [Felt::ZERO; BLOCK];
+        suffix[0] = Felt::from_u16(u16::from_be_bytes([num, den]));
+        let count = BLOCK - (12 + entries.len()) % BLOCK;
+        challenger.observe_slice(&suffix[..count]);
     }
 }
 

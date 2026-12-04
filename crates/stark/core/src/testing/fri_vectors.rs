@@ -136,7 +136,11 @@ where
         "num_queries must be between 2 and the LDE domain size"
     );
 
-    let params = FriParams { fold: FRI_FOLD_ARITY_4, log_final_degree };
+    let params = FriParams {
+        rate_slack: (0, 1),
+        fold: FRI_FOLD_ARITY_4,
+        log_final_degree,
+    };
     let folding = crate::grinding::FoldingGrinding::uniform(0);
     let mut rng = SmallRng::seed_from_u64(seed);
 

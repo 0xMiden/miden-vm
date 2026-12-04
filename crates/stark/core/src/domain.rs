@@ -450,6 +450,17 @@ impl<F: TwoAdicField> LiftedDomain<F> {
         }
     }
 
+    /// Move to the odd half of the doubled LDE, preserving the row subgroup and lift.
+    /// The blinded encoder checks that the extra two-adic bit is available.
+    pub(crate) fn odd_lde_coset(self) -> Self {
+        let shift =
+            self.lde_shift() * F::two_adic_generator(usize::from(self.log_lde_height()) + 1);
+        Self {
+            lde_coset: TwoAdicCoset::new(*self.lde_coset.subgroup(), shift),
+            ..self
+        }
+    }
+
     /// Project a native constraint grid to original row coordinates by X -> X^(2^log_repeat).
     pub(crate) fn project_rows(self, log_repeat: u8) -> Self {
         Self {

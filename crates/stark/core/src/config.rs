@@ -239,13 +239,28 @@ mod tests {
         ] {
             let pcs = PcsGrinding::new(11, folding, 13).unwrap();
             let grinding = GrindingSchedule::new(2, 3, 7, pcs).unwrap();
-            let config = blake3_256_config(params, grinding, [Felt::ONE; 4]);
+            let config = blake3_256_config(params, grinding.clone(), [Felt::ONE; 4]);
             let mut expected_challenger = config.challenger();
             let prefix = [19, 13, 11, uniform_bits, 4, 6, 8, explicit_flag, 2, 3, 7];
             for value in prefix.into_iter().chain(length_and_entries.iter().copied()) {
                 expected_challenger.observe(Felt::new_unchecked(value));
             }
             assert_eq!(protocol_challenger(&config).finalize(), expected_challenger.finalize());
+
+            let blinded =
+                blake3_256_config(params.with_rate_slack(1, 8).unwrap(), grinding, [Felt::ONE; 4]);
+            let suffix: &[u64] = match length_and_entries.len() {
+                1 => &[0x0108, 0, 0, 0],
+                2 => &[0x0108, 0, 0],
+                3 => &[0x0108, 0],
+                _ => unreachable!(),
+            };
+            let mut expected = blinded.challenger();
+            for value in prefix.into_iter().chain(length_and_entries.iter().chain(suffix).copied())
+            {
+                expected.observe(Felt::new_unchecked(value));
+            }
+            assert_eq!(protocol_challenger(&blinded).finalize(), expected.finalize());
         }
     }
 

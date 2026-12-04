@@ -54,7 +54,15 @@ pub fn verify(
 
     let stark = &proof.proof;
     let proof_bytes = stark.bytes();
-    let pcs_params = config::pcs_params();
+    // The first byte selects a candidate preset. The shared header reader validates the
+    // layout against that preset, and verification binds both to the transcript.
+    let pcs_params = if stark.hash_fn() == HashFunction::Eidos
+        && proof_bytes.first().is_some_and(|&tag| tag != 0)
+    {
+        config::zk_pcs_params()
+    } else {
+        config::pcs_params()
+    };
     let num_kernel_procedures = claim.kernel().proc_hashes().len() as u32;
     match stark.hash_fn() {
         HashFunction::Blake3_256 => {

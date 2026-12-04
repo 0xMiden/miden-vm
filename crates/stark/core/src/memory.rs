@@ -249,6 +249,7 @@ pub struct ProverMemoryModel<const N: usize> {
     blowup: u64,
     log_setup_expansion: u8,
     h: usize,
+    rate_slack: (u8, u8),
     max_polynomial_height: usize,
     extra_private_bytes_per_capacity: u64,
 }
@@ -280,6 +281,7 @@ impl<const N: usize> ProverMemoryModel<N> {
             blowup: 1u64.checked_shl(params.log_blowup().into()).unwrap_or(0),
             log_setup_expansion: 0,
             h: 0,
+            rate_slack: (0, 1),
             max_polynomial_height: 0,
             extra_private_bytes_per_capacity: 0,
         })
@@ -297,10 +299,12 @@ impl<const N: usize> ProverMemoryModel<N> {
         params: &PcsParams,
         salt_width: usize,
     ) -> Option<Self> {
-        self.h = crate::prover::blinding::mask_coefficients(params, EF::DIMENSION)?;
+        self.h = params.mask_coefficients(EF::DIMENSION)?;
+        self.rate_slack = params.rate_slack();
         let max_log = F::TWO_ADICITY
             .min(usize::BITS as usize - 1)
-            .checked_sub(params.log_blowup().into())?;
+            .checked_sub(params.log_blowup().into())?
+            .checked_sub(usize::from(self.rate_slack.0 != 0))?;
         self.max_polynomial_height = 1usize << max_log;
         let extra_columns = salt_width.checked_mul(3)?.checked_add(EF::DIMENSION)?;
         self.extra_private_bytes_per_capacity = (size_of::<F>() as u64)
@@ -315,6 +319,7 @@ impl<const N: usize> ProverMemoryModel<N> {
             let mut trace_bytes = 0u64;
             let mut max_capacity = 0u64;
             let mut max_setup = 0u64;
+            let max_degree = self.costs.iter().map(|c| c.log_quotient_degree).max()?;
             for (cost, &height) in self.costs.iter().zip(heights) {
                 let capacity = if self.h == 0 || height == 0 {
                     height
@@ -324,12 +329,18 @@ impl<const N: usize> ProverMemoryModel<N> {
                         cost.log_quotient_degree,
                         self.h,
                         self.max_polynomial_height,
+                        max_degree,
+                        self.rate_slack,
                     )?
                 };
                 let height = u64::try_from(height).ok()?;
                 let capacity = u64::try_from(capacity).ok()?;
                 max_capacity = max_capacity.max(capacity);
-                let private_rows = height.checked_add(capacity.checked_mul(self.blowup)?)?;
+                // One uncommitted coset for maximum-degree masked columns at full blowup.
+                let extra =
+                    self.rate_slack.0 != 0 && (1u64 << cost.log_quotient_degree) == self.blowup;
+                let private_rows =
+                    height.checked_add(capacity.checked_mul(self.blowup + u64::from(extra))?)?;
                 trace_bytes =
                     trace_bytes.checked_add(cost.private_row_bytes.checked_mul(private_rows)?)?;
                 if cost.has_preprocessed {
@@ -508,6 +519,7 @@ mod tests {
             blowup: 1,
             log_setup_expansion: 0,
             h: 0,
+            rate_slack: (0, 1),
             max_polynomial_height: 0,
             extra_private_bytes_per_capacity: 0,
             setup_bytes_per_preprocessed_row: 0,

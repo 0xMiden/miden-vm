@@ -65,15 +65,19 @@ proof. A supported configuration can also supply
 per-column mask budget from the configured query count and the extension degree.
 It uses the original trace matrices to construct auxiliary rows in both modes.
 
-The payload carries a layout tag, the global coefficient capacity, original
-heights, and a private commitment permutation. A blinded prover interpolates
+The payload carries a layout tag, the global log height before LDE expansion,
+original heights, and a private commitment permutation. Ordinary proofs use tag 0.
+Blinded proofs use tag 1 for a doubled domain or tag 2 for positive rate slack.
+With tag 2, both parties derive the coefficient bound from the height, fold
+schedule and transcript-bound slack. The final polynomial can have a
+non-power-of-two length. A blinded prover interpolates
 the original rows, spaces coefficients in the native polynomial, and adds a
 mask vanishing on the repeated-row subgroup. The constraint evaluator uses
 the original heights for public columns and the repeated-row subgroup for
 vanishing and successor rotation. After quotient reconstruction is arranged
 with masked chunks, the PCS authenticates the private salts and a query-only
 DEEP mask. The existing FRI checks the resulting composition. See the [VM
-profile and open protocol questions](../vm/README.md#native-blinded-proofs).
+profile](../vm/README.md#native-blinded-proofs).
 
 ## Protocol Summary
 

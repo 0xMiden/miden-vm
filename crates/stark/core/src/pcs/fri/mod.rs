@@ -51,20 +51,19 @@ pub(crate) struct FriParams {
     /// Determines the folding arity (2, 4, or 8).
     pub(crate) fold: FriFold,
 
-    /// Log₂ of the maximum number of final polynomial coefficients.
+    /// Log₂ of the ordinary terminal coefficient cap.
     ///
-    /// Folding stops when the coefficient bound is at most `2^log_final_degree`.
+    /// Folding stops when the ordinary coefficient count is at most `2^log_final_degree`.
+    /// Blinded proofs use the same rounds with the additional rate slack below.
     /// Final polynomial coefficients are sent in descending degree order
     /// `[cₙ, ..., c₁, c₀]` for direct Horner evaluation by the verifier.
     pub(crate) log_final_degree: u8,
+    /// Relative slack applied to the ordinary coefficient count after the final fold.
+    pub(crate) rate_slack: (u8, u8),
 }
 
 impl FriParams {
-    pub(super) fn try_num_rounds<F: TwoAdicField>(
-        self,
-        domain: &LiftedDomain<F>,
-    ) -> Result<usize, PcsParamsError> {
-        let log_trace_height = domain.log_trace_height();
+    pub(super) fn try_num_rounds(self, log_trace_height: u8) -> Result<usize, PcsParamsError> {
         self.fold
             .num_rounds(u32::from(log_trace_height), u32::from(self.log_final_degree))
             .ok_or(PcsParamsError::FoldingExceedsDegree {
@@ -76,7 +75,7 @@ impl FriParams {
 
     /// Number of full folds for a validated domain.
     pub fn num_rounds<F: TwoAdicField>(self, domain: &LiftedDomain<F>) -> usize {
-        self.try_num_rounds(domain)
+        self.try_num_rounds(domain.log_trace_height())
             .expect("FRI parameters validated for this trace height")
     }
 
@@ -95,7 +94,17 @@ impl FriParams {
     #[inline]
     pub fn final_poly_len<F: TwoAdicField>(self, domain: &LiftedDomain<F>) -> usize {
         let folded_bits = self.num_rounds(domain) * usize::from(self.fold.log_arity());
-        1 << (usize::from(domain.log_trace_height()) - folded_bits)
+        self.terminal_coefficients(usize::from(domain.log_trace_height()) - folded_bits)
+            .expect("validated LDE has room for the slack-adjusted remainder")
+    }
+
+    /// The final fold can undershoot the ordinary cap. Round the slack up once on
+    /// the actual terminal count. A 1/8 increase takes 64 or 128 to 72 or 144.
+    pub(super) fn terminal_coefficients(self, log_ordinary: usize) -> Option<usize> {
+        let ordinary = 1usize.checked_shl(log_ordinary as u32)?;
+        let (num, den) = self.rate_slack;
+        let extra = (ordinary as u128 * u128::from(num)).div_ceil(u128::from(den));
+        ordinary.checked_add(extra as usize)
     }
 }
 

@@ -43,7 +43,7 @@ impl CapturedAir {
             return Err(invalid("AIR periodic length hint disagrees with its periodic columns"));
         }
         let (graph, constraints) = capture(air);
-        let degrees = constraint_degrees(&graph, &constraints)?;
+        let degrees = constraint_degrees(&graph, &constraints, 0)?;
         let counts = InputCounts {
             preprocessed_width: air.preprocessed_width(),
             width: air.width(),
@@ -75,6 +75,11 @@ impl CapturedAir {
         self.degrees
     }
 
+    /// Count each transition selector as a full factor, including in extension constraints.
+    pub fn degrees_with_transitions(&self) -> Result<ConstraintDegrees, AceError> {
+        constraint_degrees(&self.graph, &self.constraints, 1)
+    }
+
     pub(crate) fn constraint_counts(&self) -> ConstraintCounts {
         ConstraintCounts {
             base: self.constraints.base_roots.len(),
@@ -87,6 +92,7 @@ impl CapturedAir {
 fn constraint_degrees(
     graph: &Graph,
     constraints: &CapturedConstraints,
+    transition_degree: usize,
 ) -> Result<ConstraintDegrees, AceError> {
     let mut degrees: Vec<usize> = Vec::with_capacity(graph.len());
     for (_, node) in graph.iter() {
@@ -100,6 +106,7 @@ fn constraint_degrees(
                 | Leaf::Aux { .. },
             ) => 1,
             Node::Leaf(Leaf::ExtBase(inner)) => degrees[inner.index()],
+            Node::Leaf(Leaf::IsTransition) => transition_degree,
             Node::Leaf(_) => 0,
             Node::Op { op, x, y, .. } => {
                 let x = degrees[x.index()];

@@ -61,6 +61,7 @@ pub const PARALLEL_STR: &str = if cfg!(feature = "concurrent") {
 pub const TEST_PCS_PARAMS: PcsParams = PcsParams {
     log_blowup: 3,
     fri: FriParams {
+        rate_slack: (0, 1),
         fold: FRI_FOLD_ARITY_4,
         log_final_degree: 2,
     },
@@ -71,6 +72,7 @@ pub const TEST_PCS_PARAMS: PcsParams = PcsParams {
 pub const BENCH_PCS_PARAMS: PcsParams = PcsParams {
     log_blowup: 2,
     fri: FriParams {
+        rate_slack: (0, 1),
         fold: FRI_FOLD_ARITY_4,
         log_final_degree: 8,
     },
@@ -81,6 +83,7 @@ pub const BENCH_PCS_PARAMS: PcsParams = PcsParams {
 pub const QC_PCS_PARAMS: PcsParams = PcsParams {
     log_blowup: 1,
     fri: FriParams {
+        rate_slack: (0, 1),
         fold: FRI_FOLD_ARITY_4,
         log_final_degree: 0,
     },

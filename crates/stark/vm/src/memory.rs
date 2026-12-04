@@ -20,20 +20,17 @@ pub const DEFAULT_MAX_PROVER_MEMORY_BYTES: u64 = 64 << 30;
 
 /// Supplies the canonical VM model with the caller's byte limit.
 pub fn canonical_budget(limit_bytes: u64) -> ProvingBudget<MIDEN_AIR_COUNT> {
-    budget_for(limit_bytes, miden_core::proof::HashFunction::Eidos, false)
+    budget_for(limit_bytes, false)
 }
 
-/// Applies the selected hash, fixed setup and blinded capacity to VM admission.
-pub fn budget_for(
-    limit_bytes: u64,
-    hash: miden_core::proof::HashFunction,
-    blinded: bool,
-) -> ProvingBudget<MIDEN_AIR_COUNT> {
-    let params = miden_air::vm::config::pcs_params();
+/// Applies the selected proof layout to VM memory admission.
+pub fn budget_for(limit_bytes: u64, blinded: bool) -> ProvingBudget<MIDEN_AIR_COUNT> {
+    let params = if blinded {
+        miden_air::vm::config::zk_pcs_params()
+    } else {
+        miden_air::vm::config::pcs_params()
+    };
     let mut model = memory_model(&params).expect("canonical VM model fits");
-    if hash == miden_core::proof::HashFunction::Eidos {
-        model = model.with_preprocessed_expansion(miden_air::vm::config::EIDOS_LOG_SETUP_EXPANSION);
-    }
     if blinded {
         model = model
             .with_blinding::<Felt, QuadFelt>(&params, 4)

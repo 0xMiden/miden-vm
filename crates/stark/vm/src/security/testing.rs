@@ -37,6 +37,7 @@ pub fn conjectured_security_level(
     };
     super::mvm_security_parameters_from_protocol(
         protocol,
+        0,
         log_max_height,
         num_kernel_procedures,
         COMMITMENT_ALIGNMENT,

@@ -14,7 +14,6 @@ use {
     MAIN_LMCS_INIT_CV,
     MAIN_ROW_DOUBLE_WORDS,
     PREPROCESSED_INDEX_MASK,
-    PREPROCESSED_LOG_STRIDE,
     PREPROCESSED_LMCS_INIT_CV,
     PREPROCESSED_ROW_DOUBLE_WORDS,
     PREPROCESSED_TREE_DEPTH,
@@ -38,7 +37,7 @@ const QUOTIENT_LEAF_VALUE_MISMATCH = "quotient query leaf hash mismatch"
 #! Computes the DEEP composition-polynomial FRI queries.
 #!
 #! The opened row is reduced in commitment-group order: preprocessed, main, auxiliary, quotient.
-#! The preprocessed group authenticates at its setup-fixed depth by projecting the low bits of the
+#! The preprocessed group authenticates at its setup-fixed depth using the low bits of the
 #! full-domain query index; every other group authenticates at the full query depth.
 #!
 #! Call after `stark::deep_queries::prepare_stack_deep_queries_computation`. The word-aligned
@@ -90,7 +89,7 @@ proc load_query_row(
     # => [ROOT(4), full_depth, index, query_ptr, ...]
 
     # Only the preprocessed opening masks the index to its fixed setup domain.
-    dup.5 push.PREPROCESSED_INDEX_MASK u32and u32shl.PREPROCESSED_LOG_STRIDE
+    dup.5 push.PREPROCESSED_INDEX_MASK u32and
     push.PREPROCESSED_TREE_DEPTH
     exec.open_row
     # => [LEAF(4), ROOT(4), full_depth, index, query_ptr, ...]
