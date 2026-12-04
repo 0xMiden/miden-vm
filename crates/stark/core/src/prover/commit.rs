@@ -7,14 +7,13 @@
 
 use alloc::vec::Vec;
 
-use p3_dft::{Layout, TwoAdicSubgroupDft};
+use p3_dft::TwoAdicSubgroupDft;
 use p3_field::{ExtensionField, TwoAdicField};
 use p3_matrix::{
     Dimensions, Matrix,
     bitrev::{BitReversedMatrixView, BitReversibleMatrix},
-    dense::{RowMajorMatrix, RowMajorMatrixView, RowMajorMatrixViewMut},
+    dense::{RowMajorMatrix, RowMajorMatrixView},
 };
-use p3_util::{log2_strict_usize, reverse_bits_len};
 use tracing::trace_span;
 
 use crate::{
@@ -24,7 +23,7 @@ use crate::{
     prover::{
         ProverError,
         blinding::{Blinding, matrix_size, salt_matrix},
-        lde::{ExpandedCoefficientDft, coefficient_lde},
+        lde::{coefficient_lde, masked_lde},
     },
 };
 
@@ -209,103 +208,22 @@ where
 {
     let width = trace.width();
     let log_trace_height = domain.log_trace_height();
-    let shift = domain.lde_shift();
-    let log_blowup = usize::from(domain.log_blowup());
-    let mut extra = None;
-    let lde = trace_span!(target: "miden::vm::prove", "LDE", trace = idx, log_height = log_trace_height, width)
+    trace_span!(target: "miden::vm::prove", "LDE", trace = idx, log_height = log_trace_height, width)
         .in_scope(|| {
             let dft = config.dft();
             if let Some(blinding) = blinding {
-                let n = trace.height();
-                // The coefficient transform still needs 2m slots to write (X^m - 1)ρ.
-                // With rate slack those slots occupy one of the LDE expansion bits.
-                let scratch_bit = usize::from(config.pcs().rate_slack().0 != 0);
-                let coefficient_added_bits = usize::from(log_trace_height) + scratch_bit - log2_strict_usize(n);
-                dft.coset_lde_batch_with_expanded_coefficients(
-                    trace,
-                    coefficient_added_bits,
-                    log_blowup - scratch_bit,
-                    shift,
-                    |coeffs, layout| {
-                        blind_trace_coefficients(coeffs, layout, n, blinding);
-                        if let Some(c) = extra_shift {
-                            extra = Some(extra_coset(dft, coeffs, layout, blinding.h, c));
-                        }
-                    },
-                )
-                .bit_reverse_rows()
-            } else if let Some(make_consumer) = make_consumer {
-                dft.coset_lde_batch_with_blocks(trace, log_blowup, shift, |_, _| {}, make_consumer)
-                    .bit_reverse_rows()
-            } else {
-                coefficient_lde(dft.idft_batch(trace), &[], *domain, None).0
+                // Layout 1 includes the extra coefficient bit in its commitment height.
+                let log_m = log_trace_height - u8::from(config.pcs().rate_slack().0 == 0);
+                return masked_lde(dft, trace, domain.with_row_subgroup(log_m), blinding, extra_shift);
             }
-        });
-    (lde, extra)
-}
-
-/// On c·H_m, X^m = c^m. Reduce the same masked coefficients used by the commitment
-/// modulo X^m - c^m before evaluating them with a single m-point coset FFT.
-fn extra_coset<F: TwoAdicField>(
-    dft: &impl TwoAdicSubgroupDft<F, Evaluations: BitReversibleMatrix<F, BitRev = RowMajorMatrix<F>>>,
-    coeffs: &RowMajorMatrixViewMut<'_, F>,
-    layout: Layout,
-    h: usize,
-    c: F,
-) -> RowMajorMatrix<F> {
-    let m = coeffs.height() / 2;
-    let width = coeffs.width;
-    let log_capacity = log2_strict_usize(2 * m);
-    let row = |i: usize| {
-        let physical = match layout {
-            Layout::Natural => i,
-            Layout::BitReversed => reverse_bits_len(i, log_capacity),
-        };
-        &coeffs.values[physical * width..(physical + 1) * width]
-    };
-    let mut residue = Vec::with_capacity(m * width);
-    let factor = c.exp_power_of_2(log_capacity - 1);
-    for i in 0..h {
-        residue.extend(row(i).iter().zip(row(m + i)).map(|(&lo, &hi)| lo + factor * hi));
-    }
-    for i in h..m {
-        residue.extend_from_slice(row(i));
-    }
-    dft.coset_dft_batch(RowMajorMatrix::new(residue, width), c).bit_reverse_rows()
-}
-
-/// Replace the zero-extended coefficients of w with those of w(Y^r) + (Y^m - 1)ρ(Y).
-fn blind_trace_coefficients<F: TwoAdicField>(
-    coeffs: &mut RowMajorMatrixViewMut<'_, F>,
-    layout: Layout,
-    n: usize,
-    blinding: &mut Blinding<'_, F>,
-) {
-    let capacity = coeffs.height();
-    let width = coeffs.width;
-    let m = capacity / 2;
-    let repeat = m / n;
-    debug_assert!(repeat.is_power_of_two() && blinding.h <= m);
-    let log_capacity = log2_strict_usize(capacity);
-    let physical = |exponent| match layout {
-        Layout::Natural => exponent,
-        Layout::BitReversed => reverse_bits_len(exponent, log_capacity),
-    };
-    if repeat > 1 {
-        for row in (1..n).rev() {
-            let src = physical(row) * width;
-            coeffs.values.copy_within(src..src + width, physical(row * repeat) * width);
-            coeffs.values[src..src + width].fill(F::ZERO);
-        }
-    }
-    for j in 0..blinding.h {
-        let (low, high) = coeffs.row_pair_mut(physical(j), physical(m + j));
-        for (lo, hi) in low.iter_mut().zip(high) {
-            let coeff = blinding.draw();
-            *lo -= coeff;
-            *hi += coeff;
-        }
-    }
+            if let Some(make_consumer) = make_consumer {
+                let lde = dft.coset_lde_batch_with_blocks(
+                    trace, domain.log_blowup().into(), domain.lde_shift(), |_, _| {}, make_consumer,
+                );
+                return (lde.bit_reverse_rows(), None);
+            }
+            coefficient_lde(dft.idft_batch(trace), &[], *domain, None)
+        })
 }
 
 // ============================================================================
@@ -344,14 +262,20 @@ mod tests {
         let encode = |seed| {
             let mut rng = StdRng::seed_from_u64(seed);
             let mut blinding = crate::prover::blinding::test_blinding(8, &mut rng);
-            let mut coeffs = NaiveDft.idft_batch(make_matrix());
-            coeffs.values.resize(domain.trace_height() * coeffs.width, Felt::ZERO);
-            blind_trace_coefficients(
-                &mut coeffs.as_view_mut(),
-                Layout::Natural,
-                rows.len(),
-                &mut blinding,
-            );
+            // Independent dense reference for w(X²) + (X⁸ - 1)ρ(X).
+            let witness = NaiveDft.idft_batch(make_matrix());
+            let mut coeffs = RowMajorMatrix::new(vec![Felt::ZERO; 2 * domain.trace_height()], 2);
+            for (i, row) in witness.values.as_chunks::<2>().0.iter().enumerate() {
+                coeffs.row_mut(2 * i).copy_from_slice(row);
+            }
+            for i in 0..blinding.h {
+                let (low, high) = coeffs.row_pair_mut(i, 8 + i);
+                for (lo, hi) in low.iter_mut().zip(high) {
+                    let rho: Felt = blinding.draw();
+                    *lo -= rho;
+                    *hi += rho;
+                }
+            }
             coeffs
         };
 
