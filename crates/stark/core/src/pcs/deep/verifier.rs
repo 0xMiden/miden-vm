@@ -285,7 +285,7 @@ mod tests {
             points,
             &[&tree],
             0,
-            true,
+            Some(&[]),
             &mut prover,
         );
         let (digest, transcript) = prover.finalize();

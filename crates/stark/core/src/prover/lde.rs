@@ -37,10 +37,13 @@ pub(super) fn masked_lde<F: TwoAdicField>(
     for (lo, &rho) in coeffs.iter_mut().zip(&mask) {
         *lo -= rho;
     }
-    coefficient_lde(RowMajorMatrix::new(coeffs, width), &mask, domain, extra_shift)
+    let result = coefficient_lde(RowMajorMatrix::new(coeffs, width), &mask, domain, extra_shift);
+    blinding.tails.push(mask);
+    result
 }
 
 /// Reduce each block of m coefficients modulo X^m - s^m before its coset FFT.
+/// The FRI rounding of the independent DEEP mask can give it several high blocks.
 pub(super) fn coefficient_lde<F: TwoAdicField>(
     low: RowMajorMatrix<F>,
     high: &[F],

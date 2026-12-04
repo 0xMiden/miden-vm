@@ -57,8 +57,7 @@ fn bench_deep_quotient(c: &mut Criterion) {
         let coset_points = domain.lde_coset().bit_reversed_points();
 
         // Get matrix references from trees (stored as BitReversedMatrixView after build_tree)
-        let matrices_refs: Vec<Vec<_>> =
-            trees.iter().map(|tree| tree.leaves().iter().collect()).collect();
+        let matrices: Vec<_> = trees.iter().flat_map(|tree| tree.leaves()).collect();
 
         // Benchmark: batch_eval_lifted with 1 point
         group.bench_function(BenchmarkId::from_parameter("batch_eval/N1"), |b| {
@@ -67,7 +66,7 @@ fn bench_deep_quotient(c: &mut Criterion) {
                 let z: QuadFelt = rng.sample(StandardUniform);
                 let quotient =
                     PointQuotients::<Felt, QuadFelt, 1>::new(FieldArray([z]), &coset_points);
-                black_box(quotient.batch_eval_lifted(&matrices_refs, &coset_points, LOG_BLOWUP))
+                black_box(quotient.batch_eval_lifted(&matrices, &coset_points, LOG_BLOWUP, &[]))
             });
         });
 
@@ -79,7 +78,7 @@ fn bench_deep_quotient(c: &mut Criterion) {
                 let z2: QuadFelt = rng.sample(StandardUniform);
                 let quotient =
                     PointQuotients::<Felt, QuadFelt, 2>::new(FieldArray([z1, z2]), &coset_points);
-                black_box(quotient.batch_eval_lifted(&matrices_refs, &coset_points, LOG_BLOWUP))
+                black_box(quotient.batch_eval_lifted(&matrices, &coset_points, LOG_BLOWUP, &[]))
             });
         });
 

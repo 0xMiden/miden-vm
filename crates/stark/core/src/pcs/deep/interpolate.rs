@@ -54,9 +54,10 @@ use alloc::{collections::BTreeSet, vec::Vec};
 use core::{marker::PhantomData, ops::Deref};
 
 use p3_field::{
-    ExtensionField, FieldArray, PackedValue, TwoAdicField, batch_multiplicative_inverse,
+    ExtensionField, FieldArray, PackedValue, PrimeCharacteristicRing, TwoAdicField,
+    batch_multiplicative_inverse,
 };
-use p3_matrix::Matrix;
+use p3_matrix::{Matrix, dense::RowMajorMatrixView};
 use p3_maybe_rayon::prelude::*;
 use p3_util::{linear_map::LinearMap, log2_strict_usize, reconstitute_from_base};
 use tracing::{debug_span, trace_span};
@@ -70,9 +71,9 @@ use crate::lmcs::row_list::RowList;
 /// indices of the larger coset to `gH`, in the same bit-reversed order the weights use, so the
 /// sum reads a prefix of the extension. Row indices are unchanged, so every accessor forwards
 /// straight through.
-struct RowPrefix<'a, M> {
-    inner: &'a M,
-    height: usize,
+pub(super) struct RowPrefix<'a, M> {
+    pub(super) inner: &'a M,
+    pub(super) height: usize,
 }
 
 impl<T: Send + Sync + Clone, M: Matrix<T>> Matrix<T> for RowPrefix<'_, M> {
@@ -84,40 +85,17 @@ impl<T: Send + Sync + Clone, M: Matrix<T>> Matrix<T> for RowPrefix<'_, M> {
         self.height
     }
 
-    unsafe fn get_unchecked(&self, r: usize, c: usize) -> T {
-        // Safety: `r < self.height <= inner.height()`, and the column range is unchanged.
-        unsafe { self.inner.get_unchecked(r, c) }
-    }
-
-    unsafe fn row_subseq_unchecked(
+    unsafe fn row_unchecked(
         &self,
-        r: usize,
-        start: usize,
-        end: usize,
+        row: usize,
     ) -> impl IntoIterator<Item = T, IntoIter = impl Iterator<Item = T> + Send + Sync> {
-        // Safety: `r < self.height <= inner.height()`, and the column range is unchanged.
-        unsafe { self.inner.row_subseq_unchecked(r, start, end) }
+        // Safety: the prefix never exceeds the underlying matrix height.
+        unsafe { self.inner.row_unchecked(row) }
     }
 
-    unsafe fn row_subslice_unchecked(
-        &self,
-        r: usize,
-        start: usize,
-        end: usize,
-    ) -> impl Deref<Target = [T]> {
-        // Safety: `r < self.height <= inner.height()`, and the column range is unchanged.
-        unsafe { self.inner.row_subslice_unchecked(r, start, end) }
-    }
-
-    fn horizontally_packed_row<'a, P>(
-        &'a self,
-        r: usize,
-    ) -> (impl Iterator<Item = P> + Send + Sync, impl Iterator<Item = T> + Send + Sync)
-    where
-        P: PackedValue<Value = T>,
-        T: Clone + 'a,
-    {
-        self.inner.horizontally_packed_row(r)
+    unsafe fn row_slice_unchecked(&self, row: usize) -> impl Deref<Target = [T]> {
+        // Safety: the prefix never exceeds the underlying matrix height.
+        unsafe { self.inner.row_slice_unchecked(row) }
     }
 
     fn padded_horizontally_packed_row<'a, P>(
@@ -194,7 +172,9 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, const N: usize> PointQuotients<F, E
     ///
     /// Here `r = domain_size / matrix_height` is the lift factor for that matrix.
     ///
-    /// Returns evaluations grouped by commitment: `groups[group_idx][matrix_idx][col_idx]`
+    /// The optional tails belong to the final matrices in commitment order. Each
+    /// holds the row-major coefficients starting at the native prefix height.
+    /// Returns one row per matrix,
     /// where each element is a `FieldArray<EF, N>` containing evaluations at all N points.
     /// This batches N evaluation points together, using `columnwise_dot_product_batched<N>`
     /// for better cache utilization than N separate calls.
@@ -204,11 +184,12 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, const N: usize> PointQuotients<F, E
     /// share the same precomputed point quotients `1/(zⱼ − xᵢ)`.
     pub fn batch_eval_lifted<M: Matrix<F>>(
         &self,
-        matrices_groups: &[Vec<&M>],
+        matrices: &[&M],
         coset_points: &[F],
         log_blowup: u8,
+        tails: &[Vec<F>],
     ) -> RowList<FieldArray<EF, N>> {
-        let _span = trace_span!(target: "miden::vm::prove", "batch_eval_lifted", n_groups = matrices_groups.len()).entered();
+        let _span = trace_span!(target: "miden::vm::prove", "batch_eval_lifted", n_matrices = matrices.len()).entered();
         let n = coset_points.len();
         let d = n >> log_blowup as usize;
         let log_d = log2_strict_usize(d);
@@ -224,10 +205,8 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, const N: usize> PointQuotients<F, E
             point * t.div_2exp_u64(log_d as u64)
         });
 
-        let used_degrees: BTreeSet<usize> = matrices_groups
-            .iter()
-            .flat_map(|g| g.iter().map(|m| m.height() >> log_blowup as usize))
-            .collect();
+        let used_degrees: BTreeSet<usize> =
+            matrices.iter().map(|m| m.height() >> log_blowup).collect();
 
         // Compute factored barycentric weights for each point at each height:
         // aᵢⱼ(zⱼ) = point_quotient[i][j] − 1/zⱼ, with the shared zⱼ carried by
@@ -258,28 +237,42 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, const N: usize> PointQuotients<F, E
                 weights.into_iter().map(|w| (w.len(), w)).collect()
             });
 
-        // f(zⱼʳ) = sⱼ(zⱼ)·Σᵢ wᵢⱼ(zⱼ)·f(xᵢ)
-        // For each group, evaluate at all N points using columnwise_dot_product_batched
-        // Returns Vec<[EF; N]> where result[col][point] = eval of column col at point point
-        let all_evals: Vec<Vec<FieldArray<EF, N>>> = matrices_groups
+        // Interpolate the residue of each column on its native coset.
+        let mut all_evals: Vec<_> = matrices
             .iter()
-            .flat_map(|group| {
-                group.iter().map(|m| {
-                    let degree = m.height() >> log_blowup as usize;
-                    let weights = &barycentric_weights[&degree];
-                    let _guard =
-                        debug_span!(target: "miden::vm::prove", "evaluate matrix", height = weights.len(), width = m.width())
-                            .entered();
-                    let coset_rows = RowPrefix { inner: *m, height: degree };
-                    let mut results = coset_rows.columnwise_dot_product_batched(weights);
-                    for batch_evals in results.iter_mut() {
-                        *batch_evals *= barycentric_scalings;
-                    }
-                    results
-                })
+            .map(|&inner| {
+                let height = inner.height() >> log_blowup;
+                let width = inner.width();
+                let _guard =
+                    debug_span!(target: "miden::vm::prove", "evaluate matrix", height, width)
+                        .entered();
+                let prefix = RowPrefix { inner, height };
+                let mut results =
+                    prefix.columnwise_dot_product_batched(&barycentric_weights[&height]);
+                for value in &mut results {
+                    *value *= barycentric_scalings;
+                }
+                results
             })
             .collect();
 
+        // The m-row prefix interpolates P mod (X^m - g^d). At z^r, where r = d/m,
+        // the missing term is (z^d - g^d) T(z^r). Only the private matrices have tails.
+        if !tails.is_empty() {
+            let factor = self.points.map(|z| z.exp_power_of_2(log_d) - shift.exp_power_of_2(log_d));
+            let skip = all_evals.len() - tails.len();
+            let private = matrices[skip..].iter();
+            for ((matrix, evals), tail) in private.zip(&mut all_evals[skip..]).zip(tails) {
+                let high = RowMajorMatrixView::new(tail, matrix.width());
+                let points = self.points.exp_power_of_2(log2_strict_usize(n / matrix.height()));
+                let weights: Vec<_> = points.shifted_powers(factor).take(high.height()).collect();
+                for (eval, correction) in
+                    evals.iter_mut().zip(high.columnwise_dot_product_batched(&weights))
+                {
+                    *eval += correction;
+                }
+            }
+        }
         RowList::from_rows(&all_evals)
     }
 }
@@ -341,7 +334,9 @@ mod tests {
             let lifted_shift = shift.exp_power_of_2(log_scaling);
 
             // Generate random polynomial coefficients and pad to LDE size
-            let mut coeffs_values = RowMajorMatrix::<Felt>::rand(rng, poly_degree, width).values;
+            let mut coeffs_values =
+                RowMajorMatrix::<Felt>::rand(rng, poly_degree + 3, width).values;
+            let tail = coeffs_values[poly_degree * width..].to_vec();
             coeffs_values.resize(lde_height * width, Felt::ZERO);
             let padded_coeffs = RowMajorMatrix::new(coeffs_values, width);
 
@@ -364,9 +359,10 @@ mod tests {
             let quotient =
                 PointQuotients::<Felt, QuadFelt, 1>::new(FieldArray([z]), &coset_points_br);
             let result = quotient.batch_eval_lifted(
-                &[vec![&dummy_matrix, &evals_br]],
+                &[&dummy_matrix, &evals_br],
                 &coset_points_br,
                 log_blowup,
+                &[tail],
             );
             // Skip the 1-column dummy, unwrap FieldArray<EF, 1> → EF
             let our_evals: Vec<QuadFelt> =
@@ -425,7 +421,7 @@ mod tests {
         let evals_br = evals_std.clone().bit_reverse_rows();
 
         // Our barycentric evaluation (no lifting since lde_height = n)
-        let result = quotient.batch_eval_lifted(&[vec![&evals_br]], &coset_points_br, log_blowup);
+        let result = quotient.batch_eval_lifted(&[&evals_br], &coset_points_br, log_blowup, &[]);
         // Unwrap FieldArray<EF, 1> → EF
         let our_evals: Vec<QuadFelt> = result.as_slice().iter().map(|arr| arr[0]).collect();
 
@@ -449,8 +445,6 @@ mod tests {
     /// calls.
     #[test]
     fn point_quotients_matches_single_point() {
-        use alloc::vec::Vec;
-
         use p3_matrix::Matrix;
 
         let rng = &mut SmallRng::seed_from_u64(999);
@@ -487,17 +481,17 @@ mod tests {
             NaiveDft.coset_dft_batch(RowMajorMatrix::new(coeffs2, width), lifted_shift_2);
         let evals2_br: RowMajorMatrix<Felt> = evals2_std.bit_reverse_rows().to_row_major_matrix();
 
-        let matrices_groups: Vec<Vec<&RowMajorMatrix<Felt>>> = vec![vec![&evals1_br, &evals2_br]];
+        let matrices = [&evals1_br, &evals2_br];
 
         // --- Single-point evaluation using PointQuotients<1> (baseline) ---
         let sq1 = PointQuotients::<Felt, QuadFelt, 1>::new(FieldArray([z1]), &coset_points_br);
         let sq2 = PointQuotients::<Felt, QuadFelt, 1>::new(FieldArray([z2]), &coset_points_br);
-        let single_evals1 = sq1.batch_eval_lifted(&matrices_groups, &coset_points_br, log_blowup);
-        let single_evals2 = sq2.batch_eval_lifted(&matrices_groups, &coset_points_br, log_blowup);
+        let single_evals1 = sq1.batch_eval_lifted(&matrices, &coset_points_br, log_blowup, &[]);
+        let single_evals2 = sq2.batch_eval_lifted(&matrices, &coset_points_br, log_blowup, &[]);
 
         // --- Multi-point evaluation ---
         let mq = PointQuotients::<Felt, QuadFelt, 2>::new(FieldArray([z1, z2]), &coset_points_br);
-        let multi_evals = mq.batch_eval_lifted(&matrices_groups, &coset_points_br, log_blowup);
+        let multi_evals = mq.batch_eval_lifted(&matrices, &coset_points_br, log_blowup, &[]);
 
         // Verify point_quotient matches
         for (i, (sq1_q, sq2_q)) in
@@ -572,11 +566,11 @@ mod tests {
         let evals2_br: RowMajorMatrix<Felt> =
             evals2_std.clone().bit_reverse_rows().to_row_major_matrix();
 
-        let matrices_groups: Vec<Vec<&RowMajorMatrix<Felt>>> = vec![vec![&evals1_br, &evals2_br]];
+        let matrices = [&evals1_br, &evals2_br];
 
         // Evaluate at both points using PointQuotients<2>
         let pq = PointQuotients::<Felt, QuadFelt, 2>::new(FieldArray([z1, z2]), &coset_points_br);
-        let result = pq.batch_eval_lifted(&matrices_groups, &coset_points_br, log_blowup);
+        let result = pq.batch_eval_lifted(&matrices, &coset_points_br, log_blowup, &[]);
         let rows: Vec<&[FieldArray<QuadFelt, 2>]> = result.iter_rows().collect();
         assert_eq!(rows.len(), 2, "expected 2 matrix rows");
 
