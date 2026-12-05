@@ -2,7 +2,7 @@
 //!
 //! Exercises the branch in the prover loop where an AIR's native quotient degree
 //! `D_j` is strictly less than the global `D_max`, so the prover divides on the
-//! native domain and then `upsample_evals` lifts the resulting quotient evaluations.
+//! native domain and lifts the resulting coefficients into the batch accumulator.
 
 extern crate alloc;
 
@@ -227,7 +227,7 @@ fn one_chunk_quadratic_quotient_proves() {
     prove_and_verify_statement(prover_statement);
 }
 
-fn run_upsample_case(low_power: u64, low_height: usize, high_power: u64, high_height: usize) {
+fn run_mixed_degree_case(low_power: u64, low_height: usize, high_power: u64, high_height: usize) {
     let low = PowerAir { power: low_power };
     let high = PowerAir { power: high_power };
 
@@ -241,22 +241,22 @@ fn run_upsample_case(low_power: u64, low_height: usize, high_power: u64, high_he
 }
 
 #[test]
-fn upsample_fires_on_d5_under_d9() {
-    run_upsample_case(5, 16, 9, 16);
+fn mixed_degrees_at_equal_heights() {
+    run_mixed_degree_case(5, 16, 9, 16);
 }
 
 #[test]
-fn upsample_fires_low_degree_on_taller_trace() {
-    run_upsample_case(2, 64, 9, 16);
+fn low_degree_on_taller_trace() {
+    run_mixed_degree_case(2, 64, 9, 16);
 }
 
 #[test]
-fn upsample_fires_high_degree_on_taller_trace() {
-    run_upsample_case(2, 16, 9, 64);
+fn high_degree_on_taller_trace() {
+    run_mixed_degree_case(2, 16, 9, 64);
 }
 
 #[test]
-fn upsample_fires_with_periodic_columns() {
+fn mixed_degrees_with_periodic_columns() {
     let low = PeriodicPowerAir { power: 3 };
     let high = PeriodicPowerAir { power: 5 };
 
