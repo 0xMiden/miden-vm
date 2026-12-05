@@ -24,7 +24,7 @@ use crate::{
     prover::{
         ProverError,
         blinding::{Blinding, matrix_size, salt_matrix},
-        lde::ExpandedCoefficientDft,
+        lde::{ExpandedCoefficientDft, coefficient_lde},
     },
 };
 
@@ -117,8 +117,7 @@ where
 /// Traces must be sorted by height in ascending order. Each trace is lifted to
 /// the max LDE domain using the appropriate nested coset shift.
 ///
-/// The DFT output is wrapped in `BitReversedMatrixView` (zero-cost view) and
-/// passed directly to the LMCS — no materialization needed.
+/// The per-coset FFT writes rows in bit-reversed order for the LMCS.
 ///
 /// Returns a [`Committed`] wrapper providing:
 /// - Commitment root via [`Committed::root()`]
@@ -218,7 +217,7 @@ where
                 dft.coset_lde_batch_with_blocks(trace, log_blowup, shift, |_, _| {}, make_consumer)
                     .bit_reverse_rows()
             } else {
-                dft.coset_lde_batch(trace, log_blowup, shift).bit_reverse_rows()
+                coefficient_lde(dft.idft_batch(trace), &[], *domain, None).0
             }
         })
 }

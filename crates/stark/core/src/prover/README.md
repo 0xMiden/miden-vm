@@ -167,11 +167,9 @@ Implementation-wise:
 
 ### Folding per-AIR quotients
 
-For AIR $j$, let $D_j$ be the quotient degree factor required by its
-constraints. The expensive part of proving is evaluating constraints across a
-domain. We avoid the global $gJ$ entirely: each AIR is divided locally on its
-native coset, and the per-AIR quotient evaluations are then folded together via
-cyclic lifting.
+Each AIR divides its folded numerator by the vanishing polynomial on its
+native quotient coset. The prover then combines the quotient coefficients
+directly in the global polynomial.
 
 This is the implementation form of the older "lift numerators, divide once on
 $gJ$" identity. The two views agree because, with $Y = X^{r_j}$,
@@ -191,39 +189,18 @@ Lifting the small quotient $Q_j$ by $X \mapsto X^{r_j}$ produces exactly what
 the lifted numerator would have produced after a global division by $Z_H$. So
 we may divide AIR-by-AIR on the small domain and fold afterwards.
 
-Write $gJ_j$ for AIR $j$'s native quotient coset of size $n_j D_j$. After
-degree extension it is evaluated on the corresponding size-$n_j D_{\max}$
-target coset used for cyclic lifting into $gJ$. The procedure for each AIR is:
-
-1. Evaluate the $\alpha$-folded constraint numerator on $gJ_j$.
-
-2. Divide by $Z_{H^{r_j}}(X) = X^{n_j} - 1$ on $gJ_j$ to obtain $Q_j$ on $gJ_j$.
-
-3. If AIR $j$ requires a smaller quotient degree factor than the batch maximum
-   ($D_j < D_{\max}$), low-degree extend $Q_j$ from $gJ_j$ (size $n_j D_j$) to
-   the size-$n_j D_{\max}$ target coset — same polynomial, denser sampling on
-   the coset chosen so that the next step's cyclic extension lands on $gJ$.
-
-4. Lift the running accumulator from its current size $L$ onto $n_j D_{\max}$
-   by cyclic extension:
+For ordinary proofs, interpolate $Q_j$ on its native coset $gJ_j$ of size
+$n_j D_j$. With $k$ AIRs numbered from zero in commitment order, the combined
+quotient is
 
 $$
-\mathrm{lift}_{r}(v)\lbrack i\rbrack = v\lbrack i \bmod L\rbrack,\quad i \in \lbrack 0, r L),
-\qquad r = n_j D_{\max} / L,
+Q(X) = \sum_{j=0}^{k-1} \beta^{k-1-j} Q_j(X^{r_j}).
 $$
 
-   and Horner-fold $Q_j$ in:
-
-$$
-\mathrm{acc} \leftarrow \mathrm{lift}_{r}(\mathrm{acc}) \cdot \beta + Q_j.
-$$
-
-Cyclic extension matches $X \mapsto X^{r}$ on two-adic cosets: iterating a
-size-$rL$ coset in natural order and raising each point to the $r$-th power
-cycles through its size-$L$ image coset, repeating each value $r$ times. So
-copying entries by $i \bmod L$ on the target buffer evaluates the lifted
-polynomial in the right places. After all AIRs are folded in, the accumulator
-holds the combined quotient $Q$ on the global $gJ$ of size $N D_{\max}$.
+Coefficient $i$ of $Q_j$ contributes to index $i r_j$ of the accumulator with
+weight $\beta^{k-1-j}$. For example, a half-height trace contributes only to
+even indices. This preserves the verifier's Horner weights and avoids extending
+each AIR's evaluations to the maximum quotient degree.
 
 ### Vanishing division (periodicity trick)
 
@@ -244,9 +221,8 @@ $$
 So division by $Z_{H^{r_j}}$ on $gJ_j$ batch-inverts those $D_j$ values once and
 indexes them by $i \bmod D_j$ — only $D_j$ inversions, not $n_j D_j$.
 
-### Quotient commitment (fused scaling)
+### Quotient commitment
 
-After all AIRs are folded in we have $Q$ evaluated on $gJ$ in natural order.
 We commit to LDE evaluations of the $D_{\max}$ degree-$<N$ chunks
 $q_0,\dots,q_{D_{\max}-1}$ on $gK$.
 
@@ -259,16 +235,16 @@ $$
 and $q_t$ is the unique degree-$<N$ polynomial agreeing with $Q$ on
 $g\,\omega_J^t\,H$.
 
-The `commit_quotient` pipeline computes LDE commitments via fused scaling:
+On coset $t$, $X^N$ is the constant $a_t = (g\,\omega_J^t)^N$.
+Split the ordinary quotient into consecutive blocks $B_j$ of $N$ coefficients.
+Then
 
-1. Reshape $Q(gJ)$ into an $N \times D_{\max}$ matrix; column $t$ is $Q$ on
-   $g\,\omega_J^t\,H$.
-2. Batched iDFT over $H$ (treating each column as if on $H$), yielding
-   coefficients with an extra $(g\,\omega_J^t)^k$ factor.
-3. Multiply row $k$, column $t$ by $(\omega_J^t)^{-k}$ so coefficients become
-   "$g^k$-shifted but $t$-independent".
-4. Zero-pad from $N$ to $N B$ and run a plain (non-coset) DFT. The $g^k$
-   factor baked into coefficients produces evaluations on $gK$.
+$$
+Q(X) = \sum_j X^{Nj} B_j(X), \qquad
+q_t(X) = \sum_j a_t^j B_j(X).
+$$
 
-This avoids $D_{\max}$ separate coset DFTs and aligns with how the verifier
-reconstructs $Q(z)$ from the opened chunk values.
+A batched coset DFT across the blocks evaluates these sums for every $t$.
+The prover transposes the result into one column per chunk, flattens the
+extension elements into base-field columns, and evaluates the chunks on
+$gK$ with the same per-coset FFT used for trace commitments.

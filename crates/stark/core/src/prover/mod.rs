@@ -266,34 +266,22 @@ where
     };
 
     // 1. Commit all main traces (trace order — ascending height).
-    //
-    // Clone with blowup × capacity so the DFT resize doesn't reallocate.
-    let main_traces: Vec<_> = trace_order
+    let main_traces = trace_order
         .instance_indices()
         .iter()
-        .zip(&instance_domains)
-        .map(|(&instance_idx, domain)| {
-            let trace = &traces[instance_idx as usize];
-            let src = &trace.values;
-            let capacity = if blinding.is_some() {
-                src.len()
-            } else {
-                blinding::matrix_size::<F>(domain.lde_height(), trace.width())?
-            };
-            let mut values = Vec::with_capacity(capacity);
+        .map(|&i| {
+            let trace = &traces[i as usize];
+            // Copy only the native rows. Each coset writes directly into the LDE allocation.
             #[cfg(feature = "concurrent")]
-            if current_num_threads() == 1 {
-                values.extend_from_slice(src);
-            } else {
-                // Indexed collection preserves row-major order while first-touching pages across
-                // the Rayon pool.
-                src.par_iter().copied().collect_into_vec(&mut values);
+            if current_num_threads() > 1 {
+                return RowMajorMatrix::new(
+                    trace.values.par_iter().copied().collect(),
+                    trace.width(),
+                );
             }
-            #[cfg(not(feature = "concurrent"))]
-            values.extend_from_slice(src);
-            Ok(RowMajorMatrix::new(values, trace.width()))
+            trace.clone()
         })
-        .collect::<Result<_, ProverError>>()?;
+        .collect();
     let main_committed = trace_span!(target: "miden::vm::prove", "commit to main traces")
         .in_scope(|| commit_traces(config, &instance_domains, main_traces, blinding.as_mut()))?;
     channel.send_commitment(main_committed.root());

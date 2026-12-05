@@ -1,25 +1,18 @@
-//! Quotient polynomial helpers used by the prover's per-AIR pipeline.
-//!
-//! - [`upsample_evals`]: Low-degree extend coset evaluations onto a larger two-adic coset (the
-//!   constraint-degree axis: `D_j -> D_max`, same polynomial, denser evaluations).
-//! - [`cyclic_extend_and_accumulate`]: Lift the running accumulator along the trace-height axis
-//!   (`n_j -> N`) by cyclic repetition, and Horner-fold a new AIR's contribution in via beta.
-//! - [`commit_quotient`]: Decompose Q(gJ) into chunks and commit on gK.
+//! Ordinary proofs lift quotient coefficients directly into the batch accumulator.
+//! Blinded proofs combine selected coset evaluations before recovering the masked chunks.
 
 mod compact;
 pub(super) mod eligibility;
 
-use alloc::{format, vec, vec::Vec};
+use alloc::{vec, vec::Vec};
 
-use p3_dft::{Layout, TwoAdicSubgroupDft};
+use p3_dft::TwoAdicSubgroupDft;
 use p3_field::{
     BasedVectorSpace, ExtensionField, Field, TwoAdicField, par_add_scaled_slice_in_place,
     par_scale_slice_in_place,
 };
 use p3_matrix::{bitrev::BitReversibleMatrix, dense::RowMajorMatrix};
 use p3_maybe_rayon::prelude::*;
-use p3_util::{log2_strict_usize, reverse_bits_len};
-use tracing::trace_span;
 
 use super::{
     ProverError,
@@ -38,7 +31,7 @@ use crate::{
     },
 };
 
-/// Folded quotient evaluations in the same coset order the chunk encoder will consume.
+/// Ordinary quotients hold lifted coefficients. Blinded quotients hold the selected evaluations.
 pub(super) struct QuotientSamples<EF> {
     cosets: QuotientCosets,
     values: Vec<EF>,
@@ -73,7 +66,7 @@ where
     SC: StarkConfig<F, EF>,
     <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
 {
-    /// Fold the AIR quotients in commitment order on a grid large enough for every AIR.
+    /// Aggregate ordinary quotients in coefficient form and blinded quotients on selected cosets.
     pub(super) fn aggregate(
         &self,
         degree: u8,
@@ -84,6 +77,23 @@ where
     ) -> Result<QuotientSamples<EF>, ProverError> {
         let setup_slots =
             self.order.preprocessed_trace_index_for_air::<F, EF, _>(self.statement.airs());
+        if extra_capacity == 0 {
+            // Lift each native quotient by X -> X^(L/m), retaining its Horner weight.
+            let mut acc = EF::zero_vec(matrix_size::<EF>(height, 1)?);
+            for position in self.order.positions(&setup_slots) {
+                let native = self.domains[position.private];
+                let lift = (height >> degree) / native.trace_height();
+                let weight = beta.exp_u64((self.domains.len() - 1 - position.private) as u64);
+                let values = self.evaluate(position, 0, QuotientCosets::All)?;
+                let q = self.config.dft().coset_idft_algebra(values, native.lde_shift());
+                debug_assert!(q.len() <= acc.len() / lift);
+                acc.par_chunks_mut(lift)
+                    .zip(q.par_iter())
+                    .for_each(|(row, &c)| row[0] += c * weight);
+            }
+            return Ok(QuotientSamples { cosets, values: acc });
+        }
+
         let mut accumulator = Vec::new();
         for position in self.order.positions(&setup_slots) {
             let air_degree = self.degrees[position.air];
@@ -105,7 +115,7 @@ where
             };
             cyclic_extend_and_accumulate(&mut accumulator, evals, beta);
         }
-        // An ordinary proof can declare a capacity above every native height.
+        // The declared capacity can exceed every native height.
         let height = cosets.sample_count(height);
         if accumulator.len() < height {
             matrix_size::<EF>(height, 1)?;
@@ -273,29 +283,8 @@ pub(super) fn cyclic_extend_and_accumulate<EF: Field>(
 // Quotient decomposition + commitment
 // ============================================================================
 
-/// Commit the quotient polynomial by splitting across the `D` quotient cosets.
-///
-/// In ordinary mode the quotient is evaluated on the quotient coset `gJ` of size
-/// `N·D` (N = trace height, D = constraint degree). We view `J` as `D` disjoint
-/// `H`-cosets: `J = ⋃_{t=0..D−1} ω_Jᵗ·H`. Reshaping `Q(gJ)` into an `N×D`
-/// matrix makes column `t` the evaluations of a degree-`< N` polynomial qₜ on the
-/// coset `g·ω_Jᵗ·H`.
-///
-/// We commit to all qₜ by LDE-extending them to the PCS domain `gK` (size `N·B`) and
-/// hashing the resulting matrix. Naïvely this would require `D` separate coset-iDFT /
-/// coset-DFT pairs (one per chunk). The "fused scaling" trick below collapses all of
-/// them into a single plain iDFT, a diagonal scaling pass, and one plain DFT:
-///
-/// - a plain iDFT on each column yields coefficients multiplied by `(g·ω_Jᵗ)ᵏ` (the inverse coset
-///   shift is absorbed into the coefficients),
-/// - multiplying by `(ω_J⁻ᵏ)ᵗ` removes the per-chunk shift ω_Jᵗ while keeping the common factor gᵏ
-///   baked in,
-/// - a plain (unshifted) forward DFT then evaluates directly on the shifted coset `gK`, because gᵏ
-///   already accounts for the coset offset.
-///
-/// In blinded mode the encoder also needs the quotient above degree `N·D - 1` to
-/// correlate the chunk masks. It recovers these coefficients from the extra coset
-/// in compact mode or by interpolating the full doubled grid in the fallback.
+/// Commit the ordinary quotient from its coefficients. A blinded quotient additionally
+/// recovers the overflow from selected cosets or the full doubled grid to correlate the masks.
 pub(super) fn commit_quotient<F, EF, SC>(
     config: &SC,
     samples: QuotientSamples<EF>,
@@ -309,15 +298,16 @@ where
     EF: ExtensionField<F>,
     SC: StarkConfig<F, EF>,
 {
-    let QuotientSamples { cosets, values: q_evals } = samples;
+    let QuotientSamples { cosets, values } = samples;
     let height = pcs.lde_height();
     let width = reconstruction.quotient_degree() * EF::DIMENSION;
     let elements = matrix_size::<F>(height, width)?;
     let Some(blinding) = blinding else {
-        let lde = quotient_chunk_lde(config, q_evals, reconstruction);
+        let lde = quotient_chunk_lde_from_coefficients(config, values, reconstruction);
         return Ok(Committed::new(config.lmcs().build_aligned_tree(vec![lde])));
     };
 
+    let q_evals = values;
     let mut chunks = match cosets {
         QuotientCosets::All => blinded_chunk_coefficients(
             config.dft(),
@@ -441,77 +431,34 @@ where
     )
 }
 
-pub fn quotient_chunk_lde<F, EF, SC>(
+/// Decompose an ordinary quotient in coefficient form and evaluate its chunks on the PCS grid.
+pub fn quotient_chunk_lde_from_coefficients<F, EF, SC>(
     config: &SC,
-    q_evals: Vec<EF>,
+    q: Vec<EF>,
     domain: &EvaluationDomain<F>,
-) -> <SC::Dft as TwoAdicSubgroupDft<F>>::Evaluations
+) -> p3_matrix::bitrev::BitReversedMatrixView<RowMajorMatrix<F>>
 where
     F: TwoAdicField,
     EF: ExtensionField<F>,
     SC: StarkConfig<F, EF>,
 {
-    let n = domain.trace_height();
-    let d = domain.quotient_degree();
-    let lde_height = domain.lifted().lde_height();
-
-    debug_assert_eq!(q_evals.len(), n * d, "q_evals length must equal N · D");
-    // D ≤ B (i.e. lde_height ≥ N · D) is enforced by `EvaluationDomain::new`.
-
-    // ═══════════════════════════════════════════════════════════════════════
-    // Step 0: Reshape to N × D and flatten EF → F
-    // ═══════════════════════════════════════════════════════════════════════
-    // q_evals[r·D + t] = Q(g·ω_Jᵗ·ω_Hʳ), so column t gives qₜ evaluated on the
-    // coset g·ω_Jᵗ·H. The commitment is base-valued and the iDFT/DFT are
-    // F-linear, so flattening to the base field commutes with both.
-    let base_width = d * EF::DIMENSION;
-    let coeffs =
-        RowMajorMatrix::new(<EF as BasedVectorSpace<F>>::flatten_to_base(q_evals), base_width);
-
-    // ═══════════════════════════════════════════════════════════════════════
-    // Steps 1–4: fused iDFT over H → coefficient scaling → coset LDE onto gK
-    // ═══════════════════════════════════════════════════════════════════════
-    // `coset_lde_batch_with_transform` runs the iDFT, applies `transform` to the
-    // coefficient buffer, zero-pads by `added_bits`, then evaluates on the
-    // coset. The iDFT treats each column as evaluations on H, producing shifted
-    // coefficients c_hat[k, t] = a[k, t]·(g·ω_Jᵗ)ᵏ. `transform` multiplies by
-    // (ω_Jᵗ)⁻ᵏ, removing the per-coset shift ω_Jᵗ while keeping gᵏ baked in, so a
-    // shift-1 LDE then evaluates directly on the shifted coset gK.
-    let added_bits = log2_strict_usize(lde_height) - log2_strict_usize(n);
-    let omega_j_inv = domain.subgroup().generator_inverse();
-    let row_bases: Vec<F> = omega_j_inv.powers().take(n).collect();
-    let log_n = log2_strict_usize(n);
-
-    trace_span!(target: "miden::vm::prove", "quotient LDE", dims = %format!("{lde_height}x{base_width}")).in_scope(|| {
-            config.dft().coset_lde_batch_with_transform(
-                coeffs,
-                added_bits,
-                F::ONE,
-                |buf, layout| {
-                    // Row r holds coefficient index k — bit-reversed when the buffer is in
-                    // bit-reversed layout. Multiply column t (each spanning `EF::DIMENSION`
-                    // flattened base columns) by (ω_J⁻ᵏ)ᵗ.
-                    let width = buf.width;
-                    buf.values.par_chunks_mut(width).enumerate().for_each(|(r, row)| {
-                        let k = match layout {
-                            Layout::Natural => r,
-                            Layout::BitReversed => reverse_bits_len(r, log_n),
-                        };
-                        let row_base = row_bases[k];
-                        let mut scale = F::ONE;
-                        // `EF::DIMENSION` cannot be used as an `as_chunks_mut` const argument
-                        // while generic const expressions remain unsupported.
-                        #[allow(clippy::chunks_exact_to_as_chunks)]
-                        for chunk in row.chunks_exact_mut(EF::DIMENSION) {
-                            for val in chunk {
-                                *val *= scale;
-                            }
-                            scale *= row_base;
-                        }
-                    });
-                },
-            )
-        })
+    let rows = domain.trace_height();
+    let width = domain.quotient_degree();
+    debug_assert_eq!(q.len(), domain.size());
+    // Evaluate the blocks of L coefficients as a polynomial in X^L at each node.
+    let residues = config.dft().coset_dft_algebra_batch(
+        RowMajorMatrix::new(q, rows),
+        domain.recomposition_inputs().first_shift,
+    );
+    let mut coeffs = EF::zero_vec(domain.size());
+    residues.transpose_into(&mut p3_matrix::dense::RowMajorMatrixViewMut::new(&mut coeffs, width));
+    let chunks = RowMajorMatrix::new(
+        <EF as BasedVectorSpace<F>>::flatten_to_base(coeffs),
+        width * EF::DIMENSION,
+    );
+    super::lde::coefficient_lde(chunks, &[], *domain.lifted(), None)
+        .0
+        .bit_reverse_rows()
 }
 
 #[cfg(test)]
@@ -520,7 +467,7 @@ mod tests {
 
     use p3_dft::{NaiveDft, TwoAdicSubgroupDft};
     use p3_field::{Field, PrimeCharacteristicRing};
-    use p3_matrix::dense::RowMajorMatrix;
+    use p3_matrix::{Matrix, dense::RowMajorMatrix};
 
     use super::upsample_evals;
     use crate::testing::configs::goldilocks_poseidon2::{Felt, QuadFelt};
@@ -736,5 +683,37 @@ mod tests {
         let evals = coeffs(8);
         let out = upsample_evals::<Felt, QuadFelt, _>(&NaiveDft, evals.clone(), 0);
         assert_eq!(out, evals);
+    }
+
+    #[test]
+    fn ordinary_chunks_recover_quotient_evaluations_on_each_coset() {
+        use p3_field::BasedVectorSpace;
+
+        use super::{Coset, LiftedDomain, quotient_chunk_lde_from_coefficients};
+        use crate::testing::configs::goldilocks_poseidon2::test_config;
+
+        let config = test_config();
+        for log_d in [0, 1, 3] {
+            let domain = LiftedDomain::<Felt>::try_canonical(4, 3).unwrap();
+            let grid = domain.evaluation_domain(log_d);
+            let q: Vec<_> = (0..grid.size())
+                .map(|i| {
+                    QuadFelt::from_basis_coefficients_fn(|limb| Felt::from_usize(2 * i + limb))
+                })
+                .collect();
+            let evals = NaiveDft.coset_dft_algebra(q.clone(), grid.shift());
+            let chunks = quotient_chunk_lde_from_coefficients(&config, q, &grid);
+            // Column j is Q modulo X^L - a_j. It agrees with Q at the original
+            // points g ω_(DL)^j H_L even when the PCS grid is denser.
+            let stride = domain.lde_height() / grid.size();
+            for (i, q) in evals.into_iter().enumerate() {
+                let row = chunks.row_slice(i * stride).unwrap();
+                let j = i % grid.quotient_degree();
+                assert_eq!(
+                    QuadFelt::from_basis_coefficients_slice(&row[2 * j..2 * j + 2]),
+                    Some(q)
+                );
+            }
+        }
     }
 }

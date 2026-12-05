@@ -84,8 +84,8 @@ The steps below describe the ordinary path and the shared round order.
 1. **Validate and bind instance shape** — Validate runtime inputs, call
    `Statement::observe`, then observe the instance count and log trace heights
    in instance order.
-2. **Commit main traces** — LDE each trace on its lifted coset, bit-reverse
-   rows, build LMCS tree. Send root.
+2. **Commit main traces** — Evaluate each trace on its lifted coset in bit-reversed
+   order, build the LMCS tree and send its root.
 3. **Sample randomness** — Squeeze auxiliary randomness from the Fiat-Shamir
    channel. Build and commit auxiliary traces.
 4. **Sample challenges** — `alpha` (constraint folding) and `beta`
@@ -94,10 +94,10 @@ The steps below describe the ordinary path and the shared round order.
    evaluate AIR constraints on that AIR's native quotient domain using
    SIMD-packed arithmetic and divide by its trace vanishing polynomial.
    Produces Q_j per trace.
-6. **Accumulate quotients** — Fold across traces:
-   `acc = cyclic_extend(acc) * beta + Q_j`.
-7. **Commit quotient** — Decompose Q into D chunks via fused iDFT + coefficient
-   scaling + flatten + DFT pipeline. Commit via LMCS.
+6. **Accumulate quotients** — Interpolate each quotient on its native grid and add
+   its weighted coefficients at the lifted indices.
+7. **Commit quotient** — Compute the residues of Q on the D reconstruction cosets,
+   evaluate the resulting chunks on the LDE domain and commit via LMCS.
 8. **Sample OOD point z** — Rejection-sampled to lie outside H and the LDE
    coset.
 9. **Open via PCS** — Delegate to the internal `pcs` modules.
@@ -144,28 +144,27 @@ constraint count ahead of time.
 
 ### Cross-Trace Accumulation
 
-Per-AIR quotients from traces of increasing height are combined:
+For AIR `j` in commitment order, divide the folded numerator by its trace
+vanishing polynomial on the native quotient coset. Interpolating there gives
+the coefficients of `Q_j`. With `k` AIRs, native height `n_j` and batch height
+`N`, the combined polynomial is
 
 ```
-acc = cyclic_extend(acc) * beta + Q_j
+Q(X) = sum_j beta^(k - 1 - j) * Q_j(X^(N/n_j))
 ```
 
-where `Q_j` is the AIR's folded constraint numerator divided by its trace
-vanishing polynomial on the native quotient coset `gJ_j`. If an AIR uses a
-smaller quotient degree than the batch maximum, `Q_j` is first low-degree
-extended along the quotient-degree axis. `cyclic_extend` then repeats the
-accumulator via modular indexing (`i & (len - 1)`) to match the next trace's
-quotient domain size.
-
-Vanishing division is therefore per-AIR, not a final global division pass.
+Coefficient `i` of `Q_j` contributes directly to index `i * (N/n_j)` of the
+accumulator. This avoids extending each quotient to the maximum degree grid.
 
 ### Quotient Decomposition
 
-The quotient polynomial Q of degree `N * D - 1` is decomposed into D chunks
-`q_0, ..., q_{D-1}` of degree `N - 1`:
+For ordinary proofs, split Q into D consecutive blocks of N coefficients.
+Evaluating the blocks as a polynomial in `X^N` at each node `a_t` gives the
+degree-below-N residue on the corresponding reconstruction coset.
 
 ```
-Q(X) = q_0(X^D) + X * q_1(X^D) + ... + X^{D-1} * q_{D-1}(X^D)
+Q(X) = sum_j X^(j*N) * B_j(X)
+q_t(X) = Q(X) mod (X^N - a_t) = sum_j a_t^j * B_j(X)
 ```
 
 The prover commits evaluations of each `q_t` over the LDE domain. The
@@ -190,9 +189,8 @@ at `y_j`, and the opened trace values already correspond to `p_j(y_j)`.
   use extension field arithmetic.
 - **Horner folding** — Constraint accumulation via `acc = acc * alpha + C_i`
   avoids precomputing and storing alpha powers.
-- **Fused quotient pipeline** — iDFT, coefficient scaling by `(omega^t)^{-k}`,
-  flatten to base field, zero-pad, forward DFT — all in one pass, no redundant
-  coset operations.
+- **Per-coset FFT** — Evaluate each coset independently, writing its rows
+  directly in the bit-reversed order used by the commitment.
 - **Periodic vanishing exploit** — On each AIR's quotient coset `gJ_j`,
   `Z_{H_j}(x)` takes only `D_j` distinct values; batch inverse computes those
   once.
@@ -200,8 +198,6 @@ at `y_j`, and the opened trace values already correspond to `p_j(y_j)`.
   natural-order view of committed LDE data without copying.
 - **Efficient periodic columns** — Only `max_period * blowup` LDE values
   stored per periodic table; accessed via modular indexing.
-- **Cyclic extension** — Cross-trace accumulation uses bitwise AND for
-  modular indexing (power-of-two sizes).
 - **Parallel execution** — Rayon parallelism throughout constraint evaluation
   and per-AIR quotient division (gated by `concurrent` feature).
 
@@ -232,7 +228,7 @@ at `y_j`, and the opened trace values already correspond to `p_j(y_j)`.
 | `src/prover/commit.rs` | `Committed` — LDE, bit-reverse, LMCS tree construction |
 | `src/prover/constraints/` | Constraint evaluation (SIMD) and layout discovery |
 | `src/prover/periodic.rs` | `PeriodicLde` — precomputed periodic column LDEs |
-| `src/prover/quotient.rs` | Quotient upsampling, cyclic extension, and commitment |
+| `src/prover/quotient.rs` | Native quotient interpolation, coefficient lifting, and commitment |
 | `src/verifier/mod.rs` | `verify` — orchestration and identity check |
 | `src/verifier/constraints.rs` | `ConstraintFolder` — OOD constraint evaluation, quotient reconstruction |
 | `src/verifier/periodic.rs` | `PeriodicPolys` — polynomial coefficients for OOD evaluation |
