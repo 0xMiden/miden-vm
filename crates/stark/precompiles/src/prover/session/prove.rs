@@ -2,7 +2,10 @@
 
 use alloc::{vec, vec::Vec};
 
-use miden_air::precompiles::{ChipletAir, ChipletMultiAir, policy::precompile_pcs_params};
+use miden_air::precompiles::{
+    ChipletAir, ChipletMultiAir,
+    policy::{precompile_grinding, precompile_pcs_params},
+};
 #[cfg(test)]
 use miden_core::utils::RowMajorMatrix;
 use miden_core::{
@@ -15,7 +18,7 @@ use miden_stark::check_constraints;
 use miden_stark::{
     Preprocessed, ProverInstance, StarkConfig,
     air::{ProverStatement, Statement},
-    config::{blake3_256_config, keccak_config, observe_protocol_params},
+    config::{blake3_256_config, keccak_config, protocol_challenger},
     lmcs::Lmcs as LmcsTrait,
     proof::{StarkOutput, StarkProofData},
 };
@@ -63,17 +66,20 @@ impl SessionTraces {
         let params = precompile_pcs_params();
         match hash_fn {
             HashFunction::Blake3_256 => {
-                let config = blake3_256_config(params, PRECOMPILE_RELATION_DIGEST);
+                let config =
+                    blake3_256_config(params, precompile_grinding(), PRECOMPILE_RELATION_DIGEST);
                 let preprocessed = preprocessed::blake3();
                 self.prove_stark_with_config(&config, &preprocessed, hash_fn)
             },
             HashFunction::Keccak => {
-                let config = keccak_config(params, PRECOMPILE_RELATION_DIGEST);
+                let config =
+                    keccak_config(params, precompile_grinding(), PRECOMPILE_RELATION_DIGEST);
                 let preprocessed = preprocessed::keccak();
                 self.prove_stark_with_config(&config, &preprocessed, hash_fn)
             },
             HashFunction::Eidos => {
-                let config = eidos_config(params, PRECOMPILE_RELATION_DIGEST);
+                let config =
+                    eidos_config(params, precompile_grinding(), PRECOMPILE_RELATION_DIGEST);
                 let preprocessed = preprocessed::eidos();
                 self.prove_stark_with_config(&config, &preprocessed, hash_fn)
             },
@@ -99,8 +105,7 @@ impl SessionTraces {
         let prover_statement = ProverStatement::new(statement, self.into_mains())
             .expect("chiplet trace shapes are valid");
 
-        let mut challenger = config.challenger();
-        observe_protocol_params(config.pcs(), &mut challenger);
+        let challenger = protocol_challenger(config);
 
         let (output, _statement): (StarkOutput<Felt, QuadFelt, SC>, _) =
             ProverInstance::new(config, prover_statement, Some(preprocessed))?.prove(challenger)?;

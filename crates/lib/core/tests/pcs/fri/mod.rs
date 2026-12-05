@@ -17,7 +17,7 @@ fn fri_schedule_matches_rust_for_remainder_bounds_and_blowups() {
     use miden_core::field::TwoAdicField;
     use miden_stark::{
         pcs::PcsParams,
-        testing::{canonical_domain, fri_final_poly_degree, fri_num_rounds},
+        testing::{canonical_domain, fri_final_poly_len, fri_num_rounds},
     };
 
     use crate::helpers::{read_memory_felt, stark_constant};
@@ -33,7 +33,7 @@ fn fri_schedule_matches_rust_for_remainder_bounds_and_blowups() {
              pub const REMAINDER_MAX_COEFFICIENTS = {max_coefficients}"
         );
         for log_blowup in [3, 4, 5] {
-            let params = PcsParams::new(log_blowup, 2, log_final_degree, 0, 0, 1, 0).unwrap();
+            let params = PcsParams::new(log_blowup, 2, log_final_degree, 1).unwrap();
             for log_height in log_final_degree - 1..=Felt::TWO_ADICITY as u8 - log_blowup {
                 // Leave LDE metadata uninitialized: only the polynomial bound determines the
                 // schedule.
@@ -54,7 +54,7 @@ fn fri_schedule_matches_rust_for_remainder_bounds_and_blowups() {
                 let domain = canonical_domain::<Felt>(log_height, log_blowup);
                 for (name, expected) in [
                     ("NUM_FRI_LAYERS_PTR", fri_num_rounds(&params, &domain)),
-                    ("REMAINDER_POLY_SIZE_PTR", fri_final_poly_degree(&params, &domain)),
+                    ("REMAINDER_POLY_SIZE_PTR", fri_final_poly_len(&params, &domain)),
                 ] {
                     assert_eq!(
                         read_memory_felt(&output, stark_constant(name)).as_canonical_u64(),

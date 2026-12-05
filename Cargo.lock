@@ -3658,6 +3658,7 @@ dependencies = [
  "miden-vm",
  "miden-vm-precompiles-bench",
  "miden-vm-stark",
+ "p3-challenger",
  "serde",
  "serde_json",
  "thiserror 2.0.19",

@@ -20,7 +20,8 @@ use alloc::{
 };
 
 use miden_air::precompiles::{
-    ChipletAir, ChipletMultiAir, NUM_CHIPLETS, policy::precompile_pcs_params,
+    ChipletAir, ChipletMultiAir, NUM_CHIPLETS,
+    policy::{precompile_grinding, precompile_pcs_params},
 };
 use miden_core::{
     Felt, Word,
@@ -35,7 +36,7 @@ use miden_serde_utils::deserialize_schema_exact;
 use miden_stark::{
     StarkConfig, VerifierInstance,
     air::{LiftedAir, Statement},
-    config::observe_protocol_params,
+    config::protocol_challenger,
     proof::{StarkProof, StarkProofData},
     recursive::advice::{
         AdviceError, MerkleAdvice, append_proof_payload, build_merkle_advice, package_for_request,
@@ -165,6 +166,7 @@ fn build_verifier_advice(
 
     let config = eidos_config(
         precompile_pcs_params(),
+        precompile_grinding(),
         ace_constants::PVM_RELATION_DIGEST.map(Felt::new_unchecked),
     );
     let proof_encoding_config = wincode::config::Configuration::default()
@@ -185,8 +187,7 @@ fn build_verifier_advice(
     .map_err(|_| PvmRecursiveVerifierInputsError::InvalidProofShape("invalid PVM statement"))?;
     let verifier_instance =
         VerifierInstance::new(&config, &statement, Some(commitments::EIDOS.into()))?;
-    let mut challenger = config.challenger();
-    observe_protocol_params(config.pcs(), &mut challenger);
+    let challenger = protocol_challenger(&config);
     let (stark, _digest) = StarkProof::from_data(&verifier_instance, &proof_data, challenger)?;
 
     build_advice(&config, &stark)
@@ -227,7 +228,7 @@ fn build_advice(
         ));
     }
 
-    let mut advice_stack = security_parameter_words(config.pcs()).to_vec();
+    let mut advice_stack = security_parameter_words(config.pcs(), config.grinding())?.to_vec();
     advice_stack.extend(log_heights.iter().copied().map(Felt::from_u8));
     append_proof_payload(&mut advice_stack, stark)?;
 
@@ -370,8 +371,8 @@ mod tests {
         assert_eq!(
             digest,
             [
-                122, 28, 166, 65, 99, 190, 167, 62, 64, 109, 113, 103, 147, 207, 134, 206, 17, 213,
-                173, 210, 39, 85, 83, 215, 98, 6, 144, 245, 131, 225, 173, 90
+                192, 64, 201, 32, 193, 144, 195, 170, 4, 82, 250, 237, 76, 132, 97, 149, 139, 28,
+                5, 188, 226, 50, 207, 19, 120, 4, 93, 85, 200, 211, 146, 49
             ],
             "packaged PVM advice differs from the current fixture's encoding",
         );

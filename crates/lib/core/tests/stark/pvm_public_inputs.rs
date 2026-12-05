@@ -2,7 +2,12 @@
 
 use miden_air::precompiles::{ChipletAir, ChipletMultiAir};
 use miden_core::{Felt, Word, field::QuadFelt};
-use miden_stark::{StarkConfig, air::Statement, config::observe_protocol_params, pcs::PcsParams};
+use miden_stark::{
+    air::Statement,
+    config::protocol_challenger,
+    grinding::{FoldingGrinding, GrindingSchedule, PcsGrinding},
+    pcs::PcsParams,
+};
 use miden_vm_stark::setup::config::eidos_config;
 use p3_challenger::{CanObserve, FieldChallenger};
 
@@ -27,7 +32,12 @@ fn pvm_word(prefix: &str) -> [u64; 4] {
 }
 
 fn precompile_pcs_params() -> PcsParams {
-    PcsParams::new(3, 2, 7, 4, 12, 27, 17).expect("valid PVM PCS parameters")
+    PcsParams::new(3, 2, 7, 27).expect("valid PVM PCS parameters")
+}
+
+fn precompile_grinding() -> GrindingSchedule {
+    let pcs = PcsGrinding::new(12, FoldingGrinding::uniform(4), 17).expect("valid PVM grinding");
+    GrindingSchedule::from_pcs(pcs)
 }
 
 fn stage_statement_and_shape() -> String {
@@ -57,6 +67,7 @@ fn transcript_source() -> String {
     let preprocessed =
         masm_push_word(&Word::new(pvm_word("PREPROCESSED_COMMITMENT").map(Felt::new_unchecked)));
     let params = precompile_pcs_params();
+    let grinding = precompile_grinding();
     format!(
         r#"
         use {{
@@ -92,9 +103,9 @@ fn transcript_source() -> String {
         end
         "#,
         num_queries = params.num_queries(),
-        query_pow_bits = params.query_pow_bits(),
-        deep_pow_bits = params.deep_pow_bits(),
-        folding_pow_bits = params.folding_pow_bits(),
+        query_pow_bits = grinding.pcs().query(),
+        deep_pow_bits = grinding.pcs().deep(),
+        folding_pow_bits = grinding.pcs().folding().uniform_bits().expect("uniform FRI grinding"),
     )
 }
 
@@ -109,9 +120,9 @@ fn pvm_public_input_hook_matches_the_rust_challenger() {
     let preprocessed_commitment = pvm_word("PREPROCESSED_COMMITMENT");
     let public_inputs_ptr = pvm_layout_const("PUBLIC_INPUTS_PTR");
     let preprocessed_com_ptr = stark_constant("PREPROCESSED_TRACE_COM_PTR");
-    let config = eidos_config(params, relation_digest.map(Felt::new_unchecked));
-    let mut challenger = config.challenger();
-    observe_protocol_params(config.pcs(), &mut challenger);
+    let config =
+        eidos_config(params, precompile_grinding(), relation_digest.map(Felt::new_unchecked));
+    let mut challenger = protocol_challenger(&config);
     challenger.observe_slice(&preprocessed_commitment.map(Felt::new_unchecked));
     let statement = Statement::<Felt, QuadFelt, _>::new(
         ChipletMultiAir::new(),

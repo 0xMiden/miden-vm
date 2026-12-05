@@ -121,6 +121,10 @@ where
     }
 
     /// Verify a proof against this instance.
+    ///
+    /// For a Miden instance, initialize `challenger` with
+    /// [`protocol_challenger(config)`](crate::config::protocol_challenger) using this instance's
+    /// config.
     pub fn verify(
         &self,
         proof: &StarkProofData<F, EF, SC>,
@@ -153,6 +157,8 @@ where
 /// [`crate::air::debug::assert_multi_air_valid`]) from tests.
 #[derive(Debug, Error)]
 pub enum VerifierError {
+    #[error(transparent)]
+    Parameters(#[from] crate::pcs::PcsParamsError),
     #[error(transparent)]
     Instance(#[from] InstanceError),
     #[error(transparent)]
@@ -264,6 +270,8 @@ where
     let log_blowup = config.pcs().log_blowup();
     let log_max_trace_height = trace_order.max_log_height();
     let max_lde_domain = LiftedDomain::<F>::try_canonical(log_max_trace_height, log_blowup)?;
+    let grinding = config.grinding();
+    config.pcs().validate_domain(&max_lde_domain, grinding)?;
     let instance_domains: Vec<_> = trace_order
         .log_heights_proof()
         .iter()
@@ -314,6 +322,7 @@ where
     let max_num_randomness =
         proof_ordered_airs.iter().map(|air| air.num_randomness()).max().unwrap_or(0);
 
+    channel.grind(grinding.auxiliary())?;
     let randomness: Vec<EF> = (0..max_num_randomness)
         .map(|_| channel.sample_algebra_element::<EF>())
         .collect();
@@ -334,6 +343,7 @@ where
         .collect::<Result<Vec<_>, _>>()?;
 
     // 4. Sample constraint folding alpha and accumulation beta
+    channel.grind(grinding.composition())?;
     let alpha: EF = channel.sample_algebra_element::<EF>();
     let beta: EF = channel.sample_algebra_element::<EF>();
 
@@ -341,6 +351,7 @@ where
     let quotient_commit = channel.receive_commitment()?.clone();
 
     // 6. Sample OOD point (outside max trace domain H and max LDE coset gK)
+    channel.grind(grinding.ood())?;
     let z: EF = max_lde_domain.sample_ood_point(&mut channel);
     let h = max_lde_domain.trace_subgroup().generator();
     let z_next = z * h;
@@ -401,7 +412,8 @@ where
 
     // 8. Verify PCS openings (returns per-matrix RowMajorMatrix<EF>, truncated to original widths)
     let opened = verify_aligned::<F, EF, SC::Lmcs, _, 2>(
-        config.pcs(),
+        *config.pcs(),
+        grinding.pcs(),
         config.lmcs(),
         &commitments,
         &max_lde_domain,

@@ -12,23 +12,14 @@ use miden_stark::security::{
     lookup_boundary_correction, security_report_with_hash,
 };
 
-/// Computes an Eidos Miden VM proof's conjectured security level, in whole bits.
-///
-/// The Fiat-Shamir transcript binds the PCS parameters and AIR log heights. The authenticated
-/// kernel witness determines the kernel procedure count. The remaining inputs are fixed by the
-/// deployed AIR and commitment configuration. The result therefore describes the proof and claim
-/// that were verified rather than an independently supplied parameter preset.
-///
-/// Mirrored bit-for-bit by the common MASM estimator when supplied with the MVM descriptor. The
-/// recursive verifier admits only 7..=150 queries, 0..=31 query/DEEP/folding grinding bits, fixed
-/// zero lookup grinding, log trace height in `6..=29`, and 0..=255 kernel procedures. This function
-/// also accepts configurations outside that domain; such inputs are not part of the recursive
-/// estimator's contract.
+/// Computes a reference level for a synthetic MVM descriptor using Eidos, zero auxiliary,
+/// composition, and OOD difficulties, and one difficulty for all FRI folds. Tests compare this
+/// result with the MASM estimator over its supported descriptor range.
 pub fn conjectured_security_level(
     num_queries: u32,
     query_pow_bits: u32,
     deep_pow_bits: u32,
-    folding_pow_bits: u32,
+    folding_pow_bits: u8,
     log_max_height: u32,
     num_kernel_procedures: u32,
 ) -> u32 {
@@ -39,12 +30,13 @@ pub fn conjectured_security_level(
         query_pow_bits,
         ood_pow_bits: OOD_POW_BITS,
         deep_pow_bits,
-        folding_pow_bits,
+        folding_grinding: miden_stark::grinding::FoldingGrinding::uniform(folding_pow_bits),
         lookup_pow_bits: LOOKUP_POW_BITS,
+        composition_pow_bits: 0,
+        log_final_degree: u32::from(config::pcs_params().log_final_degree()),
     };
     super::mvm_security_parameters_from_protocol(
         protocol,
-        u32::from(config::pcs_params().log_final_degree()),
         log_max_height,
         num_kernel_procedures,
         COMMITMENT_ALIGNMENT,

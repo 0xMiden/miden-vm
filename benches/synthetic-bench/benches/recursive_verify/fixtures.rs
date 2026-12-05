@@ -27,13 +27,13 @@ use miden_vm_precompiles_bench::{PrecompileFixture, PrecompileWorkload};
 use miden_vm_stark::recursive::RecursiveVerifierInputs;
 
 use super::{
-    cache_key::{INNER_PROOF_HASH, pcs_params_bytes, tx_proof_cache_key},
+    cache_key::{INNER_PROOF_HASH, protocol_digest_bytes, tx_proof_cache_key},
     config::BenchConfig,
     measurements::{print_bench_shape, trace_shape_summary_for},
     recursive_host,
 };
 
-const PVM_PROOF_CACHE_KEY_VERSION: &[u8] = b"miden-synthetic-recursive-pvm-proof-cache-v6-eidos";
+const PVM_PROOF_CACHE_KEY_VERSION: &[u8] = b"miden-synthetic-recursive-pvm-proof-cache-v7-eidos";
 pub(super) struct TxProofFixture {
     program_info: ProgramInfo,
     stack_inputs: StackInputs,
@@ -164,16 +164,19 @@ fn store_cached_tx_proof(
 }
 
 fn pvm_proof_cache_key(root: Word) -> String {
-    let parameters = pcs_params_bytes(&miden_air::precompiles::policy::precompile_pcs_params());
-    let relation = miden_air::precompiles::PVM_RELATION_DIGEST;
-    let relation_bytes: Vec<_> = relation.iter().flat_map(|value| value.to_le_bytes()).collect();
+    use miden_air::precompiles::{PVM_RELATION_DIGEST, policy};
+
+    let protocol = protocol_digest_bytes(&miden_precompiles_stark::setup::config::eidos_config(
+        policy::precompile_pcs_params(),
+        policy::precompile_grinding(),
+        PVM_RELATION_DIGEST.map(Felt::new_unchecked),
+    ));
     let digest: [u8; 32] = Blake3_256::hash_iter(
         [
             PVM_PROOF_CACHE_KEY_VERSION,
             env!("CARGO_PKG_VERSION").as_bytes(),
             root.as_bytes().as_slice(),
-            parameters.as_slice(),
-            relation_bytes.as_slice(),
+            protocol.as_slice(),
         ]
         .into_iter(),
     )

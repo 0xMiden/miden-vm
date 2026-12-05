@@ -134,6 +134,7 @@ pub(crate) type TestConfig =
 pub(crate) fn test_config() -> TestConfig {
     crate::config::GenericStarkConfig::new(
         crate::testing::params::TEST_PCS_PARAMS,
+        crate::grinding::GrindingSchedule::NONE,
         test_lmcs(),
         Dft::default(),
         test_challenger(),
@@ -193,9 +194,11 @@ impl<A> TestMultiAir<A> {
     }
 }
 
-impl<A> MultiAir<Felt, QuadFelt> for TestMultiAir<A>
+impl<F, EF, A> MultiAir<F, EF> for TestMultiAir<A>
 where
-    A: LiftedAir<Felt, QuadFelt>,
+    F: p3_field::Field,
+    EF: p3_field::ExtensionField<F>,
+    A: LiftedAir<F, EF>,
 {
     type Air = A;
 

@@ -8,7 +8,10 @@
 use alloc::vec;
 use core::ops::Deref;
 
-use miden_air::precompiles::{ChipletAir, ChipletMultiAir, policy::precompile_pcs_params};
+use miden_air::precompiles::{
+    ChipletAir, ChipletMultiAir,
+    policy::{precompile_grinding, precompile_pcs_params},
+};
 use miden_core::{Felt, field::QuadFelt};
 use miden_stark::{
     Preprocessed, StarkConfig,
@@ -76,7 +79,11 @@ macro_rules! cached_preprocessed {
     ($fn_name:ident, $config:ty, $config_fn:ident) => {
         pub fn $fn_name()
         -> PreprocessedHandle<'static, <$config as StarkConfig<Felt, QuadFelt>>::Lmcs> {
-            let config = $config_fn(precompile_pcs_params(), PRECOMPILE_RELATION_DIGEST);
+            let config = $config_fn(
+                precompile_pcs_params(),
+                precompile_grinding(),
+                PRECOMPILE_RELATION_DIGEST,
+            );
             #[cfg(feature = "std")]
             {
                 static CACHE: std::sync::OnceLock<

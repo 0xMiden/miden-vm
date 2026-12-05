@@ -7,6 +7,7 @@ use miden_vm_stark::security;
 fn vm_parameters(height: u32) -> security::ProofSecurityParameters {
     security::proof_security_parameters(
         &config::pcs_params(),
+        &config::grinding(),
         height,
         0,
         COMMITMENT_ALIGNMENT,
@@ -30,7 +31,7 @@ fn descriptor(parameters: &security::ProofSecurityParameters) -> [u64; 12] {
         protocol.num_queries.into(),
         protocol.query_pow_bits.into(),
         protocol.deep_pow_bits.into(),
-        protocol.folding_pow_bits.into(),
+        (protocol.folding_grinding.uniform_bits().unwrap() as u32).into(),
     ]
 }
 
@@ -59,6 +60,7 @@ fn deployed_preset_selects_the_complete_list_decoding_bound() {
 fn pvm_parameters(height: u32) -> security::ProofSecurityParameters {
     miden_precompiles_stark::setup::security::proof_security_parameters(
         &miden_air::precompiles::policy::precompile_pcs_params(),
+        &miden_air::precompiles::policy::precompile_grinding(),
         height,
         COMMITMENT_ALIGNMENT,
         HashFunction::Eidos,
@@ -130,7 +132,7 @@ fn exhaustive_level(parameters: &security::ProofSecurityParameters) -> u64 {
     let n = air.num_deep_terms.unwrap();
     let cap = i64::from(parameters.conjectured_security_level()) * ONE;
     let batch_pow = i64::from(protocol.deep_pow_bits) * ONE;
-    let fold_pow = i64::from(protocol.folding_pow_bits) * ONE;
+    let fold_pow = protocol.folding_grinding.uniform_bits().unwrap() as i64 * ONE;
     let query_pow = i64::from(protocol.query_pow_bits) * ONE;
     let queries = i64::from(protocol.num_queries);
     // The descriptor has no quotient-chunk count; the recursive estimator allows all eight.
@@ -205,7 +207,8 @@ fn deployed_shapes_are_conservative_and_track_exhaustive_search() {
                 parameters.protocol_params.num_queries = queries;
                 parameters.protocol_params.query_pow_bits = query_pow;
                 parameters.protocol_params.deep_pow_bits = deep_pow;
-                parameters.protocol_params.folding_pow_bits = folding_pow;
+                parameters.protocol_params.folding_grinding =
+                    miden_stark::grinding::FoldingGrinding::uniform(folding_pow as u8);
                 cases.push(parameters);
             }
         }
@@ -247,7 +250,8 @@ fn envelope_without_batching_remains_conservative() {
             parameters.protocol_params.num_queries = 67;
             parameters.protocol_params.query_pow_bits = 12;
             parameters.protocol_params.deep_pow_bits = 0;
-            parameters.protocol_params.folding_pow_bits = 0;
+            parameters.protocol_params.folding_grinding =
+                miden_stark::grinding::FoldingGrinding::uniform(0);
             cases.push(parameters);
         }
     }

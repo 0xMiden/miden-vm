@@ -5,7 +5,7 @@ use std::{fmt, str::FromStr};
 use clap::{Parser, ValueEnum};
 
 const DEFAULT_NUM_QUERIES: usize = 100;
-const DEFAULT_POW_BITS: usize = 16;
+const DEFAULT_POW_BITS: u8 = 16;
 
 pub(crate) const DEFAULT_MIDEN_WIDTH: usize = 51;
 pub(crate) const DEFAULT_MIDEN_AUX_COLS: usize = 8;
@@ -83,7 +83,7 @@ pub(crate) struct Cli {
 
     /// Proof-of-work grinding bits for the DEEP challenge (lifted mode only).
     #[arg(long, default_value_t = DEFAULT_POW_BITS, help_heading = "PCS Parameters")]
-    pub(crate) deep_pow_bits: usize,
+    pub(crate) deep_pow_bits: u8,
 
     /// Log₂ FRI folding arity (1, 2, or 3 for fold-by-2/4/8).
     #[arg(long, default_value_t = 2, help_heading = "PCS Parameters")]
@@ -95,11 +95,11 @@ pub(crate) struct Cli {
 
     /// Proof-of-work grinding bits per FRI folding round.
     #[arg(long, default_value_t = 0, help_heading = "PCS Parameters")]
-    pub(crate) folding_pow_bits: usize,
+    pub(crate) folding_pow_bits: u8,
 
     /// Proof-of-work grinding bits before query index sampling.
     #[arg(long, default_value_t = 0, help_heading = "PCS Parameters")]
-    pub(crate) query_pow_bits: usize,
+    pub(crate) query_pow_bits: u8,
 }
 
 #[derive(Clone, Copy, ValueEnum)]

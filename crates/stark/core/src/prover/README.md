@@ -54,13 +54,13 @@ Rust module-level docs for the full contract and code examples.
 0. Absorb caller-supplied inputs via `Statement::observe`, then absorb the instance count and per-instance log trace heights into the challenger.
 1. Validate trace dimensions against AIR definition.
 2. Commit main trace LDE on nested coset (bit-reversed), observe commitment.
-3. Sample aux randomness, build aux trace, commit aux LDE.
-4. Sample constraint folding challenge `alpha` and cross-trace accumulator `beta`.
+3. Grind, sample aux randomness, build aux trace, commit aux LDE.
+4. Grind, then sample constraint folding challenge `alpha` and cross-trace accumulator `beta`.
 5. Build periodic LDEs for periodic columns.
 6. Compute each AIR's quotient on its native quotient coset.
 7. Lift and accumulate per-AIR quotients onto the max quotient domain.
 8. Commit quotient chunks via fused iDFT + scaling + DFT pipeline.
-9. Sample OOD point `z` (rejection-sampled outside trace domain), derive `z_next`.
+9. Grind, then sample OOD point `z` outside the trace and LDE domains, and derive `z_next`.
 10. Open via PCS at `[z, z_next]` for main, aux, and quotient trees.
 
 ## Mathematical background
