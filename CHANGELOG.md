@@ -1,6 +1,14 @@
 # Changelog
 
-## v1.0.0-rc.2 (Unreleased)
+## v1.0.0-rc.3 (Unreleased)
+
+#### Features
+
+#### Changes
+
+#### Fixes
+
+## v1.0.0-rc.2 (2026-12-04)
 
 #### Features
 
@@ -33,7 +41,7 @@
 
 #### Fixes
 
-- Fixed `miden-format` writing signature commas into a preceding item's trailing comment, which produced MASM that no longer parsed. A trailing comma before `)` no longer makes signature wrapping flip between runs ([#4116](https://github.com/0xMiden/miden-vm/issues/4116)).
+- Fixed `miden-format` writing signature commas into a preceding item's trailing comment, which produced MASM that no longer parsed. A trailing comma before `)` no longer makes signature wrapping flip between runs ([#4125](https://github.com/0xMiden/miden-vm/pull/4125)).
 - Fixed `PartialMmr::untrack` panicking in debug builds on a leaf position invalid for the forest. The position is now validated against the forest before `InOrderIndex::from_leaf_pos` runs, so invalid positions return the documented empty vec ([#4257](https://github.com/0xMiden/miden-vm/pull/4257)).
 - Fixed `Forest::trees_larger_than(u32::MAX)` panicking in debug builds and returning the input forest unchanged in release builds. It now returns the empty forest, since no tree has an index larger than `u32::MAX` ([#4259](https://github.com/0xMiden/miden-vm/pull/4259)).
 - [BREAKING] Rejected unused opcode 47, required zero padding in LOOP, CALL and SYSCALL hash inputs, and required short operation batches to be final in the VM decoder AIR. The VM proof relation and recursive VM verifier root change ([#4239](https://github.com/0xMiden/miden-vm/pull/4239)).
@@ -44,9 +52,9 @@
 - [BREAKING] Fixed `mul.0` and `exp.0` leaving an extra element on the operand stack when executed at the minimum stack depth. MAST roots of procedures that use `mul.0` or `exp.0` change ([#4256](https://github.com/0xMiden/miden-vm/pull/4256)).
 - [BREAKING] Serializing a `MutationSet` now requires `K: Ord`. `Smt`, `MerkleStore`, and `MutationSet` write entries in a deterministic order. Existing payloads still decode ([#4268](https://github.com/0xMiden/miden-vm/pull/4268)).
 - Fixed `SourceContent` ordering to distinguish entries with the same URI and text in different languages ([#4265](https://github.com/0xMiden/miden-vm/pull/4265)).
-- Fixed `MerkleStore::add_merkle_path` to return the opening node as the root of an empty path. Updating at the root index with `MerkleStore::set_node` returns the replacement value as the new root ([#4144](https://github.com/0xMiden/miden-vm/issues/4144)).
-- Fixed `ExecutionOptions::new` to return `ExpectedCyclesTooBig` when rounding `expected_cycles` up to a power of two overflows ([#4151](https://github.com/0xMiden/miden-vm/issues/4151)).
-- Fixed `PartialMerkleTree::update_leaf` to leave an empty tree unchanged when the update fails ([#4221](https://github.com/0xMiden/miden-vm/issues/4221)).
+- Fixed `MerkleStore::add_merkle_path` to return the opening node as the root of an empty path. Updating at the root index with `MerkleStore::set_node` returns the replacement value as the new root ([#4265](https://github.com/0xMiden/miden-vm/pull/4265)).
+- Fixed `ExecutionOptions::new` to return `ExpectedCyclesTooBig` when rounding `expected_cycles` up to a power of two overflows ([#4265](https://github.com/0xMiden/miden-vm/pull/4265)).
+- Fixed `PartialMerkleTree::update_leaf` to leave an empty tree unchanged when the update fails ([#4265](https://github.com/0xMiden/miden-vm/pull/4265)).
 - Fixed `Alignable::prev_power_of_two` to round down inputs above the largest representable power of two ([#4265](https://github.com/0xMiden/miden-vm/pull/4265)).
 - Fixed `Smt::apply_mutations` and `Smt::apply_mutations_with_reversion` to handle a mutation set that replaces one key with another in a full leaf ([#4265](https://github.com/0xMiden/miden-vm/pull/4265)).
 - Fixed `Smt::compute_mutations` and `LargeSmt` batch updates to handle replacements in a full leaf. `Smt` leaves the tree unchanged if applying a mutation set returns an error ([#4266](https://github.com/0xMiden/miden-vm/pull/4266)).
