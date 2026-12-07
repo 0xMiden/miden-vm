@@ -144,7 +144,7 @@ To reproduce the multi-core results:
 
 ```bash
 cargo build --locked --profile optimized -p miden-vm-blake3-bench --bin vm-performance
-target/optimized/vm-performance --hash eidos --threads 14 --iterations 128 --samples 5
+target/optimized/vm-performance --threads 14 --iterations 128 --samples 5
 ```
 
 ### Single-core prover performance

@@ -67,7 +67,7 @@ Run these commands from the workspace root:
 
 ```bash
 cargo build --locked --profile optimized -p miden-vm-blake3-bench --bin vm-performance
-target/optimized/vm-performance --hash eidos --threads 14 --iterations 128 --samples 5
+target/optimized/vm-performance --threads 14 --iterations 128 --samples 5
 ```
 
 For the single-core rows, use `--threads 1` with `--iterations 2`, `8`, `32`, or `128`.
