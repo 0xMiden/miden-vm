@@ -274,31 +274,6 @@ macro_rules! benchmark_hash_merge_many {
     };
 }
 
-// Creates a benchmark for word conversion operations
-//
-// # Usage
-// ```no_run
-// benchmark_word_convert!(convert_bool, bool, TEST_WORDS, |word| { word.try_into() });
-// ```
-#[macro_export]
-macro_rules! benchmark_word_convert {
-    ($func_name:ident, $target_type:ty, $test_data:expr, $closure:expr) => {
-        fn $func_name(c: &mut Criterion) {
-            let mut group = c.benchmark_group(concat!("word-convert-", stringify!($target_type)));
-
-            group.bench_function(concat!("try_from_to_", stringify!($target_type)), |b| {
-                b.iter(|| {
-                    for word in $test_data {
-                        let _result: Result<$target_type, _> = $closure(word);
-                    }
-                })
-            });
-
-            group.finish();
-        }
-    };
-}
-
 // Creates a benchmark with multiple test cases
 //
 // # Usage
@@ -501,60 +476,6 @@ macro_rules! benchmark_batch {
                     group.throughput(t.clone());
                 }
             }
-
-            group.finish();
-        }
-    };
-}
-
-// Creates benchmarks for word type conversions with minimal repetition
-//
-// This macro generates conversion benchmarks for multiple target types in one call.
-// It's useful for benchmarking Word::try_into() for various integer types.
-//
-// # Usage
-// ```no_run
-// benchmark_word_conversions!(
-//     word_convert_basic,
-//     &[bool::default(), u8::default(), u16::default(), u32::default(), u64::default()],
-//     TEST_WORDS
-// );
-// ```
-#[macro_export]
-macro_rules! benchmark_word_conversions {
-    ($func_name:ident, $types:expr, $test_data:expr) => {
-        fn $func_name(c: &mut Criterion) {
-            let mut group = c.benchmark_group("word-conversions-basic");
-            group.measurement_time($crate::common::config::DEFAULT_MEASUREMENT_TIME);
-            group.sample_size($crate::common::config::DEFAULT_SAMPLE_SIZE);
-
-            group.bench_function("conversions_batch", |b| {
-                b.iter(|| {
-                    for word in $test_data {
-                        for &type_template in $types {
-                            match type_template {
-                                // Handle each type conversion
-                                0 => {
-                                    let _result: Result<[bool; 4], _> = word.try_into();
-                                },
-                                1 => {
-                                    let _result: Result<[u8; 4], _> = word.try_into();
-                                },
-                                2 => {
-                                    let _result: Result<[u16; 4], _> = word.try_into();
-                                },
-                                3 => {
-                                    let _result: Result<[u32; 4], _> = word.try_into();
-                                },
-                                4 => {
-                                    let _result: Result<[u64; 4], _> = word.try_into();
-                                },
-                                _ => {},
-                            }
-                        }
-                    }
-                })
-            });
 
             group.finish();
         }

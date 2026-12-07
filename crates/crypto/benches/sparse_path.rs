@@ -1,7 +1,4 @@
 //! SparseMerklePath operation benchmarks.
-//!
-//! This module benchmarks operations on SparseMerklePath, with a focus on
-//! the NonZero construction pattern used in path_depth_iter at line 446.
 
 use std::hint;
 
@@ -36,9 +33,7 @@ benchmark_multi!(
     }
 );
 
-// === NonZero Construction Pattern Benchmarks ===
-// Focus on line 446: unsafe { NonZero::new_unchecked(depth) }
-// We benchmark iteration which exercises this code path
+// === SparseMerklePath Iteration Benchmarks ===
 
 benchmark_with_setup_data!(
     sparse_path_iteration_full,
@@ -194,37 +189,6 @@ benchmark_with_setup_data!(
     }
 );
 
-// === Micro-benchmark: NonZero construction pattern comparison ===
-
-fn nonzero_safe_vs_unsafe(c: &mut Criterion) {
-    let depths: Vec<u8> = (1u8..=64u8).collect();
-    let mut group = c.benchmark_group("nonzero_construction");
-    group.measurement_time(DEFAULT_MEASUREMENT_TIME);
-    group.sample_size(DEFAULT_SAMPLE_SIZE);
-
-    // Safe construction
-    group.bench_function("safe", |b| {
-        b.iter(|| {
-            for &depth in &depths {
-                let _nz = core::num::NonZero::new(depth);
-            }
-        })
-    });
-
-    // Unsafe construction (current code at line 446)
-    group.bench_function("unsafe", |b| {
-        b.iter(|| {
-            for &depth in &depths {
-                // SAFETY: In the actual code, depth comes from RangeInclusive<1, _>
-                // which guarantees depth >= 1
-                let _nz = unsafe { core::num::NonZero::new_unchecked(depth) };
-            }
-        })
-    });
-
-    group.finish();
-}
-
 // === Benchmark Group Definition ===
 
 criterion_group!(
@@ -236,7 +200,6 @@ criterion_group!(
     sparse_path_at_depth,
     merkle_to_sparse_conversion,
     sparse_to_merkle_conversion,
-    nonzero_safe_vs_unsafe,
 );
 
 criterion_main!(sparse_path_benches);

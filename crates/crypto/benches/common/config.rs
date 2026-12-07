@@ -40,15 +40,6 @@ pub const HASH_ELEMENT_COUNTS: &[usize] = &[
     1000, // Larger scale test
 ];
 
-// === Field Operations Configuration ===
-/// Field element counts for batch operations
-pub const FIELD_BATCH_SIZES: &[usize] = &[
-    1,    // Single operation
-    10,   // Small batch
-    100,  // Medium batch
-    1000, // Large batch
-];
-
 // === Encryption Configuration ===
 // Plaintext sizes in bytes
 pub const DATA_SIZES: &[usize] = &[16, 64, 256, 1024, 4096, 16384, 65536, 262144];

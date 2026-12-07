@@ -86,17 +86,7 @@ required-features = ["std"]
 
 [[bench]]
 harness           = false
-name              = "word"
-required-features = ["std"]
-
-[[bench]]
-harness           = false
 name              = "sparse_path"
-required-features = ["std"]
-
-[[bench]]
-harness           = false
-name              = "transpose"
 required-features = ["std"]
 
 [features]
