@@ -1,14 +1,8 @@
-//! Benchmark sparse extraction against replay-builder finalization and dense rebuilding.
-//!
-//! Criterion reports elapsed time. Comparisons with replay and dense rebuilding also report
-//! allocation calls and requested bytes per operation. All timings exclude fixture construction.
+//! Measure sparse extraction time and allocations, excluding fixture construction.
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::Cell,
-    collections::{BTreeMap, BTreeSet},
-    hint::black_box,
-    sync::Arc,
 };
 
 use criterion::{
@@ -19,8 +13,7 @@ use miden_core::{
     Felt,
     mast::{
         BasicBlockNodeBuilder, CallNodeBuilder, DenseMastForestBuilder, JoinNodeBuilder,
-        MastForest, MastForestContributor, MastNodeExt, MastNodeId, SparseMastForest,
-        SparseMastForestBuilder, VisitKind,
+        MastForest, MastNodeId, SparseMastForest,
     },
     operations::Operation,
 };
@@ -79,94 +72,15 @@ unsafe impl GlobalAlloc for CountingAllocator {
 }
 
 struct ExtractionFixture {
-    source: Arc<MastForest>,
+    source: MastForest,
     roots: Vec<MastNodeId>,
-    reachable: Vec<MastNodeId>,
 }
 
 impl ExtractionFixture {
-    fn new(source: MastForest, roots: Vec<MastNodeId>) -> Self {
-        let reachable = collect_reachable(&source, &roots);
-        Self {
-            source: Arc::new(source),
-            roots,
-            reachable,
-        }
+    fn extract(&self) -> SparseMastForest {
+        SparseMastForest::from_procedure_roots(&self.source, &self.roots)
+            .expect("benchmark roots must be exported")
     }
-}
-
-fn collect_reachable(source: &MastForest, roots: &[MastNodeId]) -> Vec<MastNodeId> {
-    let mut reachable = BTreeSet::new();
-    let mut unvisited = roots.to_vec();
-    while let Some(node_id) = unvisited.pop() {
-        if !reachable.insert(node_id) {
-            continue;
-        }
-        source
-            .get_node_by_id(node_id)
-            .expect("benchmark roots and children must exist")
-            .append_children_to(&mut unvisited);
-    }
-    reachable.into_iter().collect()
-}
-
-fn direct_extraction(fixture: &ExtractionFixture) -> SparseMastForest {
-    SparseMastForest::from_procedure_roots(fixture.source.as_ref(), &fixture.roots)
-        .expect("benchmark roots must be exported")
-}
-
-fn replay_builder_extraction(fixture: &ExtractionFixture) -> SparseMastForest {
-    let mut builder = SparseMastForestBuilder::new(Arc::clone(&fixture.source));
-    for &node_id in &fixture.reachable {
-        builder.record_visit(node_id, VisitKind::FullVisit);
-    }
-    builder.finalize()
-}
-
-fn dense_rebuild(fixture: &ExtractionFixture) -> MastForest {
-    let mut builder = DenseMastForestBuilder::new();
-    let mut remapping = BTreeMap::new();
-
-    for &source_id in &fixture.reachable {
-        let node_builder = fixture.source[source_id]
-            .clone()
-            .to_builder(fixture.source.as_ref())
-            .remap_children(&remapping);
-        let rebuilt_id = builder.push_node(node_builder).expect("benchmark graph must rebuild");
-        remapping.insert(source_id, rebuilt_id);
-    }
-    for root in &fixture.roots {
-        builder.mark_root(remapping[root]);
-    }
-
-    builder.build().expect("benchmark graph must finalize")
-}
-
-fn measure_allocations<T>(operation: impl FnOnce() -> T) -> AllocationStats {
-    ALLOCATION_STATS.with(|stats| {
-        assert!(stats.replace(Some(AllocationStats::default())).is_none());
-    });
-    drop(black_box(operation()));
-    ALLOCATION_STATS.with(|stats| stats.replace(None).expect("allocation counter must be active"))
-}
-
-fn register_operation<T>(
-    group: &mut BenchmarkGroup<'_, WallTime>,
-    group_name: &str,
-    parameter: &str,
-    method: &str,
-    fixture: &ExtractionFixture,
-    operation: fn(&ExtractionFixture) -> T,
-) {
-    let stats = measure_allocations(|| operation(fixture));
-    println!(
-        "allocation_stats group={group_name} case={parameter} method={method} allocations={} reallocations={} requested_bytes={}",
-        stats.allocation_calls, stats.reallocation_calls, stats.requested_bytes
-    );
-
-    group.bench_with_input(BenchmarkId::new(method, parameter), fixture, |b, fixture| {
-        b.iter(|| black_box(operation(fixture)));
-    });
 }
 
 fn bench_fixture(
@@ -175,17 +89,21 @@ fn bench_fixture(
     parameter: String,
     fixture: &ExtractionFixture,
 ) {
-    group.throughput(Throughput::Elements(fixture.reachable.len() as u64));
-    register_operation(group, group_name, &parameter, "direct_sparse", fixture, direct_extraction);
-    register_operation(
-        group,
-        group_name,
-        &parameter,
-        "replay_builder",
-        fixture,
-        replay_builder_extraction,
+    ALLOCATION_STATS.with(|stats| {
+        assert!(stats.replace(Some(AllocationStats::default())).is_none());
+    });
+    let extracted = fixture.extract();
+    let stats = ALLOCATION_STATS
+        .with(|stats| stats.replace(None).expect("allocation counter must be active"));
+    group.throughput(Throughput::Elements(extracted.nodes().len() as u64));
+    drop(extracted);
+    println!(
+        "allocation_stats group={group_name} case={parameter} method=direct_sparse allocations={} reallocations={} requested_bytes={}",
+        stats.allocation_calls, stats.reallocation_calls, stats.requested_bytes
     );
-    register_operation(group, group_name, &parameter, "dense_rebuild", fixture, dense_rebuild);
+    group.bench_function(BenchmarkId::new("direct_sparse", parameter), |b| {
+        b.iter(|| fixture.extract());
+    });
 }
 
 fn append_block(forest: &mut MastForest, seed: u64, operation_count: usize) -> MastNodeId {
@@ -225,14 +143,14 @@ fn source_size_fixture(source_nodes: usize) -> ExtractionFixture {
     }
     let root = append_call_chain(&mut source, REACHABLE_NODES - 1, 1_000_000, 1);
     source.make_root(root);
-    ExtractionFixture::new(source, vec![root])
+    ExtractionFixture { source, roots: vec![root] }
 }
 
 fn call_chain_fixture(reachable_nodes: usize) -> ExtractionFixture {
     let mut source = MastForest::new();
     let root = append_call_chain(&mut source, reachable_nodes - 1, 2_000_000, 1);
     source.make_root(root);
-    ExtractionFixture::new(source, vec![root])
+    ExtractionFixture { source, roots: vec![root] }
 }
 
 fn selected_roots_fixture(root_count: usize) -> ExtractionFixture {
@@ -246,7 +164,7 @@ fn selected_roots_fixture(root_count: usize) -> ExtractionFixture {
         source.make_root(root);
         roots.push(root);
     }
-    ExtractionFixture::new(source, roots)
+    ExtractionFixture { source, roots }
 }
 
 fn shared_descendants_fixture(root_count: usize) -> ExtractionFixture {
@@ -261,14 +179,14 @@ fn shared_descendants_fixture(root_count: usize) -> ExtractionFixture {
         source.make_root(root);
         roots.push(root);
     }
-    ExtractionFixture::new(source, roots)
+    ExtractionFixture { source, roots }
 }
 
 fn large_payload_fixture(operation_count: usize) -> ExtractionFixture {
     let mut source = MastForest::new();
     let root = append_block(&mut source, 6_000_000, operation_count);
     source.make_root(root);
-    ExtractionFixture::new(source, vec![root])
+    ExtractionFixture { source, roots: vec![root] }
 }
 
 fn bench_source_size(c: &mut Criterion) {
