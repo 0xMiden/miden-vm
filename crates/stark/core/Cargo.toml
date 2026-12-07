@@ -44,18 +44,8 @@ thiserror.workspace = true
 tracing.workspace   = true
 
 [dev-dependencies]
-# Plonky3
-p3-blake3.workspace      = true
-p3-challenger.workspace  = true
-p3-commit.workspace      = true
-p3-goldilocks.workspace  = true
-p3-keccak.workspace      = true
-p3-merkle-tree.workspace = true
-p3-symmetric.workspace   = true
-p3-security.workspace    = true
-
-# Third-party
-criterion.workspace = true
+p3-blake3.workspace = true
+p3-keccak.workspace = true
 proptest.workspace  = true
 
 [features]
@@ -63,16 +53,6 @@ concurrent = ["std", "miden-crypto/concurrent", "p3-maybe-rayon/parallel"]
 std = ["miden-crypto/std", "miden-core/std"]
 default    = ["concurrent"]
 testing    = ["dep:p3-blake3", "dep:p3-blake3-air", "dep:p3-keccak", "dep:p3-keccak-air", "dep:p3-poseidon2-air"]
-
-[[bench]]
-harness           = false
-name              = "fri_fold"
-required-features = ["testing"]
-
-[[bench]]
-harness           = false
-name              = "mmcs_compare"
-required-features = ["testing"]
 
 [lints]
 workspace = true

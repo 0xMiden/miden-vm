@@ -18,7 +18,6 @@ check_libraries() {
     # Removing them can leave valid workspace dependencies unused.
     CARGO_BUILD_WARNINGS=warn cargo hack check \
         --workspace \
-        --exclude miden-bench \
         --exclude miden-debug-lit-support \
         --exclude miden-release-policy \
         --exclude miden-format \

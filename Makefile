@@ -301,7 +301,6 @@ build-no-std: ## Builds the workspace with default features disabled
 		--exclude miden-vm-blake3-bench \
 		--exclude miden-vm-synthetic-bench \
 		--exclude miden-crypto-smt-codspeed-bench \
-		--exclude miden-bench \
 		--exclude miden-crypto-wycheproof-tests \
 		--exclude miden-debug \
 		--exclude miden-debug-dap \
