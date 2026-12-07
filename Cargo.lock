@@ -3399,16 +3399,12 @@ dependencies = [
  "miden-utils-sync",
  "p3-air",
  "p3-blake3",
- "p3-blake3-air",
  "p3-challenger",
  "p3-dft",
  "p3-field",
  "p3-goldilocks",
- "p3-keccak",
- "p3-keccak-air",
  "p3-matrix",
  "p3-maybe-rayon",
- "p3-poseidon2-air",
  "p3-security",
  "p3-symmetric",
  "p3-util",
@@ -3951,21 +3947,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "p3-blake3-air"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88bfaf8f1723c78ba5bc4d2cb5d294639abba7504f046a5ca3cdcff12894c0af"
-dependencies = [
- "itertools 0.15.0",
- "p3-air",
- "p3-field",
- "p3-matrix",
- "p3-maybe-rayon",
- "rand 0.10.2",
- "tracing",
-]
-
-[[package]]
 name = "p3-bn254"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4072,21 +4053,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "p3-keccak-air"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f27eece036ec32f0e29f7e258321c94596c04ed1d75473df85d1d44dcc70658"
-dependencies = [
- "p3-air",
- "p3-field",
- "p3-matrix",
- "p3-maybe-rayon",
- "p3-util",
- "rand 0.10.2",
- "tracing",
-]
-
-[[package]]
 name = "p3-matrix"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4167,22 +4133,6 @@ dependencies = [
  "p3-util",
  "rand 0.10.2",
  "thiserror 2.0.19",
-]
-
-[[package]]
-name = "p3-poseidon2-air"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2062adf64c7d59eec1884bedd8567f78bbcf797688a0509b17cf98f9ce5ee0d3"
-dependencies = [
- "p3-air",
- "p3-field",
- "p3-matrix",
- "p3-maybe-rayon",
- "p3-poseidon2",
- "rand 0.10.2",
- "thiserror 2.0.19",
- "tracing",
 ]
 
 [[package]]

@@ -30,13 +30,6 @@ p3-symmetric.workspace   = true
 p3-security.workspace    = true
 p3-util.workspace        = true
 
-# Optional (for testing/examples features)
-p3-blake3        = { optional = true, workspace = true }
-p3-blake3-air    = { optional = true, workspace = true }
-p3-keccak        = { optional = true, workspace = true }
-p3-keccak-air    = { optional = true, workspace = true }
-p3-poseidon2-air = { optional = true, workspace = true }
-
 # Third-party
 rand.workspace      = true
 serde.workspace     = true
@@ -45,14 +38,13 @@ tracing.workspace   = true
 
 [dev-dependencies]
 p3-blake3.workspace = true
-p3-keccak.workspace = true
 proptest.workspace  = true
 
 [features]
 concurrent = ["std", "miden-crypto/concurrent", "p3-maybe-rayon/parallel"]
 std = ["miden-crypto/std", "miden-core/std"]
 default    = ["concurrent"]
-testing    = ["dep:p3-blake3", "dep:p3-blake3-air", "dep:p3-keccak", "dep:p3-keccak-air", "dep:p3-poseidon2-air"]
+testing    = []
 
 [lints]
 workspace = true

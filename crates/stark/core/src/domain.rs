@@ -45,8 +45,8 @@ use crate::{
 ///
 /// `LiftedDomain::try_canonical` and `LiftedDomain::try_sub_domain` read
 /// parameters that may come from untrusted inputs (proofs, instance metadata)
-/// and surface a recoverable error rather than panic. Test and benchmark
-/// fixtures pick statically valid sizes and use the panicking
+/// and surface a recoverable error rather than panic. Test fixtures
+/// pick statically valid sizes and use the panicking
 /// `testing::canonical_domain` helper instead.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum DomainError {

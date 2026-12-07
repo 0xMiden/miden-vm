@@ -1,10 +1,4 @@
-//! Field/hash configuration modules for testing.
-//!
-//! Each module provides complete type aliases, constructors, and helpers
-//! for testing at any level (LMCS, PCS, or full STARK).
-//!
-//! The common field types (`Felt`, `QuadFelt`, `PackedFelt`) are defined here
-//! and re-exported by each hash configuration module.
+//! Goldilocks field types and Poseidon2 helpers for STARK tests.
 
 use p3_field::{ExtensionField, Field, extension::BinomialExtensionField};
 use p3_goldilocks::Goldilocks;
@@ -21,7 +15,4 @@ pub type PackedFelt = <Felt as Field>::Packing;
 /// Packed quadratic extension for SIMD operations.
 pub type PackedQuadFelt = <QuadFelt as ExtensionField<Felt>>::ExtensionPacking;
 
-pub mod goldilocks_blake3;
-pub mod goldilocks_blake3_192;
-pub mod goldilocks_keccak;
 pub mod goldilocks_poseidon2;

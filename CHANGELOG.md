@@ -6,6 +6,8 @@
 
 #### Changes
 
+- [BREAKING] Removed the standalone STARK benchmarks and their fixtures from `miden-stark`'s `testing` feature, including the example AIRs and the Keccak and BLAKE3 test configurations.
+
 #### Fixes
 
 ## v1.0.0-rc.2 (2026-12-04)
