@@ -45,7 +45,7 @@ use alloc::{
     vec::Vec,
 };
 
-use miden_assembly_syntax::{ast, ast::AttributeSet};
+use miden_assembly_syntax::ast::{self, AttributeSet};
 use miden_core::{
     Word,
     mast::{MastForest, MastNodeExt, MastNodeId, UntrustedMastForest},

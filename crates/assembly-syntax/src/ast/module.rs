@@ -20,8 +20,8 @@ use super::{
     ProcedureName, QualifiedProcedureName, SubmoduleDecl, TypeAlias, TypeDecl, Variant, Visibility,
 };
 use crate::{
-    ModuleParser, Path, PathBuf, ast,
-    ast::Ident,
+    ModuleParser, Path, PathBuf,
+    ast::{self, Ident},
     debuginfo::{SourceFile, SourceManager, SourceSpan, Span, Spanned},
     diagnostics::Report,
     sema::{LimitKind, SemanticAnalysisError},

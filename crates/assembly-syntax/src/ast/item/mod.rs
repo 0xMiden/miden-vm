@@ -20,7 +20,7 @@ pub enum Declaration<'a> {
 }
 
 impl Spanned for Declaration<'_> {
-    fn span(&self) -> miden_debug_types::SourceSpan {
+    fn span(&self) -> crate::debuginfo::SourceSpan {
         match self {
             Self::Item(item) => item.span(),
             Self::Import(import) => import.local_name().span(),

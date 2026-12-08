@@ -8,6 +8,7 @@ use alloc::{
 
 use super::{SemanticAnalysisError, SyntaxError};
 use crate::{
+    PathBuf,
     ast::{
         constants::{ConstEvalError, eval::CachedConstantValue},
         *,

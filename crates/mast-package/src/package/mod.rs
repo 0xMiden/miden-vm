@@ -21,7 +21,10 @@ use alloc::{
 };
 
 use miden_assembly_syntax::{
-    Path, ast, ast::QualifiedProcedureName, diagnostics::Report, module::ModuleDescriptor,
+    Path,
+    ast::{self, QualifiedProcedureName},
+    diagnostics::Report,
+    module::ModuleDescriptor,
 };
 #[cfg(feature = "std")]
 use miden_core::serde::DeserializationError;
