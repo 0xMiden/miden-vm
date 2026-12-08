@@ -8,7 +8,7 @@ use core::{
 
 use super::{EmptySubtreeRoots, InnerNodeInfo, MerkleError, NodeIndex, SparseMerklePath};
 use crate::{
-    EMPTY_WORD, Map, Set, Word,
+    Map, Set, Word,
     hash::eidos::Eidos,
     map_entries_in_key_order,
     utils::{ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable},

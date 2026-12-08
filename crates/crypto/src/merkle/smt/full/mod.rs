@@ -4,7 +4,6 @@ use super::{
     EmptySubtreeRoots, InnerNode, InnerNodeInfo, InnerNodes, LeafIndex, MerkleError, MutationSet,
     NodeIndex, SparseMerklePath, SparseMerkleTree, SparseMerkleTreeReader,
 };
-use crate::{EMPTY_WORD, Word};
 
 mod error;
 pub use error::{SmtLeafError, SmtProofError};
@@ -16,7 +15,7 @@ mod proof;
 pub use proof::SmtProof;
 
 use crate::{
-    map_entries_in_key_order,
+    EMPTY_WORD, Word, map_entries_in_key_order,
     utils::{ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable},
 };
 

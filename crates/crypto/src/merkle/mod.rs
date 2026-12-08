@@ -1,6 +1,7 @@
 //! Data structures related to Merkle trees based on Eidos hash function.
 
-use super::{EMPTY_WORD, Felt, Word, hash::eidos::Eidos};
+#[cfg(test)]
+use crate::{Felt, Word};
 
 // SUBMODULES
 // ================================================================================================

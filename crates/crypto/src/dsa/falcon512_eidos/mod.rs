@@ -16,7 +16,6 @@ use super::falcon512_common::{self, FalconVariant, MODULUS, N, PREVERSIONED_NONC
 use super::falcon512_common::{
     FalconFelt, LOG_N, SIG_NONCE_LEN, SIG_POLY_BYTE_LEN, SIG_SERIALIZED_LEN,
 };
-use crate::{Felt, Word};
 
 mod hash_to_point;
 

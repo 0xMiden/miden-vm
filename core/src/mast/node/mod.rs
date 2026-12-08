@@ -25,8 +25,6 @@ pub use join_node::{JoinNode, JoinNodeBuilder};
 mod split_node;
 pub use split_node::{SplitNode, SplitNodeBuilder};
 
-use crate::{Felt, Word, prettier::PrettyPrint};
-
 mod loop_node;
 #[cfg(any(test, feature = "arbitrary"))]
 pub use basic_block_node::arbitrary;
@@ -37,8 +35,10 @@ pub(super) use mast_forest_contributor::fingerprint_with_child_fingerprints;
 pub use mast_forest_contributor::{MastForestContributor, MastNodeBuilder, MastNodeContext};
 
 use crate::{
+    Felt, Word,
     chiplets::hasher,
     mast::{MastForest, MastForestError, MastNodeId},
+    prettier::PrettyPrint,
 };
 
 pub trait MastNodeExt {
