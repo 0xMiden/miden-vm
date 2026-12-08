@@ -5,7 +5,7 @@ use alloc::{
 use core::borrow::BorrowMut;
 
 use miden_air_definitions::vm::{
-    CoreCols, TraceLenSummary,
+    CoreCols, TraceLenSummary, VmTrace,
     trace::{MainTrace, RowIndex},
 };
 use miden_core::{
@@ -14,7 +14,6 @@ use miden_core::{
     proof::{ExecutionProof, HashFunction, PrecompileStatus, VmProof},
     utils::{Matrix, RowMajorMatrix},
 };
-use miden_processor::trace::VmTrace;
 use miden_verifier::{VerificationError, VerificationOutcome, Verifier};
 use miden_vm_stark::prover::prove;
 

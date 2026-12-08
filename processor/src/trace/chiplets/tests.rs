@@ -4,7 +4,7 @@ use core::{borrow::Borrow, mem::size_of};
 use miden_air_definitions::vm::{
     BitwiseOpCols, ChipletCols,
     trace::{
-        CHIPLETS_WIDTH, TRACE_WIDTH,
+        CHIPLETS_WIDTH, RowIndex, TRACE_WIDTH,
         chiplets::{
             KERNEL_ROM_TRACE_WIDTH, NUM_BITWISE_SELECTORS, NUM_KERNEL_ROM_SELECTORS,
             NUM_MEMORY_SELECTORS,
@@ -26,7 +26,7 @@ use miden_core::{
 
 use super::{AEAD_STREAM_CYCLE_LEN, Chiplets};
 use crate::{
-    ContextId, DefaultHost, Processor, RowIndex,
+    ContextId, DefaultHost, Processor,
     trace::{tests::build_trace_from_program_with_stack, trace_state::AeadStreamReplayEntry},
 };
 

@@ -1,6 +1,7 @@
 use alloc::{collections::BTreeMap, vec, vec::Vec};
 
 use miden_air_definitions::vm::trace::{
+    RowIndex,
     and8_lookup::{BYTE_LOOKUP_COUNT_LEN, byte_pair_count_index},
     chiplets::hasher::{
         BLOCK_LEN, CONTROLLER_TRACE_ALIGNMENT, DIGEST_RANGE, HASH_ABSORB, LINEAR_HASH, MP_VERIFY,
@@ -23,7 +24,7 @@ use miden_core::{
 use p3_maybe_rayon::prelude::*;
 
 use super::{ChipletTraceFragment, HasherState, RangeChecker, build_and8_lookup_trace};
-use crate::{ContextId, RowIndex};
+use crate::ContextId;
 
 mod trace;
 use trace::HasherTrace;

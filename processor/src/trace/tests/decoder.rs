@@ -16,10 +16,10 @@ use alloc::{collections::BTreeMap, vec::Vec};
 use core::borrow::BorrowMut;
 
 use miden_air_definitions::vm::{
-    CoreCols,
+    CoreCols, VmTrace,
     logup::{BlockHashMsg, BlockStackMsg, OpGroupMsg, StackOverflowMsg},
     trace::{
-        MainTrace,
+        MainTrace, RowIndex,
         decoder::{OP_BATCH_1_GROUPS, OP_BATCH_2_GROUPS, OP_BATCH_4_GROUPS, OP_BATCH_8_GROUPS},
     },
 };
@@ -35,10 +35,9 @@ use miden_core::{
 };
 
 use super::{
-    VmTrace, build_trace_from_ops, build_trace_from_program, build_trace_from_program_with_stack,
+    build_trace_from_ops, build_trace_from_program, build_trace_from_program_with_stack,
     lookup_harness::{Expectations, InteractionLog},
 };
-use crate::RowIndex;
 
 // HELPERS
 // ================================================================================================

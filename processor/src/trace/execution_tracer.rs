@@ -1,7 +1,10 @@
 use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 
-use miden_air_definitions::vm::trace::chiplets::hasher::{
-    CONTROLLER_ROWS_PER_HASHER_OP, CONTROLLER_ROWS_PER_HASHER_OP_FELT, STATE_WIDTH,
+use miden_air_definitions::vm::trace::{
+    RowIndex,
+    chiplets::hasher::{
+        CONTROLLER_ROWS_PER_HASHER_OP, CONTROLLER_ROWS_PER_HASHER_OP_FELT, STATE_WIDTH,
+    },
 };
 use miden_core::{
     EMPTY_WORD, FMP_ADDR, FMP_INIT_VALUE, Felt, ONE, Word, ZERO,
@@ -30,7 +33,7 @@ use super::{
     utils::split_u32_into_u16,
 };
 use crate::{
-    AceError, ContextId, FastProcessor, ProcessorError, RowIndex,
+    AceError, ContextId, FastProcessor, ProcessorError,
     continuation_stack::{Continuation, ContinuationStack},
     processor::{Processor, StackInterface, SystemInterface},
     trace::chiplets::{CircuitEvaluation, PTR_OFFSET_ELEM, PTR_OFFSET_WORD},

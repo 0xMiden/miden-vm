@@ -3,7 +3,8 @@ use core::borrow::{Borrow, BorrowMut};
 
 use itertools::Itertools;
 use miden_air_definitions::vm::{
-    AIRS, CoreCols, MIDEN_AIR_COUNT, MidenAir, StackCols, SystemCols,
+    AIRS, ChipletsLengths, CoreCols, MIDEN_AIR_COUNT, MidenAir, StackCols, SystemCols,
+    TraceLenSummary, VmTrace,
     trace::{
         DECODER_TRACE_WIDTH, MIN_TRACE_LEN, MainTrace, RowIndex, STACK_TRACE_WIDTH,
         SYS_TRACE_WIDTH,
@@ -35,7 +36,7 @@ use crate::{
     ContextId,
     continuation_stack::{Continuation, ContinuationStack},
     trace::{
-        ChipletsLengths, TraceGenerationError, TraceLenSummary, VmTrace, VmTraceBudget, VmWitness,
+        TraceGenerationError, VmTraceBudget, VmWitness,
         chiplets::{Ace, AeadStream, Bitwise, Hasher, KernelRom, Memory},
         parallel::{processor::ReplayProcessor, tracer::CoreTraceGenerationTracer},
         range::RangeChecker,

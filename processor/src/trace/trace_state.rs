@@ -1830,6 +1830,7 @@ mod arbitrary {
 
 #[cfg(any(test, feature = "arbitrary"))]
 mod arbitrary_replays {
+    use miden_air_definitions::vm::trace::RowIndex;
     use miden_core::{
         Felt, Word,
         crypto::merkle::MerklePath,
@@ -1843,7 +1844,7 @@ mod arbitrary_replays {
         HasherResponseReplay, MastForestResolutionReplay, MemoryReadsReplay, STATE_WIDTH,
         StackOverflowReplay,
     };
-    use crate::{ContextId, RowIndex};
+    use crate::ContextId;
 
     impl Arbitrary for StackOverflowReplay {
         type Parameters = ();

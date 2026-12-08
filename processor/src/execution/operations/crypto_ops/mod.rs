@@ -1,6 +1,9 @@
 use alloc::boxed::Box;
 
-use miden_air_definitions::vm::trace::chiplets::hasher::{MAX_MERKLE_DEPTH, STATE_WIDTH};
+use miden_air_definitions::vm::trace::{
+    RowIndex,
+    chiplets::hasher::{MAX_MERKLE_DEPTH, STATE_WIDTH},
+};
 use miden_core::{
     Felt, ONE, Word, ZERO,
     chiplets::{eidos_compression, hasher::CV_RANGE},
@@ -10,7 +13,7 @@ use miden_core::{
 
 use super::{DOUBLE_WORD_SIZE, WORD_SIZE_FELT};
 use crate::{
-    ContextId, MemoryError, ProcessorError, RowIndex,
+    ContextId, MemoryError, ProcessorError,
     errors::{MerklePathVerificationFailedInner, OperationError},
     processor::{
         AdviceProviderInterface, HasherInterface, MemoryInterface, Processor, StackInterface,

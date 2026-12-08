@@ -27,6 +27,7 @@ mod host;
 mod processor;
 mod tracer;
 
+use miden_air_definitions::vm::trace::RowIndex;
 use miden_core::{
     deferred::{Digest, Node, PrecompileError},
     mast::ExecutableMastForest,
@@ -37,7 +38,6 @@ use crate::{
     advice::{AdviceInputs, AdviceProvider},
     continuation_stack::ContinuationStack,
     processor::{Processor as _, SystemInterface},
-    trace::RowIndex,
 };
 
 #[cfg(any(test, feature = "testing"))]

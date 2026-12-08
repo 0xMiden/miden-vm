@@ -11,7 +11,7 @@ use miden_air_definitions::vm::{
     ControllerCols, CoreCols,
     logup::{HasherMsg, RangeMsg},
     trace::{
-        MainTrace,
+        MainTrace, RowIndex,
         and8_lookup::{NUM_AND8_LOOKUP_COLS, RANGE_CHECK_LOOKUP_COL},
         chiplets::hasher::{
             CONTROLLER_ROWS_PER_HASHER_OP_FELT, MAX_MERKLE_DEPTH, MERKLE_DEPTH_RANGE_SCALE,
@@ -35,7 +35,6 @@ use super::{
     build_trace_from_ops, build_trace_from_ops_with_inputs,
     lookup_harness::{Expectations, InteractionLog},
 };
-use crate::RowIndex;
 
 const CONTROLLER_WIDTH: usize = size_of::<ControllerCols<u8>>();
 // The Eidos controller overlay follows the top-level chiplet selector.

@@ -1,6 +1,6 @@
 use alloc::vec::Vec;
 
-use miden_air_definitions::vm::PublicInputs;
+use miden_air_definitions::vm::{PublicInputs, VmTrace};
 use miden_core::{
     Felt,
     advice::AdviceInputs,
@@ -10,7 +10,6 @@ use miden_core::{
     program::{Program, StackInputs},
 };
 
-use super::VmTrace;
 use crate::{DefaultHost, ExecutionOptions, Processor};
 
 mod chiplets;

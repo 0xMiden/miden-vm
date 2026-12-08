@@ -549,11 +549,11 @@ mod serialization_tests {
 
 #[cfg(any(test, feature = "arbitrary"))]
 mod arbitrary {
+    use miden_air_definitions::vm::trace::RowIndex;
     use miden_core::{Felt, field::QuadFelt};
     use proptest::prelude::*;
 
     use super::{CircuitEvaluation, ContextId, EvalNode, ReadNode, WireBus};
-    use crate::RowIndex;
 
     fn quad() -> impl Strategy<Value = QuadFelt> {
         (any::<Felt>(), any::<Felt>()).prop_map(|(a, b)| QuadFelt::new([a, b]))
