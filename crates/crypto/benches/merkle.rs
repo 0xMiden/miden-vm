@@ -58,22 +58,6 @@ benchmark_multi!(
 // === MerkleTree Operation Benchmarks ===
 
 benchmark_with_setup_data!(
-    merkle_tree_root,
-    DEFAULT_MEASUREMENT_TIME,
-    DEFAULT_SAMPLE_SIZE,
-    "merkle-tree-root",
-    || {
-        let entries = generate_words_merkle_std(256);
-        MerkleTree::new(&entries).unwrap()
-    },
-    |b: &mut Bencher<'_>, tree: &MerkleTree| {
-        b.iter(|| {
-            hint::black_box(tree.root());
-        });
-    }
-);
-
-benchmark_with_setup_data!(
     merkle_tree_get_path,
     DEFAULT_MEASUREMENT_TIME,
     DEFAULT_SAMPLE_SIZE,
@@ -170,7 +154,6 @@ criterion_group!(
     merkle_benches,
     merkle_tree_construction,
     balanced_merkle_even,
-    merkle_tree_root,
     merkle_tree_get_path,
     merkle_tree_batch_update,
     merkle_tree_leaves,

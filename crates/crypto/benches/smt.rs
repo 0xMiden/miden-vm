@@ -1,31 +1,5 @@
-//! Comprehensive Sparse Merkle Tree (SMT) operation benchmarks
-//!
-//! This module benchmarks all public APIs of the SMT implementations
-//! with a focus on tree creation, updates, proofs, and mutations.
-//!
-//! # Organization
-//!
-//! The benchmarks are organized by:
-//! 1. Full SMT benchmarks (Smt struct)
-//! 2. Simple SMT benchmarks (SimpleSmt const-generic)
-//! 3. SMT subtree construction benchmarks
-//! 4. Proof verification benchmarks
-//! 5. Mutation computation and application
-//! 6. Batch operations
-//!
-//! # Benchmarking Strategy
-//!
-//! - Tree creation benchmarks use `benchmark_with_setup_data!` for efficient setup
-//! - Multi-size benchmarks use `benchmark_multi!` for scalability testing
-//! - Batch operations use `benchmark_batch!` for performance analysis
-//!
-//! # Adding New SMT Benchmarks
-//!
-//! To add benchmarks for new SMT operations:
-//! 1. Add the operation to the appropriate benchmark group
-//! 2. Follow naming conventions: `smt_<struct>_<operation>_<parameter>`
-//! 3. Use the appropriate macro for benchmark type
-//! 4. Update input size arrays if needed
+//! Construction, reads and individual inserts for Smt and SimpleSmt.
+//! See smt_summary for batch mutation computation, application and reversion.
 
 use std::hint;
 
@@ -42,10 +16,9 @@ use common::*;
 use crate::{
     config::{DEFAULT_MEASUREMENT_TIME, DEFAULT_SAMPLE_SIZE},
     data::{
-        WordPattern, generate_simple_smt_entries_sequential as generate_simple_smt_entries,
+        generate_simple_smt_entries_sequential as generate_simple_smt_entries,
         generate_smt_entries_mixed, generate_smt_entries_sequential as generate_smt_entries,
         generate_test_keys_sequential as generate_test_keys, generate_value, generate_word,
-        generate_word_pattern,
     },
 };
 
@@ -62,40 +35,6 @@ benchmark_with_setup! {
         b.iter(|| {
             // Prevent dead code elimination of tree creation
             hint::black_box(Smt::new());
-        })
-    },
-}
-
-// Smt::with_entries() tree creation with initial data
-benchmark_with_setup_data! {
-    smt_with_entries,
-    DEFAULT_MEASUREMENT_TIME,
-    DEFAULT_SAMPLE_SIZE,
-    "with_entries",
-    || {
-        generate_smt_entries(256)
-    },
-    |b: &mut criterion::Bencher, entries: &Vec<(Word, Word)>| {
-        b.iter(|| {
-            // Prevent dead code elimination of tree creation with entries
-            hint::black_box(Smt::with_entries(entries.clone()).unwrap());
-        })
-    },
-}
-
-// Smt root computation
-benchmark_with_setup_data! {
-    smt_root,
-    DEFAULT_MEASUREMENT_TIME,
-    DEFAULT_SAMPLE_SIZE,
-    "root",
-    || {
-        let entries: Vec<(Word, Word)> = generate_smt_entries(256);
-        Smt::with_entries(entries).unwrap()
-    },
-    |b: &mut criterion::Bencher, smt: &Smt| {
-        b.iter(|| {
-            hint::black_box(smt.root());
         })
     },
 }
@@ -126,16 +65,20 @@ benchmark_batch! {
     smt_insert,
     &[1, 16, 32, 64, 128],
     |b: &mut criterion::Bencher, insert_count: usize| {
-        let entries = generate_smt_entries(256);
-        let mut smt = Smt::with_entries(entries).unwrap();
-        let new_key = Word::new([Felt::new_unchecked(999), Felt::new_unchecked(1000), Felt::new_unchecked(1001), Felt::new_unchecked(1002)]);
-        let new_value = Word::new([Felt::new_unchecked(1003), Felt::new_unchecked(1004), Felt::new_unchecked(1005), Felt::new_unchecked(1006)]);
+        let mut entries = generate_smt_entries(256 + insert_count);
+        let inserts = entries.split_off(256);
+        let tree = Smt::with_entries(entries).unwrap();
 
-        b.iter(|| {
-            for _ in 0..insert_count {
-                smt.insert(new_key, new_value).unwrap();
-            }
-        })
+        b.iter_batched_ref(
+            || tree.clone(),
+            |smt| {
+                for &(key, value) in &inserts {
+                    smt.insert(key, value).unwrap();
+                }
+                smt.root()
+            },
+            criterion::BatchSize::LargeInput,
+        )
     },
 }
 
@@ -235,23 +178,6 @@ benchmark_with_setup_data! {
     },
 }
 
-// SimpleSmt root computation
-benchmark_with_setup_data! {
-    simple_smt_root,
-    DEFAULT_MEASUREMENT_TIME,
-    DEFAULT_SAMPLE_SIZE,
-    "root",
-    || {
-        let entries = generate_simple_smt_entries(256);
-        SimpleSmt::<32>::with_leaves(entries).unwrap()
-    },
-    |b: &mut criterion::Bencher, smt: &SimpleSmt<32>| {
-        b.iter(|| {
-            hint::black_box(smt.root());
-        })
-    },
-}
-
 // SimpleSmt get_leaf operations
 benchmark_with_setup_data! {
     simple_smt_get_leaf,
@@ -280,16 +206,22 @@ benchmark_batch! {
     simple_smt_insert,
     &[1, 16, 32, 64, 128],
     |b: &mut criterion::Bencher, insert_count: usize| {
-        let entries = generate_simple_smt_entries(256);
-        let mut smt = SimpleSmt::<32>::with_leaves(entries).unwrap();
-        let new_index = LeafIndex::<32>::new(999).unwrap();
-        let new_value = Word::new([Felt::new_unchecked(1000), Felt::new_unchecked(1001), Felt::new_unchecked(1002), Felt::new_unchecked(1003)]);
+        let mut entries = generate_simple_smt_entries(256 + insert_count);
+        let inserts: Vec<_> = entries.drain(256..)
+            .map(|(index, value)| (LeafIndex::new(index).unwrap(), value))
+            .collect();
+        let tree = SimpleSmt::<32>::with_leaves(entries).unwrap();
 
-        b.iter(|| {
-            for _ in 0..insert_count {
-                smt.insert(new_index, new_value);
-            }
-        })
+        b.iter_batched_ref(
+            || tree.clone(),
+            |smt| {
+                for &(index, value) in &inserts {
+                    smt.insert(index, value);
+                }
+                smt.root()
+            },
+            criterion::BatchSize::LargeInput,
+        )
     },
 }
 
@@ -330,98 +262,6 @@ benchmark_with_setup_data! {
         b.iter(|| {
             // Prevent dead code elimination of leaves counting
             hint::black_box(smt.leaves().count());
-        })
-    },
-}
-
-// === Mutation Benchmarks ===
-
-// Smt compute_mutations
-benchmark_with_setup_data! {
-    smt_compute_mutations,
-    DEFAULT_MEASUREMENT_TIME,
-    DEFAULT_SAMPLE_SIZE,
-    "compute_mutations",
-    || {
-        let entries = generate_smt_entries(256);
-        let smt = Smt::with_entries(entries).unwrap();
-        let new_entries = generate_smt_entries(32);
-        (smt, new_entries)
-    },
-    |b: &mut criterion::Bencher, (smt, new_entries): &(Smt, Vec<(Word, Word)>)| {
-        b.iter(|| {
-            hint::black_box(smt.compute_mutations(new_entries.clone()).unwrap());
-        })
-    },
-}
-
-// Smt apply_mutations with multiple input sizes
-benchmark_batch! {
-    smt_apply_mutations,
-    &[1, 16, 32, 64, 128],
-    |b: &mut criterion::Bencher, mutation_count: usize| {
-        let base_entries = generate_smt_entries(256);
-        let mut smt = Smt::with_entries(base_entries).unwrap();
-
-        b.iter(|| {
-            for _ in 0..mutation_count {
-                let new_entries = generate_smt_entries(32);
-                let mutations = smt.compute_mutations(new_entries).unwrap();
-                smt.apply_mutations(mutations).unwrap();
-            }
-        })
-    },
-}
-
-// === Batch Operations Benchmarks ===
-
-// Batch Smt updates
-benchmark_batch! {
-    smt_batch_updates,
-    &[1, 16, 32, 64, 128],
-    |b: &mut criterion::Bencher, update_count: usize| {
-        let entries = generate_smt_entries(256);
-        let mut smt = Smt::with_entries(entries).unwrap();
-        let update_pairs: Vec<(Word, Word)> = (0..update_count)
-            .map(|i| {
-                let key = generate_word_pattern((1000 + i) as u64, WordPattern::Sequential);
-                let value = generate_word_pattern((1004 + i) as u64, WordPattern::Sequential);
-                (key, value)
-            })
-            .collect();
-
-        b.iter(|| {
-            for (key, value) in &update_pairs {
-                smt.insert(*key, *value).unwrap();
-            }
-        })
-    },
-}
-
-// Batch SimpleSmt updates
-benchmark_batch! {
-    simple_smt_batch_updates,
-    &[1, 16, 32, 64, 128],
-    |b: &mut criterion::Bencher, update_count: usize| {
-        let entries = generate_simple_smt_entries(256);
-        let mut smt = SimpleSmt::<32>::with_leaves(entries).unwrap();
-        let updates: Vec<(LeafIndex<32>, Word)> = (0..update_count)
-            .map(|i| {
-                let index = LeafIndex::<32>::new(1000u64 + i as u64).unwrap();
-                let value = Word::new([
-                    Felt::new_unchecked((1000 + i) as u64),
-                    Felt::new_unchecked((1001 + i) as u64),
-                    Felt::new_unchecked((1002 + i) as u64),
-                    Felt::new_unchecked((1003 + i) as u64),
-                ]);
-                (index, value)
-            })
-            .collect();
-
-        b.iter(|| {
-            for (index, value) in &updates {
-                smt.insert(*index, *value);
-            }
         })
     },
 }
@@ -532,8 +372,6 @@ criterion_group!(
     smt_benchmark_group,
     // Full Smt benchmarks
     smt_new,
-    smt_with_entries,
-    smt_root,
     smt_get_value,
     smt_insert,
     smt_open,
@@ -542,7 +380,6 @@ criterion_group!(
     // SimpleSmt benchmarks
     simple_smt_new,
     simple_smt_with_leaves,
-    simple_smt_root,
     simple_smt_get_leaf,
     simple_smt_insert,
     simple_smt_open,
@@ -550,12 +387,6 @@ criterion_group!(
     // SMT subtree benchmarks
     smt_subtree_even,
     smt_subtree_random,
-    // Mutation benchmarks
-    smt_compute_mutations,
-    smt_apply_mutations,
-    // Batch operations
-    smt_batch_updates,
-    simple_smt_batch_updates,
 );
 
 criterion_main!(smt_benchmark_group);
