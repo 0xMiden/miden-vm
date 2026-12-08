@@ -642,9 +642,10 @@ fn plain_exec_preserves_canonical_definitions() -> TestResult {
 
 #[test]
 fn plain_exec_preserves_invocation_identity_through_merging() -> TestResult {
-    use miden_assembly_syntax::debuginfo::{SourceLanguage, Uri};
-
-    use crate::serde::{Deserializable, Serializable};
+    use crate::{
+        debuginfo::{SourceLanguage, Uri},
+        serde::{Deserializable, Serializable},
+    };
 
     let source = "proc leaf push.42 end\nproc wrapper exec.leaf end\nbegin\n exec.wrapper\n drop\n exec.wrapper\n drop\nend";
     let assemble = |text: &str| {

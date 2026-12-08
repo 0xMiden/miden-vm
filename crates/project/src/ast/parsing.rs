@@ -2,8 +2,10 @@ use alloc::{boxed::Box, collections::BTreeMap, string::String, sync::Arc, vec::V
 
 use miden_assembly_syntax::{
     Report,
-    debuginfo::{SourceFile, SourceId, SourceSpan, Span, Uri},
+    debuginfo::{SourceFile, SourceId, SourceSpan, Span},
 };
+
+use crate::Uri;
 
 /// This type is used to represent package information which may be inherited within a workspace.
 #[derive(Debug, Clone)]

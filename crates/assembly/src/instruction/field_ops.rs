@@ -1,12 +1,14 @@
 use miden_assembly_syntax::{
     ParsingError,
-    debuginfo::{SourceSpan, Span},
     diagnostics::{RelatedError, RelatedLabel, Report},
 };
 use miden_core::{Felt, events::SystemEvent, field::Field, operations::Operation::*};
 
 use super::BasicBlockBuilder;
-use crate::{MAX_DYNAMIC_EXP_BITS, ONE, ProcedureContext, ZERO};
+use crate::{
+    MAX_DYNAMIC_EXP_BITS, ONE, ProcedureContext, ZERO,
+    debuginfo::{SourceSpan, Span},
+};
 
 /// Field element representing TWO in the base field of the VM.
 const TWO: Felt = Felt::new_unchecked(2);

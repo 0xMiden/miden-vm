@@ -1,12 +1,11 @@
 use alloc::{string::String, sync::Arc};
 use core::assert_matches;
 
-use miden_debug_types::{SourceFile, SourceId, SourceLanguage, Uri};
-
 use super::*;
 use crate::{
     MAX_CONTROL_FLOW_NESTING,
     ast::{Form, Immediate, Instruction, MAX_TYPE_EXPR_NESTING, Op, Visibility},
+    debuginfo::{SourceFile, SourceId, SourceLanguage, Uri},
 };
 
 fn test_source_file(source: &str) -> Arc<SourceFile> {

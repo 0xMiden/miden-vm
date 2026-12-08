@@ -4,14 +4,13 @@ use alloc::{
     vec::Vec,
 };
 
-use miden_debug_types::{Span, Spanned};
-
 use crate::{
     MAX_REPEAT_COUNT, Path,
     ast::{
         Constant, ConstantExpr, ImportKind, Item, Module, ModuleKind, SymbolResolutionError,
         TypeAlias, TypeExpr, Visibility, constants::ConstEvalError, types,
     },
+    debuginfo::{Span, Spanned},
     diagnostics::reporting::PrintDiagnostic,
     sema::{SemanticAnalysisError, SyntaxError},
     testing::SyntaxTestContext,

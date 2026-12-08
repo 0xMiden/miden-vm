@@ -1,11 +1,12 @@
 use alloc::{sync::Arc, vec::Vec};
 
-use miden_assembly::{Assembler, DefaultSourceManager};
+use miden_assembly::Assembler;
 use miden_core::{
     Felt, ZERO,
     mast::error_code_from_msg,
     program::{MIN_STACK_DEPTH, StackInputs},
 };
+use miden_debug_types::DefaultSourceManager;
 use proptest::prelude::*;
 
 use super::{

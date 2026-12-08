@@ -77,7 +77,7 @@ fn asm_import_direct_digest_invoke_assembles_without_source_import() {
 fn asm_import_direct_digest_invoke_parses_with_warnings_as_errors() {
     use std::sync::Arc;
 
-    use crate::DefaultSourceManager;
+    use crate::debuginfo::DefaultSourceManager;
 
     let source_manager: Arc<dyn crate::SourceManager> = Arc::new(DefaultSourceManager::default());
     let program = r#"
@@ -98,7 +98,7 @@ fn asm_import_direct_digest_invoke_parses_with_warnings_as_errors() {
 fn asm_import_direct_digest_forward_decl_assembles_without_source_import() {
     use std::sync::Arc;
 
-    use crate::DefaultSourceManager;
+    use crate::debuginfo::DefaultSourceManager;
 
     let source_manager: Arc<dyn crate::SourceManager> = Arc::new(DefaultSourceManager::default());
     let program = r#"
@@ -120,7 +120,7 @@ fn asm_import_direct_digest_forward_decl_assembles_without_source_import() {
 fn forward_declared_import_used_by_type_ref_is_not_reported_unused_when_warnings_are_errors() {
     use std::sync::Arc;
 
-    use crate::DefaultSourceManager;
+    use crate::debuginfo::DefaultSourceManager;
 
     let source_manager: Arc<dyn crate::SourceManager> = Arc::new(DefaultSourceManager::default());
     let module = r#"
@@ -143,7 +143,7 @@ fn forward_declared_import_used_by_proc_signature_is_not_reported_unused_when_wa
 {
     use std::sync::Arc;
 
-    use crate::DefaultSourceManager;
+    use crate::debuginfo::DefaultSourceManager;
 
     let source_manager: Arc<dyn crate::SourceManager> = Arc::new(DefaultSourceManager::default());
     let module = r#"
@@ -186,7 +186,7 @@ fn kernel_import_used_by_proc_signature_is_not_reported_unused_when_warnings_are
 fn forward_declared_import_used_by_constant_ref_is_not_reported_unused_when_warnings_are_errors() {
     use std::sync::Arc;
 
-    use crate::DefaultSourceManager;
+    use crate::debuginfo::DefaultSourceManager;
 
     let source_manager: Arc<dyn crate::SourceManager> = Arc::new(DefaultSourceManager::default());
     let module = r#"

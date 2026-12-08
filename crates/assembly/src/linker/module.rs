@@ -7,11 +7,11 @@ use miden_assembly_syntax::{
         ItemIndex, LocalSymbol, LocalSymbolResolver, ModuleIndex, ModuleKind, SubmoduleDecl,
         SymbolResolution, SymbolResolutionError, SymbolTable,
     },
-    debuginfo::{SourceManager, SourceSpan, Span, Spanned},
 };
 use miden_core::advice::AdviceMap;
 
 use super::{Import, LinkStatus, Symbol, SymbolResolver, namespaces::ResolvedUse};
+use crate::debuginfo::{SourceManager, SourceSpan, Span, Spanned};
 
 /// The source from which a [LinkModule] was derived.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]

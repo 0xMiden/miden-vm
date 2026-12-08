@@ -2,13 +2,13 @@ use alloc::sync::Arc;
 
 use miden_assembly_syntax::{
     ast::{InvocationTarget, InvokeKind, Path, SymbolResolution},
-    debuginfo::{SourceManager, SourceSpan, Span, Spanned},
     module::ItemInfo,
 };
 use miden_core::Word;
 
 use crate::{
     GlobalItemIndex, LinkerError, ModuleIndex,
+    debuginfo::{SourceManager, SourceSpan, Span, Spanned},
     linker::{
         Linker, SymbolItem,
         namespaces::{NamespaceGraph, ResolvedImports, ResolvedUse},

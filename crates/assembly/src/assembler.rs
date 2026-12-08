@@ -12,12 +12,11 @@ use alloc::{
 };
 
 use miden_assembly_syntax::{
-    ExportedTypeUse, MAX_CONTROL_FLOW_NESTING, MAX_REPEAT_COUNT, Parse, SemanticAnalysisError,
+    ExportedTypeUse, MAX_CONTROL_FLOW_NESTING, MAX_REPEAT_COUNT, Parse, SemanticAnalysisError, ast,
     ast::{
-        self, AttributeSet, Ident, InvocationTarget, InvokeKind, ItemIndex, ModuleKind,
-        SymbolResolution, Visibility, types::FunctionType,
+        AttributeSet, Ident, InvocationTarget, InvokeKind, ItemIndex, ModuleKind, SymbolResolution,
+        Visibility, types::FunctionType,
     },
-    debuginfo::{DefaultSourceManager, SourceManager, SourceSpan, Spanned},
     diagnostics::{IntoDiagnostic, RelatedLabel, Report},
     module::ItemInfo,
 };
@@ -38,6 +37,7 @@ use crate::{
     GlobalItemIndex, ModuleIndex, Procedure, ProcedureContext,
     ast::Path,
     basic_block_builder::{ActiveInlineCall, BasicBlockBuilder},
+    debuginfo::{DefaultSourceManager, SourceManager, SourceSpan, Spanned},
     fmp::{fmp_end_frame_sequence, fmp_initialization_sequence, fmp_start_frame_sequence},
     linker::{
         Import, LinkLibrary, Linker, LinkerError, SymbolItem, SymbolResolutionContext,

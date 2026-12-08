@@ -1,5 +1,6 @@
 use alloc::collections::BTreeMap;
 
+use miden_assembly_syntax::debuginfo::{SourceId, Span};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
@@ -7,7 +8,7 @@ use super::{
     parsing::{MaybeInherit, SetSourceId, Validate},
     *,
 };
-use crate::{Map, MetadataSet, RelatedLabel, SemVer, SourceId, Span, Uri};
+use crate::{Map, MetadataSet, RelatedLabel, SemVer, Uri};
 
 /// Represents the contents of the `[package]` table
 #[derive(Debug, Clone)]
@@ -58,13 +59,14 @@ mod semver_serde {
     use alloc::string::{String, ToString};
     use core::{fmt, marker::PhantomData};
 
+    use miden_assembly_syntax::debuginfo::Span;
     use serde::{
         Serialize,
         de::{self, MapAccess, Visitor},
         ser::SerializeMap,
     };
 
-    use super::{MaybeInherit, SemVer, Span};
+    use super::{MaybeInherit, SemVer};
 
     pub fn serialize<S>(
         value: &Option<Span<MaybeInherit<SemVer>>>,

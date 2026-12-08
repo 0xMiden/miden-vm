@@ -2,13 +2,13 @@ use alloc::{boxed::Box, sync::Arc};
 use core::cell::{Cell, RefCell};
 
 use miden_assembly_syntax::{
-    Path,
-    ast::{self, GlobalItemIndex, Ident, ImportKind, Visibility},
-    debuginfo::{SourceSpan, Span, Spanned},
+    Path, ast,
+    ast::{GlobalItemIndex, Ident, ImportKind, Visibility},
     module::ItemInfo,
 };
 
 use super::LinkStatus;
+use crate::debuginfo::{SourceSpan, Span, Spanned};
 
 /// A [Symbol] is a named, linkable item defined within a module.
 #[derive(Debug, Clone)]

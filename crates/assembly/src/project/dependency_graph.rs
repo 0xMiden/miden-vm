@@ -20,7 +20,9 @@ use super::{
     PackageBuildProvenance, PackageBuildSettings, ProjectSourceProvenanceInputs,
     SourceProviderRegistry, providers::TargetAssemblyContext,
 };
-use crate::{SourceManager, assembler::debuginfo::relative_path, utils::hash_string_to_word};
+use crate::{
+    assembler::debuginfo::relative_path, debuginfo::SourceManager, utils::hash_string_to_word,
+};
 
 // DEPENDENCY GRAPH
 // ================================================================================================

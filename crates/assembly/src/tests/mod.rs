@@ -25,12 +25,13 @@ use miden_mast_package::{
 use miden_project::Linkage;
 
 use crate::{
-    Assembler, PathBuf, SourceSpan, Span,
+    Assembler, PathBuf,
     assembler::MAX_PROC_LOCALS,
     ast::{
         Block, Instruction, Module, Op, Procedure, ProcedureName, QualifiedProcedureName,
         Visibility,
     },
+    debuginfo::{SourceSpan, Span},
     diagnostics::{IntoDiagnostic, Report},
     fmp::fmp_initialization_sequence,
     mast::{MastForest, MastNode, MastNodeExt},

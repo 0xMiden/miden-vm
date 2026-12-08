@@ -59,12 +59,11 @@ use core::{
 };
 
 use miden_assembly_syntax::{
-    Report,
+    Report, ast,
     ast::{
-        self, AttributeSet, GlobalItemIndex, InvocationTarget, ItemIndex, Module, ModuleIndex,
-        Path, SymbolResolution, Visibility, types,
+        AttributeSet, GlobalItemIndex, InvocationTarget, ItemIndex, Module, ModuleIndex, Path,
+        SymbolResolution, Visibility, types,
     },
-    debuginfo::{SourceManager, SourceSpan, Span, Spanned},
     module::{ItemInfo, ModuleDescriptor},
 };
 use miden_core::{Word, advice::AdviceMap, program::KernelDescriptor};
@@ -84,6 +83,7 @@ use self::{
     namespaces::ResolvedImports,
     resolver::*,
 };
+use crate::debuginfo::{SourceManager, SourceSpan, Span, Spanned};
 
 /// Selects how [`Linker::link`] handles a static cycle in the call graph.
 ///
@@ -1128,7 +1128,6 @@ mod tests {
             Ident, InvocationTarget, InvokeKind, ItemIndex, Path, SymbolResolutionError,
             Visibility, types,
         },
-        debuginfo::{SourceSpan, Span},
         module::{ItemInfo, TypeInfo},
     };
     use miden_core::Felt;
@@ -1137,6 +1136,7 @@ mod tests {
     use crate::{
         Assembler,
         ast::Module,
+        debuginfo::{SourceSpan, Span},
         testing::{TestContext, source_file},
     };
 

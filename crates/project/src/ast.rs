@@ -22,6 +22,7 @@ use alloc::{
     vec::Vec,
 };
 
+use miden_assembly_syntax::debuginfo::{SourceFile, SourceSpan};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
@@ -32,7 +33,7 @@ pub use self::{
     target::{BinTarget, LibTarget},
     workspace::WorkspaceFile,
 };
-use crate::{Diagnostic, Label, RelatedError, Report, SourceFile, SourceSpan};
+use crate::{Diagnostic, Label, RelatedError, Report};
 
 /// Represents all possible variants of `miden-project.toml`
 #[derive(Debug)]

@@ -65,13 +65,12 @@ fn removed_debug_instructions_are_rejected_by_assembler() {
 fn invalid_debug_variable_type_returns_error_instead_of_panicking() -> TestResult {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
-    use miden_assembly_syntax::{
-        ast::{
-            DebugVarInfo, DebugVarLocation, Instruction, Op,
-            types::{ArrayType, Type},
-        },
-        debuginfo::{SourceSpan, Span},
+    use miden_assembly_syntax::ast::{
+        DebugVarInfo, DebugVarLocation, Instruction, Op,
+        types::{ArrayType, Type},
     };
+
+    use crate::debuginfo::{SourceSpan, Span};
 
     let context = TestContext::default();
     let source = source_file!(&context, "begin nop end");

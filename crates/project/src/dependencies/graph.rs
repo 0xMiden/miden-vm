@@ -13,7 +13,7 @@ use std::{
 
 use miden_assembly_syntax::{
     Report,
-    debuginfo::{DefaultSourceManager, SourceManager, Uri},
+    debuginfo::{DefaultSourceManager, SourceManager},
 };
 use miden_core::{
     serde::Deserializable,
@@ -25,7 +25,8 @@ use miden_package_registry::{
 };
 
 use crate::{
-    Dependency, DependencyVersionScheme, GitRevision, Linkage, Package, SemVer, VersionRequirement,
+    Dependency, DependencyVersionScheme, GitRevision, Linkage, Package, SemVer, Uri,
+    VersionRequirement,
 };
 
 /// The [ProjectDependencyGraph] represents a materialized dependency graph rooted at a specific

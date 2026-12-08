@@ -1,7 +1,7 @@
 use alloc::{boxed::Box, string::ToString, sync::Arc, vec::Vec};
 
 use miden_assembly::{
-    Assembler, DefaultSourceManager, Path, PathBuf,
+    Assembler, Path, PathBuf,
     ast::{Module, ModuleKind},
     testing::{Pattern, TestContext, regex, source_file},
 };
@@ -14,7 +14,7 @@ use miden_core::{
     operations::Operation,
     program::{KernelDescriptor, Program},
 };
-use miden_debug_types::{Location, SourceFile, SourceManager, SourceSpan};
+use miden_debug_types::{DefaultSourceManager, Location, SourceFile, SourceManager, SourceSpan};
 use miden_utils_testing::crypto::{init_merkle_leaves, init_merkle_store};
 
 /// Tests in this file make sure that diagnostics presented to the user are as expected.

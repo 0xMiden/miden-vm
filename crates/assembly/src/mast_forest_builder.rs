@@ -4,10 +4,7 @@ use alloc::{
     vec::Vec,
 };
 
-use miden_assembly_syntax::{
-    ast::DebugInlineCallInfo,
-    debuginfo::{FileLineCol, SourceManager},
-};
+use miden_assembly_syntax::ast::DebugInlineCallInfo;
 use miden_core::{
     Felt, Word,
     advice::AdviceMap,
@@ -24,6 +21,7 @@ use miden_mast_package::{
 
 use super::{GlobalItemIndex, LinkerError, Procedure};
 use crate::{
+    debuginfo::{FileLineCol, SourceManager},
     diagnostics::{IntoDiagnostic, Report, WrapErr},
     linker::LinkLibrary,
     mast::{
@@ -1770,10 +1768,7 @@ mod tests {
         sync::Arc,
     };
 
-    use miden_assembly_syntax::{
-        ast::{DebugVarInfo, DebugVarLocation},
-        debuginfo::{ByteIndex, ColumnNumber, LineNumber, Location, Uri},
-    };
+    use miden_assembly_syntax::ast::{DebugVarInfo, DebugVarLocation};
     use miden_core::operations::Operation;
     use miden_mast_package::{
         Package, PackageExport, PackageId, PathBuf, ProcedureExport, Section, SectionId,
@@ -1788,6 +1783,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        debuginfo::{ByteIndex, ColumnNumber, LineNumber, Location, Uri},
         mast::{MastNodeBuilder, MastNodeId},
         serde::Serializable,
         utils::Idx,

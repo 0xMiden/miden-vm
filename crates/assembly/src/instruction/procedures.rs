@@ -2,7 +2,6 @@ use alloc::vec::Vec;
 
 use miden_assembly_syntax::{
     ast::{InvocationTarget, InvokeKind},
-    debuginfo::SourceSpan,
     diagnostics::Report,
 };
 use miden_core::{
@@ -15,6 +14,7 @@ use smallvec::SmallVec;
 use crate::{
     Assembler, GlobalItemIndex,
     basic_block_builder::BasicBlockBuilder,
+    debuginfo::SourceSpan,
     mast_forest_builder::{MastForestBuilder, MastNodeUse},
 };
 

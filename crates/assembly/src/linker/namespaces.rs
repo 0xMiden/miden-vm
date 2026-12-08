@@ -8,11 +8,11 @@ use alloc::{
 use miden_assembly_syntax::{
     Path, PathBuf,
     ast::{GlobalItemIndex, ImportKind, ItemIndex, ModuleIndex, SymbolResolutionError, Visibility},
-    debuginfo::{SourceManager, SourceSpan, Span, Spanned},
     diagnostics::RelatedLabel,
 };
 
 use super::{Linker, LinkerError, ModuleSource};
+use crate::debuginfo::{SourceManager, SourceSpan, Span, Spanned};
 
 /// A graph of modules, concrete items, submodule declarations, and imports known to the linker.
 ///
@@ -1018,12 +1018,10 @@ fn source_file(
 mod tests {
     use alloc::{boxed::Box, sync::Arc};
 
-    use miden_assembly_syntax::{
-        Parse, Path,
-        debuginfo::{DefaultSourceManager, SourceLanguage, SourceManager, Span},
-    };
+    use miden_assembly_syntax::{Parse, Path};
 
     use super::*;
+    use crate::debuginfo::{DefaultSourceManager, SourceLanguage, SourceManager, Span};
 
     fn parse_module(
         source_manager: Arc<dyn SourceManager>,

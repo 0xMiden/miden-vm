@@ -8,12 +8,12 @@ use miden_assembly_syntax::{
 use miden_core::{Felt, events::EventId};
 
 use crate::{
-    ModuleIndex, SourceFile, SourceSpan, Span, Spanned,
+    ModuleIndex, ast,
     ast::{
-        self, InvocationTarget, Invoke, InvokeKind, Procedure, SymbolResolution,
-        constants::ConstEnvironment,
-        visit::{self, VisitMut},
+        InvocationTarget, Invoke, InvokeKind, Procedure, SymbolResolution,
+        constants::ConstEnvironment, visit, visit::VisitMut,
     },
+    debuginfo::{SourceFile, SourceSpan, Span, Spanned},
     linker::{
         LinkerError, Resolver, ResolverCache, SymbolItem, SymbolResolutionContext, SymbolResolver,
     },

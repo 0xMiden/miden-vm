@@ -2,19 +2,18 @@
 use alloc::vec::Vec;
 use alloc::{boxed::Box, sync::Arc};
 
+#[cfg(feature = "testing")]
+use miden_assembly_syntax::ast::Form;
 #[cfg(any(test, feature = "testing"))]
 pub use miden_assembly_syntax::parser;
 use miden_assembly_syntax::{
     Parse, Path,
     ast::{Module, ModuleKind},
-    debuginfo::{DefaultSourceManager, SourceManager},
     diagnostics::Report,
 };
 pub use miden_assembly_syntax::{
     assert_diagnostic, assert_diagnostic_lines, parse_module, regex, source_file, testing::Pattern,
 };
-#[cfg(feature = "testing")]
-use miden_assembly_syntax::{ast::Form, debuginfo::SourceFile};
 #[cfg(all(test, feature = "std"))]
 use miden_core::Word;
 use miden_core::program::Program;
@@ -22,7 +21,12 @@ use miden_mast_package::PackageId;
 #[cfg(all(test, feature = "std"))]
 use miden_project::TargetType;
 
-use crate::assembler::Assembler;
+#[cfg(feature = "testing")]
+use crate::debuginfo::SourceFile;
+use crate::{
+    assembler::Assembler,
+    debuginfo::{DefaultSourceManager, SourceManager},
+};
 
 /// A [TestContext] provides common functionality for all tests which interact with an [Assembler].
 ///

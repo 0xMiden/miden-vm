@@ -7,7 +7,6 @@ use alloc::{
 
 use miden_assembly_syntax::{
     ast::{DebugInlineCallInfo, DebugVarInfo, Instruction},
-    debuginfo::{Location, Span},
     diagnostics::Report,
 };
 use miden_core::{
@@ -22,6 +21,7 @@ use miden_mast_package::debug_info::{
 use crate::{
     ProcedureContext,
     assembler::BodyWrapper,
+    debuginfo::{Location, Span},
     mast_forest_builder::{MastForestBuilder, MastNodeUse},
 };
 
