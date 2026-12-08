@@ -1,10 +1,12 @@
 //! VM lookup integration checks for the shared LogUp framework.
 
-use miden_core::field::{PrimeCharacteristicRing, QuadFelt};
+use miden_core::{
+    field::{PrimeCharacteristicRing, QuadFelt},
+    utils::{Matrix, RowMajorMatrix},
+};
 use miden_stark::lookup::{
     Challenges, accumulate_slow, build_logup_aux_trace, build_logup_aux_trace_with_width,
 };
-use p3_matrix::{Matrix, dense::RowMajorMatrix};
 
 use crate::vm::{Felt, LiftedAir};
 
