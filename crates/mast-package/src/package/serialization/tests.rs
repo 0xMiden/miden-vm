@@ -23,8 +23,8 @@ use miden_core::{
     serde::{
         BudgetedReader, ByteWriter, Deserializable, DeserializationError, Serializable, SliceReader,
     },
-    utils::IndexVec,
 };
+use miden_utils_indexing::IndexVec;
 
 use super::{
     MAGIC_PACKAGE, PACKAGE_BYTE_READ_BUDGET_MULTIPLIER, Package, PackageManifest, Section, VERSION,

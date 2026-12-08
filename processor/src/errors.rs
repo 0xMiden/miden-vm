@@ -8,6 +8,7 @@ use miden_core::{
     events::{EventId, EventName},
     mast::MastNodeId,
     program::MIN_STACK_DEPTH,
+    utils::to_hex,
 };
 use miden_debug_types::{Location, SourceFile, SourceSpan};
 use miden_mast_package::{
@@ -16,7 +17,7 @@ use miden_mast_package::{
 };
 use miden_utils_diagnostics::{Diagnostic, DiagnosticDetails, Label};
 
-use crate::{BaseHost, ContextId, advice::AdviceError, event::EventError, utils::to_hex};
+use crate::{BaseHost, ContextId, advice::AdviceError, event::EventError};
 
 // EXECUTION ERROR
 // ================================================================================================

@@ -1,6 +1,5 @@
 use miden_air_definitions::vm::trace::RowIndex;
-use miden_core::{Felt, ZERO};
-use miden_utils_indexing::IndexVec;
+use miden_core::{Felt, ZERO, utils::IndexVec};
 
 use crate::operation::OperationError;
 

@@ -14,6 +14,7 @@ use miden_core::{
     operations::Operation,
     program::MIN_STACK_DEPTH,
     serde::{ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable},
+    utils::Idx,
 };
 
 use super::{
@@ -34,7 +35,6 @@ use crate::{
     processor::{Processor, StackInterface, SystemInterface},
     trace::chiplets::{CircuitEvaluation, PTR_OFFSET_ELEM, PTR_OFFSET_WORD},
     tracer::{OperationHelperRegisters, Tracer},
-    utils::Idx,
 };
 
 // STATE SNAPSHOT

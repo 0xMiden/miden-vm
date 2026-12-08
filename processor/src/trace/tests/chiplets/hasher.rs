@@ -37,6 +37,7 @@ use miden_core::{
     mast::{BasicBlockNodeBuilder, MastForest, SplitNodeBuilder},
     operations::{Operation, opcodes},
     program::Program,
+    utils::ToElements,
 };
 use miden_utils_testing::{stack, stack_inputs_from_ints};
 use rstest::rstest;
@@ -45,7 +46,7 @@ use super::super::{
     build_trace_from_ops_with_inputs, build_trace_from_program,
     lookup_harness::{Expectations, InteractionLog},
 };
-use crate::{RowIndex, utils::ToElements};
+use crate::RowIndex;
 
 // RESPONSE-SIDE DISPATCH
 // ================================================================================================

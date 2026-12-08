@@ -1585,9 +1585,9 @@ mod tests {
         },
         operations::Operation,
         serde::Serializable,
-        utils::IndexVec,
     };
     use miden_debug_types::{ByteIndex, ColumnNumber, LineNumber, Uri};
+    use miden_utils_indexing::IndexVec;
 
     use super::*;
     use crate::{

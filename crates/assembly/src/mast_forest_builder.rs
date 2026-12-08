@@ -13,7 +13,6 @@ use miden_core::{
     advice::AdviceMap,
     chiplets::hasher,
     operations::{AssemblyOp, Operation},
-    utils::{IndexVec, bytes_to_packed_u32_elements},
 };
 use miden_mast_package::{
     ManifestValidationError,
@@ -33,6 +32,7 @@ use crate::{
     },
     report,
     serde::Serializable,
+    utils::{IndexVec, bytes_to_packed_u32_elements},
 };
 
 mod finalizer;
@@ -1774,7 +1774,7 @@ mod tests {
         ast::{DebugVarInfo, DebugVarLocation},
         debuginfo::{ByteIndex, ColumnNumber, LineNumber, Location, Uri},
     };
-    use miden_core::{operations::Operation, utils::Idx};
+    use miden_core::operations::Operation;
     use miden_mast_package::{
         Package, PackageExport, PackageId, PathBuf, ProcedureExport, Section, SectionId,
         TargetType, Version,
@@ -1790,6 +1790,7 @@ mod tests {
     use crate::{
         mast::{MastNodeBuilder, MastNodeId},
         serde::Serializable,
+        utils::Idx,
     };
 
     #[test]

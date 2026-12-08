@@ -1,10 +1,7 @@
 use std::{collections::BTreeSet, path::PathBuf, process::Command, string::String, sync::Arc};
 
 use miden_assembly_syntax::{ast::DebugVarLocation, source_file};
-use miden_core::{
-    operations::Operation,
-    utils::{Idx, hash_string_to_word},
-};
+use miden_core::operations::Operation;
 use miden_mast_package::{
     PackageExport, PackageModule, ProcedureExport, Section, SectionId,
     debug_info::{
@@ -20,6 +17,7 @@ use crate::{
     mast::{BasicBlockNodeBuilder, MastForest, MastNodeExt, MastNodeId},
     serde::{Deserializable, Serializable, SliceReader},
     testing::{TestContext, TestRegistry},
+    utils::{Idx, hash_string_to_word},
 };
 
 #[test]
