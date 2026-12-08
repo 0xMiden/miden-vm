@@ -6,10 +6,6 @@ use alloc::{
 use core::fmt::Debug;
 
 use miden_core::Word;
-use miden_mast_package::debug_info::{
-    DebugFunctionIdx, DebugInfoTableRemapping, DebugSourceAsmOp, DebugSourceInlineCall,
-    DebugSourceNodeId, DebugSourceVar, FunctionInfo, PackageDebugInfo,
-};
 
 use super::{
     MastForestBuilder, MastNodeRef, MastNodeUse, PendingMastNodeDraft, PendingMastNodeKind,
@@ -22,6 +18,10 @@ use crate::{
     mast::{
         BasicBlockNode, ExecutableMastForest, MastForest, MastNode, MastNodeExt, MastNodeId,
         SubtreeIterator,
+    },
+    package::debug_info::{
+        DebugFunctionIdx, DebugInfoTableRemapping, DebugSourceAsmOp, DebugSourceInlineCall,
+        DebugSourceNodeId, DebugSourceVar, FunctionInfo, PackageDebugInfo,
     },
 };
 

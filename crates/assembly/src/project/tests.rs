@@ -2,13 +2,6 @@ use std::{collections::BTreeSet, path::PathBuf, process::Command, string::String
 
 use miden_assembly_syntax::source_file;
 use miden_core::operations::Operation;
-use miden_mast_package::{
-    PackageExport, PackageModule, ProcedureExport, Section, SectionId,
-    debug_info::{
-        DEBUG_INFO_VERSION, DebugSourceAsmOp, DebugSourceNode, DebugSourceNodeId, DebugSourceVar,
-        PackageDebugInfo, PackageDebugInfoBuilder,
-    },
-};
 use miden_package_registry::PackageRegistry;
 use tempfile::TempDir;
 
@@ -16,6 +9,13 @@ use super::*;
 use crate::{
     ast::DebugVarLocation,
     mast::{BasicBlockNodeBuilder, MastForest, MastNodeExt, MastNodeId},
+    package::{
+        PackageExport, PackageModule, ProcedureExport, Section, SectionId,
+        debug_info::{
+            DEBUG_INFO_VERSION, DebugSourceAsmOp, DebugSourceNode, DebugSourceNodeId,
+            DebugSourceVar, PackageDebugInfo, PackageDebugInfoBuilder,
+        },
+    },
     serde::{Deserializable, Serializable, SliceReader},
     testing::{TestContext, TestRegistry},
     utils::{Idx, hash_string_to_word},

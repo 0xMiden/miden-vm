@@ -4,7 +4,6 @@ use miden_core::{
     Word,
     operations::{AssemblyOp, Operation},
 };
-use miden_mast_package::debug_info::DebugSourceInlineCall;
 use smallvec::SmallVec;
 
 use crate::{
@@ -14,6 +13,7 @@ use crate::{
     debuginfo::SourceSpan,
     diagnostics::Report,
     mast_forest_builder::{MastForestBuilder, MastNodeUse},
+    package::debug_info::DebugSourceInlineCall,
 };
 
 /// Procedure Invocation

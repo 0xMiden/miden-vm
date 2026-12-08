@@ -882,9 +882,10 @@ fn plain_exec_preserves_reexported_function_identity() -> TestResult {
 
 #[test]
 fn plain_exec_prefers_named_function_with_shared_provenance() -> TestResult {
-    use miden_mast_package::{SectionId, debug_info::PackageDebugInfoBuilder};
-
-    use crate::serde::Serializable;
+    use crate::{
+        package::{SectionId, debug_info::PackageDebugInfoBuilder},
+        serde::Serializable,
+    };
 
     let context = TestContext::default();
     let mut library = Assembler::new(context.source_manager()).assemble_library(

@@ -10,9 +10,6 @@ use miden_core::{
     events::SystemEvent,
     operations::{AssemblyOp, Operation},
 };
-use miden_mast_package::debug_info::{
-    DebugFunctionIdx, DebugLocIdx, DebugSourceAsmOp, DebugSourceInlineCall, DebugSourceVar,
-};
 
 use crate::{
     ProcedureContext,
@@ -21,6 +18,9 @@ use crate::{
     debuginfo::{Location, Span},
     diagnostics::Report,
     mast_forest_builder::{MastForestBuilder, MastNodeUse},
+    package::debug_info::{
+        DebugFunctionIdx, DebugLocIdx, DebugSourceAsmOp, DebugSourceInlineCall, DebugSourceVar,
+    },
 };
 
 // PENDING ASM OP

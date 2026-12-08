@@ -10,13 +10,6 @@ use miden_core::{
     chiplets::hasher,
     operations::{AssemblyOp, Operation},
 };
-use miden_mast_package::{
-    ManifestValidationError,
-    debug_info::{
-        DebugFunctionIdx, DebugInfoBuilder, DebugInfoTableRemapping, DebugLocIdx, DebugSourceAsmOp,
-        DebugSourceInlineCall, DebugSourceVar, FunctionInfo, PackageDebugInfo,
-    },
-};
 
 use super::{LinkerError, Procedure};
 use crate::{
@@ -27,6 +20,14 @@ use crate::{
     mast::{
         BasicBlockNode, BasicBlockNodeBuilder, CallNode, DynNode, JoinNode, LoopNode, MastForest,
         MastForestRootMap, MastNode, MastNodeExt, OpBatch, SplitNode, error_code_from_msg,
+    },
+    package::{
+        ManifestValidationError,
+        debug_info::{
+            DebugFunctionIdx, DebugInfoBuilder, DebugInfoTableRemapping, DebugLocIdx,
+            DebugSourceAsmOp, DebugSourceInlineCall, DebugSourceVar, FunctionInfo,
+            PackageDebugInfo,
+        },
     },
     serde::Serializable,
     utils::{IndexVec, bytes_to_packed_u32_elements},
@@ -1768,15 +1769,6 @@ mod tests {
     };
 
     use miden_core::operations::Operation;
-    use miden_mast_package::{
-        Package, PackageExport, PackageId, ProcedureExport, Section, SectionId, TargetType,
-        Version,
-        debug_info::{
-            DebugFieldInfo, DebugPrimitiveType, DebugSourceAsmOp, DebugSourceInlineCall,
-            DebugSourceNode, DebugSourceVar, DebugTypeIdx, DebugTypeInfo, FunctionInfo,
-            PackageDebugInfo, PackageDebugInfoBuilder,
-        },
-    };
     use proptest::prelude::*;
 
     use super::*;
@@ -1785,6 +1777,15 @@ mod tests {
         ast::{DebugVarInfo, DebugVarLocation},
         debuginfo::{ByteIndex, ColumnNumber, LineNumber, Location, Uri},
         mast::{MastNodeBuilder, MastNodeId},
+        package::{
+            Package, PackageExport, PackageId, ProcedureExport, Section, SectionId, TargetType,
+            Version,
+            debug_info::{
+                DebugFieldInfo, DebugPrimitiveType, DebugSourceAsmOp, DebugSourceInlineCall,
+                DebugSourceNode, DebugSourceVar, DebugTypeIdx, DebugTypeInfo, FunctionInfo,
+                PackageDebugInfo, PackageDebugInfoBuilder,
+            },
+        },
         serde::Serializable,
         utils::Idx,
     };

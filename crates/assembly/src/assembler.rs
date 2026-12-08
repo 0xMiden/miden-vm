@@ -20,12 +20,7 @@ use miden_core::{
     operations::{AssemblyOp, Operation},
     program::KernelDescriptor,
 };
-use miden_mast_package::{
-    ConstantExport, Package, PackageDebugInfoError, PackageExport, PackageId, PackageModule,
-    PackageSubmodule, ProcedureExport, Section, SectionId, TypeExport,
-    debug_info::{DebugFunctionIdx, DebugSourceNodeId, PackageDebugInfo},
-};
-use miden_project::{Linkage, TargetType};
+use miden_project::Linkage;
 
 use self::{error::AssemblerError, product::AssemblyProduct};
 use crate::{
@@ -45,6 +40,11 @@ use crate::{
     mast::{MastNodeExt, MastNodeId},
     mast_forest_builder::{
         MastForestBuilder, MastNodeRef, MastNodeUse, SourceNodeRef, StaticLibrary,
+    },
+    package::{
+        ConstantExport, Package, PackageDebugInfoError, PackageExport, PackageId, PackageModule,
+        PackageSubmodule, ProcedureExport, Section, SectionId, TargetType, TypeExport,
+        debug_info::{DebugFunctionIdx, DebugSourceNodeId, PackageDebugInfo},
     },
     serde::Serializable,
 };

@@ -1,10 +1,12 @@
 use alloc::{collections::BTreeMap, format, sync::Arc};
 
-use miden_mast_package::{Dependency as PackageDependency, Package as MastPackage};
-use miden_package_registry::PackageId;
 use miden_project::Linkage;
 
-use crate::{diagnostics::Report, project::ResolvedPackage};
+use crate::{
+    diagnostics::Report,
+    package::{Dependency as PackageDependency, Package as MastPackage, PackageId},
+    project::ResolvedPackage,
+};
 
 // RUNTIME DEPENDENCIES
 // ================================================================================================

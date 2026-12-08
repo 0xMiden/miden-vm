@@ -11,20 +11,20 @@ pub use miden_assembly_syntax::{
 #[cfg(all(test, feature = "std"))]
 use miden_core::Word;
 use miden_core::program::Program;
-use miden_mast_package::PackageId;
-#[cfg(all(test, feature = "std"))]
-use miden_project::TargetType;
 
 #[cfg(feature = "testing")]
 use crate::ast::Form;
 #[cfg(feature = "testing")]
 use crate::debuginfo::SourceFile;
+#[cfg(all(test, feature = "std"))]
+use crate::package::TargetType;
 use crate::{
     Path,
     assembler::Assembler,
     ast::{Module, ModuleKind},
     debuginfo::{DefaultSourceManager, SourceManager},
     diagnostics::Report,
+    package::PackageId,
 };
 
 /// A [TestContext] provides common functionality for all tests which interact with an [Assembler].
@@ -184,14 +184,16 @@ mod package_features {
         sync::{Arc, Mutex},
     };
 
-    use miden_mast_package::{Package, PackageId};
     use miden_package_registry::{
         PackageCache, PackageIndex, PackageProvider, PackageRecord, PackageRegistry, PackageStore,
         PackageVersions, Version, VersionRequirement,
     };
 
     use super::*;
-    use crate::ProjectTargetSelector;
+    use crate::{
+        ProjectTargetSelector,
+        package::{Package, PackageId},
+    };
 
     /// A simple in-memory package index/registry
     #[derive(Default)]
@@ -434,7 +436,8 @@ mod package_features {
             use alloc::string::ToString;
 
             use miden_assembly_syntax::source_file;
-            use miden_mast_package::Dependency;
+
+            use crate::package::Dependency;
 
             let export_path = Path::new(export);
             let (export_leaf, export_module) = export_path.split_last().unwrap();

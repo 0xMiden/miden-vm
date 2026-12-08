@@ -15,9 +15,6 @@ use miden_core::{
     operations::{AssemblyOp, Operation},
     program::Program,
 };
-use miden_mast_package::{
-    Package, PackageExport, PackageModule, PackageSubmodule, ProcedureExport, TargetType,
-};
 use miden_project::Linkage;
 
 use crate::{
@@ -32,6 +29,9 @@ use crate::{
     fmp::fmp_initialization_sequence,
     mast::{MastForest, MastNode, MastNodeExt},
     mast_forest_builder::MastForestBuilder,
+    package::{
+        Package, PackageExport, PackageModule, PackageSubmodule, ProcedureExport, TargetType,
+    },
     serde::{Deserializable, Serializable},
     testing::{
         TestContext, assert_diagnostic, assert_diagnostic_lines, parse_module, regex, source_file,

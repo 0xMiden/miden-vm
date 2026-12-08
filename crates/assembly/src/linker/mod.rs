@@ -60,7 +60,6 @@ use core::{
 
 use miden_assembly_syntax::module::{ItemInfo, ModuleDescriptor};
 use miden_core::{Word, advice::AdviceMap, program::KernelDescriptor};
-use miden_mast_package::Package as MastPackage;
 use smallvec::{SmallVec, smallvec};
 
 pub use self::{
@@ -84,6 +83,7 @@ use crate::{
     },
     debuginfo::{SourceManager, SourceSpan, Span, Spanned},
     diagnostics::Report,
+    package::Package as MastPackage,
 };
 
 /// Selects how [`Linker::link`] handles a static cycle in the call graph.

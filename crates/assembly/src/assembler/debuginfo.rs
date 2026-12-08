@@ -1,8 +1,9 @@
 use std::path::{Component, Path, PathBuf};
 
-use miden_mast_package::{PackageId, debug_info::PackageDebugInfo};
-
-use crate::debuginfo::Uri;
+use crate::{
+    debuginfo::Uri,
+    package::{PackageId, debug_info::PackageDebugInfo},
+};
 
 const LINKED_PACKAGE_URI_SCHEME: &str = "miden-pkg";
 
@@ -91,10 +92,8 @@ pub(crate) fn relative_path(path: &Path, base: &Path) -> Option<PathBuf> {
 mod tests {
     use alloc::string::ToString;
 
-    use miden_mast_package::debug_info::PackageDebugInfoBuilder;
-
     use super::*;
-    use crate::Assembler;
+    use crate::{Assembler, package::debug_info::PackageDebugInfoBuilder};
 
     #[cfg(unix)]
     const MISSING_CWD_CHILD_ENV: &str = "MIDEN_MISSING_CWD_TEST_CHILD";

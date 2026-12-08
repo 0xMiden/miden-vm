@@ -5,8 +5,7 @@ use std::{
     path::{Path as FsPath, PathBuf},
 };
 
-use miden_mast_package::{Package as MastPackage, SectionId, TargetType};
-use miden_package_registry::{PackageCache, PackageId, Version as PackageVersion};
+use miden_package_registry::{PackageCache, Version as PackageVersion};
 use miden_project::{
     Linkage, Package as ProjectPackage, PreassembledDependencyMetadata, Profile,
     ProjectDependencyNodeProvenance, ProjectSource, ProjectSourceOrigin, Target,
@@ -16,6 +15,7 @@ use crate::{
     Assembler,
     ast::{Module, ModuleKind},
     diagnostics::Report,
+    package::{Package as MastPackage, PackageId, SectionId, TargetType},
     serde::Deserializable,
 };
 

@@ -1,13 +1,13 @@
 use alloc::{format, string::String, vec::Vec};
 
 use miden_core::Word;
-use miden_mast_package::{Package as MastPackage, Section, SectionId};
 #[cfg(feature = "arbitrary")]
 use proptest::prelude::*;
 
 use super::PackageBuildSettings;
 use crate::{
     diagnostics::Report,
+    package::{Package as MastPackage, Section, SectionId},
     serde::{Deserializable, Serializable, SliceReader},
     utils::hash_string_to_word,
 };

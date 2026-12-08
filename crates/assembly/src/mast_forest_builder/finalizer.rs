@@ -2,10 +2,6 @@ use alloc::{boxed::Box, collections::BTreeMap, format, vec::Vec};
 use core::fmt::Debug;
 
 use miden_core::advice::AdviceMap;
-use miden_mast_package::debug_info::{
-    DebugFunctionIdx, DebugInfoBuilder, DebugSourceAsmOp, DebugSourceInlineCall, DebugSourceNodeId,
-    DebugSourceVar, PackageDebugInfo, PackageDebugInfoBuilder, SourceNode,
-};
 
 use super::{
     MastNodeRef, PendingMastNode, PendingMastNodeKind, SourceNodeRef,
@@ -17,6 +13,10 @@ use crate::{
         BasicBlockNode, BasicBlockNodeBuilder, CallNodeBuilder, DynNodeBuilder,
         ExternalNodeBuilder, JoinNodeBuilder, LoopNodeBuilder, MastForest, MastForestContributor,
         MastForestError, MastNode, MastNodeBuilder, MastNodeId, SplitNodeBuilder,
+    },
+    package::debug_info::{
+        DebugFunctionIdx, DebugInfoBuilder, DebugSourceAsmOp, DebugSourceInlineCall,
+        DebugSourceNodeId, DebugSourceVar, PackageDebugInfo, PackageDebugInfoBuilder, SourceNode,
     },
     utils::IndexVec,
 };
