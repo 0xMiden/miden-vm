@@ -531,7 +531,7 @@ mod wire_tests {
 
         // A carried witness with an explicitly empty VM-side root is not a valid transport shape.
         let tampered = ExecutionWitness {
-            vm: super::VmWitness { precompile_root: TRUE_DIGEST, ..vm },
+            vm: crate::VmWitness { precompile_root: TRUE_DIGEST, ..vm },
             precompile: Some(precompile),
         };
         let err = ExecutionWitness::read_from_bytes(&tampered.to_bytes())

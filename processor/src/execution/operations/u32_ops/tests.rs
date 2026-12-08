@@ -14,10 +14,8 @@ use super::{
     op_u32sub, op_u32xor,
 };
 use crate::{
-    DefaultHost, FastProcessor, Processor, ProcessorError,
-    execution::operations::execute_op,
-    fast::NoopTracer,
-    operation::{Operation, OperationError},
+    DefaultHost, FastProcessor, Processor, ProcessorError, execution::operations::execute_op,
+    fast::NoopTracer, operation::OperationError,
 };
 
 // CASTING OPERATIONS

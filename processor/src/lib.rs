@@ -35,7 +35,7 @@ use miden_core::{
 };
 
 use crate::{
-    advice::{AdviceInputs, AdviceProvider},
+    advice::AdviceProvider,
     continuation_stack::ContinuationStack,
     processor::{Processor as _, SystemInterface},
 };
