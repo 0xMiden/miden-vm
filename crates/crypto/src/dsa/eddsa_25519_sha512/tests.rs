@@ -2,13 +2,12 @@
 mod signing_key {
     use alloc::string::{String, ToString};
 
-    use miden_serde_utils::{Deserializable, Serializable};
-
     use crate::{
         Felt, SequentialCommit, Word,
         dsa::eddsa_25519_sha512::{PublicKey, SigningKey, UncheckedVerificationError},
         hash::eidos::Eidos,
         rand::test_utils::seeded_rng,
+        utils::{Deserializable, Serializable},
     };
 
     #[test]
@@ -354,11 +353,10 @@ mod signature {
 }
 
 mod key_exchange_key {
-    use miden_serde_utils::{Deserializable, Serializable};
-
     use crate::{
         dsa::eddsa_25519_sha512::{KeyExchangeKey, PublicKey},
         rand::test_utils::seeded_rng,
+        utils::{Deserializable, Serializable},
     };
 
     #[test]

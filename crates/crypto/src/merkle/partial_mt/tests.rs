@@ -5,9 +5,12 @@ use super::{
         MerkleError, MerklePath, MerkleTree, NodeIndex, PartialMerkleTree, int_to_node,
         store::MerkleStore,
     },
-    Deserializable, DeserializationError, InnerNodeInfo, MerkleProof, Serializable,
+    InnerNodeInfo, MerkleProof,
 };
-use crate::Word;
+use crate::{
+    Word,
+    utils::{Deserializable, DeserializationError, Serializable},
+};
 
 // TEST DATA
 // ================================================================================================

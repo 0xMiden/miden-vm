@@ -296,11 +296,12 @@ mod wire_tests {
         mast::{BasicBlockNodeBuilder, MastForest, MastNodeId},
         operations::Operation,
         program::{Program, StackInputs},
+        serde::Serializable,
     };
     use rstest::rstest;
 
     use super::{
-        ExecutionWitness, Serializable, TraceGenerationError,
+        ExecutionWitness, TraceGenerationError,
         trace_state::{AeadStreamReplayEntry, BitwiseOp, BitwiseReplayEntry},
     };
     use crate::{DefaultHost, Processor, ProcessorError};

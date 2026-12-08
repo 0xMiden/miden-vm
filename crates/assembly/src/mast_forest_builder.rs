@@ -13,7 +13,6 @@ use miden_core::{
     advice::AdviceMap,
     chiplets::hasher,
     operations::{AssemblyOp, Operation},
-    serde::Serializable,
     utils::{IndexVec, bytes_to_packed_u32_elements},
 };
 use miden_mast_package::{
@@ -33,6 +32,7 @@ use crate::{
         MastForestRootMap, MastNode, MastNodeExt, OpBatch, SplitNode, error_code_from_msg,
     },
     report,
+    serde::Serializable,
 };
 
 mod finalizer;
@@ -1774,7 +1774,7 @@ mod tests {
         ast::{DebugVarInfo, DebugVarLocation},
         debuginfo::{ByteIndex, ColumnNumber, LineNumber, Location, Uri},
     };
-    use miden_core::{operations::Operation, serde::Serializable, utils::Idx};
+    use miden_core::{operations::Operation, utils::Idx};
     use miden_mast_package::{
         Package, PackageExport, PackageId, PathBuf, ProcedureExport, Section, SectionId,
         TargetType, Version,
@@ -1787,7 +1787,10 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::mast::{MastNodeBuilder, MastNodeId};
+    use crate::{
+        mast::{MastNodeBuilder, MastNodeId},
+        serde::Serializable,
+    };
 
     #[test]
     fn inline_range_remapping_batches_all_endpoints() {

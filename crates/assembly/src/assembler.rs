@@ -25,7 +25,6 @@ use miden_core::{
     WORD_SIZE, Word,
     operations::{AssemblyOp, Operation},
     program::KernelDescriptor,
-    serde::Serializable,
 };
 use miden_mast_package::{
     ConstantExport, Package, PackageDebugInfoError, PackageExport, PackageId, PackageModule,
@@ -48,6 +47,7 @@ use crate::{
     mast_forest_builder::{
         MastForestBuilder, MastNodeRef, MastNodeUse, SourceNodeRef, StaticLibrary,
     },
+    serde::Serializable,
 };
 
 /// Maximum number of locals a single procedure may allocate.

@@ -6,7 +6,6 @@ use std::{
 };
 
 use miden_assembly_syntax::{ast::ModuleKind, diagnostics::Report};
-use miden_core::serde::Deserializable;
 use miden_mast_package::{Package as MastPackage, SectionId, TargetType};
 use miden_package_registry::{PackageCache, PackageId, Version as PackageVersion};
 use miden_project::{
@@ -14,7 +13,7 @@ use miden_project::{
     ProjectDependencyNodeProvenance, ProjectSource, ProjectSourceOrigin, Target,
 };
 
-use crate::{Assembler, ast::Module};
+use crate::{Assembler, ast::Module, serde::Deserializable};
 
 mod build_provenance;
 mod dependency_graph;

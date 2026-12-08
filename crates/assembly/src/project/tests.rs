@@ -3,7 +3,6 @@ use std::{collections::BTreeSet, path::PathBuf, process::Command, string::String
 use miden_assembly_syntax::{ast::DebugVarLocation, source_file};
 use miden_core::{
     operations::Operation,
-    serde::{Deserializable, Serializable, SliceReader},
     utils::{Idx, hash_string_to_word},
 };
 use miden_mast_package::{
@@ -19,6 +18,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::{
     mast::{BasicBlockNodeBuilder, MastForest, MastNodeExt, MastNodeId},
+    serde::{Deserializable, Serializable, SliceReader},
     testing::{TestContext, TestRegistry},
 };
 

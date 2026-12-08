@@ -18,7 +18,6 @@ use miden_core::{
     field::PrimeField64,
     operations::{AssemblyOp, Operation},
     program::Program,
-    serde::{Deserializable, Serializable},
 };
 use miden_mast_package::{
     Package, PackageExport, PackageModule, PackageSubmodule, ProcedureExport, TargetType,
@@ -37,6 +36,7 @@ use crate::{
     mast::{MastForest, MastNode, MastNodeExt},
     mast_forest_builder::MastForestBuilder,
     report,
+    serde::{Deserializable, Serializable},
     testing::{
         TestContext, assert_diagnostic, assert_diagnostic_lines, parse_module, regex, source_file,
     },

@@ -1,10 +1,9 @@
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 use core::cmp::Ordering;
 
-use miden_serde_utils::SliceReader;
+use miden_serde_utils::{Deserializable, Serializable, SliceReader};
 use proptest::prelude::*;
 
-use super::{Deserializable, Serializable};
 use crate::{Felt, Word, word};
 
 // TESTS

@@ -3,7 +3,6 @@
 
 use alloc::{collections::BTreeMap, vec::Vec};
 
-use miden_serde_utils::{Deserializable, Serializable};
 use proptest::prelude::*;
 
 use crate::{
@@ -12,6 +11,7 @@ use crate::{
         NodeIndex,
         smt::{LeafIndex, SmtLeaf, UniqueNodes},
     },
+    utils::{Deserializable, Serializable},
 };
 // GENERATORS
 // ================================================================================================

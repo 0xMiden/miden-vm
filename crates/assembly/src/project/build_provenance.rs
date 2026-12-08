@@ -1,16 +1,13 @@
 use alloc::{format, string::String, vec::Vec};
 
 use miden_assembly_syntax::diagnostics::Report;
-use miden_core::{
-    Word,
-    serde::{Deserializable, Serializable, SliceReader},
-    utils::hash_string_to_word,
-};
+use miden_core::{Word, utils::hash_string_to_word};
 use miden_mast_package::{Package as MastPackage, Section, SectionId};
 #[cfg(feature = "arbitrary")]
 use proptest::prelude::*;
 
 use super::PackageBuildSettings;
+use crate::serde::{Deserializable, Serializable, SliceReader};
 
 // PACKAGE BUILD PROVENANCE
 // ================================================================================================
