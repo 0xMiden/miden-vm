@@ -5,11 +5,12 @@ use alloc::{
 };
 use core::fmt;
 
-use super::{
-    EMPTY_WORD, Eidos, InnerNodeInfo, MerkleError, MerklePath, MerkleProof, NodeIndex, Word,
-};
-use crate::utils::{
-    ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable, word_to_hex,
+use super::{Eidos, InnerNodeInfo, MerkleError, MerklePath, MerkleProof, NodeIndex};
+use crate::{
+    EMPTY_WORD, Word,
+    utils::{
+        ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable, word_to_hex,
+    },
 };
 
 #[cfg(test)]

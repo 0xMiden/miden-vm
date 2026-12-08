@@ -7,12 +7,12 @@ use once_cell::sync::Lazy;
 
 use super::{
     Eidos, EmptySubtreeRoots, InnerNodeInfo, MerkleError, MerklePath, MerkleProof, MerkleTree,
-    NodeIndex, PartialMerkleTree, RootPath, Word,
+    NodeIndex, PartialMerkleTree, RootPath,
     mmr::Mmr,
     smt::{SimpleSmt, Smt},
 };
 use crate::{
-    Map, map_entries_in_key_order,
+    Map, Word, map_entries_in_key_order,
     utils::{ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable},
 };
 
@@ -706,7 +706,8 @@ mod arbitrary {
 
     use proptest::prelude::*;
 
-    use super::{MerkleStore, StoreNode, Word};
+    use super::{MerkleStore, StoreNode};
+    use crate::Word;
 
     impl Arbitrary for MerkleStore {
         type Parameters = ();

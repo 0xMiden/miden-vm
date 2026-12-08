@@ -14,14 +14,14 @@ use miden_air_definitions::vm::trace::{
     },
 };
 use miden_core::{
+    Felt, ONE, Word as Digest, ZERO,
     chiplets::{eidos_compression, hasher::compress_state},
     utils::RowMajorMatrix,
 };
 use p3_maybe_rayon::prelude::*;
 
 use super::{
-    ChipletTraceFragment, Felt, HasherState, MerklePath, ONE, OpBatch, RangeChecker,
-    Word as Digest, ZERO, build_and8_lookup_trace,
+    ChipletTraceFragment, HasherState, MerklePath, OpBatch, RangeChecker, build_and8_lookup_trace,
 };
 use crate::{ContextId, RowIndex};
 

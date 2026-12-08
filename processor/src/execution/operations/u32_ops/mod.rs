@@ -1,9 +1,10 @@
 use alloc::vec::Vec;
 
+use miden_core::{Felt, ZERO};
 use paste::paste;
 
 use crate::{
-    Felt, ProcessorError, ZERO,
+    ProcessorError,
     operation::OperationError,
     processor::{Processor, StackInterface},
     tracer::{OperationHelperRegisters, Tracer},

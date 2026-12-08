@@ -1,8 +1,11 @@
 use miden_air_definitions::vm::trace::RowIndex;
-use miden_core::field::{PrimeCharacteristicRing, QuadFelt};
+use miden_core::{
+    Felt,
+    field::{PrimeCharacteristicRing, QuadFelt},
+};
 
 use crate::{
-    ContextId, Felt, ProcessorError,
+    ContextId, ProcessorError,
     errors::AceError,
     processor::{MemoryInterface, Processor, StackInterface, SystemInterface},
     trace::chiplets::{

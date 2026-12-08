@@ -7,10 +7,10 @@ use num::Zero;
 
 use super::{
     super::{FALCON_ENCODING_BITS, FalconVariant, LOG_N, N, PK_LEN},
-    ByteReader, ByteWriter, Deserializable, DeserializationError, FalconFelt, Felt, Polynomial,
+    ByteReader, ByteWriter, Deserializable, DeserializationError, FalconFelt, Polynomial,
     Serializable, Signature,
 };
-use crate::{SequentialCommit, Word};
+use crate::{Felt, SequentialCommit, Word};
 
 // PUBLIC KEY
 // ================================================================================================

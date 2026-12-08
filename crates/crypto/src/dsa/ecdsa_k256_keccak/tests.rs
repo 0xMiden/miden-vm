@@ -4,12 +4,12 @@ mod signing_key {
     use alloc::string::{String, ToString};
 
     use k256::elliptic_curve::sec1::ToSec1Point;
-    use miden_field::{Felt, Word};
     #[cfg(feature = "std")]
     use miden_serde_utils::ByteReader;
     use miden_serde_utils::{Deserializable, Serializable};
 
     use crate::{
+        Felt, Word,
         dsa::ecdsa_k256_keccak::{PublicKey, Signature, SigningKey},
         hash::{eidos::Eidos, keccak::Keccak256},
         rand::test_utils::seeded_rng,

@@ -909,7 +909,8 @@ impl<const DEPTH: u8, K: Deserializable + Ord + Eq + Hash, V: Deserializable> De
 mod arbitrary {
     use proptest::prelude::*;
 
-    use super::{InnerNode, NodeMutation, Word};
+    use super::{InnerNode, NodeMutation};
+    use crate::Word;
 
     impl Arbitrary for InnerNode {
         type Parameters = ();

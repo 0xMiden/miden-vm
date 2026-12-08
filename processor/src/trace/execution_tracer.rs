@@ -4,7 +4,7 @@ use miden_air_definitions::vm::trace::chiplets::hasher::{
     CONTROLLER_ROWS_PER_HASHER_OP, CONTROLLER_ROWS_PER_HASHER_OP_FELT, STATE_WIDTH,
 };
 use miden_core::{
-    FMP_ADDR, FMP_INIT_VALUE,
+    EMPTY_WORD, FMP_ADDR, FMP_INIT_VALUE, Felt, ONE, Word, ZERO,
     field::PrimeCharacteristicRing,
     operations::Operation,
     serde::{ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable},
@@ -23,8 +23,7 @@ use super::{
     utils::split_u32_into_u16,
 };
 use crate::{
-    AceError, ContextId, EMPTY_WORD, FastProcessor, Felt, MIN_STACK_DEPTH, ONE, ProcessorError,
-    RowIndex, Word, ZERO,
+    AceError, ContextId, FastProcessor, MIN_STACK_DEPTH, ProcessorError, RowIndex,
     continuation_stack::{Continuation, ContinuationStack},
     crypto::merkle::MerklePath,
     mast::{

@@ -1,7 +1,9 @@
 use core::ops::ControlFlow;
 
+use miden_core::{ONE, ZERO};
+
 use crate::{
-    BaseHost, BreakReason, ONE, Stopper, ZERO,
+    BaseHost, BreakReason, Stopper,
     continuation_stack::Continuation,
     execution::{ExecutionState, finalize_clock_cycle, finalize_clock_cycle_with_continuation},
     mast::{ExecutableMastForest, MastNodeId, SplitNode},

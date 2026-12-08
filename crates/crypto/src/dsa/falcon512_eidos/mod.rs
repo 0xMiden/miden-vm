@@ -38,8 +38,9 @@ pub type SecretKey = falcon512_common::SecretKey<variant::Variant>;
 pub type Signature = falcon512_common::Signature<variant::Variant>;
 
 pub(super) mod variant {
-    use super::{FalconVariant, Felt, Nonce, Polynomial, Word, hash_to_point};
+    use super::{FalconVariant, Nonce, Polynomial, hash_to_point};
     use crate::{
+        Felt, Word,
         dsa::falcon512_common::FalconFelt,
         hash::eidos::{Eidos, domains::FALCON_PUBLIC_KEY},
     };

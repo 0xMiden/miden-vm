@@ -549,9 +549,10 @@ mod serialization_tests {
 
 #[cfg(any(test, feature = "arbitrary"))]
 mod arbitrary {
+    use miden_core::Felt;
     use proptest::prelude::*;
 
-    use super::{CircuitEvaluation, ContextId, EvalNode, Felt, QuadFelt, ReadNode, WireBus};
+    use super::{CircuitEvaluation, ContextId, EvalNode, QuadFelt, ReadNode, WireBus};
     use crate::RowIndex;
 
     fn quad() -> impl Strategy<Value = QuadFelt> {

@@ -10,10 +10,9 @@ use {
 
 use super::{
     Eidos, EmptySubtreeRoots, MerkleError, MerklePath, MerkleStore, NodeIndex, PartialMerkleTree,
-    Word,
 };
 use crate::{
-    Felt, ONE, ZERO,
+    Felt, ONE, Word, ZERO,
     merkle::{
         MerkleTree, int_to_leaf, int_to_node,
         smt::{LeafIndex, SMT_MAX_DEPTH, SimpleSmt},

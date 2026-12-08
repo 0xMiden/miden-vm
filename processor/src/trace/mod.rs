@@ -291,6 +291,7 @@ impl Deserializable for VmWitness {
 mod wire_tests {
     use miden_assembly::Assembler;
     use miden_core::{
+        Felt,
         deferred::TRUE_DIGEST,
         mast::{BasicBlockNodeBuilder, MastForest},
         operations::Operation,
@@ -302,7 +303,7 @@ mod wire_tests {
         ExecutionWitness, Serializable, TraceGenerationError,
         trace_state::{AeadStreamReplayEntry, BitwiseOp, BitwiseReplayEntry},
     };
-    use crate::{DefaultHost, Felt, Processor, ProcessorError, StackInputs, mast::MastNodeId};
+    use crate::{DefaultHost, Processor, ProcessorError, StackInputs, mast::MastNodeId};
 
     fn execution_witness(source: &str) -> ExecutionWitness {
         let program = Assembler::default()

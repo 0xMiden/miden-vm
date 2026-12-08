@@ -34,7 +34,7 @@ use miden_air_definitions::vm::{
     },
 };
 use miden_core::{
-    Word,
+    Felt, Word,
     crypto::{
         hash::Eidos,
         merkle::{MerkleStore, MerkleTree},
@@ -51,8 +51,7 @@ use miden_stark::{
 use miden_vm_stark::setup::config::eidos_config;
 
 use super::{
-    Felt, VmTrace, build_trace_from_ops, build_trace_from_ops_with_inputs,
-    lookup_harness::InteractionLog,
+    VmTrace, build_trace_from_ops, build_trace_from_ops_with_inputs, lookup_harness::InteractionLog,
 };
 use crate::{AdviceInputs, StackInputs, operation::Operation};
 

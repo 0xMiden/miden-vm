@@ -4,8 +4,11 @@ use core::{
     ops::{Deref, DerefMut},
 };
 
-use super::{Eidos, InnerNodeInfo, MerkleError, NodeIndex, Word};
-use crate::utils::{ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable};
+use super::{Eidos, InnerNodeInfo, MerkleError, NodeIndex};
+use crate::{
+    Word,
+    utils::{ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable},
+};
 
 // MERKLE PATH
 // ================================================================================================

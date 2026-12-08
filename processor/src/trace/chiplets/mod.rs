@@ -12,10 +12,10 @@ use miden_air_definitions::vm::trace::{
     },
     eidos_compression::NUM_EIDOS_COMPRESSION_COLS,
 };
-use miden_core::{field::PrimeCharacteristicRing, mast::OpBatch};
+use miden_core::{Felt, ONE, ZERO, field::PrimeCharacteristicRing, mast::OpBatch};
 
 use crate::{
-    Felt, ONE, Word, ZERO,
+    Word,
     crypto::merkle::MerklePath,
     operation::OperationError,
     trace::{ChipletTraceFragment, RowIndex, range::RangeChecker},

@@ -3,9 +3,9 @@ use alloc::{
     vec::Vec,
 };
 
-use miden_core::WORD_SIZE;
+use miden_core::{Felt, WORD_SIZE, Word};
 
-use super::{Felt, INIT_MEM_VALUE, MemoryError, Word};
+use super::{INIT_MEM_VALUE, MemoryError};
 use crate::ContextId;
 
 // MEMORY SEGMENT TRACE

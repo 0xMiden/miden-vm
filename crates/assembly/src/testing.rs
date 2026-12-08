@@ -2,8 +2,6 @@
 use alloc::vec::Vec;
 use alloc::{boxed::Box, sync::Arc};
 
-#[cfg(all(test, feature = "std"))]
-use miden_assembly_syntax::Word;
 #[cfg(any(test, feature = "testing"))]
 pub use miden_assembly_syntax::parser;
 use miden_assembly_syntax::{
@@ -17,6 +15,8 @@ pub use miden_assembly_syntax::{
 };
 #[cfg(feature = "testing")]
 use miden_assembly_syntax::{ast::Form, debuginfo::SourceFile};
+#[cfg(all(test, feature = "std"))]
+use miden_core::Word;
 use miden_core::program::Program;
 use miden_mast_package::PackageId;
 #[cfg(all(test, feature = "std"))]

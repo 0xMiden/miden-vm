@@ -7,7 +7,9 @@
 
 use std::collections::BTreeMap;
 
-use super::{InputFile, MerkleData, SIMPLE_SMT_DEPTH, Word};
+use miden_core::Word;
+
+use super::{InputFile, MerkleData, SIMPLE_SMT_DEPTH};
 use crate::crypto::merkle::{EmptySubtreeRoots, MerkleError, NodeIndex};
 
 /// Emits each final parent immediately; an error from `merge` stops construction.

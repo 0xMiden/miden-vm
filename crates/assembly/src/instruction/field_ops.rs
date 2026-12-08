@@ -1,9 +1,9 @@
 use miden_assembly_syntax::{
-    Felt, ParsingError,
+    ParsingError,
     debuginfo::{SourceSpan, Span},
     diagnostics::{RelatedError, RelatedLabel, Report},
 };
-use miden_core::{events::SystemEvent, field::Field, operations::Operation::*};
+use miden_core::{Felt, events::SystemEvent, field::Field, operations::Operation::*};
 
 use super::BasicBlockBuilder;
 use crate::{MAX_DYNAMIC_EXP_BITS, ONE, ProcedureContext, ZERO};

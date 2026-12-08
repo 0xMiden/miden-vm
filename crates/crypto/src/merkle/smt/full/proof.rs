@@ -1,7 +1,8 @@
 use alloc::string::ToString;
 
-use super::{SMT_DEPTH, SmtLeaf, SmtProofError, SparseMerklePath, Word};
+use super::{SMT_DEPTH, SmtLeaf, SmtProofError, SparseMerklePath};
 use crate::{
+    Word,
     merkle::InnerNodeInfo,
     utils::{ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable},
 };

@@ -4,8 +4,8 @@ use core::cmp::Ordering;
 use miden_serde_utils::SliceReader;
 use proptest::prelude::*;
 
-use super::{Deserializable, Felt, Serializable, Word};
-use crate::word;
+use super::{Deserializable, Serializable};
+use crate::{Felt, Word, word};
 
 // TESTS
 // ================================================================================================

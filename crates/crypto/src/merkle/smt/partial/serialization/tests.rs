@@ -3,13 +3,15 @@
 
 use alloc::{collections::BTreeMap, vec::Vec};
 
-use miden_field::{Felt, Word};
 use miden_serde_utils::{Deserializable, DeserializationError, Serializable};
 
-use crate::merkle::{
-    EmptySubtreeRoots, NodeIndex, SparseMerklePath,
-    smt::{LeafIndex, PartialSmt, SMT_DEPTH, Smt, SmtLeaf, SmtProof, SmtWitness, UniqueNodes},
-    store::MerkleStore,
+use crate::{
+    Felt, Word,
+    merkle::{
+        EmptySubtreeRoots, NodeIndex, SparseMerklePath,
+        smt::{LeafIndex, PartialSmt, SMT_DEPTH, Smt, SmtLeaf, SmtProof, SmtWitness, UniqueNodes},
+        store::MerkleStore,
+    },
 };
 
 /// Hand-writes a UniqueNodes payload: root, then `levels` as (depth, [(position, value)])

@@ -5,14 +5,14 @@
 use alloc::sync::Arc;
 use core::ops::ControlFlow;
 
-use miden_core::mast::MastForest;
+use miden_core::{Word, mast::MastForest};
 
 use self::private::ExecutionMode;
 use crate::{
     AdviceInputs, AdviceProvider, ExecutionClaim, ExecutionError, ExecutionOptions,
     ExecutionOutput, ExecutionWitness, FastProcessor, FutureMaybeSend, Host, KernelDescriptor,
     PackageSourceDebugContext, ProcessorError, ProcessorState, Program, ProgramInfo, ResumeContext,
-    SessionUnavailableReason, StackInputs, StackOutputs, SyncHost, Word,
+    SessionUnavailableReason, StackInputs, StackOutputs, SyncHost,
     advice::AdviceError,
     fast::{NoopTracer, ResumeOutcome},
     trace::execution_tracer::ExecutionTracer,

@@ -1,6 +1,6 @@
 use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 
-use miden_core::Felt;
+use miden_core::{Felt, Word};
 use miden_debug_types::{
     DefaultSourceManager, Location, SourceFile, SourceManager, SourceManagerSync, SourceSpan,
 };
@@ -9,7 +9,7 @@ use miden_debug_types::{
 use crate::mast::MastForest;
 use crate::{
     BaseHost, LoadedMastForest, MastForestLoadError, MastForestStore, MemMastForestStore,
-    ProcessorState, SyncHost, Word,
+    ProcessorState, SyncHost,
     advice::AdviceMutation,
     event::{EventError, TraceError},
 };

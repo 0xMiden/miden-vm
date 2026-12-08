@@ -1,9 +1,10 @@
 use alloc::{sync::Arc, vec::Vec};
 
+use miden_core::Word;
 use miden_debug_types::{DefaultSourceManager, Location, SourceFile, SourceManager, SourceSpan};
 
 use crate::{
-    BaseHost, LoadedMastForest, MastForestLoadError, ProcessorState, SyncHost, Word,
+    BaseHost, LoadedMastForest, MastForestLoadError, ProcessorState, SyncHost,
     advice::AdviceMutation, event::EventError,
 };
 

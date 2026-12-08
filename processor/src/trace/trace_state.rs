@@ -4,13 +4,17 @@ use miden_air_definitions::vm::trace::{
     RowIndex,
     chiplets::hasher::{HasherState, MERKLE_DEPTH_RANGE_SCALE, STATE_WIDTH},
 };
-use miden_core::serde::{
-    ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable, read_bounded_len,
+use miden_core::{
+    Felt, ONE, Word, ZERO,
+    serde::{
+        ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable,
+        read_bounded_len,
+    },
 };
 
 use super::TraceGenerationError;
 use crate::{
-    AceError, ContextId, Felt, MIN_STACK_DEPTH, MemoryError, ONE, ProcessorError, Word, ZERO,
+    AceError, ContextId, MIN_STACK_DEPTH, MemoryError, ProcessorError,
     advice::AdviceError,
     continuation_stack::ContinuationStack,
     crypto::merkle::MerklePath,
@@ -1488,6 +1492,7 @@ mod arbitrary {
     extern crate alloc;
 
     use miden_air_definitions::vm::trace::RowIndex;
+    use miden_core::{Felt, Word};
     use proptest::prelude::*;
 
     use super::{
@@ -1496,7 +1501,7 @@ mod arbitrary {
         KernelReplay, MIN_STACK_DEPTH, MemoryReadsReplay, MemoryWritesReplay, NodeEndData,
         RangeCheckReplayValues, RangeCheckerReplay, StackState, SystemState,
     };
-    use crate::{ContextId, Felt, Word};
+    use crate::ContextId;
 
     impl Arbitrary for SystemState {
         type Parameters = ();
@@ -1824,7 +1829,10 @@ mod arbitrary {
 
 #[cfg(any(test, feature = "arbitrary"))]
 mod arbitrary_replays {
-    use miden_core::mast::{MastForestId, MastNodeId};
+    use miden_core::{
+        Felt, Word,
+        mast::{MastForestId, MastNodeId},
+    };
     use proptest::prelude::*;
 
     use super::{
@@ -1833,7 +1841,7 @@ mod arbitrary_replays {
         HasherResponseReplay, MastForestResolutionReplay, MemoryReadsReplay, STATE_WIDTH,
         StackOverflowReplay,
     };
-    use crate::{ContextId, Felt, RowIndex, Word, crypto::merkle::MerklePath};
+    use crate::{ContextId, RowIndex, crypto::merkle::MerklePath};
 
     impl Arbitrary for StackOverflowReplay {
         type Parameters = ();

@@ -23,9 +23,10 @@ mod join_node;
 pub use join_node::{JoinNode, JoinNodeBuilder};
 
 mod split_node;
-use miden_crypto::{Felt, Word};
 use miden_formatting::prettier::PrettyPrint;
 pub use split_node::{SplitNode, SplitNodeBuilder};
+
+use crate::{Felt, Word};
 
 mod loop_node;
 #[cfg(any(test, feature = "arbitrary"))]

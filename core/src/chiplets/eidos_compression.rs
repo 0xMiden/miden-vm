@@ -8,10 +8,9 @@ pub use miden_crypto::hash::eidos::encoding::{
     felts_to_block as unpack_block, mask_and_pack_felt as pack, unpack_felt as unpack,
     word_to_cv as unpack_word,
 };
-use miden_crypto::{
-    Felt, Word,
-    hash::eidos::{Eidos, domains::GENERIC_FELT_SEQUENCE},
-};
+use miden_crypto::hash::eidos::{Eidos, domains::GENERIC_FELT_SEQUENCE};
+
+use crate::{Felt, Word};
 
 /// Number of Felts in one Eidos compression stack window.
 pub const STATE_WIDTH: usize = 12;

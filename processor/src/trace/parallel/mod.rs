@@ -3,7 +3,7 @@ use core::borrow::{Borrow, BorrowMut};
 
 use itertools::Itertools;
 use miden_air_definitions::vm::{
-    AIRS, CoreCols, Felt, MIDEN_AIR_COUNT, MidenAir, StackCols, SystemCols,
+    AIRS, CoreCols, MIDEN_AIR_COUNT, MidenAir, StackCols, SystemCols,
     trace::{
         DECODER_TRACE_WIDTH, MIN_TRACE_LEN, MainTrace, RowIndex, STACK_TRACE_WIDTH,
         SYS_TRACE_WIDTH,
@@ -12,7 +12,7 @@ use miden_air_definitions::vm::{
     },
 };
 use miden_core::{
-    ONE, Word, ZERO,
+    Felt, ONE, Word, ZERO,
     field::{PrimeCharacteristicRing, batch_inversion_allow_zeros},
     mast::{ExecutableMastForest, MastForestId, MastNode, SparseMastForest},
     operations::opcodes,

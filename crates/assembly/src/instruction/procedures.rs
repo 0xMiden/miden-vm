@@ -1,12 +1,14 @@
 use alloc::vec::Vec;
 
 use miden_assembly_syntax::{
-    Word,
     ast::{InvocationTarget, InvokeKind},
     debuginfo::SourceSpan,
     diagnostics::Report,
 };
-use miden_core::operations::{AssemblyOp, Operation};
+use miden_core::{
+    Word,
+    operations::{AssemblyOp, Operation},
+};
 use miden_mast_package::debug_info::DebugSourceInlineCall;
 use smallvec::SmallVec;
 

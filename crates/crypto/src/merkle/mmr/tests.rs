@@ -3,12 +3,13 @@ use alloc::vec::Vec;
 use assert_matches::assert_matches;
 
 use super::{
-    super::{Eidos, InnerNodeInfo, Word},
+    super::{Eidos, InnerNodeInfo},
     Mmr, MmrError, MmrPeaks, PartialMmr,
     full::NodeStore,
     nodes_from_mask,
 };
 use crate::{
+    Word,
     hash::eidos::{BLOCK_LEN, domains::MMR_PEAKS},
     merkle::{
         MerkleError, MerklePath, MerkleTree, NodeIndex, int_to_node,

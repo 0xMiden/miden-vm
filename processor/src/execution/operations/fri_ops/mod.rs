@@ -1,5 +1,6 @@
+use miden_core::{Felt, ONE, ZERO};
+
 use crate::{
-    Felt, ONE, ZERO,
     errors::OperationError,
     field::{BasedVectorSpace, Field, QuadFelt},
     processor::{Processor, StackInterface},
