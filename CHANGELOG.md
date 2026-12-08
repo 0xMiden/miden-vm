@@ -40,6 +40,7 @@
 - Fixed `MemoryStorage` and `RocksDbStorage` to reject keys and leaves written at the wrong index and report misplaced leaves on reads ([#4294](https://github.com/0xMiden/miden-vm/pull/4294)).
 - Fixed `PartialMmr::inner_nodes` panicking on leaf positions invalid for the forest instead of silently ignoring them as documented, and `InOrderIndex::from_leaf_pos` wrapping to `usize::MAX` in release builds instead of panicking as documented. The input iterator is now filtered against the forest, and `from_leaf_pos` checks its bound explicitly ([#4343](https://github.com/0xMiden/miden-vm/pull/4343)).
 - Fixed `miden-format` dropping comments between the `proc` keyword and the procedure name ([#4367](https://github.com/0xMiden/miden-vm/pull/4367)).
+- Corrected the stack diagrams for word loads, stores, streaming reads and advice operations, and removed the obsolete `fmp` column from the affected I/O diagrams ([#4319](https://github.com/0xMiden/miden-vm/pull/4319)).
 
 ## v1.0.0-rc.2 (2026-12-04)
 
