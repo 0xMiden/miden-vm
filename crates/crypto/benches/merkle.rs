@@ -105,7 +105,6 @@ benchmark_batch!(
             }
         })
     },
-    |size| Some(criterion::Throughput::Elements(size as u64))
 );
 
 benchmark_with_setup_data!(

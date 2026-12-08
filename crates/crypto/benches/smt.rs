@@ -137,7 +137,6 @@ benchmark_batch! {
             }
         })
     },
-    |size| Some(criterion::Throughput::Elements(size as u64))
 }
 
 // Smt open operations (proof generation)
@@ -292,7 +291,6 @@ benchmark_batch! {
             }
         })
     },
-    |size| Some(criterion::Throughput::Elements(size as u64))
 }
 
 // SimpleSmt open operations
@@ -373,7 +371,6 @@ benchmark_batch! {
             }
         })
     },
-    |size| Some(criterion::Throughput::Elements(size as u64))
 }
 
 // === Batch Operations Benchmarks ===
@@ -399,7 +396,6 @@ benchmark_batch! {
             }
         })
     },
-    |size| Some(criterion::Throughput::Elements(size as u64))
 }
 
 // Batch SimpleSmt updates
@@ -428,7 +424,6 @@ benchmark_batch! {
             }
         })
     },
-    |size| Some(criterion::Throughput::Elements(size as u64))
 }
 
 // === SMT Subtree Benchmarks ===

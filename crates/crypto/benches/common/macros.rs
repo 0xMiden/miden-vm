@@ -136,39 +136,22 @@ macro_rules! benchmark_with_setup {
     };
 }
 
-// Creates a benchmark for batch operations
-//
-// # Usage
-// ```no_run
-// benchmark_batch!(
-//     batch_operation,
-//     SIZES,
-//     |b, size| {
-//         // batch logic with size
-//     },
-//     |size| Some(criterion::Throughput::Elements(size as u64))
-// );
-// ```
+// Each batch size is also the number of elements processed per iteration.
 #[macro_export]
 macro_rules! benchmark_batch {
-    ($func_name:ident, $sizes:expr, $closure:expr, $throughput:expr) => {
+    ($func_name:ident, $sizes:expr, $closure:expr $(,)?) => {
         fn $func_name(c: &mut Criterion) {
             let mut group = c.benchmark_group(concat!("batch-", stringify!($func_name)));
             group.measurement_time($crate::common::config::DEFAULT_MEASUREMENT_TIME);
             group.sample_size($crate::common::config::DEFAULT_SAMPLE_SIZE);
 
-            for size_ref in $sizes {
-                let size = *size_ref;
+            for &size in $sizes {
+                group.throughput(criterion::Throughput::Elements(size as u64));
                 group.bench_with_input(
                     criterion::BenchmarkId::new("batch", size),
                     &size,
                     |b, &size| $closure(b, size),
                 );
-
-                let throughput = $throughput(size);
-                if let Some(ref t) = throughput {
-                    group.throughput(t.clone());
-                }
             }
 
             group.finish();

@@ -235,7 +235,6 @@ benchmark_batch! {
             BatchSize::LargeInput,
         )
     },
-    |size| Some(criterion::Throughput::Elements(size as u64))
 }
 
 // Benchmarks apply_mutations_with_reversion at different batch sizes.
@@ -269,7 +268,6 @@ benchmark_batch! {
             BatchSize::LargeInput,
         )
     },
-    |size| Some(criterion::Throughput::Elements(size as u64))
 }
 
 benchmark_batch! {
@@ -286,7 +284,6 @@ benchmark_batch! {
             smt.insert_batch(new_entries).unwrap();
         })
     },
-    |size| Some(criterion::Throughput::Elements(size as u64))
 }
 
 benchmark_batch! {
@@ -308,7 +305,6 @@ benchmark_batch! {
             BatchSize::LargeInput
         )
     },
-    |size| Some(criterion::Throughput::Elements(size as u64))
 }
 
 benchmark_batch! {
@@ -332,7 +328,6 @@ benchmark_batch! {
             BatchSize::LargeInput
         )
     },
-    |size| Some(criterion::Throughput::Elements(size as u64))
 }
 
 // MEMORY STORAGE BENCHMARKS
@@ -400,7 +395,6 @@ benchmark_batch! {
             BatchSize::LargeInput,
         )
     },
-    |size| Some(criterion::Throughput::Elements(size as u64))
 }
 
 benchmark_batch! {
@@ -418,7 +412,6 @@ benchmark_batch! {
             }
         })
     },
-    |size| Some(criterion::Throughput::Elements(size as u64))
 }
 
 // BENCHMARK GROUPS

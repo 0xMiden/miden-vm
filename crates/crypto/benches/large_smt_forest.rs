@@ -303,7 +303,6 @@ benchmark_batch! {
             BatchSize::LargeInput
         )
     },
-    |size| Some(criterion::Throughput::Elements(size as u64))
 }
 
 // Roughly equivalent to large_smt::large_smt_insert_batch_to_populated_tree in functionality.
@@ -328,7 +327,6 @@ benchmark_batch! {
             BatchSize::LargeInput
         )
     },
-    |size| Some(criterion::Throughput::Elements(size as u64))
 }
 
 // Benchmarks the addition of multiple lineages in a single batch through repeated calls to
@@ -358,7 +356,6 @@ benchmark_batch! {
             BatchSize::LargeInput
         )
     },
-    |size| Some(criterion::Throughput::Elements(size as u64))
 }
 
 // Benchmarks the addition of multiple lineages in a single batch.
@@ -380,7 +377,6 @@ benchmark_batch! {
             BatchSize::LargeInput
         )
     },
-    |size| Some(criterion::Throughput::Elements(size as u64))
 }
 
 // Has no direct equivalent in the large smt, but should be broadly equivalent work-wise to the
@@ -411,7 +407,6 @@ benchmark_batch! {
             BatchSize::LargeInput
         )
     },
-    |size| Some(criterion::Throughput::Elements(size as u64))
 }
 
 // BENCHMARK RUNS
