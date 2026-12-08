@@ -141,9 +141,9 @@ impl TestContext {
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn add_library(
         &mut self,
-        package: Arc<miden_mast_package::Package>,
+        package: Arc<crate::package::Package>,
     ) -> Result<(), Report> {
-        self.assembler.link_package(package, miden_project::Linkage::Dynamic)
+        self.assembler.link_package(package, crate::Linkage::Dynamic)
     }
 
     /// Compile a [Program] from `source` using the [Assembler] constructed by this context.
@@ -165,7 +165,7 @@ impl TestContext {
         version: Option<&str>,
         root: Box<Module>,
         support: impl IntoIterator<Item = Box<Module>>,
-    ) -> Result<Box<miden_mast_package::Package>, Report> {
+    ) -> Result<Box<crate::package::Package>, Report> {
         let version = version.unwrap_or("0.0.0").parse().unwrap();
         let mut package = self.assembler().assemble_library(name, root, support)?;
         package.version = version;

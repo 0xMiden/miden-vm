@@ -26,7 +26,8 @@ use miden_package_registry::{
 
 use crate::{
     Dependency, DependencyVersionScheme, GitRevision, Linkage, Package, Uri, Version,
-    VersionRequirement, semver::Version as SemVer,
+    VersionRequirement,
+    semver::{Version as SemVer, VersionReq},
 };
 
 /// The [ProjectDependencyGraph] represents a materialized dependency graph rooted at a specific
@@ -908,7 +909,7 @@ impl<'a, R: PackageRegistry + ?Sized> ProjectDependencyGraphBuilder<'a, R> {
     fn ensure_version_req_matches(
         &self,
         dependency_name: impl AsRef<str>,
-        requirement: &miden_package_registry::VersionReq,
+        requirement: &VersionReq,
         actual: &SemVer,
     ) -> Result<(), Report> {
         if requirement.matches(actual) {

@@ -592,11 +592,7 @@ impl MastForestBuilder {
     }
 
     /// Retains the public linkage identity of a re-export without inventing a definition.
-    pub(crate) fn record_exported_function(
-        &mut self,
-        gid: GlobalItemIndex,
-        path: &miden_assembly_syntax::Path,
-    ) {
+    pub(crate) fn record_exported_function(&mut self, gid: GlobalItemIndex, path: &crate::Path) {
         let Some(index) = self.procedure_function_index(gid) else {
             return;
         };
@@ -678,8 +674,7 @@ impl MastForestBuilder {
         source_ref: SourceNodeRef,
         active_inline_calls: &[DebugSourceInlineCall],
         cloned: &mut BTreeMap<SourceNodeRef, SourceNodeRef>,
-    ) -> Result<miden_mast_package::debug_info::SourceNode<MastNodeRef, SourceNodeRef>, Report>
-    {
+    ) -> Result<crate::package::debug_info::SourceNode<MastNodeRef, SourceNodeRef>, Report> {
         let mut pending = self.debug_info[source_ref]
             .children
             .iter()
@@ -740,7 +735,7 @@ impl MastForestBuilder {
         source_ref: SourceNodeRef,
         active_inline_calls: &[DebugSourceInlineCall],
         cloned: &BTreeMap<SourceNodeRef, SourceNodeRef>,
-    ) -> miden_mast_package::debug_info::SourceNode<MastNodeRef, SourceNodeRef> {
+    ) -> crate::package::debug_info::SourceNode<MastNodeRef, SourceNodeRef> {
         let mut source_node = self.debug_info[source_ref].clone();
         let is_external_boundary = self.external_boundary_source_refs.contains(&source_ref);
         let child_refs = source_node
@@ -900,7 +895,7 @@ impl MastForestBuilder {
     ) -> Result<SourceNodeRef, Report> {
         let source_ref = self
             .debug_info
-            .add_node(miden_mast_package::debug_info::SourceNode {
+            .add_node(crate::package::debug_info::SourceNode {
                 exec_node: exec_ref,
                 children: child_refs,
                 op_start: op_start.try_into().expect("invalid op start"),

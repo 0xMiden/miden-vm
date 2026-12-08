@@ -8,19 +8,19 @@ use alloc::{
     vec::Vec,
 };
 
-use miden_assembly_syntax::{diagnostics::Label, module::ItemInfo};
-
 pub use self::symbol_resolver::{SymbolResolutionContext, SymbolResolver};
 use super::SymbolItem;
 use crate::{
-    LinkerError, Path, ast,
+    LinkerError, Path,
     ast::{
-        GlobalItemIndex, Ident, ItemIndex, ModuleIndex, SymbolResolution, SymbolResolutionError,
+        self, GlobalItemIndex, Ident, ItemIndex, ModuleIndex, SymbolResolution,
+        SymbolResolutionError,
         constants::{ConstEnvironment, ConstEvalError, eval::CachedConstantValue},
         types,
     },
     debuginfo::{SourceFile, SourceManager, SourceSpan, Span, Spanned},
-    diagnostics::{RelatedError, Report, Severity, diagnostic},
+    diagnostics::{Label, RelatedError, Report, Severity, diagnostic},
+    module::ItemInfo,
 };
 
 /// A [Resolver] is used to perform symbol resolution in the context of a specific module.

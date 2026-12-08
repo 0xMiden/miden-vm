@@ -112,9 +112,7 @@ mod semver_serde {
                 value
                     .parse()
                     .map(|version| Some(Span::unknown(MaybeInherit::Value(version))))
-                    .map_err(|error: miden_assembly_syntax::VersionError| {
-                        E::custom(error.to_string())
-                    })
+                    .map_err(|error: crate::semver::Error| E::custom(error.to_string()))
             }
 
             fn visit_string<E>(self, value: String) -> Result<Self::Value, E>

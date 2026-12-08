@@ -737,7 +737,7 @@ where
     fn load_canonical_package(
         &self,
         package_id: &PackageId,
-        version: &miden_project::SemVer,
+        version: &crate::package::Version,
     ) -> Result<Option<Arc<MastPackage>>, Report> {
         let Some(record) = self.store.get_by_semver(package_id, version) else {
             return Ok(None);
@@ -748,7 +748,7 @@ where
     fn try_reuse_registered_source_package(
         &self,
         package_id: &PackageId,
-        version: &miden_project::SemVer,
+        version: &crate::package::Version,
         project: Arc<ProjectPackage>,
         target: &Target,
         profile_name: &str,

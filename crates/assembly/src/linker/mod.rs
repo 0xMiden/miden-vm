@@ -59,7 +59,7 @@ use core::{
 };
 
 use miden_assembly_syntax::module::{ItemInfo, ModuleDescriptor};
-use miden_core::{Word, advice::AdviceMap, program::KernelDescriptor};
+use miden_core::{Word, program::KernelDescriptor};
 use smallvec::{SmallVec, smallvec};
 
 pub use self::{
@@ -1125,7 +1125,7 @@ mod tests {
     };
 
     use miden_assembly_syntax::module::{ItemInfo, TypeInfo};
-    use miden_core::Felt;
+    use miden_core::{Felt, advice::AdviceMap};
 
     use super::*;
     use crate::{

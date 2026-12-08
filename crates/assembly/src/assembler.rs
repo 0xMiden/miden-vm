@@ -23,10 +23,10 @@ use miden_core::{
 
 use self::{error::AssemblerError, product::AssemblyProduct};
 use crate::{
-    Linkage, Path, Procedure, ProcedureContext, ast,
+    Linkage, Path, Procedure, ProcedureContext,
     ast::{
-        AttributeSet, GlobalItemIndex, Ident, InvocationTarget, InvokeKind, ItemIndex, ModuleIndex,
-        ModuleKind, SymbolResolution, Visibility, types::FunctionType,
+        self, AttributeSet, GlobalItemIndex, Ident, InvocationTarget, InvokeKind, ItemIndex,
+        ModuleIndex, ModuleKind, SymbolResolution, Visibility, types::FunctionType,
     },
     basic_block_builder::{ActiveInlineCall, BasicBlockBuilder},
     debuginfo::{DefaultSourceManager, SourceManager, SourceSpan, Spanned},
@@ -1086,7 +1086,7 @@ impl Assembler {
     fn finish_library_product(
         self,
         name: PackageId,
-        mast_forest: miden_core::mast::MastForest,
+        mast_forest: crate::mast::MastForest,
         #[cfg_attr(not(feature = "std"), allow(unused_mut))] mut debug_info: Box<PackageDebugInfo>,
         exports: BTreeMap<Arc<Path>, PackageExport>,
         modules: Vec<PackageModule>,
@@ -1096,7 +1096,7 @@ impl Assembler {
         let package = Box::new(
             Package::create_with_modules(
                 name,
-                miden_mast_package::Version::new(0, 0, 0),
+                crate::package::Version::new(0, 0, 0),
                 kind,
                 mast,
                 exports.into_values(),
@@ -1139,7 +1139,7 @@ impl Assembler {
         self,
         name: PackageId,
         namespace: Arc<Path>,
-        mast_forest: miden_core::mast::MastForest,
+        mast_forest: crate::mast::MastForest,
         #[cfg_attr(not(feature = "std"), allow(unused_mut))] mut debug_info: Box<PackageDebugInfo>,
         entrypoint: MastNodeId,
         entrypoint_source_id: Option<DebugSourceNodeId>,
@@ -1151,7 +1151,7 @@ impl Assembler {
         let package = Box::new(
             Package::create(
                 name,
-                miden_mast_package::Version::new(0, 0, 0),
+                crate::package::Version::new(0, 0, 0),
                 TargetType::Executable,
                 mast,
                 vec![PackageExport::Procedure(

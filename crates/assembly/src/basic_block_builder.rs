@@ -291,7 +291,7 @@ impl BasicBlockBuilder<'_> {
     pub fn push_debug_inline_call(
         &mut self,
         inline_call: &DebugInlineCallInfo,
-        source_manager: &dyn miden_assembly_syntax::debuginfo::SourceManager,
+        source_manager: &dyn crate::debuginfo::SourceManager,
     ) {
         let Some(call_site_span) =
             source_manager.file_line_col_to_span(inline_call.call_site().clone())

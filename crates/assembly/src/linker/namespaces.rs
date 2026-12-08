@@ -1009,7 +1009,7 @@ fn item_path(linker: &Linker, item: GlobalItemIndex) -> Arc<Path> {
 fn source_file(
     source_manager: &dyn SourceManager,
     span: SourceSpan,
-) -> Option<Arc<miden_assembly_syntax::debuginfo::SourceFile>> {
+) -> Option<Arc<crate::debuginfo::SourceFile>> {
     source_manager.get(span.source_id()).ok()
 }
 
@@ -1029,7 +1029,7 @@ mod tests {
         source_manager: Arc<dyn SourceManager>,
         name: &str,
         source: &str,
-    ) -> Box<miden_assembly_syntax::ast::Module> {
+    ) -> Box<crate::ast::Module> {
         source_manager
             .load(SourceLanguage::Masm, name.into(), source.to_string())
             .parse(false, source_manager)

@@ -103,10 +103,7 @@ impl<'a> SymbolResolver<'a> {
         }
     }
 
-    fn source_file(
-        &self,
-        span: SourceSpan,
-    ) -> Option<Arc<miden_assembly_syntax::debuginfo::SourceFile>> {
+    fn source_file(&self, span: SourceSpan) -> Option<Arc<crate::debuginfo::SourceFile>> {
         self.source_manager().get(span.source_id()).ok()
     }
 
