@@ -8,6 +8,7 @@ use clap::Parser;
 use miden_assembly::diagnostics::{Report, WrapErr};
 use miden_core::proof::PrecompileStatus;
 use miden_core_lib::CoreLibrary;
+use miden_core_lib::CoreLibrary;
 use miden_processor::{DefaultHost, PackageSourceDebugContext};
 use miden_vm::{Processor, WitnessOutput, internal::InputFile};
 
@@ -242,8 +243,11 @@ fn resolve_to_same_file(output_path: &Path, proof_path: &Path) -> io::Result<boo
 mod tests {
     use std::{fs, sync::Arc};
 
-    use miden_core::deferred::{DeferredState, Node, PrecompileRegistry, TRUE_DIGEST};
-    use miden_vm::{PrecompileLimits, Prover, ProverError, default_verification_precompile_limits};
+    use miden_core::deferred::{
+        DeferredState, Node, PrecompileLimits, PrecompileRegistry, TRUE_DIGEST,
+    };
+    use miden_precompiles::default_verification_precompile_limits;
+    use miden_prover::{Prover, ProverError};
 
     use super::*;
 

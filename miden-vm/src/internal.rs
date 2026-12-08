@@ -14,10 +14,9 @@ use miden_core::{
     program::StackInputs,
     serde::{BudgetedReader, ByteReader, Deserializable, SliceReader, read_file_bounded},
 };
+use miden_processor::{ExecutionOptions, advice::AdviceProvider};
 use serde::Deserialize;
 pub use tracing::{Level, event, instrument};
-
-use crate::{ExecutionOptions, advice::AdviceProvider};
 
 mod merkle_builder;
 
@@ -505,8 +504,7 @@ mod tests {
             crypto::merkle::{PartialSmt, Smt},
             serde::Serializable,
         };
-
-        use crate::advice::AdviceProvider;
+        use miden_processor::advice::AdviceProvider;
 
         let step = u64::MAX / 2048;
         let keys: Vec<_> = (0..2048u64)
