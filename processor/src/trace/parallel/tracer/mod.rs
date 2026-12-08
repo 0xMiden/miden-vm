@@ -1,7 +1,11 @@
 use alloc::sync::Arc;
 
 use miden_air_definitions::vm::{StackCols, SystemCols};
-use miden_core::{Felt, ONE, Word, ZERO, program::MIN_STACK_DEPTH};
+use miden_core::{
+    Felt, ONE, Word, ZERO,
+    mast::{ExecutableMastForest, MastNode, MastNodeExt, MastNodeId, SparseMastForest},
+    program::MIN_STACK_DEPTH,
+};
 
 use super::{
     super::{
@@ -17,7 +21,6 @@ use super::{
 use crate::{
     ProcessorError,
     continuation_stack::{Continuation, ContinuationStack},
-    mast::{ExecutableMastForest, MastNode, MastNodeExt, MastNodeId, SparseMastForest},
     trace::trace_state::{EndBlockFlags, EndBlockStackEntryKind},
     tracer::{OperationHelperRegisters, Tracer},
 };

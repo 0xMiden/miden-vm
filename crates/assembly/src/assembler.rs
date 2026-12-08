@@ -23,7 +23,6 @@ use miden_assembly_syntax::{
 };
 use miden_core::{
     WORD_SIZE, Word,
-    mast::{MastNodeExt, MastNodeId},
     operations::{AssemblyOp, Operation},
     program::KernelDescriptor,
     serde::Serializable,
@@ -45,6 +44,7 @@ use crate::{
         Import, LinkLibrary, Linker, LinkerError, SymbolItem, SymbolResolutionContext,
         SymbolResolver,
     },
+    mast::{MastNodeExt, MastNodeId},
     mast_forest_builder::{
         MastForestBuilder, MastNodeRef, MastNodeUse, SourceNodeRef, StaticLibrary,
     },

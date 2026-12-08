@@ -1,15 +1,13 @@
 use alloc::{boxed::Box, sync::Arc};
 
 use miden_assembly_syntax::ast;
-use miden_core::{
-    mast::{MastForest, MastForestRootMap, MastNodeExt},
-    utils::Idx,
-};
+use miden_core::utils::Idx;
 use miden_project::Linkage;
 
 use crate::{
     Assembler,
     diagnostics::{IntoDiagnostic, Report},
+    mast::{MastForest, MastForestRootMap, MastNodeExt},
     testing::TestContext,
 };
 

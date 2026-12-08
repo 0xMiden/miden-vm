@@ -11,6 +11,7 @@ use miden_core::{
     crypto::merkle::{MerkleStore, MerkleTree},
     events::EventName,
     mast::{BasicBlockNodeBuilder, MastForest, error_code_from_msg},
+    operations::Operation,
     program::{KernelDescriptor, Program},
 };
 use miden_debug_types::{Location, SourceFile, SourceManager, SourceSpan};
@@ -22,7 +23,6 @@ use crate::{
     DefaultHost, LoadedMastForest, MastForestLoadError, Processor, ProcessorState, SyncHost,
     advice::AdviceMutation,
     event::{EventError, EventHandler, TraceError, TraceHandler},
-    operation::Operation,
 };
 
 macro_rules! assert_diagnostic_lines {

@@ -1,6 +1,9 @@
 use core::ops::ControlFlow;
 
-use miden_core::{FMP_ADDR, FMP_INIT_VALUE};
+use miden_core::{
+    FMP_ADDR, FMP_INIT_VALUE,
+    mast::{CallNode, ExecutableMastForest, MastNodeId},
+};
 
 use crate::{
     BaseHost, BreakReason, ContextId, Stopper,
@@ -9,7 +12,6 @@ use crate::{
         ExecutionState, finalize_clock_cycle, finalize_clock_cycle_with_continuation,
         get_next_ctx_id,
     },
-    mast::{CallNode, ExecutableMastForest, MastNodeId},
     operation::OperationError,
     option_map_break_reason,
     processor::{MemoryInterface, Processor, StackInterface, SystemInterface},

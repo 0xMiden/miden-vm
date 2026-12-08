@@ -1,12 +1,12 @@
 use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 
+#[cfg(test)]
+use miden_core::mast::MastForest;
 use miden_core::{Felt, Word};
 use miden_debug_types::{
     DefaultSourceManager, Location, SourceFile, SourceManager, SourceManagerSync, SourceSpan,
 };
 
-#[cfg(test)]
-use crate::mast::MastForest;
 use crate::{
     BaseHost, LoadedMastForest, MastForestLoadError, MastForestStore, MemMastForestStore,
     ProcessorState, SyncHost,

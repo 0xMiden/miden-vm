@@ -12,10 +12,6 @@ use miden_core::{
     Felt, Word,
     advice::AdviceMap,
     chiplets::hasher,
-    mast::{
-        BasicBlockNode, BasicBlockNodeBuilder, CallNode, DynNode, JoinNode, LoopNode, MastForest,
-        MastForestRootMap, MastNode, MastNodeExt, OpBatch, SplitNode, error_code_from_msg,
-    },
     operations::{AssemblyOp, Operation},
     serde::Serializable,
     utils::{IndexVec, bytes_to_packed_u32_elements},
@@ -32,6 +28,10 @@ use super::{GlobalItemIndex, LinkerError, Procedure};
 use crate::{
     diagnostics::{IntoDiagnostic, Report, WrapErr},
     linker::LinkLibrary,
+    mast::{
+        BasicBlockNode, BasicBlockNodeBuilder, CallNode, DynNode, JoinNode, LoopNode, MastForest,
+        MastForestRootMap, MastNode, MastNodeExt, OpBatch, SplitNode, error_code_from_msg,
+    },
     report,
 };
 
@@ -1774,12 +1774,7 @@ mod tests {
         ast::{DebugVarInfo, DebugVarLocation},
         debuginfo::{ByteIndex, ColumnNumber, LineNumber, Location, Uri},
     };
-    use miden_core::{
-        mast::{MastNodeBuilder, MastNodeId},
-        operations::Operation,
-        serde::Serializable,
-        utils::Idx,
-    };
+    use miden_core::{operations::Operation, serde::Serializable, utils::Idx};
     use miden_mast_package::{
         Package, PackageExport, PackageId, PathBuf, ProcedureExport, Section, SectionId,
         TargetType, Version,
@@ -1792,6 +1787,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::mast::{MastNodeBuilder, MastNodeId};
 
     #[test]
     fn inline_range_remapping_batches_all_endpoints() {

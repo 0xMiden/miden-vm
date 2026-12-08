@@ -293,7 +293,7 @@ mod wire_tests {
     use miden_core::{
         Felt,
         deferred::TRUE_DIGEST,
-        mast::{BasicBlockNodeBuilder, MastForest},
+        mast::{BasicBlockNodeBuilder, MastForest, MastNodeId},
         operations::Operation,
         program::{Program, StackInputs},
     };
@@ -303,7 +303,7 @@ mod wire_tests {
         ExecutionWitness, Serializable, TraceGenerationError,
         trace_state::{AeadStreamReplayEntry, BitwiseOp, BitwiseReplayEntry},
     };
-    use crate::{DefaultHost, Processor, ProcessorError, mast::MastNodeId};
+    use crate::{DefaultHost, Processor, ProcessorError};
 
     fn execution_witness(source: &str) -> ExecutionWitness {
         let program = Assembler::default()

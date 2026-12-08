@@ -41,6 +41,7 @@ use miden_core::{
         merkle::{MerkleStore, MerkleTree},
     },
     field::{PrimeCharacteristicRing, QuadFelt},
+    operations::Operation,
     program::StackInputs,
     utils::{Matrix, RowMajorMatrix},
 };
@@ -55,7 +56,6 @@ use miden_vm_stark::setup::config::eidos_config;
 use super::{
     VmTrace, build_trace_from_ops, build_trace_from_ops_with_inputs, lookup_harness::InteractionLog,
 };
-use crate::operation::Operation;
 
 const EIDOS_COMPRESSION_NARROW_COLUMN_CAPACITY: usize = 2;
 const EIDOS_COMPRESSION_NARROW_LOOKUP_COLUMNS: usize = 16;

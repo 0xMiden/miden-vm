@@ -16,13 +16,12 @@ use miden_air_definitions::vm::trace::{
 use miden_core::{
     Felt, ONE, Word as Digest, ZERO,
     chiplets::{eidos_compression, hasher::compress_state},
+    mast::OpBatch,
     utils::RowMajorMatrix,
 };
 use p3_maybe_rayon::prelude::*;
 
-use super::{
-    ChipletTraceFragment, HasherState, MerklePath, OpBatch, RangeChecker, build_and8_lookup_trace,
-};
+use super::{ChipletTraceFragment, HasherState, MerklePath, RangeChecker, build_and8_lookup_trace};
 use crate::{ContextId, RowIndex};
 
 mod trace;

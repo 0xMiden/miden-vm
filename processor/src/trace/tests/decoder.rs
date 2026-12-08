@@ -1097,9 +1097,7 @@ fn valid_op_batch_encoding_swaps_unbalance_the_op_group_bus(
 fn decoder_dyncall_at_min_stack_depth_records_post_drop_ctx_info() {
     use std::sync::Arc;
 
-    use miden_core::program::MIN_STACK_DEPTH;
-
-    use crate::{mast::DynNodeBuilder, operation::opcodes};
+    use miden_core::{mast::DynNodeBuilder, operations::opcodes, program::MIN_STACK_DEPTH};
 
     // Build exactly the same program shape as `dyncall_program()` in parallel/tests.rs:
     //   join(
@@ -1184,7 +1182,7 @@ fn decoder_dyncall_with_multiple_overflow_entries_records_correct_overflow_addr(
     // the second-to-last entry), not the pre-pop address (the clock of the top entry).
     use std::sync::Arc;
 
-    use crate::{mast::DynNodeBuilder, operation::opcodes};
+    use miden_core::{mast::DynNodeBuilder, operations::opcodes};
 
     const HASH_ADDR: Felt = Felt::new_unchecked(40);
 

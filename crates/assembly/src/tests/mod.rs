@@ -16,14 +16,12 @@ use miden_core::{
     Felt, Word,
     events::EventId,
     field::PrimeField64,
-    mast::{MastNode, MastNodeExt},
     operations::{AssemblyOp, Operation},
     program::Program,
     serde::{Deserializable, Serializable},
 };
 use miden_mast_package::{
-    MastForest, Package, PackageExport, PackageModule, PackageSubmodule, ProcedureExport,
-    TargetType,
+    Package, PackageExport, PackageModule, PackageSubmodule, ProcedureExport, TargetType,
 };
 use miden_project::Linkage;
 
@@ -36,6 +34,7 @@ use crate::{
     },
     diagnostics::{IntoDiagnostic, Report},
     fmp::fmp_initialization_sequence,
+    mast::{MastForest, MastNode, MastNodeExt},
     mast_forest_builder::MastForestBuilder,
     report,
     testing::{

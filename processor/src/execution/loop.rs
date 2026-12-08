@@ -1,12 +1,14 @@
 use core::ops::ControlFlow;
 
-use miden_core::{ONE, ZERO};
+use miden_core::{
+    ONE, ZERO,
+    mast::{ExecutableMastForest, LoopNode, MastNode, MastNodeId},
+};
 
 use crate::{
     BaseHost, BreakReason, Stopper,
     continuation_stack::Continuation,
     execution::{ExecutionState, finalize_clock_cycle, finalize_clock_cycle_with_continuation},
-    mast::{ExecutableMastForest, LoopNode, MastNode, MastNodeId},
     operation::{BinaryValueErrorContext, OperationError},
     option_map_break_reason,
     processor::{Processor, StackInterface},

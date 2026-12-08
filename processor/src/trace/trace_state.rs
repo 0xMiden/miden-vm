@@ -6,6 +6,7 @@ use miden_air_definitions::vm::trace::{
 };
 use miden_core::{
     Felt, ONE, Word, ZERO,
+    mast::{MastForestId, MastNodeId},
     program::MIN_STACK_DEPTH,
     serde::{
         ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable,
@@ -20,7 +21,6 @@ use crate::{
     continuation_stack::ContinuationStack,
     crypto::merkle::MerklePath,
     errors::OperationError,
-    mast::{MastForestId, MastNodeId},
     processor::{
         AdviceProviderInterface, HasherInterface, MemoryInterface, Processor, SystemInterface,
     },

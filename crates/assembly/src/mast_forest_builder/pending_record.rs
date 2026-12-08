@@ -1,13 +1,11 @@
 use alloc::vec::Vec;
 
-use miden_core::{
-    Word,
-    mast::{MastNode, OpBatch},
-    utils::newtype_id,
-};
+use miden_core::{Word, utils::newtype_id};
 use miden_mast_package::debug_info::{
     DebugFunctionIdx, DebugSourceAsmOp, DebugSourceInlineCall, DebugSourceVar, SourceNodeIdMarker,
 };
+
+use crate::mast::{MastNode, OpBatch};
 
 /// Content-equivalence key used while interning pending MAST nodes.
 ///

@@ -6,6 +6,10 @@ use miden_air_definitions::vm::trace::chiplets::hasher::{
 use miden_core::{
     EMPTY_WORD, FMP_ADDR, FMP_INIT_VALUE, Felt, ONE, Word, ZERO,
     field::PrimeCharacteristicRing,
+    mast::{
+        BasicBlockNode, JoinNode, LoopNode, MastForest, MastForestId, MastNode, MastNodeExt,
+        MastNodeId, SparseMastForest, SparseMastForestBuilder, SplitNode, VisitKind,
+    },
     operations::Operation,
     program::MIN_STACK_DEPTH,
     serde::{ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable},
@@ -27,10 +31,6 @@ use crate::{
     AceError, ContextId, FastProcessor, ProcessorError, RowIndex,
     continuation_stack::{Continuation, ContinuationStack},
     crypto::merkle::MerklePath,
-    mast::{
-        BasicBlockNode, JoinNode, LoopNode, MastForest, MastForestId, MastNode, MastNodeExt,
-        MastNodeId, SparseMastForest, SparseMastForestBuilder, SplitNode, VisitKind,
-    },
     processor::{Processor, StackInterface, SystemInterface},
     trace::chiplets::{CircuitEvaluation, PTR_OFFSET_ELEM, PTR_OFFSET_WORD},
     tracer::{OperationHelperRegisters, Tracer},
@@ -1343,8 +1343,9 @@ impl Default for HasherChipletShim {
 
 #[cfg(test)]
 mod serialization_tests {
+    use miden_core::mast::BasicBlockNodeBuilder;
+
     use super::*;
-    use crate::mast::BasicBlockNodeBuilder;
 
     fn empty_trace_generation_context(fragment_size: usize, max_stack_depth: usize) -> TraceReplay {
         TraceReplay {

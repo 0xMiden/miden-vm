@@ -1,7 +1,11 @@
 use alloc::{sync::Arc, vec::Vec};
 use core::ops::ControlFlow;
 
-use miden_core::{Word, program::KernelDescriptor};
+use miden_core::{
+    Word,
+    mast::{ExecutableMastForest, MastNode, MastNodeId},
+    program::KernelDescriptor,
+};
 use miden_mast_package::debug_info::{
     DebugSourceGraphLookupError, DebugSourceNodeId, PackageDebugInfo,
 };
@@ -11,7 +15,6 @@ use crate::{
     continuation_stack::{Continuation, ContinuationStack, SourceInlineCallContext},
     errors::PackageSourceDebugContext,
     host::default::NoopHost,
-    mast::{ExecutableMastForest, MastNode, MastNodeId},
     option_map_break_reason,
     processor::{Processor, SystemInterface},
     tracer::{OperationHelperRegisters, Tracer},

@@ -2,7 +2,6 @@ use std::{collections::BTreeSet, path::PathBuf, process::Command, string::String
 
 use miden_assembly_syntax::{ast::DebugVarLocation, source_file};
 use miden_core::{
-    mast::{BasicBlockNodeBuilder, MastForest, MastNodeExt, MastNodeId},
     operations::Operation,
     serde::{Deserializable, Serializable, SliceReader},
     utils::{Idx, hash_string_to_word},
@@ -18,7 +17,10 @@ use miden_package_registry::PackageRegistry;
 use tempfile::TempDir;
 
 use super::*;
-use crate::testing::{TestContext, TestRegistry};
+use crate::{
+    mast::{BasicBlockNodeBuilder, MastForest, MastNodeExt, MastNodeId},
+    testing::{TestContext, TestRegistry},
+};
 
 #[test]
 fn builds_library_package_from_project_profiles() {
