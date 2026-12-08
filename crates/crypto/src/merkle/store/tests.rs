@@ -10,7 +10,7 @@ use assert_matches::assert_matches;
 use seq_macro::seq;
 
 use super::{
-    Eidos, EmptySubtreeRoots, MerkleError, MerklePath, MerkleStore, NodeIndex, PartialMerkleTree,
+    EmptySubtreeRoots, MerkleError, MerklePath, MerkleStore, NodeIndex, PartialMerkleTree,
 };
 #[cfg(feature = "std")]
 use crate::utils::Deserializable;
@@ -20,6 +20,7 @@ use crate::utils::DeserializationError;
 use crate::utils::Serializable;
 use crate::{
     Felt, ONE, Word, ZERO,
+    hash::eidos::Eidos,
     merkle::{
         MerkleTree, int_to_leaf, int_to_node,
         smt::{LeafIndex, SMT_MAX_DEPTH, SimpleSmt},

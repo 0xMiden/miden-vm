@@ -6,6 +6,7 @@ use miden_air_definitions::vm::trace::{
 };
 use miden_core::{
     Felt, ONE, Word, ZERO,
+    crypto::merkle::MerklePath,
     mast::{MastForestId, MastNodeId},
     program::MIN_STACK_DEPTH,
     serde::{
@@ -19,7 +20,6 @@ use crate::{
     AceError, ContextId, MemoryError, ProcessorError,
     advice::AdviceError,
     continuation_stack::ContinuationStack,
-    crypto::merkle::MerklePath,
     errors::OperationError,
     processor::{
         AdviceProviderInterface, HasherInterface, MemoryInterface, Processor, SystemInterface,
@@ -1832,6 +1832,7 @@ mod arbitrary {
 mod arbitrary_replays {
     use miden_core::{
         Felt, Word,
+        crypto::merkle::MerklePath,
         mast::{MastForestId, MastNodeId},
     };
     use proptest::prelude::*;
@@ -1842,7 +1843,7 @@ mod arbitrary_replays {
         HasherResponseReplay, MastForestResolutionReplay, MemoryReadsReplay, STATE_WIDTH,
         StackOverflowReplay,
     };
-    use crate::{ContextId, RowIndex, crypto::merkle::MerklePath};
+    use crate::{ContextId, RowIndex};
 
     impl Arbitrary for StackOverflowReplay {
         type Parameters = ();

@@ -7,10 +7,12 @@
 
 use std::collections::BTreeMap;
 
-use miden_core::Word;
+use miden_core::{
+    Word,
+    crypto::merkle::{EmptySubtreeRoots, MerkleError, NodeIndex},
+};
 
 use super::{InputFile, MerkleData, SIMPLE_SMT_DEPTH};
-use crate::crypto::merkle::{EmptySubtreeRoots, MerkleError, NodeIndex};
 
 /// Emits each final parent immediately; an error from `merge` stops construction.
 pub(super) fn add_tree(

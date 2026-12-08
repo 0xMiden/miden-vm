@@ -4,9 +4,10 @@ use core::{
     ops::{Deref, DerefMut},
 };
 
-use super::{Eidos, InnerNodeInfo, MerkleError, NodeIndex};
+use super::{InnerNodeInfo, MerkleError, NodeIndex};
 use crate::{
     Word,
+    hash::eidos::Eidos,
     utils::{ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable},
 };
 

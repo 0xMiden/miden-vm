@@ -5,9 +5,10 @@ use alloc::{
 };
 use core::fmt;
 
-use super::{Eidos, InnerNodeInfo, MerkleError, MerklePath, MerkleProof, NodeIndex};
+use super::{InnerNodeInfo, MerkleError, MerklePath, MerkleProof, NodeIndex};
 use crate::{
     EMPTY_WORD, Word,
+    hash::eidos::Eidos,
     utils::{
         ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable, word_to_hex,
     },

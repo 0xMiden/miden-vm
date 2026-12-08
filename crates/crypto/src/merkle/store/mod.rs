@@ -6,13 +6,15 @@ use core::borrow::Borrow;
 use once_cell::sync::Lazy;
 
 use super::{
-    Eidos, EmptySubtreeRoots, InnerNodeInfo, MerkleError, MerklePath, MerkleProof, MerkleTree,
-    NodeIndex, PartialMerkleTree, RootPath,
+    EmptySubtreeRoots, InnerNodeInfo, MerkleError, MerklePath, MerkleProof, MerkleTree, NodeIndex,
+    PartialMerkleTree, RootPath,
     mmr::Mmr,
     smt::{SimpleSmt, Smt},
 };
 use crate::{
-    Map, Word, map_entries_in_key_order,
+    Map, Word,
+    hash::eidos::Eidos,
+    map_entries_in_key_order,
     utils::{ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable},
 };
 

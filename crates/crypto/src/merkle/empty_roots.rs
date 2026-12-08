@@ -1591,8 +1591,8 @@ const EMPTY_SUBTREES: [Word; 256] = [
 
 #[cfg(test)]
 mod tests {
-    use super::{super::Eidos, EMPTY_SUBTREES, EmptySubtreeRoots};
-    use crate::EMPTY_WORD;
+    use super::{EMPTY_SUBTREES, EmptySubtreeRoots};
+    use crate::{EMPTY_WORD, hash::eidos::Eidos};
 
     #[test]
     fn all_depths_opens_to_zero() {

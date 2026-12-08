@@ -779,13 +779,13 @@ mod tests {
     use miden_core::{
         Felt, WORD_SIZE, Word,
         advice::{AdviceInputs, AdviceMap, AdviceStack},
+        crypto::merkle::{MerkleStore, MerkleTree},
     };
 
     use super::AdviceProvider;
     use crate::{
         ExecutionOptions,
         advice::{AdviceError, AdviceMutation},
-        crypto::merkle::{MerkleStore, MerkleTree},
     };
 
     fn make_leaf(seed: u64) -> Word {

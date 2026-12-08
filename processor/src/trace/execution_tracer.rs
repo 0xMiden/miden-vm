@@ -5,6 +5,7 @@ use miden_air_definitions::vm::trace::chiplets::hasher::{
 };
 use miden_core::{
     EMPTY_WORD, FMP_ADDR, FMP_INIT_VALUE, Felt, ONE, Word, ZERO,
+    crypto::merkle::MerklePath,
     field::PrimeCharacteristicRing,
     mast::{
         BasicBlockNode, JoinNode, LoopNode, MastForest, MastForestId, MastNode, MastNodeExt,
@@ -30,7 +31,6 @@ use super::{
 use crate::{
     AceError, ContextId, FastProcessor, ProcessorError, RowIndex,
     continuation_stack::{Continuation, ContinuationStack},
-    crypto::merkle::MerklePath,
     processor::{Processor, StackInterface, SystemInterface},
     trace::chiplets::{CircuitEvaluation, PTR_OFFSET_ELEM, PTR_OFFSET_WORD},
     tracer::{OperationHelperRegisters, Tracer},

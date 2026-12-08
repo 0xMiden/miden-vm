@@ -1,13 +1,11 @@
 use miden_air_definitions::vm::trace::{RowIndex, chiplets::hasher::HasherState};
 use miden_core::{
     Felt, Word,
+    crypto::merkle::MerklePath,
     deferred::{Digest, PrecompileError},
 };
 
-use crate::{
-    ContextId, MemoryError, ProcessorError, advice::AdviceError, crypto::merkle::MerklePath,
-    errors::OperationError,
-};
+use crate::{ContextId, MemoryError, ProcessorError, advice::AdviceError, errors::OperationError};
 
 // PROCESSOR
 // ================================================================================================

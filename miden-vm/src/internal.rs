@@ -4,9 +4,12 @@ use std::{
 };
 
 use miden_assembly::diagnostics::{IntoDiagnostic, Report, WrapErr};
+#[cfg(test)]
+use miden_core::crypto::merkle::NodeIndex;
 use miden_core::{
     Felt, WORD_SIZE, Word, ZERO,
     advice::{AdviceInputs, AdviceStack},
+    crypto::merkle::SmtWitness,
     field::{PrimeField64, QuotientMap},
     program::StackInputs,
     serde::{BudgetedReader, ByteReader, Deserializable, SliceReader, read_file_bounded},
@@ -14,9 +17,7 @@ use miden_core::{
 use serde::Deserialize;
 pub use tracing::{Level, event, instrument};
 
-#[cfg(test)]
-use crate::crypto::merkle::NodeIndex;
-use crate::{ExecutionOptions, advice::AdviceProvider, crypto::merkle::SmtWitness};
+use crate::{ExecutionOptions, advice::AdviceProvider};
 
 mod merkle_builder;
 
@@ -363,8 +364,9 @@ mod tests {
         time::{SystemTime, UNIX_EPOCH},
     };
 
+    use miden_core::crypto::merkle::MerkleStore;
+
     use super::*;
-    use crate::crypto::merkle::MerkleStore;
 
     fn test_file_path(name: &str) -> PathBuf {
         let id = SystemTime::now()
@@ -449,9 +451,10 @@ mod tests {
 
     #[test]
     fn test_smt_witness_inputs_preserve_multiple_versions_and_leaf_preimages() {
-        use miden_core::serde::Serializable;
-
-        use crate::crypto::merkle::{LeafIndex, PartialSmt, Smt};
+        use miden_core::{
+            crypto::merkle::{LeafIndex, PartialSmt, Smt},
+            serde::Serializable,
+        };
 
         let key = Word::from([1, 2, 3, 7u32]);
         let colliding_key = Word::from([4, 5, 6, 7u32]);
@@ -498,12 +501,12 @@ mod tests {
 
     #[test]
     fn test_smt_witness_inputs_share_nodes_across_large_tree_versions() {
-        use miden_core::serde::Serializable;
-
-        use crate::{
-            advice::AdviceProvider,
+        use miden_core::{
             crypto::merkle::{PartialSmt, Smt},
+            serde::Serializable,
         };
+
+        use crate::advice::AdviceProvider;
 
         let step = u64::MAX / 2048;
         let keys: Vec<_> = (0..2048u64)
@@ -568,9 +571,10 @@ mod tests {
 
     #[test]
     fn test_smt_witness_inputs_charge_the_combined_advice_budget() {
-        use miden_core::serde::Serializable;
-
-        use crate::crypto::merkle::{PartialSmt, Smt};
+        use miden_core::{
+            crypto::merkle::{PartialSmt, Smt},
+            serde::Serializable,
+        };
 
         let key = Word::from([1, 2, 3, 7u32]);
         let tree = Smt::with_entries([(key, Word::from([4u32; 4]))]).unwrap();
@@ -606,9 +610,7 @@ mod tests {
 
     #[test]
     fn test_smt_witness_inputs_limit_total_encoded_bytes() {
-        use miden_core::serde::Serializable;
-
-        use crate::crypto::merkle::PartialSmt;
+        use miden_core::{crypto::merkle::PartialSmt, serde::Serializable};
 
         let bytes = SmtWitness::from(&PartialSmt::default()).to_bytes();
         let copies = 600;
@@ -635,9 +637,7 @@ mod tests {
 
     #[test]
     fn test_smt_witness_inputs_reject_invalid_hex_and_trailing_bytes() {
-        use miden_core::serde::Serializable;
-
-        use crate::crypto::merkle::PartialSmt;
+        use miden_core::{crypto::merkle::PartialSmt, serde::Serializable};
 
         let bytes = SmtWitness::from(&PartialSmt::default()).to_bytes();
         let mut wrong_version = bytes.clone();
