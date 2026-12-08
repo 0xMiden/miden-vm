@@ -3,6 +3,7 @@ use alloc::vec::Vec;
 use miden_air_definitions::vm::PublicInputs;
 use miden_core::{
     Felt,
+    advice::AdviceInputs,
     deferred::TRUE_DIGEST,
     mast::{BasicBlockNodeBuilder, MastForest},
     operations::Operation,
@@ -10,7 +11,7 @@ use miden_core::{
 };
 
 use super::VmTrace;
-use crate::{AdviceInputs, DefaultHost, ExecutionOptions, Processor};
+use crate::{DefaultHost, ExecutionOptions, Processor};
 
 mod chiplets;
 mod decoder;

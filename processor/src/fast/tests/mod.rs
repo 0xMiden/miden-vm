@@ -13,6 +13,7 @@ use miden_assembly::{
 };
 use miden_core::{
     ONE, Word,
+    advice::{AdviceInputs, AdviceMap},
     events::SystemEvent,
     mast::{
         BasicBlockNodeBuilder, CallNodeBuilder, ExternalNodeBuilder, JoinNodeBuilder, MastNodeExt,
@@ -38,9 +39,9 @@ use rstest::rstest;
 
 use super::*;
 use crate::{
-    AdviceInputs, BaseHost, DefaultHost, Execute, ExecutionPlan, LoadedMastForest,
-    MastForestLoadError, Processor, ProcessorError, ProcessorState, SyncHost,
-    advice::{AdviceMap, AdviceMutation},
+    BaseHost, DefaultHost, Execute, ExecutionPlan, LoadedMastForest, MastForestLoadError,
+    Processor, ProcessorError, ProcessorState, SyncHost,
+    advice::AdviceMutation,
     event::EventError,
     operation::OperationError,
     processor::{StackInterface, SystemInterface},

@@ -9,8 +9,9 @@ use miden_assembly_syntax::{
     },
     debuginfo::{SourceManager, SourceSpan, Span, Spanned},
 };
+use miden_core::advice::AdviceMap;
 
-use super::{AdviceMap, Import, LinkStatus, Symbol, SymbolResolver, namespaces::ResolvedUse};
+use super::{Import, LinkStatus, Symbol, SymbolResolver, namespaces::ResolvedUse};
 
 /// The source from which a [LinkModule] was derived.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]

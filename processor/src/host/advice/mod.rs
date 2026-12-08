@@ -776,12 +776,15 @@ impl AdviceProviderInterface for AdviceProvider {
 mod tests {
     use alloc::{collections::BTreeMap, vec, vec::Vec};
 
-    use miden_core::{Felt, WORD_SIZE, Word};
+    use miden_core::{
+        Felt, WORD_SIZE, Word,
+        advice::{AdviceInputs, AdviceMap, AdviceStack},
+    };
 
     use super::AdviceProvider;
     use crate::{
-        AdviceInputs, ExecutionOptions,
-        advice::{AdviceError, AdviceMap, AdviceMutation, AdviceStack},
+        ExecutionOptions,
+        advice::{AdviceError, AdviceMutation},
         crypto::merkle::{MerkleStore, MerkleTree},
     };
 

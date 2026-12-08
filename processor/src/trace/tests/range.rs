@@ -20,6 +20,7 @@ use miden_air_definitions::vm::{
 };
 use miden_core::{
     Felt, Word, ZERO,
+    advice::AdviceInputs,
     crypto::{
         hash::Eidos,
         merkle::{MerklePath, MerkleStore, SimpleSmt},
@@ -34,7 +35,7 @@ use super::{
     build_trace_from_ops, build_trace_from_ops_with_inputs,
     lookup_harness::{Expectations, InteractionLog},
 };
-use crate::{AdviceInputs, RowIndex};
+use crate::RowIndex;
 
 const CONTROLLER_WIDTH: usize = size_of::<ControllerCols<u8>>();
 // The Eidos controller overlay follows the top-level chiplet selector.

@@ -318,9 +318,9 @@ impl<T, O> FutureMaybeSend<O> for T where T: Future<Output = O> + Send {}
 
 #[cfg(test)]
 mod tests {
-    use miden_core::Felt;
+    use miden_core::{Felt, advice::AdviceStack};
 
-    use super::{AdviceMutation, AdviceStack};
+    use super::AdviceMutation;
 
     /// The iterator helper must be indistinguishable from building the stack by hand, so that a
     /// handler can switch to it without changing what the VM sees.

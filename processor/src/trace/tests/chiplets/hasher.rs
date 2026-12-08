@@ -30,6 +30,7 @@ use miden_air_definitions::vm::{
 };
 use miden_core::{
     Felt, ONE, Word, ZERO,
+    advice::AdviceInputs,
     chiplets::eidos_compression,
     crypto::merkle::{MerkleStore, MerkleTree, NodeIndex},
     deferred::DEFERRED_AND_INIT_CV,
@@ -44,7 +45,7 @@ use super::super::{
     build_trace_from_ops_with_inputs, build_trace_from_program,
     lookup_harness::{Expectations, InteractionLog},
 };
-use crate::{AdviceInputs, RowIndex, utils::ToElements};
+use crate::{RowIndex, utils::ToElements};
 
 // RESPONSE-SIDE DISPATCH
 // ================================================================================================

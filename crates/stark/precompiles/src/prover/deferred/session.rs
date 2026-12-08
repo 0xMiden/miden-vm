@@ -208,15 +208,18 @@ pub(crate) fn prove(
 /// Phase boundaries for measuring the Eidos precompile prover.
 #[cfg(feature = "testing")]
 pub mod testing {
-    use miden_core::utils::Matrix;
+    use miden_core::{
+        deferred::{PrecompileLimits, PrecompileWitness},
+        utils::Matrix,
+    };
 
     use super::{
-        ChipletMultiAir, Felt, PrecompileLimits, QuadFelt, WitnessSession,
-        import_witnesses_with_roots, memory, precompile_pcs_params,
+        ChipletMultiAir, Felt, QuadFelt, WitnessSession, import_witnesses_with_roots, memory,
+        precompile_pcs_params,
     };
     use crate::prover::{
         DEFAULT_MAX_PRECOMPILE_PROVER_MEMORY_BYTES, HashFunction, PrecompileProof,
-        PrecompileProvingError, PrecompileWitness, session::SessionTraces,
+        PrecompileProvingError, session::SessionTraces,
     };
 
     /// Checked and lowered precompile work, before main-trace allocation.

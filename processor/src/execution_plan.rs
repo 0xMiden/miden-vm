@@ -7,15 +7,16 @@ use core::ops::ControlFlow;
 
 use miden_core::{
     Word,
+    advice::AdviceInputs,
     mast::MastForest,
     program::{ExecutionClaim, KernelDescriptor, Program, ProgramInfo, StackInputs, StackOutputs},
 };
 
 use self::private::ExecutionMode;
 use crate::{
-    AdviceInputs, AdviceProvider, ExecutionError, ExecutionOptions, ExecutionOutput,
-    ExecutionWitness, FastProcessor, FutureMaybeSend, Host, PackageSourceDebugContext,
-    ProcessorError, ProcessorState, ResumeContext, SessionUnavailableReason, SyncHost,
+    AdviceProvider, ExecutionError, ExecutionOptions, ExecutionOutput, ExecutionWitness,
+    FastProcessor, FutureMaybeSend, Host, PackageSourceDebugContext, ProcessorError,
+    ProcessorState, ResumeContext, SessionUnavailableReason, SyncHost,
     advice::AdviceError,
     fast::{NoopTracer, ResumeOutcome},
     trace::execution_tracer::ExecutionTracer,

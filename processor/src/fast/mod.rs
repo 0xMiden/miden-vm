@@ -10,6 +10,7 @@ use core::{cmp::min, ops::ControlFlow};
 use miden_air_definitions::vm::trace::RowIndex;
 use miden_core::{
     EMPTY_WORD, Felt, WORD_SIZE, Word, ZERO,
+    advice::AdviceInputs,
     deferred::{DeferredState, Digest, PrecompileError, PrecompileWitness},
     mast::{ExecutableMastForest, MastForest},
     program::{MIN_STACK_DEPTH, Program, StackInputs, StackOutputs},
@@ -18,8 +19,8 @@ use miden_core::{
 use miden_mast_package::Package;
 
 use crate::{
-    AdviceInputs, AdviceProvider, ContextId, ExecutionError, ExecutionOptions, LoadedMastForest,
-    ProcessorError, ProcessorState,
+    AdviceProvider, ContextId, ExecutionError, ExecutionOptions, LoadedMastForest, ProcessorError,
+    ProcessorState,
     advice::AdviceError,
     continuation_stack::{Continuation, ContinuationStack},
     tracer::{OperationHelperRegisters, Tracer},

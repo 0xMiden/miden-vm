@@ -6,6 +6,7 @@ use std::{
 use miden_assembly::diagnostics::{IntoDiagnostic, Report, WrapErr};
 use miden_core::{
     Felt, WORD_SIZE, Word, ZERO,
+    advice::{AdviceInputs, AdviceStack},
     field::{PrimeField64, QuotientMap},
     program::StackInputs,
     serde::read_file_bounded,
@@ -17,7 +18,7 @@ pub use tracing::{Level, event, instrument};
 use crate::crypto::merkle::NodeIndex;
 use crate::{
     ExecutionOptions,
-    advice::{AdviceInputs, AdviceProvider, AdviceStack},
+    advice::AdviceProvider,
     crypto::merkle::SmtWitness,
     serde::{BudgetedReader, ByteReader, Deserializable, SliceReader},
 };

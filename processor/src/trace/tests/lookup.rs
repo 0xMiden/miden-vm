@@ -35,6 +35,7 @@ use miden_air_definitions::vm::{
 };
 use miden_core::{
     Felt, Word,
+    advice::AdviceInputs,
     crypto::{
         hash::Eidos,
         merkle::{MerkleStore, MerkleTree},
@@ -54,7 +55,7 @@ use miden_vm_stark::setup::config::eidos_config;
 use super::{
     VmTrace, build_trace_from_ops, build_trace_from_ops_with_inputs, lookup_harness::InteractionLog,
 };
-use crate::{AdviceInputs, operation::Operation};
+use crate::operation::Operation;
 
 const EIDOS_COMPRESSION_NARROW_COLUMN_CAPACITY: usize = 2;
 const EIDOS_COMPRESSION_NARROW_LOOKUP_COLUMNS: usize = 16;

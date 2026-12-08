@@ -7,6 +7,7 @@ use miden_assembly::{
 };
 use miden_core::{
     ONE, Word, ZERO,
+    advice::{AdviceInputs, AdviceMap},
     crypto::merkle::{MerkleStore, MerkleTree},
     mast::{BasicBlockNodeBuilder, MastForest, error_code_from_msg},
     program::{KernelDescriptor, Program},
@@ -18,7 +19,7 @@ use miden_utils_testing::crypto::{init_merkle_leaves, init_merkle_store};
 use crate::BaseHost;
 use crate::{
     DefaultHost, LoadedMastForest, MastForestLoadError, Processor, ProcessorState, SyncHost,
-    advice::{AdviceInputs, AdviceMap, AdviceMutation},
+    advice::AdviceMutation,
     event::{EventError, EventHandler, EventName, TraceError, TraceHandler},
     operation::Operation,
 };
