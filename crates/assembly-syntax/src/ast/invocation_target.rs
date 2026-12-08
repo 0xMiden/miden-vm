@@ -105,9 +105,7 @@ impl Spanned for InvocationTarget {
 
 impl crate::prettier::PrettyPrint for InvocationTarget {
     fn render(&self) -> crate::prettier::Document {
-        use miden_core::utils::DisplayHex;
-
-        use crate::prettier::*;
+        use crate::{DisplayHex, prettier::*};
 
         match self {
             Self::MastRoot(digest) => display(DisplayHex(digest.as_bytes().as_slice())),
