@@ -691,18 +691,26 @@ impl<Exec: Idx, Src: Idx> DebugInfo<Exec, Src> {
     }
 
     /// Returns the unique source/debug root that points at `exec_node`.
+    ///
+    /// Every root reference must resolve to a source node. Multiple matching roots are ambiguous.
     pub fn unique_source_root_for_exec_node(
         &self,
         exec_node: Exec,
     ) -> Result<Option<Src>, SourceGraphLookupError<Exec, Src>> {
-        let mut roots = self
-            .source_roots_for_exec_node(exec_node)
-            .map(|(source_node_id, _)| source_node_id);
-        let first = roots.next();
-        if roots.next().is_some() {
+        let mut root = None;
+        let mut ambiguous = false;
+        for &source_node_id in &self.roots {
+            let source_node = self
+                .source_node(source_node_id)
+                .ok_or(SourceGraphLookupError::MissingSourceNode { source_node: source_node_id })?;
+            if source_node.exec_node == exec_node && root.replace(source_node_id).is_some() {
+                ambiguous = true;
+            }
+        }
+        if ambiguous {
             return Err(SourceGraphLookupError::AmbiguousRoot { exec_node });
         }
-        Ok(first)
+        Ok(root)
     }
 
     /// Returns `parent`'s source/debug child at `child_index`, if present.

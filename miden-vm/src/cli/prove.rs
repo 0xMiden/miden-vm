@@ -5,7 +5,7 @@ use std::{
 };
 
 use clap::Parser;
-use miden_assembly::diagnostics::{IntoDiagnostic, Report, WrapErr};
+use miden_assembly::diagnostics::{Report, WrapErr};
 use miden_core_lib::CoreLibrary;
 use miden_processor::{DefaultHost, PackageSourceDebugContext};
 use miden_vm::{PrecompileStatus, Processor, WitnessOutput, internal::InputFile};
@@ -144,7 +144,6 @@ impl ProveCmd {
             ProofMode::Deferred => settings.prover.prove(witness),
             ProofMode::Complete => settings.prover.prove_full(witness).map(Into::into),
         }
-        .into_diagnostic()
         .wrap_err("Failed to prove program")?;
 
         println!("Program proved in {} ms", now.elapsed().as_millis());

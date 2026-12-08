@@ -1,6 +1,6 @@
 [package]
 name = "miden-core"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 
 [lib]
 namespace = "miden::core"
@@ -12,4 +12,4 @@ path = "mod.masm"
 # Always produce debug information, as it can be stripped later by the VM
 debug = true
 # Use workspace-relative file paths in debug info for portability
-trim_paths = true
+trim-paths = true

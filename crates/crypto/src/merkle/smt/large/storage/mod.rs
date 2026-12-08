@@ -4,6 +4,7 @@ use core::{
     ops::{Deref, DerefMut},
 };
 
+use super::{IN_MEMORY_DEPTH, SMT_DEPTH};
 use crate::{
     Word,
     merkle::{
@@ -24,6 +25,8 @@ pub use rocksdb::{
 };
 
 mod memory;
+#[cfg(test)]
+pub(super) use memory::StorageOp;
 pub use memory::{MemoryStorage, MemoryStorageSnapshot};
 
 mod updates;
@@ -121,8 +124,9 @@ pub trait SmtStorageReader: 'static + fmt::Debug + Send + Sync {
 
     /// Retrieves a single inner node from within a Subtree.
     ///
-    /// This method is intended for accessing nodes at depths greater than the in-memory horizon.
-    /// Returns `Ok(None)` if the containing Subtree or the specific inner node is not found.
+    /// The supported depths run from the first level below the in-memory portion of the tree
+    /// through the level directly above the leaves. Returns `Ok(None)` if the subtree or node
+    /// is absent.
     fn get_inner_node(&self, index: NodeIndex) -> StorageResult<Option<InnerNode>>;
 
     /// Returns an iterator over all `(logical_index, SmtLeaf)` pairs currently in storage.
@@ -410,4 +414,15 @@ impl<T: SmtStorage + ?Sized> SmtStorage for Box<T> {
     fn apply(&mut self, updates: StorageUpdates) -> StorageResult<()> {
         self.deref_mut().apply(updates)
     }
+}
+
+/// Returns the root of the stored subtree containing the given inner node.
+fn subtree_root_for_inner_node(index: NodeIndex) -> StorageResult<NodeIndex> {
+    let depth = index.depth();
+    if !(IN_MEMORY_DEPTH..SMT_DEPTH).contains(&depth) {
+        return Err(StorageError::Unsupported(format!(
+            "inner node depth {depth} is outside the storage range {IN_MEMORY_DEPTH}..{SMT_DEPTH}"
+        )));
+    }
+    Ok(Subtree::find_subtree_root(index))
 }

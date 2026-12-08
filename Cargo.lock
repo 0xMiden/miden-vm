@@ -879,9 +879,9 @@ dependencies = [
 
 [[package]]
 name = "clap"
-version = "4.6.9"
+version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "844c5c0b65be192cb68d570cca1b21a6444431d24e39c084dc0336177015337c"
+checksum = "50066ca966813ca8957ee15361752f19424a8ff620dbe9c8993d9f99d99b04b3"
 dependencies = [
  "clap_builder",
  "clap_derive",
@@ -889,9 +889,9 @@ dependencies = [
 
 [[package]]
 name = "clap_builder"
-version = "4.6.7"
+version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec0797fb7aeb1406c84efac526901f7ec3ead2124f946b494e72879d4b54704d"
+checksum = "a0ed97c96ef4efb3cc84e09fa388df4463e7cc3224ec38d7b1d9e45749333590"
 dependencies = [
  "anstream",
  "anstyle",
@@ -2726,7 +2726,7 @@ dependencies = [
 
 [[package]]
 name = "miden-ace"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "miden-constraint-compiler",
  "miden-core",
@@ -2740,7 +2740,7 @@ dependencies = [
 
 [[package]]
 name = "miden-air"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "insta",
  "miden-ace",
@@ -2756,7 +2756,7 @@ dependencies = [
 
 [[package]]
 name = "miden-air-definitions"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "insta",
  "miden-ace",
@@ -2778,7 +2778,7 @@ dependencies = [
 
 [[package]]
 name = "miden-assembly"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "env_logger",
  "insta",
@@ -2799,7 +2799,7 @@ dependencies = [
 
 [[package]]
 name = "miden-assembly-syntax"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "env_logger",
  "log",
@@ -2823,7 +2823,7 @@ dependencies = [
 
 [[package]]
 name = "miden-assembly-syntax-cst"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "miden-debug-types",
  "miden-rowan",
@@ -2833,7 +2833,7 @@ dependencies = [
 
 [[package]]
 name = "miden-bench"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "clap",
  "criterion",
@@ -2864,7 +2864,7 @@ dependencies = [
 
 [[package]]
 name = "miden-constraint-compiler"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "miden-core",
  "miden-crypto",
@@ -2874,7 +2874,7 @@ dependencies = [
 
 [[package]]
 name = "miden-core"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "criterion",
  "derive_more",
@@ -2899,7 +2899,7 @@ dependencies = [
 
 [[package]]
 name = "miden-core-lib"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "criterion",
  "curve25519-dalek",
@@ -2940,7 +2940,7 @@ dependencies = [
 
 [[package]]
 name = "miden-core-lib-codegen"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "miden-core",
  "miden-precompiles",
@@ -2949,7 +2949,7 @@ dependencies = [
 
 [[package]]
 name = "miden-crypto"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "assert_matches",
  "blake3",
@@ -3001,7 +3001,7 @@ dependencies = [
 
 [[package]]
 name = "miden-crypto-derive"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "miden-field",
  "quote",
@@ -3010,7 +3010,7 @@ dependencies = [
 
 [[package]]
 name = "miden-crypto-smt-codspeed-bench"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "codspeed-criterion-compat",
  "miden-crypto",
@@ -3019,7 +3019,7 @@ dependencies = [
 
 [[package]]
 name = "miden-crypto-wycheproof-tests"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "der",
  "ed25519-dalek",
@@ -3041,7 +3041,7 @@ dependencies = [
 
 [[package]]
 name = "miden-debug"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "clap",
  "compact_str",
@@ -3074,7 +3074,7 @@ dependencies = [
 
 [[package]]
 name = "miden-debug-dap"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "fake",
  "rand 0.10.2",
@@ -3085,7 +3085,7 @@ dependencies = [
 
 [[package]]
 name = "miden-debug-engine"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "clap",
  "hashbrown 0.17.1",
@@ -3127,7 +3127,7 @@ dependencies = [
 
 [[package]]
 name = "miden-debug-types"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "memchr",
  "miden-crypto",
@@ -3146,7 +3146,7 @@ dependencies = [
 
 [[package]]
 name = "miden-event-handler-abi"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "miden-core",
  "miden-field",
@@ -3154,7 +3154,7 @@ dependencies = [
 
 [[package]]
 name = "miden-event-handler-macros"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "miden-core",
  "miden-event-handler-abi",
@@ -3165,7 +3165,7 @@ dependencies = [
 
 [[package]]
 name = "miden-event-handler-sdk"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "miden-event-handler-abi",
  "miden-event-handler-macros",
@@ -3173,7 +3173,7 @@ dependencies = [
 
 [[package]]
 name = "miden-field"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "miden-serde-utils",
  "miden-test-serialization-macros",
@@ -3193,7 +3193,7 @@ dependencies = [
 
 [[package]]
 name = "miden-format"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "clap",
  "miden-assembly-syntax",
@@ -3218,7 +3218,7 @@ dependencies = [
 
 [[package]]
 name = "miden-mast-package"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "codspeed-criterion-compat",
  "hashbrown 0.17.1",
@@ -3237,7 +3237,7 @@ dependencies = [
 
 [[package]]
 name = "miden-package-registry"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "miden-assembly-syntax",
  "miden-core",
@@ -3251,7 +3251,7 @@ dependencies = [
 
 [[package]]
 name = "miden-package-registry-local"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "clap",
  "miden-assembly-syntax",
@@ -3268,7 +3268,7 @@ dependencies = [
 
 [[package]]
 name = "miden-precompiles"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "miden-core",
  "miden-crypto",
@@ -3277,7 +3277,7 @@ dependencies = [
 
 [[package]]
 name = "miden-precompiles-stark"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "insta",
  "k256",
@@ -3303,7 +3303,7 @@ dependencies = [
 
 [[package]]
 name = "miden-processor"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "insta",
  "itertools 0.15.0",
@@ -3335,7 +3335,7 @@ dependencies = [
 
 [[package]]
 name = "miden-project"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "miden-assembly-syntax",
  "miden-core",
@@ -3355,7 +3355,7 @@ dependencies = [
 
 [[package]]
 name = "miden-prover"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "miden-air",
  "miden-air-definitions",
@@ -3367,6 +3367,7 @@ dependencies = [
  "miden-precompiles-stark",
  "miden-processor",
  "miden-stark",
+ "miden-utils-diagnostics",
  "miden-verifier",
  "miden-vm-stark",
  "rayon",
@@ -3378,7 +3379,7 @@ dependencies = [
 
 [[package]]
 name = "miden-prover-service"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "clap",
  "codspeed-criterion-compat",
@@ -3410,7 +3411,7 @@ dependencies = [
 
 [[package]]
 name = "miden-release-policy"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "semver 1.0.28",
  "serde",
@@ -3430,7 +3431,7 @@ dependencies = [
 
 [[package]]
 name = "miden-serde-utils"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "p3-field",
  "p3-goldilocks",
@@ -3443,7 +3444,7 @@ dependencies = [
 
 [[package]]
 name = "miden-stark"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "criterion",
  "miden-core",
@@ -3475,7 +3476,7 @@ dependencies = [
 
 [[package]]
 name = "miden-test-serialization-macros"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "proc-macro2",
  "proptest",
@@ -3486,7 +3487,7 @@ dependencies = [
 
 [[package]]
 name = "miden-test-utils"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "env_logger",
  "miden-air-definitions",
@@ -3496,16 +3497,18 @@ dependencies = [
  "miden-mast-package",
  "miden-processor",
  "miden-prover",
+ "miden-utils-diagnostics",
  "miden-verifier",
  "miden-vm-stark",
  "pretty_assertions",
  "proptest",
  "test-case",
+ "thiserror 2.0.19",
 ]
 
 [[package]]
 name = "miden-utils-core-derive"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3514,7 +3517,7 @@ dependencies = [
 
 [[package]]
 name = "miden-utils-diagnostics"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "miden-debug-types",
  "miden-utils-core-derive",
@@ -3524,7 +3527,7 @@ dependencies = [
 
 [[package]]
 name = "miden-utils-indexing"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "miden-serde-utils",
  "miden-test-serialization-macros",
@@ -3534,7 +3537,7 @@ dependencies = [
 
 [[package]]
 name = "miden-utils-sync"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "lock_api",
  "loom",
@@ -3544,7 +3547,7 @@ dependencies = [
 
 [[package]]
 name = "miden-verifier"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "miden-air",
  "miden-core",
@@ -3557,7 +3560,7 @@ dependencies = [
 
 [[package]]
 name = "miden-vm"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "assert_cmd",
  "clap",
@@ -3591,7 +3594,7 @@ dependencies = [
 
 [[package]]
 name = "miden-vm-blake3-bench"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "clap",
  "codspeed-criterion-compat",
@@ -3608,7 +3611,7 @@ dependencies = [
 
 [[package]]
 name = "miden-vm-precompiles-bench"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "codspeed-criterion-compat",
  "miden-air",
@@ -3624,7 +3627,7 @@ dependencies = [
 
 [[package]]
 name = "miden-vm-stark"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "miden-air",
  "miden-air-definitions",
@@ -3641,7 +3644,7 @@ dependencies = [
 
 [[package]]
 name = "miden-vm-synthetic-bench"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "codspeed-criterion-compat",
  "miden-air",
@@ -3663,7 +3666,7 @@ dependencies = [
 
 [[package]]
 name = "miden-wasm-event-handlers"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "criterion",
  "miden-assembly",
@@ -3679,7 +3682,7 @@ dependencies = [
 
 [[package]]
 name = "miden-wasm-event-handlers-project"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "blake3",
  "cargo_metadata",
@@ -3694,7 +3697,7 @@ dependencies = [
 
 [[package]]
 name = "midenc-hir-type"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "miden-formatting",
  "miden-serde-utils",
@@ -5625,9 +5628,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
