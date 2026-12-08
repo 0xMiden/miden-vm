@@ -11,7 +11,7 @@ use super::{
     parsing::{MaybeInherit, SetSourceId, Validate},
     *,
 };
-use crate::{Map, MetadataSet, SemVer, Uri};
+use crate::{Map, MetadataSet, Uri, semver::Version as SemVer};
 
 /// Represents the contents of the `[package]` table
 #[derive(Debug, Clone)]
@@ -69,7 +69,8 @@ mod semver_serde {
         ser::SerializeMap,
     };
 
-    use super::{MaybeInherit, SemVer};
+    use super::MaybeInherit;
+    use crate::semver::Version as SemVer;
 
     pub fn serialize<S>(
         value: &Option<Span<MaybeInherit<SemVer>>>,

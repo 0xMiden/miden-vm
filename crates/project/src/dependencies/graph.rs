@@ -21,12 +21,12 @@ use miden_core::{
 };
 use miden_mast_package::Package as MastPackage;
 use miden_package_registry::{
-    InMemoryPackageRegistry, PackageId, PackageRecord, PackageRegistry, PackageResolver, Version,
+    InMemoryPackageRegistry, PackageId, PackageRecord, PackageRegistry, PackageResolver,
 };
 
 use crate::{
-    Dependency, DependencyVersionScheme, GitRevision, Linkage, Package, SemVer, Uri,
-    VersionRequirement,
+    Dependency, DependencyVersionScheme, GitRevision, Linkage, Package, Uri, Version,
+    VersionRequirement, semver::Version as SemVer,
 };
 
 /// The [ProjectDependencyGraph] represents a materialized dependency graph rooted at a specific
