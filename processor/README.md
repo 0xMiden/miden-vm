@@ -28,6 +28,12 @@ Pass the program as `&Program`, its public inputs as `StackInputs`, and its priv
 `AdviceInputs`. The `Host` supplies non-deterministic inputs and receives messages from the VM.
 `ExecutionOptions` sets limits such as the maximum allowed number of cycles.
 
+To let callers select a debugger or coverage collector, accept an engine type
+`E: ProgramExecutor` and use `FastProcessor` as the default. Pass the configured `Processor`
+to `E::prepare`, then call `E::run(prepared, host).await`. This lets callers handle invalid
+initial advice before running the program. Custom engines receive the same inputs, options,
+and source context as the default engine. Witness recording remains a separate operation.
+
 ### Execution and sessions
 
 Use `ExecutionPlan::prepare()` to initialize the machine before a run or session. If initial

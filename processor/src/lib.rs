@@ -58,8 +58,8 @@ pub use errors::{
 };
 pub use execution_options::{ExecutionOptions, ExecutionOptionsError};
 pub use execution_plan::{
-    Execute, ExecutionPlan, ExecutionSession, HaltedExecution, Processor, RecordWitness,
-    StepStatus, WitnessOutput,
+    Execute, ExecutionPlan, ExecutionSession, HaltedExecution, Processor, ProgramExecutor,
+    RecordWitness, StepStatus, WitnessOutput,
 };
 pub(crate) use fast::BreakReason;
 pub use fast::{
