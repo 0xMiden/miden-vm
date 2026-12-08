@@ -6,7 +6,12 @@
 
 #### Changes
 
+- [BREAKING] `miden-vm prove` now writes a deferred proof when the program uses precompiles. Its raw witness can disclose inputs from private advice. Use `prove-complete` to generate a fully STARK-backed proof. `verify` accepts either proof type, `verify-complete` requires a complete proof, and `verify-partial` requires a deferred proof and validates its witness. See [Complete and deferred proofs](docs/src/usage.md#complete-and-deferred-proofs) ([#4272](https://github.com/0xMiden/miden-vm/pull/4272)).
+- [BREAKING] Configure `miden-vm` with `miden-vm.toml`, `--config PATH` and repeatable `--set KEY=VALUE`. Execution and proving limits, display settings and bundle release mode replace their dedicated flags. The CLI now uses Eidos for proving by default. Set `proving.hasher = "blake3-256"` to keep the former hash selection. See the [migration table](docs/src/usage.md#migrating-command-lines) ([#4272](https://github.com/0xMiden/miden-vm/pull/4272)).
+
 #### Fixes
+
+- Fixed `Forest::with_height` panicking with a misleading size message for heights its docs called valid. The bound now matches `Forest::MAX_LEAVES`: heights above 31 on 64-bit targets (30 on 32-bit) panic with a message naming the height bound ([#4262](https://github.com/0xMiden/miden-vm/pull/4262)).
 
 ## v1.0.0-rc.2 (2026-12-04)
 
@@ -18,8 +23,6 @@
 
 #### Changes
 
-- [BREAKING] `miden-vm prove` now writes a deferred proof when the program uses precompiles. Its raw witness can disclose inputs from private advice. Use `prove-complete` to generate a fully STARK-backed proof. `verify` accepts either proof type, `verify-complete` requires a complete proof, and `verify-partial` requires a deferred proof and validates its witness. See [Complete and deferred proofs](docs/src/usage.md#complete-and-deferred-proofs).
-- [BREAKING] Configure `miden-vm` with `miden-vm.toml`, `--config PATH` and repeatable `--set KEY=VALUE`. Execution and proving limits, display settings and bundle release mode replace their dedicated flags. The CLI now uses Eidos for proving by default. Set `proving.hasher = "blake3-256"` to keep the former hash selection. See the [migration table](docs/src/usage.md#migrating-command-lines) ([#4031](https://github.com/0xMiden/miden-vm/issues/4031)).
 - [BREAKING] Replaced Miette with local diagnostic types in `miden-utils-diagnostics`. Use the existing Miden `Report` re-export, implement `Diagnostic` for custom error metadata, and use `diagnostic!` for messages with labels. The renderer emits plain text ([#4246](https://github.com/0xMiden/miden-vm/pull/4246)).
 - Consolidated Word conversion, Word ordering and String/Arc serialization tests using Proptest ([#4252](https://github.com/0xMiden/miden-vm/pull/4252)).
 
@@ -46,7 +49,6 @@
 - Fixed `miden-format` writing signature commas into a preceding item's trailing comment, which produced MASM that no longer parsed. A trailing comma before `)` no longer makes signature wrapping flip between runs ([#4125](https://github.com/0xMiden/miden-vm/pull/4125)).
 - Fixed `PartialMmr::untrack` panicking in debug builds on a leaf position invalid for the forest. The position is now validated against the forest before `InOrderIndex::from_leaf_pos` runs, so invalid positions return the documented empty vec ([#4257](https://github.com/0xMiden/miden-vm/pull/4257)).
 - Fixed `Forest::trees_larger_than(u32::MAX)` panicking in debug builds and returning the input forest unchanged in release builds. It now returns the empty forest, since no tree has an index larger than `u32::MAX` ([#4259](https://github.com/0xMiden/miden-vm/pull/4259)).
-- Fixed `Forest::with_height` panicking with a misleading size message for heights its docs called valid. The bound now matches `Forest::MAX_LEAVES`: heights above 31 on 64-bit targets (30 on 32-bit) panic with a message naming the height bound ([#4168](https://github.com/0xMiden/miden-vm/issues/4168)).
 - [BREAKING] Rejected unused opcode 47, required zero padding in LOOP, CALL and SYSCALL hash inputs, and required short operation batches to be final in the VM decoder AIR. The VM proof relation and recursive VM verifier root change ([#4239](https://github.com/0xMiden/miden-vm/pull/4239)).
 - Restored `no_std` builds for VM libraries by using `alloc` in the constraint compiler, building processor traces serially without `std`, and gating diagnostic rendering behind `std` ([#3934](https://github.com/0xMiden/miden-vm/pull/3934)).
 - Enabled `miden-test-utils` builds without `std` by keeping logging and test-only dependencies behind its `std` feature ([#3934](https://github.com/0xMiden/miden-vm/pull/3934)).
