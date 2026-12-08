@@ -1,6 +1,5 @@
 use alloc::vec::Vec;
 
-use miden_assembly_syntax::ast::{InvocationTarget, InvokeKind};
 use miden_core::{
     Word,
     operations::{AssemblyOp, Operation},
@@ -9,7 +8,8 @@ use miden_mast_package::debug_info::DebugSourceInlineCall;
 use smallvec::SmallVec;
 
 use crate::{
-    Assembler, GlobalItemIndex,
+    Assembler,
+    ast::{GlobalItemIndex, InvocationTarget, InvokeKind},
     basic_block_builder::BasicBlockBuilder,
     debuginfo::SourceSpan,
     diagnostics::Report,

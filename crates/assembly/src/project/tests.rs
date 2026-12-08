@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, path::PathBuf, process::Command, string::String, sync::Arc};
 
-use miden_assembly_syntax::{ast::DebugVarLocation, source_file};
+use miden_assembly_syntax::source_file;
 use miden_core::operations::Operation;
 use miden_mast_package::{
     PackageExport, PackageModule, ProcedureExport, Section, SectionId,
@@ -14,6 +14,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::{
+    ast::DebugVarLocation,
     mast::{BasicBlockNodeBuilder, MastForest, MastNodeExt, MastNodeId},
     serde::{Deserializable, Serializable, SliceReader},
     testing::{TestContext, TestRegistry},

@@ -19,9 +19,9 @@ use miden_core::{Felt, field::PrimeField64};
 
 use super::{super::MAX_CONSTANT_EXPR_NESTING, context::LoweringContext};
 use crate::{
-    Path,
+    Path, PathBuf, ast,
     ast::{
-        self, MAX_TYPE_EXPR_NESTING, PathBuf,
+        MAX_TYPE_EXPR_NESTING,
         types::{AddressSpace, Type, TypeRepr},
     },
     debuginfo::{SourceSpan, Span, Spanned},

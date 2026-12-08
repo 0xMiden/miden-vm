@@ -3,10 +3,13 @@ use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 use midenc_hir_type::{AddressSpace, Type, TypeRepr, TypeTemplate};
 
 use super::{
-    ConstantExpr, DocString, GlobalItemIndex, Ident, ItemIndex, Path, SymbolResolution,
+    ConstantExpr, DocString, GlobalItemIndex, Ident, ItemIndex, SymbolResolution,
     SymbolResolutionError, Visibility, types,
 };
-use crate::debuginfo::{SourceManager, SourceSpan, Span, Spanned};
+use crate::{
+    Path,
+    debuginfo::{SourceManager, SourceSpan, Span, Spanned},
+};
 
 /// Maximum allowed nesting depth of type expressions during parsing and resolution.
 ///

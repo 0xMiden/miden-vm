@@ -2,14 +2,9 @@
 use alloc::vec::Vec;
 use alloc::{boxed::Box, sync::Arc};
 
-#[cfg(feature = "testing")]
-use miden_assembly_syntax::ast::Form;
+use miden_assembly_syntax::Parse;
 #[cfg(any(test, feature = "testing"))]
 pub use miden_assembly_syntax::parser;
-use miden_assembly_syntax::{
-    Parse, Path,
-    ast::{Module, ModuleKind},
-};
 pub use miden_assembly_syntax::{
     assert_diagnostic, assert_diagnostic_lines, parse_module, regex, source_file, testing::Pattern,
 };
@@ -21,9 +16,13 @@ use miden_mast_package::PackageId;
 use miden_project::TargetType;
 
 #[cfg(feature = "testing")]
+use crate::ast::Form;
+#[cfg(feature = "testing")]
 use crate::debuginfo::SourceFile;
 use crate::{
+    Path,
     assembler::Assembler,
+    ast::{Module, ModuleKind},
     debuginfo::{DefaultSourceManager, SourceManager},
     diagnostics::Report,
 };

@@ -1,8 +1,7 @@
 use alloc::sync::Arc;
 
-use miden_assembly_syntax::Path;
-
 use crate::{
+    Path,
     debuginfo::{SourceFile, SourceSpan},
     diagnostics::Diagnostic,
 };

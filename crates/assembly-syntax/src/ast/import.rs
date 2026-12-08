@@ -1,7 +1,10 @@
 use alloc::{sync::Arc, vec::Vec};
 
-use super::{Ident, Path, Visibility};
-use crate::debuginfo::{SourceSpan, Span, Spanned};
+use super::{Ident, Visibility};
+use crate::{
+    Path,
+    debuginfo::{SourceSpan, Span, Spanned},
+};
 
 /// The explicit source form used by an import declaration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

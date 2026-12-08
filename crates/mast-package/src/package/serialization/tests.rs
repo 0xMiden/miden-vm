@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 #[cfg(feature = "std")]
 use std::fs;
 
-use miden_assembly_syntax::ast::{Ident, Path as AstPath, PathBuf, ProcedureName};
+use miden_assembly_syntax::ast::{Ident, Path as AstPath, ProcedureName};
 use miden_core::{
     Felt, Word,
     advice::AdviceMap,
@@ -31,7 +31,7 @@ use super::{
 };
 use crate::{
     Dependency, ManifestValidationError, PackageExport, PackageId, PackageModule, PackageSubmodule,
-    ProcedureExport, SectionId, TargetType,
+    PathBuf, ProcedureExport, SectionId, TargetType,
     debug_info::{DebugSourceAsmOp, DebugSourceNode, DebugSourceNodeId, PackageDebugInfoBuilder},
 };
 

@@ -5,13 +5,10 @@ use alloc::{
     vec::Vec,
 };
 
-use miden_assembly_syntax::{
-    Path, PathBuf,
-    ast::{GlobalItemIndex, ImportKind, ItemIndex, ModuleIndex, SymbolResolutionError, Visibility},
-};
-
 use super::{Linker, LinkerError, ModuleSource};
 use crate::{
+    Path, PathBuf,
+    ast::{GlobalItemIndex, ImportKind, ItemIndex, ModuleIndex, SymbolResolutionError, Visibility},
     debuginfo::{SourceManager, SourceSpan, Span, Spanned},
     diagnostics::RelatedLabel,
 };
@@ -1020,10 +1017,13 @@ fn source_file(
 mod tests {
     use alloc::{boxed::Box, sync::Arc};
 
-    use miden_assembly_syntax::{Parse, Path};
+    use miden_assembly_syntax::Parse;
 
     use super::*;
-    use crate::debuginfo::{DefaultSourceManager, SourceLanguage, SourceManager, Span};
+    use crate::{
+        Path,
+        debuginfo::{DefaultSourceManager, SourceLanguage, SourceManager, Span},
+    };
 
     fn parse_module(
         source_manager: Arc<dyn SourceManager>,

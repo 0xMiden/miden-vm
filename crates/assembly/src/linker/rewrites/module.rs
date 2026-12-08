@@ -1,16 +1,16 @@
 use alloc::{collections::BTreeSet, sync::Arc, vec::Vec};
 use core::ops::ControlFlow;
 
-use miden_assembly_syntax::{
-    ast::constants::eval::CachedConstantValue, module::ItemInfo, sema::ConstEvalVisitor,
-};
+use miden_assembly_syntax::{module::ItemInfo, sema::ConstEvalVisitor};
 use miden_core::{Felt, events::EventId};
 
 use crate::{
-    ModuleIndex, ast,
+    ast,
     ast::{
-        InvocationTarget, Invoke, InvokeKind, Procedure, SymbolResolution,
-        constants::ConstEnvironment, visit, visit::VisitMut,
+        InvocationTarget, Invoke, InvokeKind, ModuleIndex, Procedure, SymbolResolution,
+        constants::{ConstEnvironment, eval::CachedConstantValue},
+        visit,
+        visit::VisitMut,
     },
     debuginfo::{SourceFile, SourceSpan, Span, Spanned},
     diagnostics::RelatedError,

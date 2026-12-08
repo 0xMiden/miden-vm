@@ -7,10 +7,7 @@ use alloc::{
 use core::{assert_matches, fmt::Write, str::FromStr};
 use std::{eprintln, sync::Arc};
 
-use miden_assembly_syntax::{
-    MAX_CONTROL_FLOW_NESTING, MAX_REPEAT_COUNT,
-    ast::{Ident, Path},
-};
+use miden_assembly_syntax::{MAX_CONTROL_FLOW_NESTING, MAX_REPEAT_COUNT};
 use miden_core::{
     Felt, Word,
     events::EventId,
@@ -24,10 +21,10 @@ use miden_mast_package::{
 use miden_project::Linkage;
 
 use crate::{
-    Assembler, PathBuf,
+    Assembler, Path, PathBuf,
     assembler::MAX_PROC_LOCALS,
     ast::{
-        Block, Instruction, Module, Op, Procedure, ProcedureName, QualifiedProcedureName,
+        Block, Ident, Instruction, Module, Op, Procedure, ProcedureName, QualifiedProcedureName,
         Visibility,
     },
     debuginfo::{SourceSpan, Span},

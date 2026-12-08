@@ -1,13 +1,13 @@
 use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 
-use miden_assembly_syntax::{
-    Path,
-    ast::{ModuleIndex, SymbolResolutionError, constants::ConstEvalError},
-};
 use miden_core::{Felt, Word};
 use miden_utils_diagnostics::{Diagnostic, RelatedError, RelatedLabel};
 
-use crate::debuginfo::{SourceFile, SourceSpan};
+use crate::{
+    Path,
+    ast::{ModuleIndex, SymbolResolutionError, constants::ConstEvalError},
+    debuginfo::{SourceFile, SourceSpan},
+};
 
 // LINKER ERROR
 // ================================================================================================

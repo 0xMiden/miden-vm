@@ -5,8 +5,9 @@ use super::*;
 
 #[test]
 fn pointer_address_spaces_survive_package_round_trip() -> TestResult {
-    use miden_assembly_syntax::ast::types::{AddressSpace, PointerType, Type};
     use miden_mast_package::{Package, PackageExport};
+
+    use crate::ast::types::{AddressSpace, PointerType, Type};
 
     let context = TestContext::new();
     let module = context.parse_module(source_file!(
@@ -58,8 +59,9 @@ fn pointer_address_spaces_survive_package_round_trip() -> TestResult {
 
 #[test]
 fn variadic_procedure_signatures_resolve() -> TestResult {
-    use miden_assembly_syntax::ast::types::Type;
     use miden_mast_package::PackageExport;
+
+    use crate::ast::types::Type;
 
     let context = TestContext::new();
     let module = context.parse_module(source_file!(
@@ -378,7 +380,7 @@ fn recursive_type_alias_cycle_is_diagnosed() -> TestResult {
 
 #[test]
 fn imported_type_bodies_resolve_in_their_defining_module() -> TestResult {
-    use miden_assembly_syntax::ast::types::Type;
+    use crate::ast::types::Type;
 
     let context = TestContext::new();
     let definitions = context.parse_module(source_file!(

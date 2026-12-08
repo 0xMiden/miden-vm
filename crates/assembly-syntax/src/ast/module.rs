@@ -16,12 +16,11 @@ use proptest::prelude::*;
 use smallvec::SmallVec;
 
 use super::{
-    Constant, Declaration, DocString, EnumType, FunctionType, Import, Item, ItemIndex, Path,
-    Procedure, ProcedureName, QualifiedProcedureName, SubmoduleDecl, TypeAlias, TypeDecl, Variant,
-    Visibility,
+    Constant, Declaration, DocString, EnumType, FunctionType, Import, Item, ItemIndex, Procedure,
+    ProcedureName, QualifiedProcedureName, SubmoduleDecl, TypeAlias, TypeDecl, Variant, Visibility,
 };
 use crate::{
-    PathBuf,
+    Path, PathBuf,
     ast::{self, Ident},
     debuginfo::{SourceFile, SourceManager, SourceSpan, Span, Spanned},
     diagnostics::Report,

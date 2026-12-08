@@ -4,7 +4,6 @@ use alloc::{
     vec::Vec,
 };
 
-use miden_assembly_syntax::ast::DebugInlineCallInfo;
 use miden_core::{
     Felt, Word,
     advice::AdviceMap,
@@ -19,8 +18,9 @@ use miden_mast_package::{
     },
 };
 
-use super::{GlobalItemIndex, LinkerError, Procedure};
+use super::{LinkerError, Procedure};
 use crate::{
+    ast::{DebugInlineCallInfo, GlobalItemIndex},
     debuginfo::{FileLineCol, SourceManager},
     diagnostics::{IntoDiagnostic, Report, WrapErr, report},
     linker::LinkLibrary,
@@ -1188,7 +1188,7 @@ impl MastForestBuilder {
         procedure: &Procedure,
         source_manager: &dyn SourceManager,
     ) -> Result<(), Report> {
-        use miden_assembly_syntax::ast::types::Type;
+        use crate::ast::types::Type;
 
         let source_name = procedure.source_name_fully_qualified(source_manager)?;
         if let Ok(file_line_col) = source_manager.file_line_col(*procedure.span()) {
@@ -1767,11 +1767,10 @@ mod tests {
         sync::Arc,
     };
 
-    use miden_assembly_syntax::ast::{DebugVarInfo, DebugVarLocation};
     use miden_core::operations::Operation;
     use miden_mast_package::{
-        Package, PackageExport, PackageId, PathBuf, ProcedureExport, Section, SectionId,
-        TargetType, Version,
+        Package, PackageExport, PackageId, ProcedureExport, Section, SectionId, TargetType,
+        Version,
         debug_info::{
             DebugFieldInfo, DebugPrimitiveType, DebugSourceAsmOp, DebugSourceInlineCall,
             DebugSourceNode, DebugSourceVar, DebugTypeIdx, DebugTypeInfo, FunctionInfo,
@@ -1782,6 +1781,8 @@ mod tests {
 
     use super::*;
     use crate::{
+        PathBuf,
+        ast::{DebugVarInfo, DebugVarLocation},
         debuginfo::{ByteIndex, ColumnNumber, LineNumber, Location, Uri},
         mast::{MastNodeBuilder, MastNodeId},
         serde::Serializable,

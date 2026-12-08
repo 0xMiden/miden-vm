@@ -16,7 +16,7 @@ use super::{
     SourceNodeRef, remap_inline_ranges,
 };
 use crate::{
-    GlobalItemIndex,
+    ast::GlobalItemIndex,
     diagnostics::{IntoDiagnostic, Report},
     linker::LinkLibrary,
     mast::{
