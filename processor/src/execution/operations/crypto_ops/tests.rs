@@ -18,9 +18,9 @@ use super::{
     validate_materialized_merkle_path_length, validate_merkle_depth, validate_merkle_path_length,
 };
 use crate::{
-    ContextId, ProcessorError,
-    errors::{MemoryError, OperationError},
-    fast::{FastProcessor, NoopTracer},
+    ContextId, FastProcessor, MemoryError, ProcessorError,
+    errors::OperationError,
+    fast::NoopTracer,
     processor::{Processor, SystemInterface},
 };
 

@@ -19,10 +19,10 @@ use miden_core::{
 use miden_mast_package::Package;
 
 use crate::{
-    AdviceProvider, ContextId, ExecutionError, ExecutionOptions, LoadedMastForest, ProcessorError,
+    ContextId, Continuation, ExecutionError, ExecutionOptions, LoadedMastForest, ProcessorError,
     ProcessorState,
-    advice::AdviceError,
-    continuation_stack::{Continuation, ContinuationStack},
+    advice::{AdviceError, AdviceProvider},
+    continuation_stack::ContinuationStack,
     tracer::{OperationHelperRegisters, Tracer},
 };
 

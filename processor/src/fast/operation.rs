@@ -11,9 +11,10 @@ use miden_core::{
 };
 
 use crate::{
-    AdviceProvider, ContextId, ProcessorError,
+    ContextId, FastProcessor, ProcessorError,
+    advice::AdviceProvider,
     errors::OperationError,
-    fast::{FastProcessor, INITIAL_STACK_TOP_IDX, SystemCallState, memory::Memory},
+    fast::{INITIAL_STACK_TOP_IDX, SystemCallState, memory::Memory},
     processor::{HasherInterface, Processor, StackInterface, SystemInterface},
 };
 

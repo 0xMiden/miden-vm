@@ -33,8 +33,8 @@ use super::{
     utils::split_u32_into_u16,
 };
 use crate::{
-    AceError, ContextId, FastProcessor, ProcessorError,
-    continuation_stack::{Continuation, ContinuationStack},
+    AceError, ContextId, Continuation, FastProcessor, ProcessorError,
+    continuation_stack::ContinuationStack,
     processor::{Processor, StackInterface, SystemInterface},
     trace::chiplets::{CircuitEvaluation, PTR_OFFSET_ELEM, PTR_OFFSET_WORD},
     tracer::{OperationHelperRegisters, Tracer},

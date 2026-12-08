@@ -15,10 +15,9 @@ use miden_core::{
     operations::{AssemblyOp, Operation},
     program::Program,
 };
-use miden_project::Linkage;
 
 use crate::{
-    Assembler, Path, PathBuf,
+    Assembler, Linkage, Path, PathBuf,
     assembler::MAX_PROC_LOCALS,
     ast::{
         Block, Ident, Instruction, Module, Op, Procedure, ProcedureName, QualifiedProcedureName,

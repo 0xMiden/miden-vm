@@ -1107,12 +1107,12 @@ mod tests {
         debuginfo::{DefaultSourceManager, Span},
     };
     use miden_core::{serde::Serializable, utils::hash_string_to_word};
-    use miden_mast_package::{Package as MastPackage, TargetType};
+    use miden_mast_package::Package as MastPackage;
     use miden_package_registry::{PackageIndex, PackageRecord, PackageRegistry, PackageVersions};
     use tempfile::TempDir;
 
     use super::*;
-    use crate::Target;
+    use crate::{Target, TargetType};
 
     /// A basic in-memory package registry
     #[derive(Default)]

@@ -11,9 +11,9 @@ use miden_mast_package::debug_info::{
 };
 
 use crate::{
-    BaseHost, BreakReason, ContextId, ExecutionError, ProcessorError, SourceContextError, Stopper,
-    continuation_stack::{Continuation, ContinuationStack, SourceInlineCallContext},
-    errors::PackageSourceDebugContext,
+    BaseHost, BreakReason, ContextId, Continuation, ExecutionError, PackageSourceDebugContext,
+    ProcessorError, SourceContextError, SourceInlineCallContext, Stopper,
+    continuation_stack::ContinuationStack,
     host::default::NoopHost,
     option_map_break_reason,
     processor::{Processor, SystemInterface},

@@ -33,10 +33,10 @@ use super::{
     },
 };
 use crate::{
-    ContextId,
-    continuation_stack::{Continuation, ContinuationStack},
+    ContextId, Continuation, VmWitness,
+    continuation_stack::ContinuationStack,
     trace::{
-        TraceGenerationError, VmTraceBudget, VmWitness,
+        TraceGenerationError, VmTraceBudget,
         chiplets::{Ace, AeadStream, Bitwise, Hasher, KernelRom, Memory},
         parallel::{processor::ReplayProcessor, tracer::CoreTraceGenerationTracer},
         range::RangeChecker,

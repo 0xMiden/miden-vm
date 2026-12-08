@@ -5,12 +5,8 @@ use miden_core::events::{EventId, SystemEvent};
 use miden_mast_package::debug_info::{DebugSourceNodeId, PackageDebugInfo};
 
 use crate::{
-    BaseHost, Host, ProcessorError, SyncHost,
-    advice::AdviceMutation,
-    errors::PackageSourceDebugContext,
-    event::EventError,
-    fast::{BreakReason, FastProcessor},
-    host::handlers::TraceError,
+    BaseHost, BreakReason, FastProcessor, Host, PackageSourceDebugContext, ProcessorError,
+    SyncHost, advice::AdviceMutation, event::EventError, host::handlers::TraceError,
 };
 
 mod deferred_handlers;

@@ -19,8 +19,8 @@ use super::{
     processor::ReplayProcessor,
 };
 use crate::{
-    ProcessorError,
-    continuation_stack::{Continuation, ContinuationStack},
+    Continuation, ProcessorError,
+    continuation_stack::ContinuationStack,
     trace::trace_state::{EndBlockFlags, EndBlockStackEntryKind},
     tracer::{OperationHelperRegisters, Tracer},
 };
@@ -419,7 +419,7 @@ impl Tracer for CoreTraceGenerationTracer<'_> {
         op_helper_registers: OperationHelperRegisters,
         current_forest: &Arc<SparseMastForest>,
     ) -> Result<(), ProcessorError> {
-        use Continuation::*;
+        use crate::Continuation::*;
 
         let continuation = self
             .continuation

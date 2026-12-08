@@ -7,8 +7,8 @@ use miden_core::{
 use miden_mast_package::debug_info::DebugSourceNodeId;
 
 use crate::{
-    BaseHost, BreakReason, Stopper,
-    continuation_stack::{Continuation, ContinuationStack},
+    BaseHost, BreakReason, Continuation, Stopper,
+    continuation_stack::ContinuationStack,
     execution::{
         ExecutionState, InternalBreakReason, execute_op, finalize_clock_cycle_with_continuation,
         finalize_clock_cycle_with_continuation_and_op_helpers,

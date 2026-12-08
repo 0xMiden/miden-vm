@@ -13,7 +13,7 @@ use miden_core::{
 };
 
 use super::MAX_NUM_ACE_WIRES;
-use crate::{ContextId, errors::AceError};
+use crate::{AceError, ContextId};
 
 /// One row of the ACE chiplet trace in `READ` mode: two memory-loaded wires per row, plus the
 /// pointer of the word that was loaded.

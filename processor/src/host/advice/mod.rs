@@ -15,7 +15,7 @@ use miden_core::{crypto::hash::Blake3_256, serde::Serializable};
 mod errors;
 pub use errors::AdviceError;
 
-use crate::{ExecutionOptions, host::AdviceMutation, processor::AdviceProviderInterface};
+use crate::{ExecutionOptions, advice::AdviceMutation, processor::AdviceProviderInterface};
 
 // CONSTANTS
 // ================================================================================================
@@ -782,10 +782,9 @@ mod tests {
         crypto::merkle::{MerkleStore, MerkleTree},
     };
 
-    use super::AdviceProvider;
     use crate::{
         ExecutionOptions,
-        advice::{AdviceError, AdviceMutation},
+        advice::{AdviceError, AdviceMutation, AdviceProvider},
     };
 
     fn make_leaf(seed: u64) -> Word {

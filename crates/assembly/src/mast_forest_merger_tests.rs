@@ -1,9 +1,7 @@
 use alloc::{boxed::Box, sync::Arc};
 
-use miden_project::Linkage;
-
 use crate::{
-    Assembler, ast,
+    Assembler, Linkage, ast,
     diagnostics::{IntoDiagnostic, Report},
     mast::{MastForest, MastForestRootMap, MastNodeExt},
     testing::TestContext,

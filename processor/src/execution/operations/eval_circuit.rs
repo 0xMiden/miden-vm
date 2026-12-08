@@ -5,8 +5,7 @@ use miden_core::{
 };
 
 use crate::{
-    ContextId, ProcessorError,
-    errors::AceError,
+    AceError, ContextId, ProcessorError,
     processor::{MemoryInterface, Processor, StackInterface, SystemInterface},
     trace::chiplets::{
         CircuitEvaluation, MAX_EVAL_CIRCUIT_WIRES, MAX_NUM_ACE_WIRES, PTR_OFFSET_ELEM,

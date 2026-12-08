@@ -7,12 +7,12 @@ use std::{
 
 use miden_package_registry::{PackageCache, Version as PackageVersion};
 use miden_project::{
-    Linkage, Package as ProjectPackage, PreassembledDependencyMetadata, Profile,
+    Package as ProjectPackage, PreassembledDependencyMetadata, Profile,
     ProjectDependencyNodeProvenance, ProjectSource, ProjectSourceOrigin, Target,
 };
 
 use crate::{
-    Assembler,
+    Assembler, Linkage,
     ast::{Module, ModuleKind},
     diagnostics::Report,
     package::{Package as MastPackage, PackageId, SectionId, TargetType},

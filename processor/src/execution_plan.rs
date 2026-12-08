@@ -14,10 +14,10 @@ use miden_core::{
 
 use self::private::ExecutionMode;
 use crate::{
-    AdviceProvider, ExecutionError, ExecutionOptions, ExecutionOutput, ExecutionWitness,
-    FastProcessor, FutureMaybeSend, Host, PackageSourceDebugContext, ProcessorError,
-    ProcessorState, ResumeContext, SessionUnavailableReason, SyncHost,
-    advice::AdviceError,
+    ExecutionError, ExecutionOptions, ExecutionOutput, ExecutionWitness, FastProcessor,
+    FutureMaybeSend, Host, PackageSourceDebugContext, ProcessorError, ProcessorState, ResumeContext,
+    SessionUnavailableReason, SyncHost,
+    advice::{AdviceError, AdviceProvider},
     fast::{NoopTracer, ResumeOutcome},
     trace::execution_tracer::ExecutionTracer,
     tracer::Tracer,

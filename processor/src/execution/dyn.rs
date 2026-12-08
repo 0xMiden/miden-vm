@@ -8,8 +8,8 @@ use miden_core::{
 use miden_mast_package::debug_info::{DebugSourceNodeId, PackageDebugInfo};
 
 use crate::{
-    BaseHost, BreakReason, ContextId, Stopper,
-    continuation_stack::{Continuation, ContinuationStack, SourceInlineCallContext},
+    BaseHost, BreakReason, ContextId, Continuation, SourceInlineCallContext, Stopper,
+    continuation_stack::ContinuationStack,
     execution::{
         ExecutionState, InternalBreakReason, ResolvedMastForest, callee_source_node_id,
         finalize_clock_cycle, finalize_clock_cycle_with_continuation, get_next_ctx_id,

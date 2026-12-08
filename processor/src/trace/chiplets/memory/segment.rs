@@ -5,8 +5,8 @@ use alloc::{
 
 use miden_core::{Felt, WORD_SIZE, Word};
 
-use super::{INIT_MEM_VALUE, MemoryError};
-use crate::ContextId;
+use super::INIT_MEM_VALUE;
+use crate::{ContextId, MemoryError};
 
 // MEMORY SEGMENT TRACE
 // ================================================================================================

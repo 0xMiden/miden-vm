@@ -6,8 +6,7 @@ use miden_core::{
 };
 
 use crate::{
-    BaseHost, BreakReason, ContextId, Stopper,
-    continuation_stack::Continuation,
+    BaseHost, BreakReason, ContextId, Continuation, Stopper,
     execution::{
         ExecutionState, finalize_clock_cycle, finalize_clock_cycle_with_continuation,
         get_next_ctx_id,

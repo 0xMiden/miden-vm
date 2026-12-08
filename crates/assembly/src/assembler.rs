@@ -20,11 +20,10 @@ use miden_core::{
     operations::{AssemblyOp, Operation},
     program::KernelDescriptor,
 };
-use miden_project::Linkage;
 
 use self::{error::AssemblerError, product::AssemblyProduct};
 use crate::{
-    Path, Procedure, ProcedureContext, ast,
+    Linkage, Path, Procedure, ProcedureContext, ast,
     ast::{
         AttributeSet, GlobalItemIndex, Ident, InvocationTarget, InvokeKind, ItemIndex, ModuleIndex,
         ModuleKind, SymbolResolution, Visibility, types::FunctionType,

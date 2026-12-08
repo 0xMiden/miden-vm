@@ -1,9 +1,8 @@
 use miden_mast_package::debug_info::{DebugSourceNodeId, PackageDebugInfo};
 
 use crate::{
-    BaseHost, ExecutionError, ProcessorError,
-    continuation_stack::{Continuation, ContinuationStack},
-    errors::{OperationError, PackageSourceDebugContext},
+    BaseHost, Continuation, ExecutionError, PackageSourceDebugContext, ProcessorError,
+    continuation_stack::ContinuationStack, errors::OperationError,
 };
 
 /// Selects resolved source diagnostics before constructing the execution error.

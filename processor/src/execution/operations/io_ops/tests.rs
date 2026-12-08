@@ -11,8 +11,8 @@ use super::{
     op_advpop, op_advpopw, op_mload, op_mloadw, op_mstore, op_mstorew, op_mstream, op_pipe,
 };
 use crate::{
-    ContextId,
-    fast::{FastProcessor, NoopTracer},
+    ContextId, FastProcessor,
+    fast::NoopTracer,
     processor::{Processor, StackInterface, SystemInterface},
 };
 

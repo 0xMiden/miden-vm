@@ -6,8 +6,7 @@ use miden_core::{
 };
 
 use crate::{
-    BaseHost, BreakReason, Stopper,
-    continuation_stack::Continuation,
+    BaseHost, BreakReason, Continuation, Stopper,
     execution::{ExecutionState, finalize_clock_cycle, finalize_clock_cycle_with_continuation},
     operation::{BinaryValueErrorContext, OperationError},
     option_map_break_reason,
