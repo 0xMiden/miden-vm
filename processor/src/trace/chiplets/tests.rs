@@ -20,12 +20,12 @@ use miden_air_definitions::vm::{
 use miden_core::{
     Felt, ONE, Word, ZERO,
     mast::{BasicBlockNodeBuilder, CallNodeBuilder, MastForest},
-    program::{Program, StackInputs},
+    program::{KernelDescriptor, Program, StackInputs},
 };
 
 use super::{AEAD_STREAM_CYCLE_LEN, Chiplets};
 use crate::{
-    ContextId, DefaultHost, KernelDescriptor, Processor, RowIndex,
+    ContextId, DefaultHost, Processor, RowIndex,
     operation::Operation,
     trace::{tests::build_trace_from_program_with_stack, trace_state::AeadStreamReplayEntry},
 };

@@ -7,6 +7,7 @@ use miden_core::{
     EMPTY_WORD, FMP_ADDR, FMP_INIT_VALUE, Felt, ONE, Word, ZERO,
     field::PrimeCharacteristicRing,
     operations::Operation,
+    program::MIN_STACK_DEPTH,
     serde::{ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable},
 };
 
@@ -23,7 +24,7 @@ use super::{
     utils::split_u32_into_u16,
 };
 use crate::{
-    AceError, ContextId, FastProcessor, MIN_STACK_DEPTH, ProcessorError, RowIndex,
+    AceError, ContextId, FastProcessor, ProcessorError, RowIndex,
     continuation_stack::{Continuation, ContinuationStack},
     crypto::merkle::MerklePath,
     mast::{

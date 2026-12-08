@@ -30,7 +30,7 @@ use miden_core::{
         MastNodeExt, SplitNodeBuilder,
     },
     operations::{Operation, opcodes},
-    program::{KernelDescriptor, Program},
+    program::{KernelDescriptor, Program, StackInputs},
     utils::{Matrix, RowMajorMatrix},
 };
 
@@ -38,7 +38,7 @@ use super::{
     VmTrace, build_trace_from_ops, build_trace_from_program, build_trace_from_program_with_stack,
     lookup_harness::{Expectations, InteractionLog},
 };
-use crate::{RowIndex, StackInputs};
+use crate::RowIndex;
 
 // HELPERS
 // ================================================================================================
@@ -1097,7 +1097,9 @@ fn valid_op_batch_encoding_swaps_unbalance_the_op_group_bus(
 fn decoder_dyncall_at_min_stack_depth_records_post_drop_ctx_info() {
     use std::sync::Arc;
 
-    use crate::{MIN_STACK_DEPTH, mast::DynNodeBuilder, operation::opcodes};
+    use miden_core::program::MIN_STACK_DEPTH;
+
+    use crate::{mast::DynNodeBuilder, operation::opcodes};
 
     // Build exactly the same program shape as `dyncall_program()` in parallel/tests.rs:
     //   join(

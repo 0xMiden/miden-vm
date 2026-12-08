@@ -215,9 +215,10 @@ mod tests {
     use alloc::vec::Vec;
 
     use miden_assembly::Assembler;
+    use miden_core::program::Program;
 
     use super::TestHost;
-    use crate::{Processor, Program};
+    use crate::Processor;
 
     #[test]
     fn test_host_records_trace_and_snapshot() {

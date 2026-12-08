@@ -1,14 +1,13 @@
 use alloc::{sync::Arc, vec::Vec};
 use core::ops::ControlFlow;
 
-use miden_core::Word;
+use miden_core::{Word, program::KernelDescriptor};
 use miden_mast_package::debug_info::{
     DebugSourceGraphLookupError, DebugSourceNodeId, PackageDebugInfo,
 };
 
 use crate::{
-    BaseHost, BreakReason, ContextId, ExecutionError, KernelDescriptor, ProcessorError,
-    SourceContextError, Stopper,
+    BaseHost, BreakReason, ContextId, ExecutionError, ProcessorError, SourceContextError, Stopper,
     continuation_stack::{Continuation, ContinuationStack, SourceInlineCallContext},
     errors::PackageSourceDebugContext,
     host::default::NoopHost,

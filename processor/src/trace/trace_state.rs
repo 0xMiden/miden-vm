@@ -6,6 +6,7 @@ use miden_air_definitions::vm::trace::{
 };
 use miden_core::{
     Felt, ONE, Word, ZERO,
+    program::MIN_STACK_DEPTH,
     serde::{
         ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable,
         read_bounded_len,
@@ -14,7 +15,7 @@ use miden_core::{
 
 use super::TraceGenerationError;
 use crate::{
-    AceError, ContextId, MIN_STACK_DEPTH, MemoryError, ProcessorError,
+    AceError, ContextId, MemoryError, ProcessorError,
     advice::AdviceError,
     continuation_stack::ContinuationStack,
     crypto::merkle::MerklePath,
@@ -1492,14 +1493,14 @@ mod arbitrary {
     extern crate alloc;
 
     use miden_air_definitions::vm::trace::RowIndex;
-    use miden_core::{Felt, Word};
+    use miden_core::{Felt, Word, program::MIN_STACK_DEPTH};
     use proptest::prelude::*;
 
     use super::{
         AdviceReplay, BitwiseOp, BitwiseReplay, BlockAddressReplay, BlockStackReplay,
         CoreTraceState, DecoderState, ExecutionContextReplay, ExecutionContextSystemInfo,
-        KernelReplay, MIN_STACK_DEPTH, MemoryReadsReplay, MemoryWritesReplay, NodeEndData,
-        RangeCheckReplayValues, RangeCheckerReplay, StackState, SystemState,
+        KernelReplay, MemoryReadsReplay, MemoryWritesReplay, NodeEndData, RangeCheckReplayValues,
+        RangeCheckerReplay, StackState, SystemState,
     };
     use crate::ContextId;
 

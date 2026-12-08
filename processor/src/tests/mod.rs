@@ -9,6 +9,7 @@ use miden_core::{
     ONE, Word, ZERO,
     crypto::merkle::{MerkleStore, MerkleTree},
     mast::{BasicBlockNodeBuilder, MastForest, error_code_from_msg},
+    program::{KernelDescriptor, Program},
 };
 use miden_debug_types::{Location, SourceFile, SourceManager, SourceSpan};
 use miden_utils_testing::crypto::{init_merkle_leaves, init_merkle_store};
@@ -16,8 +17,7 @@ use miden_utils_testing::crypto::{init_merkle_leaves, init_merkle_store};
 /// Tests in this file make sure that diagnostics presented to the user are as expected.
 use crate::BaseHost;
 use crate::{
-    DefaultHost, KernelDescriptor, LoadedMastForest, MastForestLoadError, Processor,
-    ProcessorState, Program, SyncHost,
+    DefaultHost, LoadedMastForest, MastForestLoadError, Processor, ProcessorState, SyncHost,
     advice::{AdviceInputs, AdviceMap, AdviceMutation},
     event::{EventError, EventHandler, EventName, TraceError, TraceHandler},
     operation::Operation,

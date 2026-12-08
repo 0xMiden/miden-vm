@@ -6,11 +6,11 @@ use miden_core::{
     deferred::TRUE_DIGEST,
     mast::{BasicBlockNodeBuilder, MastForest},
     operations::Operation,
-    program::Program,
+    program::{Program, StackInputs},
 };
 
 use super::VmTrace;
-use crate::{AdviceInputs, DefaultHost, ExecutionOptions, Processor, StackInputs};
+use crate::{AdviceInputs, DefaultHost, ExecutionOptions, Processor};
 
 mod chiplets;
 mod decoder;

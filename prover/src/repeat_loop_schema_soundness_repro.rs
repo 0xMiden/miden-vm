@@ -19,11 +19,11 @@ use miden_core::{
     field::QuadFelt,
     mast::{BasicBlockNodeBuilder, LoopNodeBuilder, MastForest},
     operations::{Operation, opcodes},
-    program::{Program, StackOutputs},
+    program::{Program, StackInputs, StackOutputs},
     utils::{Matrix, RowMajorMatrix},
 };
 use miden_processor::{
-    DefaultHost, Processor, StackInputs, WitnessOutput,
+    DefaultHost, Processor, WitnessOutput,
     trace::{VmTrace, chiplets::build_external_eidos_compression_traces},
 };
 use miden_stark::{

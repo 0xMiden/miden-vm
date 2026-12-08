@@ -2,14 +2,14 @@ use alloc::{format, string::ToString};
 
 use miden_core::{
     deferred::{Digest, TRUE_DIGEST},
-    program::ExecutionClaim,
+    program::{ExecutionClaim, ProgramInfo, StackInputs, StackOutputs},
     serde::{
         BudgetedReader, ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable,
         SliceReader,
     },
 };
 
-use crate::{AdviceProvider, ProgramInfo, StackInputs, StackOutputs, fast::ExecutionOutput};
+use crate::{AdviceProvider, fast::ExecutionOutput};
 
 pub(crate) mod utils;
 use utils::ChipletTraceFragment;
@@ -295,7 +295,7 @@ mod wire_tests {
         deferred::TRUE_DIGEST,
         mast::{BasicBlockNodeBuilder, MastForest},
         operations::Operation,
-        program::Program,
+        program::{Program, StackInputs},
     };
     use rstest::rstest;
 
@@ -303,7 +303,7 @@ mod wire_tests {
         ExecutionWitness, Serializable, TraceGenerationError,
         trace_state::{AeadStreamReplayEntry, BitwiseOp, BitwiseReplayEntry},
     };
-    use crate::{DefaultHost, Processor, ProcessorError, StackInputs, mast::MastNodeId};
+    use crate::{DefaultHost, Processor, ProcessorError, mast::MastNodeId};
 
     fn execution_witness(source: &str) -> ExecutionWitness {
         let program = Assembler::default()
