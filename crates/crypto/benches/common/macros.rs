@@ -1,178 +1,10 @@
 // Shared Criterion benchmark macros.
 
-// Defines a hash benchmark with per-input throughput.
-//
-// # Usage
-// ```no_run
-// benchmark_hash_core!(
-//     hash_eidos_elements,
-//     "eidos",
-//     "elements",
-//     HASH_ELEMENT_COUNTS,
-//     |b, count| {
-//         let elements = generate_felt_array_sequential(count);
-//         b.iter(|| Eidos::hash_elements(black_box(&elements)))
-//     },
-//     |count| Some(criterion::Throughput::Elements(count as u64))
-// );
-// ```
-#[macro_export]
-macro_rules! benchmark_hash_core {
-    (
-        $func_name:ident,
-        $hasher_name:literal,
-        $operation:literal,
-        $sizes:expr,
-        $closure:expr,
-        $throughput:expr
-    ) => {
-        fn $func_name(c: &mut Criterion) {
-            let mut group = c.benchmark_group(concat!("hash-", $hasher_name, "-", $operation));
-            group.sample_size(10);
-
-            for size_ref in $sizes {
-                let size_val = *size_ref;
-                if size_val > 0 {
-                    let throughput_result = $throughput(size_val);
-                    if let Some(ref t) = throughput_result {
-                        group.throughput(t.clone());
-                    }
-                }
-                group.bench_with_input(
-                    criterion::BenchmarkId::new($operation, size_val),
-                    &size_val,
-                    |b: &mut criterion::Bencher, &size_param: &usize| $closure(b, size_param),
-                );
-            }
-
-            group.finish();
-        }
-    };
-}
-
-// Creates a benchmark for hash algorithms with common patterns (simplified interface)
-//
-// # Usage
-// ```no_run
-// benchmark_hash_simple!(hash_eidos_single, "eidos", "single", HASH_INPUT_SIZES, |b, size| {
-//     let data = if size <= 64 {
-//         generate_byte_array_sequential(size)
-//     } else {
-//         generate_byte_array_random(size)
-//     };
-//     b.iter(|| Eidos::hash(black_box(&data)))
-// });
-// ```
-#[macro_export]
-macro_rules! benchmark_hash_simple {
-    ($func_name:ident, $hasher_name:literal, $operation:literal, $sizes:expr, $closure:expr) => {
-        $crate::benchmark_hash_core! {
-            $func_name,
-            $hasher_name,
-            $operation,
-            $sizes,
-            $closure,
-            |size| Some(criterion::Throughput::Bytes(size as u64))
-        }
-    };
-}
-
-// Creates a benchmark for hash algorithms with backward compatibility
-// This macro maintains the original interface for existing code
-//
-// # Usage
-// ```no_run
-// benchmark_hash!(hash_eidos_bytes, "eidos", "bytes", HASH_INPUT_SIZES, |b, size| {
-//     let data = generate_byte_array_sequential(size);
-//     b.iter(|| Eidos::hash(black_box(&data)))
-// });
-// ```
-#[macro_export]
-macro_rules! benchmark_hash {
-    (
-        $func_name:ident,
-        $hasher_name:literal,
-        $operation:literal,
-        $sizes:expr,
-        $closure:expr,
-        $size_var:ident,
-        $throughput:expr
-    ) => {
-        $crate::benchmark_hash_core! {
-            $func_name,
-            $hasher_name,
-            $operation,
-            $sizes,
-            $closure,
-            $throughput
-        }
-    };
-    ($func_name:ident, $hasher_name:literal, $operation:literal, $sizes:expr, $closure:expr) => {
-        $crate::benchmark_hash_core! {
-            $func_name,
-            $hasher_name,
-            $operation,
-            $sizes,
-            $closure,
-            |size| Some(criterion::Throughput::Bytes(size as u64))
-        }
-    };
-}
-
-// Creates a benchmark with automatic data generation for hash operations
-//
-// # Usage
-// ```rust
-// benchmark_hash_auto!(hash_eidos_single, "eidos", HASH_INPUT_SIZES, |b, data| {
-//     b.iter(|| Eidos::hash(black_box(data)))
-// });
-// ```
-#[macro_export]
-macro_rules! benchmark_hash_auto {
-    ($func_name:ident, $hasher_name:literal, $sizes:expr, $closure:expr) => {
-        $crate::benchmark_hash_simple!($func_name, $hasher_name, "single", $sizes, |b, size| {
-            let data = if size <= 64 {
-                $crate::common::data::generate_byte_array_sequential(size)
-            } else {
-                $crate::common::data::generate_byte_array_random(size)
-            };
-            $closure(b, &data)
-        })
-    };
-}
-
-// Creates a benchmark for hash merge operations
-//
-// # Usage
-// ```no_run
-// benchmark_hash_merge!(hash_eidos_merge, "eidos", &[1, 2, 4, 8, 16], |b, size| {
-//     // merge logic here
-// });
-// ```
 #[macro_export]
 macro_rules! benchmark_hash_merge {
-    // Simple variant without size parameterization - just benchmarks merge operation
     ($func_name:ident, $hasher_name:literal, $closure:expr) => {
         fn $func_name(c: &mut Criterion) {
             c.bench_function(concat!("hash-", $hasher_name, "-merge"), |b| $closure(b));
-        }
-    };
-    // Parameterized variant with multiple sizes (legacy)
-    ($func_name:ident, $hasher_name:literal, $sizes:expr, $closure:expr) => {
-        fn $func_name(c: &mut Criterion) {
-            let mut group = c.benchmark_group(concat!("hash-", $hasher_name, "-merge"));
-            group.sample_size(10);
-
-            for size_ref in $sizes {
-                let size = *size_ref;
-                group.bench_with_input(
-                    criterion::BenchmarkId::new("merge", size),
-                    &size,
-                    |b: &mut criterion::Bencher, &size_param: &usize| $closure(b, size_param),
-                );
-            }
-
-            group.finish();
         }
     };
 }
@@ -209,63 +41,6 @@ macro_rules! benchmark_hash_felt {
                     criterion::BenchmarkId::new("hash_elements", count),
                     &count,
                     |b: &mut criterion::Bencher, &count_param: &usize| $closure(b, count_param),
-                );
-            }
-
-            group.finish();
-        }
-    };
-    ($func_name:ident, $hasher_name:literal, $counts:expr, $closure:expr) => {
-        $crate::benchmark_hash_felt!($func_name, $hasher_name, $counts, $closure, |count| Some(
-            criterion::Throughput::Elements(count as u64)
-        ))
-    };
-}
-
-// Creates a benchmark for hash merge domain operations
-#[macro_export]
-macro_rules! benchmark_hash_merge_domain {
-    ($func_name:ident, $hasher_name:literal, $sizes:expr, $domains:expr, $closure:expr) => {
-        fn $func_name(c: &mut Criterion) {
-            let mut group = c.benchmark_group(concat!("hash-", $hasher_name, "-merge-domain"));
-            group.sample_size(10);
-
-            for size_ref in $sizes {
-                let size = *size_ref;
-                for domain_ref in $domains {
-                    let domain = *domain_ref;
-                    group.bench_with_input(
-                        criterion::BenchmarkId::new("merge_in_domain", format!("{size}_{domain}")),
-                        &(size, domain),
-                        |b: &mut criterion::Bencher, param_ref: &(usize, u64)| {
-                            let (size_param, domain_param) = *param_ref;
-                            $closure(b, (size_param, domain_param))
-                        },
-                    );
-                }
-            }
-
-            group.finish();
-        }
-    };
-}
-
-// Creates a benchmark for hash merge many operations
-#[macro_export]
-macro_rules! benchmark_hash_merge_many {
-    ($func_name:ident, $hasher_name:literal, $digest_counts:expr, $closure:expr) => {
-        fn $func_name(c: &mut Criterion) {
-            let mut group = c.benchmark_group(concat!("hash-", $hasher_name, "-merge-many"));
-            group.sample_size(10);
-
-            for digest_count_ref in $digest_counts {
-                let digest_count = *digest_count_ref;
-                group.bench_with_input(
-                    criterion::BenchmarkId::new("merge_many", digest_count),
-                    &digest_count,
-                    |b: &mut criterion::Bencher, &digest_count_param: &usize| {
-                        $closure(b, digest_count_param)
-                    },
                 );
             }
 
@@ -315,7 +90,7 @@ macro_rules! benchmark_with_setup_data {
         $sample_size:expr,
         $group_name:literal,
         $setup:expr,
-        $closure:expr
+        $closure:expr $(,)?
     ) => {
         fn $func_name(c: &mut Criterion) {
             let mut group = c.benchmark_group($group_name);
@@ -328,23 +103,6 @@ macro_rules! benchmark_with_setup_data {
 
             group.finish();
         }
-    };
-    (
-        $func_name:ident,
-        $measurement_time:expr,
-        $sample_size:expr,
-        $group_name:literal,
-        $setup:expr,
-        $closure:expr,
-    ) => {
-        benchmark_with_setup_data!(
-            $func_name,
-            $measurement_time,
-            $sample_size,
-            $group_name,
-            $setup,
-            $closure
-        );
     };
 }
 
@@ -362,7 +120,7 @@ macro_rules! benchmark_with_setup {
         $sample_size:expr,
         $group_name:literal,
         $setup:expr,
-        $closure:expr
+        $closure:expr $(,)?
     ) => {
         fn $func_name(c: &mut Criterion) {
             let mut group = c.benchmark_group($group_name);
@@ -375,70 +133,6 @@ macro_rules! benchmark_with_setup {
 
             group.finish();
         }
-    };
-    (
-        $func_name:ident,
-        $measurement_time:expr,
-        $sample_size:expr,
-        $group_name:literal,
-        $setup:expr,
-        $closure:expr,
-    ) => {
-        benchmark_with_setup!(
-            $func_name,
-            $measurement_time,
-            $sample_size,
-            $group_name,
-            $setup,
-            $closure
-        );
-    };
-}
-
-// Creates a benchmark that uses setup data but doesn't pass it to the closure
-//
-// # Usage
-// ```no_run
-// benchmark_with_setup_custom!(my_bench, measurement_time, sample_size, group_name, setup_closure, |b, setup_data| { ... });
-// ```
-#[macro_export]
-macro_rules! benchmark_with_setup_custom {
-    (
-        $func_name:ident,
-        $measurement_time:expr,
-        $sample_size:expr,
-        $group_name:literal,
-        $setup:expr,
-        $closure:expr
-    ) => {
-        fn $func_name(c: &mut Criterion) {
-            let mut group = c.benchmark_group($group_name);
-            group.measurement_time($measurement_time);
-            group.sample_size($sample_size as usize);
-
-            let setup_data = $setup();
-
-            group.bench_function("benchmark", |b| $closure(b, &setup_data));
-
-            group.finish();
-        }
-    };
-    (
-        $func_name:ident,
-        $measurement_time:expr,
-        $sample_size:expr,
-        $group_name:literal,
-        $setup:expr,
-        $closure:expr,
-    ) => {
-        benchmark_with_setup_custom!(
-            $func_name,
-            $measurement_time,
-            $sample_size,
-            $group_name,
-            $setup,
-            $closure
-        );
     };
 }
 

@@ -219,9 +219,7 @@ harness = false
 #### Step 3: Import Common Utilities
 ```rust
 mod common;
-use common::*;
-
-use crate::common::config::{HASH_INPUT_SIZES, DEFAULT_SAMPLE_SIZE};
+use common::config::{DEFAULT_SAMPLE_SIZE, HASH_ELEMENT_COUNTS};
 ```
 
 #### Step 4: Follow Naming Conventions
