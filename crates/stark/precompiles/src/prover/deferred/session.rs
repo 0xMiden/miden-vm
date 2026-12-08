@@ -210,6 +210,7 @@ pub(crate) fn prove(
 pub mod testing {
     use miden_core::{
         deferred::{PrecompileLimits, PrecompileWitness},
+        proof::{HashFunction, PrecompileProof},
         utils::Matrix,
     };
 
@@ -218,8 +219,7 @@ pub mod testing {
         precompile_pcs_params,
     };
     use crate::prover::{
-        DEFAULT_MAX_PRECOMPILE_PROVER_MEMORY_BYTES, HashFunction, PrecompileProof,
-        PrecompileProvingError, session::SessionTraces,
+        DEFAULT_MAX_PRECOMPILE_PROVER_MEMORY_BYTES, PrecompileProvingError, session::SessionTraces,
     };
 
     /// Checked and lowered precompile work, before main-trace allocation.

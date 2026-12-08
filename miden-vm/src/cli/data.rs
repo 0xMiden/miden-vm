@@ -16,11 +16,12 @@ use miden_core::{
     Felt, Word,
     field::QuotientMap,
     program::{Program, StackOutputs},
+    proof::ExecutionProof,
     serde::read_file_bounded,
 };
 use miden_core_lib::CoreLibrary;
 use miden_mast_package::Package;
-use miden_vm::{ExecutionProof, serde::SliceReader};
+use miden_vm::serde::SliceReader;
 use serde::{Deserialize, Serialize};
 use tracing::{field::Empty, instrument};
 

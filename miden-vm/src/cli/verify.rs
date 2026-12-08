@@ -5,9 +5,12 @@ use miden_assembly::{
     Assembler, DefaultSourceManager,
     diagnostics::{IntoDiagnostic, Report, Result, WrapErr},
 };
-use miden_core::program::{ExecutionClaim, KernelDescriptor, ProgramInfo};
+use miden_core::{
+    program::{ExecutionClaim, KernelDescriptor, ProgramInfo},
+    proof::PrecompileStatus,
+};
 use miden_mast_package::Package;
-use miden_vm::{PrecompileStatus, internal::InputFile};
+use miden_vm::internal::InputFile;
 
 use super::{
     ProofMode,

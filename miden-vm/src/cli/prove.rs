@@ -6,9 +6,10 @@ use std::{
 
 use clap::Parser;
 use miden_assembly::diagnostics::{Report, WrapErr};
+use miden_core::proof::PrecompileStatus;
 use miden_core_lib::CoreLibrary;
 use miden_processor::{DefaultHost, PackageSourceDebugContext};
-use miden_vm::{PrecompileStatus, Processor, WitnessOutput, internal::InputFile};
+use miden_vm::{Processor, WitnessOutput, internal::InputFile};
 
 use super::{
     ProofMode,
