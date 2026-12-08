@@ -1,12 +1,11 @@
 use alloc::{borrow::Cow, string::String};
 use core::fmt::{Display, Formatter};
 
-use miden_crypto::{
-    field::PrimeField64,
-    utils::{ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable},
+use miden_crypto::utils::{
+    ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable,
 };
 
-use crate::{Felt, utils::hash_string_to_word};
+use crate::{Felt, field::PrimeField64, utils::hash_string_to_word};
 
 mod sys_events;
 pub use sys_events::SystemEvent;

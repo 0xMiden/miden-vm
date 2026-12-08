@@ -2,8 +2,7 @@
 
 use alloc::{format, string::ToString, vec::Vec};
 
-use miden_core::Felt;
-use miden_crypto::field::ExtensionField;
+use miden_core::{Felt, field::ExtensionField};
 
 use crate::{
     AceError,

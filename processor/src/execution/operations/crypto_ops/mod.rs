@@ -5,13 +5,13 @@ use miden_core::{
     Felt, ONE, Word, ZERO,
     chiplets::{eidos_compression, hasher::CV_RANGE},
     crypto::merkle::MerklePath,
+    field::{BasedVectorSpace, QuadFelt},
 };
 
 use super::{DOUBLE_WORD_SIZE, WORD_SIZE_FELT};
 use crate::{
     ContextId, MemoryError, ProcessorError, RowIndex,
     errors::{MerklePathVerificationFailedInner, OperationError},
-    field::{BasedVectorSpace, QuadFelt},
     processor::{
         AdviceProviderInterface, HasherInterface, MemoryInterface, Processor, StackInterface,
         SystemInterface,

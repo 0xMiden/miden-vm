@@ -2,9 +2,8 @@ use std::borrow::Cow;
 
 use miden_core::{
     Felt,
-    field::{Algebra, QuadFelt},
+    field::{Algebra, PrimeCharacteristicRing, QuadFelt},
 };
-use miden_crypto::field::PrimeCharacteristicRing;
 use miden_stark::air::{
     AirBuilder, BaseAir, LiftedAir, LiftedAirBuilder, WindowAccess,
     symbolic::{AirLayout, SymbolicAirBuilder},

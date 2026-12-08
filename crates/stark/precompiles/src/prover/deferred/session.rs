@@ -210,12 +210,13 @@ pub(crate) fn prove(
 pub mod testing {
     use miden_core::{
         deferred::{PrecompileLimits, PrecompileWitness},
+        field::QuadFelt,
         proof::{HashFunction, PrecompileProof},
         utils::Matrix,
     };
 
     use super::{
-        ChipletMultiAir, Felt, QuadFelt, WitnessSession, import_witnesses_with_roots, memory,
+        ChipletMultiAir, Felt, WitnessSession, import_witnesses_with_roots, memory,
         precompile_pcs_params,
     };
     use crate::prover::{

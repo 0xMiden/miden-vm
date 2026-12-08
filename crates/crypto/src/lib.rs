@@ -137,8 +137,7 @@ pub trait SequentialCommit {
 mod batch_inversion {
     use p3_maybe_rayon::prelude::*;
 
-    use super::field::Field;
-    use crate::{Felt, ONE, ZERO};
+    use crate::{Felt, ONE, ZERO, field::Field};
 
     /// Parallel batch inversion using Montgomery's trick, with zeros left unchanged.
     ///

@@ -1,7 +1,6 @@
-use miden_core::{Felt, ONE, ZERO};
+use miden_core::{Felt, ONE, ZERO, field::Field};
 
 use crate::{
-    field::Field,
     operation::{BinaryValueErrorContext, OperationError},
     processor::{Processor, StackInterface},
     tracer::OperationHelperRegisters,

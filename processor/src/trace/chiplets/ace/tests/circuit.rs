@@ -1,9 +1,8 @@
 use alloc::vec::Vec;
 
-use miden_core::Felt;
+use miden_core::{Felt, field::QuadFelt};
 
 use super::*;
-use crate::field::QuadFelt;
 
 /// A `Circuit` is a DAG representing a multivariate polynomial over its inputs.
 /// The nodes are laid out linearly, starting with the leaves and ending with the evaluation.

@@ -1,8 +1,10 @@
-use miden_core::{Felt, ONE, ZERO};
+use miden_core::{
+    Felt, ONE, ZERO,
+    field::{BasedVectorSpace, Field, QuadFelt},
+};
 
 use crate::{
     errors::OperationError,
-    field::{BasedVectorSpace, Field, QuadFelt},
     processor::{Processor, StackInterface},
     tracer::OperationHelperRegisters,
 };
