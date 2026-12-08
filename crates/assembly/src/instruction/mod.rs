@@ -1,6 +1,5 @@
 use miden_assembly_syntax::{
     ast::{ImmU16, Instruction},
-    diagnostics::{RelatedLabel, Report},
     parser::{IntValue, PushValue},
 };
 use miden_core::{
@@ -14,6 +13,7 @@ use crate::{
     ast::InvokeKind,
     basic_block_builder::BasicBlockBuilder,
     debuginfo::{Span, Spanned},
+    diagnostics::{RelatedLabel, Report},
     mast_forest_builder::MastNodeUse,
     push_value_ops,
 };

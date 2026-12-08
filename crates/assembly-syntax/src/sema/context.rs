@@ -6,8 +6,6 @@ use alloc::{
     vec::Vec,
 };
 
-use miden_utils_diagnostics::{Diagnostic, Severity};
-
 use super::{SemanticAnalysisError, SyntaxError};
 use crate::{
     ast::{
@@ -15,6 +13,7 @@ use crate::{
         *,
     },
     debuginfo::{SourceFile, SourceManager, SourceSpan, Span, Spanned},
+    diagnostics::{Diagnostic, Severity},
 };
 
 /// This maintains the state for semantic analysis of a single [Module].

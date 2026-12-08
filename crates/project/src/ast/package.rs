@@ -1,6 +1,9 @@
 use alloc::collections::BTreeMap;
 
-use miden_assembly_syntax::debuginfo::{SourceId, Span};
+use miden_assembly_syntax::{
+    debuginfo::{SourceId, Span},
+    diagnostics::RelatedLabel,
+};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
@@ -8,7 +11,7 @@ use super::{
     parsing::{MaybeInherit, SetSourceId, Validate},
     *,
 };
-use crate::{Map, MetadataSet, RelatedLabel, SemVer, Uri};
+use crate::{Map, MetadataSet, SemVer, Uri};
 
 /// Represents the contents of the `[package]` table
 #[derive(Debug, Clone)]

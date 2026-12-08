@@ -1,13 +1,11 @@
-use miden_assembly_syntax::{
-    ParsingError,
-    diagnostics::{RelatedError, RelatedLabel, Report},
-};
+use miden_assembly_syntax::ParsingError;
 use miden_core::{Felt, events::SystemEvent, field::Field, operations::Operation::*};
 
 use super::BasicBlockBuilder;
 use crate::{
     MAX_DYNAMIC_EXP_BITS, ONE, ProcedureContext, ZERO,
     debuginfo::{SourceSpan, Span},
+    diagnostics::{RelatedError, RelatedLabel, Report},
 };
 
 /// Field element representing TWO in the base field of the VM.

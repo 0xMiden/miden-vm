@@ -8,11 +8,13 @@ use alloc::{
 use miden_assembly_syntax::{
     Path, PathBuf,
     ast::{GlobalItemIndex, ImportKind, ItemIndex, ModuleIndex, SymbolResolutionError, Visibility},
-    diagnostics::RelatedLabel,
 };
 
 use super::{Linker, LinkerError, ModuleSource};
-use crate::debuginfo::{SourceManager, SourceSpan, Span, Spanned};
+use crate::{
+    debuginfo::{SourceManager, SourceSpan, Span, Spanned},
+    diagnostics::RelatedLabel,
+};
 
 /// A graph of modules, concrete items, submodule declarations, and imports known to the linker.
 ///

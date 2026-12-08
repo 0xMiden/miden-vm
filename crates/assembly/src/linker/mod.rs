@@ -59,7 +59,7 @@ use core::{
 };
 
 use miden_assembly_syntax::{
-    Report, ast,
+    ast,
     ast::{
         AttributeSet, GlobalItemIndex, InvocationTarget, ItemIndex, Module, ModuleIndex, Path,
         SymbolResolution, Visibility, types,
@@ -83,7 +83,10 @@ use self::{
     namespaces::ResolvedImports,
     resolver::*,
 };
-use crate::debuginfo::{SourceManager, SourceSpan, Span, Spanned};
+use crate::{
+    debuginfo::{SourceManager, SourceSpan, Span, Spanned},
+    diagnostics::Report,
+};
 
 /// Selects how [`Linker::link`] handles a static cycle in the call graph.
 ///

@@ -10,9 +10,9 @@ use miden_utils_diagnostics::Label;
 
 use self::{context::LoweringContext, forms::lower_source_file};
 use crate::{
-    Report, ast,
+    ast,
     debuginfo::{SourceFile, SourceSpan},
-    diagnostics::{Diagnostic, MessageDiagnostic, Severity},
+    diagnostics::{Diagnostic, MessageDiagnostic, Report, Severity},
 };
 
 /// User-facing syntax diagnostics produced by the CST-backed parser entry point.

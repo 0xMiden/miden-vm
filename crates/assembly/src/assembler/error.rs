@@ -1,8 +1,11 @@
 use alloc::sync::Arc;
 
-use miden_assembly_syntax::{Path, diagnostics::Diagnostic};
+use miden_assembly_syntax::Path;
 
-use crate::debuginfo::{SourceFile, SourceSpan};
+use crate::{
+    debuginfo::{SourceFile, SourceSpan},
+    diagnostics::Diagnostic,
+};
 
 #[derive(Debug, thiserror::Error, Diagnostic)]
 pub(crate) enum AssemblerError {

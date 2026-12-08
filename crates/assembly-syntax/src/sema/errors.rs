@@ -1,12 +1,11 @@
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::fmt;
 
-use miden_utils_diagnostics::Diagnostic;
-
 use crate::{
     Path,
     ast::{SymbolResolutionError, constants::ConstEvalError},
     debuginfo::{SourceFile, SourceSpan},
+    diagnostics::Diagnostic,
 };
 
 /// The high-level error type for all semantic analysis errors.

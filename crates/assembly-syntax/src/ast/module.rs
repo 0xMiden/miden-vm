@@ -11,7 +11,6 @@ use miden_core::{
     advice::AdviceMap,
     serde::{ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable},
 };
-use miden_utils_diagnostics::Report;
 #[cfg(feature = "arbitrary")]
 use proptest::prelude::*;
 use smallvec::SmallVec;
@@ -25,6 +24,7 @@ use crate::{
     PathBuf,
     ast::{self, Ident},
     debuginfo::{SourceFile, SourceManager, SourceSpan, Span, Spanned},
+    diagnostics::Report,
     parser::ModuleParser,
     sema::{LimitKind, SemanticAnalysisError},
 };

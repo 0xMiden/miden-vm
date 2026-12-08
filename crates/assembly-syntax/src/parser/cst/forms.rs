@@ -20,8 +20,9 @@ use super::{
     },
 };
 use crate::{
-    Report, ast,
+    ast,
     debuginfo::{SourceSpan, Span, Spanned},
+    diagnostics::Report,
     parser::ParsingError,
 };
 

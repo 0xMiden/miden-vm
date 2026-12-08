@@ -9,12 +9,11 @@ use core::{
     str::FromStr,
 };
 
-use miden_utils_diagnostics::{IntoDiagnostic, Report};
-
 use crate::{
     Path, PathBuf,
     ast::{CaseKindError, Ident, IdentError},
     debuginfo::{SourceSpan, Span, Spanned},
+    diagnostics::{IntoDiagnostic, Report},
 };
 
 // QUALIFIED PROCEDURE NAME

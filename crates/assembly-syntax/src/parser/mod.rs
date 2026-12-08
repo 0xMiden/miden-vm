@@ -6,8 +6,6 @@ mod value;
 
 use alloc::{boxed::Box, collections::BTreeSet, string::ToString, sync::Arc, vec::Vec};
 
-use miden_utils_diagnostics::{IntoDiagnostic, Report};
-
 pub use self::{
     cst::parse_inline_masm,
     error::{BinErrorKind, HexErrorKind, LiteralErrorKind, ParsingError},
@@ -16,6 +14,7 @@ pub use self::{
 use crate::{
     Path, ast,
     debuginfo::{SourceFile, SourceLanguage, SourceManager, Uri},
+    diagnostics::{IntoDiagnostic, Report},
     sema,
 };
 
@@ -118,9 +117,10 @@ impl ModuleParser {
     where
         P: AsRef<std::path::Path>,
     {
-        use miden_utils_diagnostics::{IntoDiagnostic, WrapErr};
-
-        use crate::debuginfo::SourceManagerExt;
+        use crate::{
+            debuginfo::SourceManagerExt,
+            diagnostics::{IntoDiagnostic, WrapErr},
+        };
 
         let file_path = file_path.as_ref();
         let source_file =
@@ -192,7 +192,7 @@ pub fn read_modules_from_root(
     source_manager: Arc<dyn SourceManager>,
     warnings_as_errors: bool,
 ) -> Result<(Box<ast::Module>, Vec<Box<ast::Module>>), Report> {
-    use miden_utils_diagnostics::report;
+    use crate::diagnostics::report;
 
     let root = root.as_ref();
     let root = Arc::<std::path::Path>::from(

@@ -9,14 +9,14 @@ use alloc::{
 };
 
 use miden_assembly_syntax::{
-    Report, ast,
+    ast,
     ast::{
         GlobalItemIndex, Ident, ItemIndex, ModuleIndex, Path, SymbolResolution,
         SymbolResolutionError,
         constants::{ConstEnvironment, ConstEvalError, eval::CachedConstantValue},
         types,
     },
-    diagnostics::{Label, RelatedError, Severity, diagnostic},
+    diagnostics::Label,
     module::ItemInfo,
 };
 
@@ -25,6 +25,7 @@ use super::SymbolItem;
 use crate::{
     LinkerError,
     debuginfo::{SourceFile, SourceManager, SourceSpan, Span, Spanned},
+    diagnostics::{RelatedError, Report, Severity, diagnostic},
 };
 
 /// A [Resolver] is used to perform symbol resolution in the context of a specific module.

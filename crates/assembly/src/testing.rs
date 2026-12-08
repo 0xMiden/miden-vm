@@ -9,7 +9,6 @@ pub use miden_assembly_syntax::parser;
 use miden_assembly_syntax::{
     Parse, Path,
     ast::{Module, ModuleKind},
-    diagnostics::Report,
 };
 pub use miden_assembly_syntax::{
     assert_diagnostic, assert_diagnostic_lines, parse_module, regex, source_file, testing::Pattern,
@@ -26,6 +25,7 @@ use crate::debuginfo::SourceFile;
 use crate::{
     assembler::Assembler,
     debuginfo::{DefaultSourceManager, SourceManager},
+    diagnostics::Report,
 };
 
 /// A [TestContext] provides common functionality for all tests which interact with an [Assembler].

@@ -1,8 +1,8 @@
 use alloc::{boxed::Box, collections::BTreeMap, string::String, sync::Arc, vec::Vec};
 
 use miden_assembly_syntax::{
-    Report,
     debuginfo::{SourceFile, SourceId, SourceSpan, Span},
+    diagnostics::Report,
 };
 
 use crate::Uri;

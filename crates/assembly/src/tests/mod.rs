@@ -10,7 +10,6 @@ use std::{eprintln, sync::Arc};
 use miden_assembly_syntax::{
     MAX_CONTROL_FLOW_NESTING, MAX_REPEAT_COUNT,
     ast::{Ident, Path},
-    diagnostics::WrapErr,
 };
 use miden_core::{
     Felt, Word,
@@ -32,11 +31,10 @@ use crate::{
         Visibility,
     },
     debuginfo::{SourceSpan, Span},
-    diagnostics::{IntoDiagnostic, Report},
+    diagnostics::{IntoDiagnostic, Report, WrapErr, report},
     fmp::fmp_initialization_sequence,
     mast::{MastForest, MastNode, MastNodeExt},
     mast_forest_builder::MastForestBuilder,
-    report,
     serde::{Deserializable, Serializable},
     testing::{
         TestContext, assert_diagnostic, assert_diagnostic_lines, parse_module, regex, source_file,

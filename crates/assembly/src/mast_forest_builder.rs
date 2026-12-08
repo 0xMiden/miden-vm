@@ -22,13 +22,12 @@ use miden_mast_package::{
 use super::{GlobalItemIndex, LinkerError, Procedure};
 use crate::{
     debuginfo::{FileLineCol, SourceManager},
-    diagnostics::{IntoDiagnostic, Report, WrapErr},
+    diagnostics::{IntoDiagnostic, Report, WrapErr, report},
     linker::LinkLibrary,
     mast::{
         BasicBlockNode, BasicBlockNodeBuilder, CallNode, DynNode, JoinNode, LoopNode, MastForest,
         MastForestRootMap, MastNode, MastNodeExt, OpBatch, SplitNode, error_code_from_msg,
     },
-    report,
     serde::Serializable,
     utils::{IndexVec, bytes_to_packed_u32_elements},
 };

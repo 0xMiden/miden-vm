@@ -1,8 +1,7 @@
 use alloc::sync::Arc;
 
-use miden_assembly_syntax::{
-    ast::{Attribute, AttributeSet, MetaExpr, Path, PathBuf, Visibility, types::FunctionType},
-    diagnostics::Report,
+use miden_assembly_syntax::ast::{
+    Attribute, AttributeSet, MetaExpr, Path, PathBuf, Visibility, types::FunctionType,
 };
 use miden_core::Word;
 
@@ -11,7 +10,10 @@ use super::{
     assembler::{MAX_PROC_LOCALS, error::AssemblerError},
     mast_forest_builder::{MastNodeRef, MastNodeUse, SourceNodeRef},
 };
-use crate::debuginfo::{SourceManager, SourceSpan, Spanned};
+use crate::{
+    debuginfo::{SourceManager, SourceSpan, Spanned},
+    diagnostics::Report,
+};
 
 // PROCEDURE CONTEXT
 // ================================================================================================

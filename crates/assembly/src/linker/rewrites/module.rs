@@ -2,8 +2,7 @@ use alloc::{collections::BTreeSet, sync::Arc, vec::Vec};
 use core::ops::ControlFlow;
 
 use miden_assembly_syntax::{
-    ast::constants::eval::CachedConstantValue, diagnostics::RelatedError, module::ItemInfo,
-    sema::ConstEvalVisitor,
+    ast::constants::eval::CachedConstantValue, module::ItemInfo, sema::ConstEvalVisitor,
 };
 use miden_core::{Felt, events::EventId};
 
@@ -14,6 +13,7 @@ use crate::{
         constants::ConstEnvironment, visit, visit::VisitMut,
     },
     debuginfo::{SourceFile, SourceSpan, Span, Spanned},
+    diagnostics::RelatedError,
     linker::{
         LinkerError, Resolver, ResolverCache, SymbolItem, SymbolResolutionContext, SymbolResolver,
     },

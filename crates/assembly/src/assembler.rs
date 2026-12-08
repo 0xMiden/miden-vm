@@ -17,7 +17,6 @@ use miden_assembly_syntax::{
         AttributeSet, Ident, InvocationTarget, InvokeKind, ItemIndex, ModuleKind, SymbolResolution,
         Visibility, types::FunctionType,
     },
-    diagnostics::{IntoDiagnostic, RelatedLabel, Report},
     module::ItemInfo,
 };
 use miden_core::{
@@ -38,6 +37,7 @@ use crate::{
     ast::Path,
     basic_block_builder::{ActiveInlineCall, BasicBlockBuilder},
     debuginfo::{DefaultSourceManager, SourceManager, SourceSpan, Spanned},
+    diagnostics::{IntoDiagnostic, RelatedLabel, Report},
     fmp::{fmp_end_frame_sequence, fmp_initialization_sequence, fmp_start_frame_sequence},
     linker::{
         Import, LinkLibrary, Linker, LinkerError, SymbolItem, SymbolResolutionContext,

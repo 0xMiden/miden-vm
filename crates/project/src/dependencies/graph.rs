@@ -12,8 +12,8 @@ use std::{
 };
 
 use miden_assembly_syntax::{
-    Report,
     debuginfo::{DefaultSourceManager, SourceManager},
+    diagnostics::Report,
 };
 use miden_core::{
     serde::Deserializable,

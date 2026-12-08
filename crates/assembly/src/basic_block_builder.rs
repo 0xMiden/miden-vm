@@ -5,10 +5,7 @@ use alloc::{
     vec::Vec,
 };
 
-use miden_assembly_syntax::{
-    ast::{DebugInlineCallInfo, DebugVarInfo, Instruction},
-    diagnostics::Report,
-};
+use miden_assembly_syntax::ast::{DebugInlineCallInfo, DebugVarInfo, Instruction};
 use miden_core::{
     Felt,
     events::SystemEvent,
@@ -22,6 +19,7 @@ use crate::{
     ProcedureContext,
     assembler::BodyWrapper,
     debuginfo::{Location, Span},
+    diagnostics::Report,
     mast_forest_builder::{MastForestBuilder, MastNodeUse},
 };
 
