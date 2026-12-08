@@ -9,6 +9,7 @@ use miden_core::{
     ONE, Word, ZERO,
     advice::{AdviceInputs, AdviceMap},
     crypto::merkle::{MerkleStore, MerkleTree},
+    events::EventName,
     mast::{BasicBlockNodeBuilder, MastForest, error_code_from_msg},
     program::{KernelDescriptor, Program},
 };
@@ -20,7 +21,7 @@ use crate::BaseHost;
 use crate::{
     DefaultHost, LoadedMastForest, MastForestLoadError, Processor, ProcessorState, SyncHost,
     advice::AdviceMutation,
-    event::{EventError, EventHandler, EventName, TraceError, TraceHandler},
+    event::{EventError, EventHandler, TraceError, TraceHandler},
     operation::Operation,
 };
 
