@@ -261,7 +261,8 @@ where
     let log_max_trace_height = trace_order.max_log_height();
     let max_lde_domain = LiftedDomain::<F>::try_canonical(log_max_trace_height, log_blowup)?;
     let grinding = config.grinding();
-    config.pcs().validate_domain(&max_lde_domain, grinding)?;
+    config.pcs().validate_domain(&max_lde_domain, grinding.pcs())?;
+    grinding.validate_field::<F>()?;
     let instance_domains: Vec<_> = trace_order
         .log_heights_proof()
         .iter()

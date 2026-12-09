@@ -4,7 +4,7 @@ use thiserror::Error;
 
 use crate::{
     domain::LiftedDomain,
-    grinding::GrindingSchedule,
+    grinding::PcsGrinding,
     pcs::fri::{FriParams, fold::FriFold},
 };
 
@@ -42,7 +42,7 @@ pub enum PcsParamsError {
 /// Proving, verification, and proof parsing check the geometry against the proof's trace height.
 /// Full folds must reach the remainder cap while keeping the coefficient bound at least one.
 /// Use [`Self::supports_every_trace_height`] to check this condition for all heights.
-/// The separate [`GrindingSchedule`] supplies the difficulty of each fold.
+/// The separate [`PcsGrinding`] supplies the difficulty of each fold.
 #[derive(Clone, Copy, Debug)]
 pub struct PcsParams {
     /// Log₂ of the LDE blowup factor (LDE domain size / trace size).
@@ -99,18 +99,17 @@ impl PcsParams {
         self.fri.log_final_degree >= self.fri.fold.log_arity() - 1
     }
 
-    /// Checks this proof's trace height and grinding schedule.
+    /// Checks this proof's trace height and the PCS grinding schedule.
     ///
     /// The domain determines the number of full folds. An explicit FRI schedule must cover
-    /// those folds, and all configured difficulties must fit the base field's grinding limit.
+    /// those folds.
     pub(crate) fn validate_domain<F: p3_field::TwoAdicField>(
         self,
         domain: &LiftedDomain<F>,
-        grinding: &GrindingSchedule,
+        grinding: &PcsGrinding,
     ) -> Result<(), PcsParamsError> {
         let rounds = self.fri.try_num_rounds(domain)?;
-        grinding.pcs().folding().validate_rounds(rounds)?;
-        grinding.validate_field::<F>()
+        grinding.folding().validate_rounds(rounds)
     }
 
     /// Log₂ of the blowup factor.
@@ -161,7 +160,7 @@ mod tests {
     #[test]
     fn fold_budget_is_checked_at_each_trace_height() {
         let params = PcsParams::new(1, 3, 0, 1).unwrap();
-        let grinding = GrindingSchedule::NONE;
+        let grinding = PcsGrinding::NONE;
         // Arity-eight folds consume three bits of the coefficient bound per round.
         for (log_height, valid) in [(6, true), (7, false), (8, false), (9, true)] {
             let domain = LiftedDomain::<Felt>::try_canonical(log_height, 1).unwrap();

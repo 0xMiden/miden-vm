@@ -258,7 +258,8 @@ where
         let log_max_trace_height = trace_order.max_log_height();
         let max_lde_domain = LiftedDomain::<L::F>::try_canonical(log_max_trace_height, log_blowup)?;
         let grinding = config.grinding();
-        config.pcs().validate_domain(&max_lde_domain, grinding)?;
+        config.pcs().validate_domain(&max_lde_domain, grinding.pcs())?;
+        grinding.validate_field::<L::F>()?;
 
         // The preprocessed commitment is a trusted statement input and must be bound
         // before the rest of the instance data, matching the prover/verifier transcript.

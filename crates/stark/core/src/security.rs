@@ -668,7 +668,7 @@ mod tests {
         // Neither fits the two-coefficient cap, and another arity-eight fold exceeds the bound.
         for (log_height, final_coefficients) in [(7, Some(2)), (8, None), (9, Some(1))] {
             let domain = LiftedDomain::<Felt>::try_canonical(log_height, pcs.log_blowup()).unwrap();
-            let validation = pcs.validate_domain(&domain, &GrindingSchedule::NONE);
+            let validation = pcs.validate_domain(&domain, &PcsGrinding::NONE);
             parameters.instance_shape.log_max_height = u32::from(log_height);
             let conjectured = parameters.conjectured_security_report().binding_term();
             let (_, proven) = parameters.proven_security_report().binding();
