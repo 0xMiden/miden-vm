@@ -641,6 +641,7 @@ fn run_recursive_verifier(data: &VerifierData) -> Vec<usize> {
     // Pin the full common descriptor and deferred root so any value or ordering drift is caught
     // across every end-to-end configuration.
     let params = config::pcs_params();
+    let grinding = config::grinding();
     let height_start = 4 + WORD_SIZE;
     let log_max_height = data.proof_stream[height_start..height_start + MIDEN_AIR_COUNT - 1]
         .iter()
@@ -666,9 +667,9 @@ fn run_recursive_verifier(data: &VerifierData) -> Vec<usize> {
         u64::from(security::LOOKUP_SHAPE.fractions_per_row),
         log_max_height,
         params.num_queries() as u64,
-        params.query_pow_bits() as u64,
-        params.deep_pow_bits() as u64,
-        params.folding_pow_bits() as u64,
+        grinding.pcs().query() as u64,
+        grinding.pcs().deep() as u64,
+        grinding.pcs().folding().uniform_bits().expect("uniform FRI grinding") as u64,
     ];
     expected.extend_from_slice(&data.proof_stream[4..4 + WORD_SIZE]);
     verifier_stack.assert_outputs_and_caller(&expected);

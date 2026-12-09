@@ -12,7 +12,7 @@ use miden_core::{
 use miden_stark::{
     Preprocessed, ProverInstance, StarkConfig,
     air::{ProverStatement, Statement},
-    config::{blake3_256_config, keccak_config, observe_protocol_params},
+    config::{blake3_256_config, keccak_config, protocol_challenger},
     lmcs::Lmcs,
     proof::{StarkOutput, StarkProofData},
 };
@@ -60,7 +60,7 @@ pub fn prove(
 
     let proof_bytes = match hash_fn {
         HashFunction::Blake3_256 => {
-            let mut config = blake3_256_config(params, config::RELATION_DIGEST);
+            let mut config = blake3_256_config(params, config::grinding(), config::RELATION_DIGEST);
             config.hash_lde_blocks = hash_lde_blocks;
             prove_stark(
                 &config,
@@ -73,7 +73,7 @@ pub fn prove(
             )
         },
         HashFunction::Keccak => {
-            let mut config = keccak_config(params, config::RELATION_DIGEST);
+            let mut config = keccak_config(params, config::grinding(), config::RELATION_DIGEST);
             config.hash_lde_blocks = hash_lde_blocks;
             prove_stark(
                 &config,
@@ -86,7 +86,7 @@ pub fn prove(
             )
         },
         HashFunction::Eidos => {
-            let mut config = eidos_config(params, config::RELATION_DIGEST);
+            let mut config = eidos_config(params, config::grinding(), config::RELATION_DIGEST);
             config.hash_lde_blocks = hash_lde_blocks;
             prove_stark(
                 &config,
@@ -127,8 +127,7 @@ where
     <SC::Lmcs as Lmcs>::Commitment: Serialize,
     Preprocessed<Felt, SC::Lmcs>: Send + Sync,
 {
-    let mut challenger = config.challenger();
-    observe_protocol_params(config.pcs(), &mut challenger);
+    let challenger = protocol_challenger(config);
 
     // `air_inputs` are the public values read by the AIRs (stack i/o); `aux_inputs` are the
     // statement inputs read during observation/boundary correction.

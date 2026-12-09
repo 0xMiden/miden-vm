@@ -4,6 +4,11 @@
 //! proof size, and total time. Trace specifications are passed as positional
 //! arguments; all parameters have sensible defaults.
 //!
+//! `--mode lifted` (the default) runs the lifted STARK prover of `miden-stark`, and `--mode batch`
+//! runs Plonky3's batch-STARK. Under the lifted prover, the Eidos profile starts its transcript
+//! with `protocol_challenger`, as Miden proofs do. The Keccak and Blake3 profiles start from
+//! their test challengers, without that preamble.
+//!
 //! By default the output is concise (config header + proof size + total time).
 //! Pass `-v` for the full hierarchical tracing tree, or set `RUST_LOG` for
 //! fine-grained control.
@@ -32,11 +37,12 @@ mod lifted;
 
 use std::{fmt, time::Instant};
 
-use clap::Parser;
+use clap::{CommandFactory, Parser, error::ErrorKind};
 use miden_core::Felt as MidenFelt;
 use miden_stark::{
-    GenericStarkConfig,
-    config::eidos_config,
+    GenericStarkConfig, StarkConfig,
+    config::{eidos_config, protocol_challenger},
+    grinding::{FoldingGrinding, GrindingSchedule, PcsGrinding},
     pcs::PcsParams,
     testing::{
         airs::{
@@ -176,6 +182,18 @@ fn main() {
 
     let has_miden = specs.iter().any(|s| s.air_type == AirType::Miden);
     let log_blowup = cli.log_blowup.unwrap_or(if has_miden { 3 } else { 1 });
+    let pcs =
+        PcsParams::new(log_blowup, cli.log_folding_arity, cli.log_final_degree, cli.num_queries)
+            .unwrap_or_else(|err| {
+                Cli::command().error(ErrorKind::ValueValidation, err.to_string()).exit()
+            });
+    let pcs_grinding = PcsGrinding::new(
+        cli.deep_pow_bits,
+        FoldingGrinding::uniform(cli.folding_pow_bits),
+        cli.query_pow_bits,
+    )
+    .unwrap_or_else(|err| Cli::command().error(ErrorKind::ValueValidation, err.to_string()).exit());
+    let grinding = GrindingSchedule::from_pcs(pcs_grinding);
 
     // Set up tracing subscriber (quiet by default, -v for full tree).
     init_tracing(cli.verbose);
@@ -185,18 +203,6 @@ fn main() {
 
     // Print configuration summary.
     print_config(&cli, &specs, &traces, log_blowup);
-
-    // Build PCS params (shared across hash functions).
-    let pcs = PcsParams::new(
-        log_blowup,
-        cli.log_folding_arity,
-        cli.log_final_degree,
-        cli.folding_pow_bits,
-        cli.deep_pow_bits,
-        cli.num_queries,
-        cli.query_pow_bits,
-    )
-    .expect("invalid PCS params");
 
     type Dft = p3_dft::Radix2DitParallel<Felt>;
 
@@ -223,11 +229,13 @@ fn main() {
             HashFn::Eidos => {
                 let config = eidos_config(
                     pcs,
+                    grinding,
                     [MidenFelt::ZERO; 4],
                     miden_core::program::domain::STARK_TRANSCRIPT,
                 );
                 lifted::run_lifted(
                     &config,
+                    protocol_challenger,
                     &specs,
                     native_traces.expect("native Eidos traces"),
                     &cli,
@@ -236,29 +244,32 @@ fn main() {
             HashFn::Keccak => {
                 let config = GenericStarkConfig::<Felt, QuadFelt, _, _, _>::new(
                     pcs,
+                    grinding,
                     keccak::test_lmcs(),
                     Dft::default(),
                     keccak::test_challenger(),
                 );
-                lifted::run_lifted(&config, &specs, traces, &cli)
+                lifted::run_lifted(&config, StarkConfig::challenger, &specs, traces, &cli)
             },
             HashFn::Blake3 => {
                 let config = GenericStarkConfig::<Felt, QuadFelt, _, _, _>::new(
                     pcs,
+                    grinding,
                     blake3::test_lmcs(),
                     Dft::default(),
                     blake3::test_challenger(),
                 );
-                lifted::run_lifted(&config, &specs, traces, &cli)
+                lifted::run_lifted(&config, StarkConfig::challenger, &specs, traces, &cli)
             },
             HashFn::Blake3_192 => {
                 let config = GenericStarkConfig::<Felt, QuadFelt, _, _, _>::new(
                     pcs,
+                    grinding,
                     blake3_192::test_lmcs(),
                     Dft::default(),
                     blake3_192::test_challenger(),
                 );
-                lifted::run_lifted(&config, &specs, traces, &cli)
+                lifted::run_lifted(&config, StarkConfig::challenger, &specs, traces, &cli)
             },
         },
         Mode::Batch => match cli.hash {

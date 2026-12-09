@@ -14,6 +14,7 @@ use super::*;
 use crate::{
     air::log2_strict_u8,
     domain::LiftedDomain,
+    grinding::{FoldingGrinding, PcsGrinding},
     lmcs::{Lmcs, LmcsTree},
     testing::{
         canonical_domain,
@@ -30,12 +31,14 @@ fn test_params() -> PcsParams {
         2, // log_blowup
         1, // log_folding_arity (arity 2)
         2, // log_final_degree
-        1, // folding_pow_bits
-        1, // deep_pow_bits
         5, // num_queries
-        1, // query_pow_bits
     )
     .expect("valid PCS params")
+}
+
+/// One grinding bit at every PCS challenge, so each witness is checked.
+fn test_grinding() -> PcsGrinding {
+    PcsGrinding::new(1, FoldingGrinding::uniform(1), 1).expect("valid grinding")
 }
 
 // ============================================================================
@@ -44,7 +47,7 @@ fn test_params() -> PcsParams {
 
 /// Run the full prover+verifier roundtrip for the given trees and params.
 /// On success, also checks that the transcript is fully consumed.
-fn run_pcs_case(params: &PcsParams, trees: &[TestTree], seed: u64) -> Result<(), PcsError> {
+fn run_pcs_case(params: PcsParams, trees: &[TestTree], seed: u64) -> Result<(), PcsError> {
     let rng = &mut SmallRng::seed_from_u64(seed);
     let lmcs = test_lmcs();
 
@@ -74,6 +77,7 @@ fn run_pcs_case(params: &PcsParams, trees: &[TestTree], seed: u64) -> Result<(),
 
     open_with_channel::<Felt, QuadFelt, _, _, _, 2>(
         params,
+        &test_grinding(),
         &lmcs,
         &max_domain,
         eval_points,
@@ -91,6 +95,7 @@ fn run_pcs_case(params: &PcsParams, trees: &[TestTree], seed: u64) -> Result<(),
 
     let result = verify_aligned::<Felt, QuadFelt, _, _, 2>(
         params,
+        &test_grinding(),
         &lmcs,
         &commitment_groups,
         &max_domain,
@@ -122,6 +127,7 @@ fn run_pcs_case(params: &PcsParams, trees: &[TestTree], seed: u64) -> Result<(),
 
         PcsProof::<QuadFelt, BaseLmcs>::read_from_channel::<_, 2>(
             params,
+            &test_grinding(),
             &lmcs,
             &aligned_commitments,
             &max_domain,
@@ -152,7 +158,7 @@ fn test_pcs_cases() {
     let rng = &mut SmallRng::seed_from_u64(42);
     let matrix = random_lde_matrix(rng, 6, log_blowup, 3, lde_shift);
     let tree = lmcs.build_aligned_tree(vec![matrix.bit_reverse_rows()]);
-    run_pcs_case(&params, &[tree], 100).expect("single-tree roundtrip");
+    run_pcs_case(params, &[tree], 100).expect("single-tree roundtrip");
 
     // Case 2: two separate trees with different column counts.
     let rng = &mut SmallRng::seed_from_u64(24);
@@ -160,18 +166,18 @@ fn test_pcs_cases() {
     let mat_b = random_lde_matrix(rng, 6, log_blowup, 4, lde_shift);
     let tree_a = lmcs.build_aligned_tree(vec![mat_a.bit_reverse_rows()]);
     let tree_b = lmcs.build_aligned_tree(vec![mat_b.bit_reverse_rows()]);
-    run_pcs_case(&params, &[tree_a, tree_b], 200).expect("multi-tree roundtrip");
+    run_pcs_case(params, &[tree_a, tree_b], 200).expect("multi-tree roundtrip");
 
     // Case 3: mixed heights within and across commitment groups.
     let rng = &mut SmallRng::seed_from_u64(99);
     let short = random_lde_matrix(rng, 4, log_blowup, 2, lde_shift);
     let tall = random_lde_matrix(rng, 6, log_blowup, 3, lde_shift);
     let tree = lmcs.build_aligned_tree(vec![short.bit_reverse_rows(), tall.bit_reverse_rows()]);
-    run_pcs_case(&params, core::slice::from_ref(&tree), 300).expect("mixed-height roundtrip");
+    run_pcs_case(params, core::slice::from_ref(&tree), 300).expect("mixed-height roundtrip");
 
     let medium = random_lde_matrix(rng, 5, log_blowup, 5, lde_shift);
     let other = lmcs.build_aligned_tree(vec![medium.bit_reverse_rows()]);
-    run_pcs_case(&params, &[tree, other], 301).expect("mixed-height multi-tree roundtrip");
+    run_pcs_case(params, &[tree, other], 301).expect("mixed-height multi-tree roundtrip");
 
     // Case 4: random (non-low-degree) data — FRI should reject.
     let rng = &mut SmallRng::seed_from_u64(77);
@@ -179,17 +185,14 @@ fn test_pcs_cases() {
         1,  // log_blowup
         1,  // log_folding_arity (arity 2)
         2,  // log_final_degree
-        1,  // folding_pow_bits
-        1,  // deep_pow_bits
         20, // num_queries
-        1,  // query_pow_bits
     )
     .expect("valid PCS params");
     let height = 1 << 8;
     let matrix = RowMajorMatrix::<Felt>::rand(rng, height, 3);
     let tree = lmcs.build_aligned_tree(vec![matrix.bit_reverse_rows()]);
     assert!(
-        run_pcs_case(&reject_params, &[tree], 400).is_err(),
+        run_pcs_case(reject_params, &[tree], 400).is_err(),
         "should reject high-degree polynomial"
     );
 }

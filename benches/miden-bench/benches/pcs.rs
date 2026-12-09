@@ -11,6 +11,7 @@ use std::hint::black_box;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use eidos::{Felt, QuadFelt, test_challenger, test_lmcs};
 use miden_stark::{
+    grinding::PcsGrinding,
     testing::{
         BENCH_PCS_PARAMS, LOG_HEIGHTS, Lmcs, LmcsTree, PARALLEL_STR, RELATIVE_SPECS,
         canonical_domain, generate_matrices_from_specs, open_with_channel, total_elements,
@@ -63,7 +64,8 @@ fn bench_pcs(c: &mut Criterion) {
 
                     let trace_trees: &[&_] = &[&tree];
                     open_with_channel::<Felt, QuadFelt, _, _, _, 2>(
-                        &BENCH_PCS_PARAMS,
+                        BENCH_PCS_PARAMS,
+                        &PcsGrinding::NONE,
                         &lmcs,
                         &domain,
                         [z1, z2],

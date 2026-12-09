@@ -2,10 +2,11 @@
 
 use miden_air::vm::{config, security as metadata};
 use miden_core::program::KernelDescriptor;
-use miden_vm_stark::security::{self, ProofSecurityParameters};
+use miden_stark::grinding::FoldingGrinding;
+use miden_vm_stark::security::{self, ProofSecurityParameters, ProtocolParams};
 use p3_security::{
     budget::{
-        AirShape, LookupShape, ProtocolParams, SecurityReport,
+        AirShape, LookupShape, SecurityReport,
         report::{
             COLLISION_LABEL, COMPOSITION_LABEL, DEEP_COMPOSITION_LABEL, FOLDING_LABEL,
             LOOKUP_LABEL, OUT_OF_DOMAIN_LABEL, QUERY_LABEL,
@@ -22,6 +23,7 @@ fn security_parameters(
 ) -> ProofSecurityParameters {
     let mut parameters = security::proof_security_parameters(
         &config::pcs_params(),
+        &config::grinding(),
         log_max_height,
         0,
         metadata::COMMITMENT_ALIGNMENT,
@@ -141,7 +143,7 @@ fn lookup_slack_bound_is_conservative_at_every_transition() {
 /// out-of-domain, lookup, and FRI folding terms all depend on height.
 #[test]
 fn omitted_rounds_are_dominated_at_envelope_extremes() {
-    let base = miden_stark::security::protocol_params(&config::pcs_params());
+    let base = miden_stark::security::protocol_params(&config::pcs_params(), &config::grinding());
     let air_shape = AirShape {
         num_composed_constraints: 8192,
         max_constraint_degree: 9,
@@ -160,7 +162,7 @@ fn omitted_rounds_are_dominated_at_envelope_extremes() {
                 num_queries,
                 query_pow_bits,
                 deep_pow_bits: 0,
-                folding_pow_bits: 0,
+                folding_grinding: FoldingGrinding::uniform(0),
                 ..base
             };
             let report = security_parameters(protocol_params, log_max_height, air_shape, 0)
@@ -233,11 +235,11 @@ fn deep_and_fri_grinding_only_raise_their_rounds() {
     let term_bits = |report: &SecurityReport, label| {
         report.terms().iter().find(|term| term.label == label).unwrap().bits
     };
-    let base = miden_stark::security::protocol_params(&config::pcs_params());
+    let base = miden_stark::security::protocol_params(&config::pcs_params(), &config::grinding());
     let zero = security::testing::security_report(
         &ProtocolParams {
             deep_pow_bits: 0,
-            folding_pow_bits: 0,
+            folding_grinding: FoldingGrinding::uniform(0),
             ..base
         },
         29,
@@ -251,7 +253,7 @@ fn deep_and_fri_grinding_only_raise_their_rounds() {
         let deep = security::testing::security_report(
             &ProtocolParams {
                 deep_pow_bits: pow_bits,
-                folding_pow_bits: 0,
+                folding_grinding: FoldingGrinding::uniform(0),
                 ..base
             },
             29,
@@ -267,7 +269,7 @@ fn deep_and_fri_grinding_only_raise_their_rounds() {
         let folding = security::testing::security_report(
             &ProtocolParams {
                 deep_pow_bits: 0,
-                folding_pow_bits: pow_bits,
+                folding_grinding: FoldingGrinding::uniform(pow_bits as u8),
                 ..base
             },
             29,

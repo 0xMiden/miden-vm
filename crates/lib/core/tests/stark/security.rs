@@ -176,7 +176,7 @@ fn vm_sweep(outer_bound: u64, inner_bound: u64, axes: [Axis; 6]) {
                 axes[0].value(outer, inner),
                 axes[1].value(outer, inner),
                 axes[2].value(outer, inner),
-                axes[3].value(outer, inner),
+                u8::try_from(axes[3].value(outer, inner)).expect("fold difficulty fits in u8"),
                 axes[4].value(outer, inner),
                 axes[5].value(outer, inner),
             ));
@@ -279,6 +279,7 @@ fn native_level(descriptor: &SecurityDescriptor) -> u64 {
 
     let mut params = security::proof_security_parameters(
         &config::pcs_params(),
+        &config::grinding(),
         descriptor.log_max_height as u32,
         0,
         vm_metadata::COMMITMENT_ALIGNMENT,
@@ -288,7 +289,9 @@ fn native_level(descriptor: &SecurityDescriptor) -> u64 {
     params.protocol_params.query_pow_bits = descriptor.query_pow_bits as u32;
     params.protocol_params.lookup_pow_bits = descriptor.lookup_pow_bits as u32;
     params.protocol_params.deep_pow_bits = descriptor.deep_pow_bits as u32;
-    params.protocol_params.folding_pow_bits = descriptor.folding_pow_bits as u32;
+    params.protocol_params.folding_grinding = miden_stark::grinding::FoldingGrinding::uniform(
+        u8::try_from(descriptor.folding_pow_bits).expect("fold difficulty fits in u8"),
+    );
     params.air_shape.num_composed_constraints = descriptor.num_composed_constraints as u32;
     params.air_shape.max_constraint_degree = descriptor.max_constraint_degree as u32;
     params.air_shape.num_deep_terms = Some(descriptor.num_deep_terms as u32);
@@ -801,7 +804,7 @@ fn security_estimator_root_matches_procref() {
 /// Runs the PVM estimator over an `outer_bound × inner_bound` grid in one VM execution and checks
 /// every cell against the native PVM implementation.
 fn pvm_sweep(outer_bound: u64, inner_bound: u64, axes: [Axis; 5]) {
-    use miden_air::precompiles::policy::precompile_pcs_params;
+    use miden_air::precompiles::policy::{precompile_grinding, precompile_pcs_params};
     use miden_precompiles_stark::setup::security;
 
     let air_shape = miden_air::precompiles::protocol::metadata().air_shape;
@@ -841,11 +844,14 @@ fn pvm_sweep(outer_bound: u64, inner_bound: u64, axes: [Axis; 5]) {
         for inner in 0..inner_bound {
             let masm = levels[(outer * inner_bound + inner) as usize];
 
-            let mut params = miden_stark::security::protocol_params(&pcs_params);
+            let mut params =
+                miden_stark::security::protocol_params(&pcs_params, &precompile_grinding());
             params.num_queries = axes[0].value(outer, inner);
             params.query_pow_bits = axes[1].value(outer, inner);
             params.deep_pow_bits = axes[2].value(outer, inner);
-            params.folding_pow_bits = axes[3].value(outer, inner);
+            params.folding_grinding = miden_stark::grinding::FoldingGrinding::uniform(
+                u8::try_from(axes[3].value(outer, inner)).expect("fold difficulty fits in u8"),
+            );
             let log_height = axes[4].value(outer, inner);
             let native =
                 u64::from(security::testing::security_report(&params, log_height).security_level());
@@ -1078,6 +1084,7 @@ fn proven_security_estimator_cycles_and_caller_state() {
 fn proven_estimator_protocol_assumptions_match_both_verifiers() {
     let vm = miden_vm_stark::security::proof_security_parameters(
         &miden_air::vm::config::pcs_params(),
+        &miden_air::vm::config::grinding(),
         20,
         0,
         vm_metadata::COMMITMENT_ALIGNMENT,
@@ -1085,6 +1092,7 @@ fn proven_estimator_protocol_assumptions_match_both_verifiers() {
     );
     let pvm = miden_precompiles_stark::setup::security::proof_security_parameters(
         &miden_air::precompiles::policy::precompile_pcs_params(),
+        &miden_air::precompiles::policy::precompile_grinding(),
         20,
         vm_metadata::COMMITMENT_ALIGNMENT,
         miden_core::proof::HashFunction::Eidos,
@@ -1092,7 +1100,7 @@ fn proven_estimator_protocol_assumptions_match_both_verifiers() {
     for parameters in [vm, pvm] {
         assert_eq!(parameters.protocol_params.log_blowup, 3);
         assert_eq!(parameters.protocol_params.log_folding_arity, 2);
-        assert_eq!(parameters.log_final_degree, 7);
+        assert_eq!(parameters.protocol_params.log_final_degree, 7);
         assert_eq!(parameters.num_ood_points, 2);
         assert_eq!(parameters.air_shape.max_combo, 2);
         assert!(parameters.air_shape.num_quotient_chunks <= 8);

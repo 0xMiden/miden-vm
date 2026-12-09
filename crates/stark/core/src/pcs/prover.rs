@@ -8,6 +8,7 @@ use tracing::{instrument, trace_span};
 
 use crate::{
     domain::LiftedDomain,
+    grinding::PcsGrinding,
     lmcs::{Lmcs, LmcsTree, tree_indices::TreeIndices},
     pcs::{deep::prover::DeepPoly, fri::prover::FriPolys, params::PcsParams},
     transcript::ProverChannel,
@@ -24,6 +25,8 @@ use crate::{
 ///   sampled indices down to each tree's own depth.
 /// - At least one trace tree must have height `domain.lde_height()`, so the DEEP quotient is
 ///   constructed over the full max domain.
+/// - The domain must admit full folds down to the remainder cap. The grinding schedule must cover
+///   each fold, and each difficulty must fit the base field.
 ///
 /// `domain` is the max LDE coset the trace trees were committed on; `domain.log_lde_height`
 /// equals `log_trace_height + domain.log_blowup()` for the tallest trace.
@@ -32,7 +35,8 @@ use crate::{
 /// Trace trees must be built with `build_aligned_tree` to match this padding.
 #[instrument(target = "miden::vm::prove", level = "trace", name = "PCS opening", skip_all)]
 pub fn open_with_channel<F, EF, L, M, Ch, const N: usize>(
-    params: &PcsParams,
+    params: PcsParams,
+    grinding: &PcsGrinding,
     lmcs: &L,
     domain: &LiftedDomain<F>,
     eval_points: [EF; N],
@@ -55,7 +59,13 @@ pub fn open_with_channel<F, EF, L, M, Ch, const N: usize>(
     // Construct DEEP quotient (observes evals, grinds, samples alpha and beta)
     // ─────────────────────────────────────────────────────────────────────────
     let deep_poly = trace_span!(target: "miden::vm::prove", "DEEP quotient").in_scope(|| {
-        DeepPoly::from_trees::<L, M, N, Ch>(params.deep, domain, trace_trees, eval_points, channel)
+        DeepPoly::from_trees::<L, M, N, Ch>(
+            grinding.deep(),
+            domain,
+            trace_trees,
+            eval_points,
+            channel,
+        )
     });
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -64,15 +74,22 @@ pub fn open_with_channel<F, EF, L, M, Ch, const N: usize>(
     // The deep_poly contains evaluations on the LDE domain (size 2^log_lde_height).
     // FRI will prove that this polynomial is low-degree.
     let fri_polys = trace_span!(target: "miden::vm::prove", "FRI commit phase").in_scope(|| {
-        FriPolys::<F, EF, L>::new(&params.fri, lmcs, domain, deep_poly.deep_evals, channel)
+        FriPolys::<F, EF, L>::new(
+            params.fri,
+            grinding.folding(),
+            lmcs,
+            domain,
+            deep_poly.deep_evals,
+            channel,
+        )
     });
 
     // ─────────────────────────────────────────────────────────────────────────
     // Grind for query sampling
     // ─────────────────────────────────────────────────────────────────────────
     let _query_pow_witness =
-        trace_span!(target: "miden::vm::prove", "query grind", bits = params.query_pow_bits())
-            .in_scope(|| channel.grind(params.query_pow_bits()));
+        trace_span!(target: "miden::vm::prove", "query grind", bits = grinding.query())
+            .in_scope(|| channel.grind(grinding.query()));
 
     // ─────────────────────────────────────────────────────────────────────────
     // Sample query indices (domain indices)
@@ -98,7 +115,7 @@ pub fn open_with_channel<F, EF, L, M, Ch, const N: usize>(
 
         // Open all FRI rounds at all query indices at once (one proof per round)
         trace_span!(target: "miden::vm::prove", "open FRI trees").in_scope(|| {
-            fri_polys.prove_queries(&params.fri, lmcs, tree_indices, channel);
+            fri_polys.prove_queries(params.fri, lmcs, tree_indices, channel);
         });
     });
 }

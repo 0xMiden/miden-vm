@@ -9,7 +9,7 @@ use miden_serde_utils::deserialize_schema_exact;
 use miden_stark::{
     StarkConfig, VerifierInstance,
     air::{MultiAir, Statement},
-    config::{EidosConfig, observe_protocol_params},
+    config::{EidosConfig, protocol_challenger},
     lmcs::proof::BatchProofView,
     proof::{StarkProof, StarkProofData},
     testing::{Coset, canonical_domain},
@@ -43,8 +43,7 @@ fn native_queries<MA: MultiAir<Felt, QuadFelt>>(
         )
         .unwrap();
     let verifier = VerifierInstance::new(config, statement, Some(preprocessed.into())).unwrap();
-    let mut challenger = config.challenger();
-    observe_protocol_params(config.pcs(), &mut challenger);
+    let challenger = protocol_challenger(config);
     verifier
         .verify(&data, challenger.clone())
         .expect("native STARK verification must pass");
@@ -132,7 +131,7 @@ pub(super) fn check_vm_queries(source: &str) {
     let (public_values, aux_inputs) = public_inputs.to_air_inputs();
     let statement =
         Statement::new(MidenMultiAir::new(), vec![(0, public_values)], aux_inputs).unwrap();
-    let config = eidos_config(config::pcs_params(), config::RELATION_DIGEST);
+    let config = eidos_config(config::pcs_params(), config::grinding(), config::RELATION_DIGEST);
     let expected = native_queries(
         proof.vm().proof.bytes(),
         &config,
@@ -180,7 +179,8 @@ fn vm_deep_queries_reject_tampered_rows() {
 
 pub(super) fn check_pvm_queries(test: &miden_utils_testing::Test, proof: &PrecompileProof) {
     use miden_air::precompiles::{
-        ChipletAir, ChipletMultiAir, PVM_RELATION_DIGEST, policy::precompile_pcs_params,
+        ChipletAir, ChipletMultiAir, PVM_RELATION_DIGEST,
+        policy::{precompile_grinding, precompile_pcs_params},
         protocol::PVM_PREPROCESSED_COMMITMENT,
     };
     use miden_precompiles_stark::setup::config::eidos_config;
@@ -192,8 +192,11 @@ pub(super) fn check_pvm_queries(test: &miden_utils_testing::Test, proof: &Precom
         vec![],
     )
     .unwrap();
-    let config =
-        eidos_config(precompile_pcs_params(), PVM_RELATION_DIGEST.map(Felt::new_unchecked));
+    let config = eidos_config(
+        precompile_pcs_params(),
+        precompile_grinding(),
+        PVM_RELATION_DIGEST.map(Felt::new_unchecked),
+    );
     let expected =
         native_queries(proof.proof.bytes(), &config, &statement, PVM_PREPROCESSED_COMMITMENT);
     assert_stored_queries(test, &expected);

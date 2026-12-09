@@ -15,8 +15,8 @@
 //! [`ProverInstance::prove`](crate::ProverInstance::prove). Both prover and verifier must produce
 //! identical challenger states. Concretely, the caller **MUST** observe:
 //!
-//! 1. **Protocol parameters** — e.g. the STARK configuration, blowup factor, and any
-//!    application-level domain separator.
+//! 1. **Protocol parameters** — Bind the PCS geometry, the complete grinding schedule, and the
+//!    application domain separator.
 //!
 //! 2. **AIR configurations** — The framework does not commit to the [`MultiAir::airs`] list. The
 //!    caller MUST bind every AIR configuration into the challenger before calling
@@ -33,25 +33,16 @@
 //!
 //! ## Recommended pattern
 //!
-//! Pre-seed the challenger so statement data stays out of the proof:
+//! For a Miden configuration, pass the digest of the ordered AIR relation to the config factory.
+//! [`protocol_challenger`](crate::config::protocol_challenger) then absorbs the protocol
+//! parameters.
 //!
 //! ```ignore
-//! // --- Bind protocol parameters + AIR configurations into Fiat-Shamir ---
-//! let mut ch = Challenger::new(perm.clone());
-//! ch.observe_slice(&b"MY_APP_V1".map(|b| F::from_u8(b)));  // domain separator
-//! ch.observe(F::from_u8(config.pcs().log_blowup()));        // protocol parameters
-//! // ... bind AIR configurations + air ordering (see below) ...
-//!
-//! // --- Prove ---
+//! let challenger = miden_stark::config::protocol_challenger(&config);
 //! let prover_instance = ProverInstance::new(&config, prover_statement, None)?;
-//! let (output, statement) = prover_instance.prove(ch)?;
-//!
-//! // --- Verify (identical binding + the same statement) ---
-//! let mut ch = Challenger::new(perm);
-//! ch.observe_slice(&b"MY_APP_V1".map(|b| F::from_u8(b)));
-//! ch.observe(F::from_u8(config.pcs().log_blowup()));
+//! let (output, statement) = prover_instance.prove(challenger.clone())?;
 //! let verifier_instance = VerifierInstance::new(&config, &statement, None)?;
-//! let verifier_digest = verifier_instance.verify(&output.proof, ch)?;
+//! let verifier_digest = verifier_instance.verify(&output.proof, challenger)?;
 //! assert_eq!(output.digest, verifier_digest);
 //! ```
 //!
@@ -156,6 +147,10 @@ where
     }
 
     /// Consume this instance and return the proof with its verifier statement.
+    ///
+    /// For a Miden instance, initialize `challenger` with
+    /// [`protocol_challenger(config)`](crate::config::protocol_challenger) using this instance's
+    /// config.
     pub fn prove(
         self,
         challenger: SC::Challenger,
@@ -265,6 +260,9 @@ where
     let log_blowup = config.pcs().log_blowup();
     let log_max_trace_height = trace_order.max_log_height();
     let max_lde_domain = LiftedDomain::<F>::try_canonical(log_max_trace_height, log_blowup)?;
+    let grinding = config.grinding();
+    config.pcs().validate_domain(&max_lde_domain, grinding.pcs())?;
+    grinding.validate_field::<F>()?;
     let instance_domains: Vec<_> = trace_order
         .log_heights_proof()
         .iter()
@@ -347,6 +345,8 @@ where
     let max_num_randomness =
         proof_ordered_airs.iter().map(|air| air.num_randomness()).max().unwrap_or(0);
 
+    trace_span!(target: "miden::vm::prove", "auxiliary grind", bits = grinding.auxiliary())
+        .in_scope(|| channel.grind(grinding.auxiliary()));
     let randomness: Vec<EF> = (0..max_num_randomness)
         .map(|_| channel.sample_algebra_element::<EF>())
         .collect();
@@ -434,6 +434,8 @@ where
     }
 
     // 3. Sample constraint folding alpha and accumulation beta
+    trace_span!(target: "miden::vm::prove", "composition grind", bits = grinding.composition())
+        .in_scope(|| channel.grind(grinding.composition()));
     let alpha: EF = channel.sample_algebra_element::<EF>();
     let beta: EF = channel.sample_algebra_element::<EF>();
 
@@ -558,6 +560,8 @@ where
     channel.send_commitment(quotient_committed.root());
 
     // 6. Sample OOD point (outside H and gK)
+    trace_span!(target: "miden::vm::prove", "OOD grind", bits = grinding.ood())
+        .in_scope(|| channel.grind(grinding.ood()));
     let z: EF = max_lde_domain.sample_ood_point(&mut channel);
     let h = max_lde_domain.trace_subgroup().generator();
     let z_next = z * h;
@@ -574,7 +578,8 @@ where
 
     trace_span!(target: "miden::vm::prove", "open").in_scope(|| {
         open_with_channel::<F, EF, SC::Lmcs, RowMajorMatrix<F>, _, 2>(
-            config.pcs(),
+            *config.pcs(),
+            grinding.pcs(),
             config.lmcs(),
             &max_lde_domain,
             [z, z_next],
@@ -595,6 +600,8 @@ where
 /// The AIR's structural contract is trusted (see the crate-level trust model).
 #[derive(Debug, Error)]
 pub enum ProverError {
+    #[error(transparent)]
+    Parameters(#[from] crate::pcs::PcsParamsError),
     #[error(transparent)]
     Instance(#[from] InstanceError),
     #[error(transparent)]

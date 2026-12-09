@@ -145,8 +145,8 @@ macro_rules! batch_config {
             max_log_arity: $cli.log_folding_arity as usize,
             num_queries: $cli.num_queries,
             batch_proof_of_work_bits: 0,
-            commit_proof_of_work_bits: $cli.folding_pow_bits,
-            query_proof_of_work_bits: $cli.query_pow_bits,
+            commit_proof_of_work_bits: usize::from($cli.folding_pow_bits),
+            query_proof_of_work_bits: usize::from($cli.query_pow_bits),
             mmcs: challenge_mmcs,
         };
         let pcs = TwoAdicFriPcs::new(Dft::default(), mmcs, fri_params);

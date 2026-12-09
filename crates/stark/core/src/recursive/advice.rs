@@ -16,6 +16,7 @@ use miden_core::{
 use miden_crypto::field::BasedVectorSpace;
 
 use crate::{
+    grinding::GrindingSchedule,
     lmcs::{Lmcs, proof::BatchProofView},
     pcs::{OpenedValues, PcsParams},
     proof::StarkProof,
@@ -25,6 +26,8 @@ use crate::{
 #[derive(Debug, Clone, Copy, Eq, PartialEq, thiserror::Error)]
 #[error("{}", self.message())]
 pub enum AdviceError {
+    UnsupportedParameters,
+    UnsupportedGrinding,
     InvalidOodMatrix,
     MissingOpening,
     MissingMerklePath,
@@ -38,6 +41,10 @@ impl AdviceError {
     /// Returns the malformed component's description for relation-specific error adapters.
     pub fn message(self) -> &'static str {
         match self {
+            Self::UnsupportedParameters => {
+                "PCS geometry or query count is unsupported by the MASM verifier"
+            },
+            Self::UnsupportedGrinding => "grinding settings are unsupported by the MASM verifier",
             Self::InvalidOodMatrix => "OOD matrix must hold exactly one or two rows",
             Self::MissingOpening => "missing opening for query index",
             Self::MissingMerklePath => "missing Merkle path for query index",
@@ -52,14 +59,47 @@ impl AdviceError {
 /// Merkle store and content-addressed leaf data, without a relation's ACE circuit.
 pub type MerkleAdvice = (MerkleStore, Vec<(Word, Vec<Felt>)>);
 
-/// Returns the security header in MASM consumption order.
-pub fn security_parameter_words(params: &PcsParams) -> [Felt; 4] {
-    [
-        Felt::new_unchecked(params.num_queries() as u64),
-        Felt::new_unchecked(params.query_pow_bits() as u64),
-        Felt::new_unchecked(params.deep_pow_bits() as u64),
-        Felt::new_unchecked(params.folding_pow_bits() as u64),
-    ]
+/// LDE blowup, FRI arity, and remainder cap hard-coded by the recursive verifier
+/// (`stark/constants.masm`, `pcs/fri/parameters.masm`), as base-two logarithms.
+const RECURSIVE_LOG_BLOWUP: u8 = 3;
+const RECURSIVE_LOG_FOLDING_ARITY: u8 = 2;
+const RECURSIVE_LOG_FINAL_DEGREE: u8 = 7;
+/// Query counts accepted by the recursive verifier (`stark/utils.masm`).
+const RECURSIVE_QUERIES: core::ops::RangeInclusive<usize> = 7..=150;
+
+/// Returns the MASM security header `[queries, query grinding, DEEP grinding, fold grinding]`.
+///
+/// The recursive verifier hard-codes blowup 8, arity-four FRI, and a remainder of at most 128
+/// coefficients, and accepts 7 to 150 queries. It supports uniform FRI grinding and fixes the
+/// auxiliary, constraint-composition, and OOD difficulties at zero, so its advice has no slots
+/// for those three witnesses; the Rust proof parser checks that they are zero.
+///
+/// # Errors
+///
+/// - [`AdviceError::UnsupportedParameters`] for any other geometry or query count.
+/// - [`AdviceError::UnsupportedGrinding`] for any other grinding schedule.
+pub fn security_parameter_words(
+    params: &PcsParams,
+    grinding: &GrindingSchedule,
+) -> Result<[Felt; 4], AdviceError> {
+    let supported_geometry = params.log_blowup() == RECURSIVE_LOG_BLOWUP
+        && params.log_folding_arity() == RECURSIVE_LOG_FOLDING_ARITY
+        && params.log_final_degree() == RECURSIVE_LOG_FINAL_DEGREE
+        && RECURSIVE_QUERIES.contains(&params.num_queries());
+    if !supported_geometry {
+        return Err(AdviceError::UnsupportedParameters);
+    }
+    if grinding.auxiliary() != 0 || grinding.composition() != 0 || grinding.ood() != 0 {
+        return Err(AdviceError::UnsupportedGrinding);
+    }
+    let pcs = grinding.pcs();
+    let folding = pcs.folding().uniform_bits().ok_or(AdviceError::UnsupportedGrinding)?;
+    Ok([
+        Felt::from_u32(params.num_queries),
+        Felt::new_unchecked(pcs.query() as u64),
+        Felt::new_unchecked(pcs.deep() as u64),
+        Felt::new_unchecked(folding as u64),
+    ])
 }
 
 /// Appends commitments, auxiliary finals, DEEP evaluations and witnesses, and the FRI proof.
@@ -216,11 +256,42 @@ mod tests {
         );
     }
 
-    /// The header must describe the supplied parameters, independently of either relation preset.
+    /// The header must describe the supplied parameters, independently of either relation preset,
+    /// and reject settings the recursive verifier does not implement.
     #[test]
     fn security_parameter_header_uses_the_supplied_pcs_params() {
-        let params = PcsParams::new(4, 3, 6, 5, 11, 19, 13).expect("valid distinct PCS params");
-        assert_eq!(security_parameter_words(&params), [19, 13, 11, 5].map(Felt::new_unchecked));
+        use crate::grinding::{FoldingGrinding, PcsGrinding};
+
+        let params = PcsParams::new(3, 2, 7, 19).unwrap();
+        let pcs = PcsGrinding::new(11, FoldingGrinding::uniform(5), 13).unwrap();
+        let grinding = GrindingSchedule::from_pcs(pcs);
+        assert_eq!(
+            security_parameter_words(&params, &grinding).unwrap(),
+            [19, 13, 11, 5].map(Felt::new_unchecked)
+        );
+        for outer in [[1, 0, 0], [0, 1, 0], [0, 0, 1]] {
+            let [auxiliary, composition, ood] = outer;
+            let grinding = GrindingSchedule::new(auxiliary, composition, ood, pcs).unwrap();
+            assert_eq!(
+                security_parameter_words(&params, &grinding),
+                Err(AdviceError::UnsupportedGrinding)
+            );
+        }
+        let explicit = PcsGrinding::new(11, FoldingGrinding::per_round(&[5]).unwrap(), 13).unwrap();
+        assert_eq!(
+            security_parameter_words(&params, &GrindingSchedule::from_pcs(explicit)),
+            Err(AdviceError::UnsupportedGrinding)
+        );
+        for unsupported in
+            [(4, 2, 7, 19), (3, 3, 7, 19), (3, 2, 6, 19), (3, 2, 7, 6), (3, 2, 7, 151)]
+        {
+            let (log_blowup, log_arity, log_final_degree, queries) = unsupported;
+            let params = PcsParams::new(log_blowup, log_arity, log_final_degree, queries).unwrap();
+            assert_eq!(
+                security_parameter_words(&params, &grinding),
+                Err(AdviceError::UnsupportedParameters)
+            );
+        }
     }
 
     #[test]

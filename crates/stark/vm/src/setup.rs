@@ -9,12 +9,17 @@ pub mod config {
     use miden_core::program::domain::STARK_TRANSCRIPT;
     pub use miden_stark::{
         config::{EidosConfig, RelationDigest},
+        grinding::GrindingSchedule,
         pcs::PcsParams,
     };
 
     /// Creates the Eidos configuration bound to the VM transcript domain.
-    pub fn eidos_config(params: PcsParams, relation_digest: RelationDigest) -> EidosConfig {
-        miden_stark::config::eidos_config(params, relation_digest, STARK_TRANSCRIPT)
+    pub fn eidos_config(
+        params: PcsParams,
+        grinding: GrindingSchedule,
+        relation_digest: RelationDigest,
+    ) -> EidosConfig {
+        miden_stark::config::eidos_config(params, grinding, relation_digest, STARK_TRANSCRIPT)
     }
 
     #[cfg(test)]
@@ -53,7 +58,11 @@ pub mod config {
             ($test:ident, $config:ident, $pinned:ident, $repr:ty) => {
                 #[test]
                 fn $test() {
-                    let config = $config(config::pcs_params(), config::RELATION_DIGEST);
+                    let config = $config(
+                        config::pcs_params(),
+                        config::grinding(),
+                        config::RELATION_DIGEST,
+                    );
                     assert_eq!(
                         <$repr>::from(canonical_setup_commitment(&config)),
                         config::$pinned,

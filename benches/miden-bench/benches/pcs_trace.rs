@@ -15,6 +15,7 @@ use std::time::Instant;
 
 use eidos::{Felt, QuadFelt, test_challenger, test_lmcs};
 use miden_stark::{
+    grinding::PcsGrinding,
     testing::{
         LOG_HEIGHTS, Lmcs, LmcsTree, PcsParams, RELATIVE_SPECS, canonical_domain,
         generate_matrices_from_specs, open_with_channel,
@@ -45,10 +46,7 @@ fn main() {
         2,  // log_blowup
         2,  // log_folding_arity (arity 4)
         8,  // log_final_degree
-        0,  // folding_pow_bits
-        0,  // deep_pow_bits
         30, // num_queries
-        0,  // query_pow_bits
     )
     .expect("valid PCS params");
 
@@ -94,7 +92,8 @@ fn main() {
 
         let start = Instant::now();
         open_with_channel::<Felt, QuadFelt, _, _, _, 2>(
-            &params,
+            params,
+            &PcsGrinding::NONE,
             &lmcs,
             &domain,
             [z1, z2],

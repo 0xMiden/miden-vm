@@ -1,14 +1,15 @@
 //! Cache identity for transaction proofs used by recursive benchmarks.
 
-use miden_air::vm::config::RELATION_DIGEST;
+use miden_air::vm::config;
 use miden_core::{
-    crypto::hash::Blake3_256, proof::ExecutionProofCompatibility, serde::Serializable,
+    Word, crypto::hash::Blake3_256, proof::ExecutionProofCompatibility, serde::Serializable,
     utils::to_hex,
 };
-use miden_stark::pcs::PcsParams;
+use miden_stark::config::{EidosConfig, protocol_challenger};
 use miden_vm::{HashFunction, ProgramInfo};
+use p3_challenger::CanFinalizeDigest;
 
-const TX_PROOF_CACHE_KEY_VERSION: &[u8] = b"miden-synthetic-recursive-tx-proof-cache-v5-eidos";
+const TX_PROOF_CACHE_KEY_VERSION: &[u8] = b"miden-synthetic-recursive-tx-proof-cache-v6-eidos";
 pub(super) const INNER_PROOF_HASH: HashFunction = HashFunction::Eidos;
 
 pub(super) fn tx_proof_cache_key(
@@ -26,31 +27,25 @@ pub(super) fn tx_proof_cache_key(
     for value in stack_values {
         stack_bytes.extend_from_slice(&value.to_le_bytes());
     }
-    let mut relation_digest_bytes = [0_u8; 32];
-    for (chunk, element) in relation_digest_bytes
-        .as_chunks_mut::<8>()
-        .0
-        .iter_mut()
-        .zip(RELATION_DIGEST.iter())
-    {
-        chunk.copy_from_slice(&element.as_canonical_u64().to_le_bytes());
-    }
     // Native verification checks these roots even when the MVM proof has no deferred work.
     let mut compatibility_bytes = vec![compatibility.format()];
     compatibility.vm_verifier_roots().write_into(&mut compatibility_bytes);
     compatibility.pvm_verifier_roots().write_into(&mut compatibility_bytes);
     let hash_fn_byte = [INNER_PROOF_HASH as u8];
-    let parameters = pcs_params_bytes(&miden_air::vm::config::pcs_params());
+    let protocol = protocol_digest_bytes(&miden_vm_stark::setup::config::eidos_config(
+        config::pcs_params(),
+        config::grinding(),
+        config::RELATION_DIGEST,
+    ));
     let digest: [u8; 32] = Blake3_256::hash_iter(
         [
             TX_PROOF_CACHE_KEY_VERSION,
             env!("CARGO_PKG_VERSION").as_bytes(),
-            relation_digest_bytes.as_slice(),
+            protocol.as_slice(),
             compatibility_bytes.as_slice(),
             program_bytes.as_slice(),
             stack_bytes.as_slice(),
             hash_fn_byte.as_slice(),
-            parameters.as_slice(),
         ]
         .into_iter(),
     )
@@ -58,17 +53,7 @@ pub(super) fn tx_proof_cache_key(
     to_hex(digest)
 }
 
-pub(super) fn pcs_params_bytes(params: &PcsParams) -> Vec<u8> {
-    [
-        u64::from(params.log_blowup()),
-        u64::from(params.log_folding_arity()),
-        u64::from(params.log_final_degree()),
-        params.folding_pow_bits() as u64,
-        params.deep_pow_bits() as u64,
-        params.num_queries() as u64,
-        params.query_pow_bits() as u64,
-    ]
-    .into_iter()
-    .flat_map(u64::to_le_bytes)
-    .collect()
+/// Serializes the digest that binds the cache key to the proof's transcript preamble.
+pub(super) fn protocol_digest_bytes(config: &EidosConfig) -> [u8; Word::SERIALIZED_SIZE] {
+    Word::new(protocol_challenger(config).finalize()).as_bytes()
 }

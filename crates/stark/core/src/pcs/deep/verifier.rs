@@ -9,7 +9,7 @@ use crate::{
     domain::{Coset, LiftedDomain},
     lmcs::{Lmcs, LmcsError, tree_indices::TreeIndices},
     pcs::{
-        deep::{DeepParams, proof::OpenedValues, read_eval_matrices},
+        deep::{proof::OpenedValues, read_eval_matrices},
         verifier::CommitmentGroup,
     },
     transcript::{TranscriptError, VerifierChannel},
@@ -70,7 +70,7 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> DeepOracle<F, EF, L
     /// Returns the oracle and per-matrix evaluations: `evals[g][m]` is a
     /// `RowMajorMatrix<EF>` with one row per evaluation point.
     pub fn new<Ch>(
-        params: DeepParams,
+        pow_bits: usize,
         eval_points: &[EF],
         commitments: Vec<CommitmentGroup<L::Commitment>>,
         domain: &LiftedDomain<F>,
@@ -83,7 +83,7 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> DeepOracle<F, EF, L
         let evals = read_eval_matrices::<F, EF, Ch>(&group_widths, eval_points.len(), channel)?;
 
         // 1. Check grinding witness
-        channel.grind(params.deep_pow_bits)?;
+        channel.grind(pow_bits)?;
 
         // 2. Sample DEEP challenges
         let challenge_columns: EF = channel.sample_algebra_element();

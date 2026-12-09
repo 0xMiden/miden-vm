@@ -6,7 +6,7 @@ use p3_field::{ExtensionField, Field, TwoAdicField};
 use p3_matrix::dense::RowMajorMatrix;
 
 use crate::{
-    pcs::deep::{DeepParams, read_eval_matrices},
+    pcs::deep::read_eval_matrices,
     transcript::{Channel, TranscriptError, VerifierChannel},
 };
 
@@ -47,7 +47,7 @@ where
     /// happens in the DEEP verifier. Commitment widths must match the
     /// committed rows (including any alignment padding).
     pub(in crate::pcs) fn read_from_channel<Ch>(
-        params: DeepParams,
+        pow_bits: usize,
         commitments: &[(<Ch as Channel>::Commitment, Vec<usize>)],
         num_eval_points: usize,
         channel: &mut Ch,
@@ -58,7 +58,7 @@ where
         let group_widths: Vec<&[usize]> = commitments.iter().map(|(_, gw)| gw.as_slice()).collect();
         let evals = read_eval_matrices::<F, EF, Ch>(&group_widths, num_eval_points, channel)?;
 
-        let pow_witness = channel.grind(params.deep_pow_bits)?;
+        let pow_witness = channel.grind(pow_bits)?;
         let challenge_columns: EF = channel.sample_algebra_element();
         let challenge_points: EF = channel.sample_algebra_element();
 

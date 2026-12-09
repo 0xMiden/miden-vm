@@ -119,6 +119,8 @@ pub trait VerifierChannel: Channel {
         self.receive_hint_commitment_slice(1).map(|values| values.first().unwrap())
     }
 
+    /// Checks a grinding witness. At zero difficulty, requires zero and leaves the challenger
+    /// unchanged.
     fn grind(&mut self, bits: usize) -> Result<Self::F, TranscriptError>;
 
     fn is_empty(&self) -> bool;
@@ -180,7 +182,12 @@ where
     fn grind(&mut self, bits: usize) -> Result<Self::F, TranscriptError> {
         let (witness, rest) = self.fields.split_first().ok_or(TranscriptError::NoMoreFields)?;
         self.fields = rest;
-        if self.challenger.check_witness(bits, *witness) {
+        let valid = if bits == 0 {
+            *witness == F::ZERO
+        } else {
+            self.challenger.check_witness(bits, *witness)
+        };
+        if valid {
             Ok(*witness)
         } else {
             Err(TranscriptError::InvalidGrinding)

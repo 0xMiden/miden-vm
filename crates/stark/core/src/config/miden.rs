@@ -5,9 +5,9 @@
 
 use alloc::vec;
 
+use miden_core::field::QuadFelt;
 use miden_crypto::{
     Felt, Word,
-    field::BinomialExtensionField,
     hash::{
         blake::Blake3Hasher,
         eidos::{Eidos, EidosDomain, MidenEidosChallenger, Transcript},
@@ -19,8 +19,8 @@ use p3_challenger::{CanObserve, HashChallenger, SerializingChallenger64};
 use p3_dft::Radix2DitParallel;
 use p3_symmetric::{CompressionFunctionFromHasher, PaddingFreeSponge};
 
-use super::{EidosLmcs, GenericStarkConfig, lmcs_config};
-use crate::{lmcs::config::LmcsConfig, pcs::PcsParams};
+use super::{EidosLmcs, GenericStarkConfig, StarkConfig, lmcs_config};
+use crate::{grinding::GrindingSchedule, lmcs::config::LmcsConfig, pcs::PcsParams};
 
 // SHARED TYPES
 // ================================================================================================
@@ -31,7 +31,7 @@ use crate::{lmcs::config::LmcsConfig, pcs::PcsParams};
 /// and `Radix2DitParallel<Felt>` as the DFT. Only the LMCS commitment scheme (`L`) and
 /// Fiat-Shamir challenger (`Ch`) vary by hash function.
 pub type MidenStarkConfig<L, Ch> =
-    GenericStarkConfig<Felt, BinomialExtensionField<Felt, 2>, L, Radix2DitParallel<Felt>, Ch>;
+    GenericStarkConfig<Felt, QuadFelt, L, Radix2DitParallel<Felt>, Ch>;
 
 /// Number of inputs to the Merkle compression function.
 const COMPRESSION_INPUTS: usize = 2;
@@ -53,22 +53,47 @@ pub fn relation_digest(protocol_id: u64, circuit_digest: &Word) -> RelationDiges
     [elements[0], elements[1], elements[2], elements[3]]
 }
 
-/// Observes PCS protocol parameters into the challenger.
+/// Starts a Miden proof transcript by absorbing the PCS geometry and grinding schedule into the
+/// challenger initialized by `config`. The Miden config factories initialize that challenger
+/// with the relation digest.
+pub fn protocol_challenger<SC: StarkConfig<Felt, QuadFelt>>(config: &SC) -> SC::Challenger {
+    let mut challenger = config.challenger();
+    observe_protocol_params(*config.pcs(), config.grinding(), &mut challenger);
+    challenger
+}
+
+/// Absorbs the PCS geometry and the complete grinding schedule.
 ///
-/// Call on a challenger obtained from `config.challenger()` to complete the
-/// domain-separated transcript initialization. The config factories bind the
-/// caller-supplied relation digest into the prototype challenger; this function
-/// adds the actual PCS parameters used by that config.
-pub fn observe_protocol_params(params: &PcsParams, challenger: &mut impl CanObserve<Felt>) {
-    // Observe the eight PCS parameters, including a trailing zero.
-    challenger.observe(Felt::new_unchecked(params.num_queries() as u64));
-    challenger.observe(Felt::new_unchecked(params.query_pow_bits() as u64));
-    challenger.observe(Felt::new_unchecked(params.deep_pow_bits() as u64));
-    challenger.observe(Felt::new_unchecked(params.folding_pow_bits() as u64));
-    challenger.observe(Felt::new_unchecked(params.log_blowup() as u64));
-    challenger.observe(Felt::new_unchecked(params.log_final_degree() as u64));
-    challenger.observe(Felt::new_unchecked(1_u64 << params.log_folding_arity()));
-    challenger.observe(Felt::ZERO);
+/// The first twelve felts are the query count, the query, DEEP, and uniform fold difficulties,
+/// the log blowup, the log remainder cap, the folding arity, the explicit-schedule flag, the
+/// auxiliary, composition, and OOD difficulties, and the explicit schedule length.
+/// A uniform schedule sets the flag and length to zero. An explicit schedule sets the flag to
+/// one and the uniform fold difficulty to zero, then appends one felt per entry in fold order.
+fn observe_protocol_params(
+    params: PcsParams,
+    grinding: &GrindingSchedule,
+    challenger: &mut impl CanObserve<Felt>,
+) {
+    let pcs = grinding.pcs();
+    let folding = pcs.folding();
+    let explicit = folding.per_round_bits();
+    let felt = |value: usize| Felt::new_unchecked(value as u64);
+    challenger.observe(Felt::from_u32(params.num_queries));
+    challenger.observe(felt(pcs.query()));
+    challenger.observe(felt(pcs.deep()));
+    challenger.observe(felt(folding.uniform_bits().unwrap_or(0)));
+    challenger.observe(felt(usize::from(params.log_blowup())));
+    challenger.observe(felt(usize::from(params.log_final_degree())));
+    challenger.observe(felt(1 << params.log_folding_arity()));
+    challenger.observe(felt(usize::from(explicit.is_some())));
+    challenger.observe(felt(grinding.auxiliary()));
+    challenger.observe(felt(grinding.composition()));
+    challenger.observe(felt(grinding.ood()));
+    let entries = explicit.unwrap_or_default();
+    challenger.observe(felt(entries.len()));
+    for &bits in entries {
+        challenger.observe(Felt::from_u8(bits));
+    }
 }
 
 // BLAKE3
@@ -95,14 +120,18 @@ type BlakeChallenger =
 pub type Blake3Config = MidenStarkConfig<BlakeLmcs, BlakeChallenger>;
 
 /// Creates a Blake3_256-based STARK configuration bound to `relation_digest`.
-pub fn blake3_256_config(params: PcsParams, relation_digest: RelationDigest) -> Blake3Config {
+pub fn blake3_256_config(
+    params: PcsParams,
+    grinding: GrindingSchedule,
+    relation_digest: RelationDigest,
+) -> Blake3Config {
     let lmcs = LmcsConfig::new(
         ChainingHasher::new(Blake3Hasher),
         CompressionFunctionFromHasher::new(Blake3Hasher),
     );
     let mut challenger = SerializingChallenger64::from_hasher(vec![], Blake3Hasher);
     challenger.observe_slice(&relation_digest);
-    GenericStarkConfig::new(params, lmcs, Radix2DitParallel::default(), challenger)
+    GenericStarkConfig::new(params, grinding, lmcs, Radix2DitParallel::default(), challenger)
 }
 
 // EIDOS
@@ -116,13 +145,14 @@ pub type EidosConfig = MidenStarkConfig<EidosLmcs, MidenEidosChallenger>;
 /// The caller owns the transcript domain and supplies its registered, typed value.
 pub fn eidos_config(
     params: PcsParams,
+    grinding: GrindingSchedule,
     relation_digest: RelationDigest,
     domain: impl EidosDomain<Encoding = Transcript>,
 ) -> EidosConfig {
     let lmcs = lmcs_config();
     let transcript_init_cv = Eidos::transcript_init_cv(domain);
     let challenger = MidenEidosChallenger::new(transcript_init_cv, relation_digest.into());
-    GenericStarkConfig::new(params, lmcs, Radix2DitParallel::default(), challenger)
+    GenericStarkConfig::new(params, grinding, lmcs, Radix2DitParallel::default(), challenger)
 }
 
 // KECCAK
@@ -161,12 +191,16 @@ pub type KeccakConfig = MidenStarkConfig<KeccakLmcs, KeccakChallenger>;
 ///
 /// Uses the stateful binary sponge with the Keccak permutation and `[Felt; VECTOR_LEN]` packing
 /// for SIMD parallelization.
-pub fn keccak_config(params: PcsParams, relation_digest: RelationDigest) -> KeccakConfig {
+pub fn keccak_config(
+    params: PcsParams,
+    grinding: GrindingSchedule,
+    relation_digest: RelationDigest,
+) -> KeccakConfig {
     let mmcs_sponge = KeccakMmcsSponge::new(KeccakF {});
     let compress = CompressionFunctionFromHasher::new(mmcs_sponge);
     let sponge = SerializingStatefulSponge::new(StatefulSponge::new(KeccakF {}));
     let lmcs = LmcsConfig::new(sponge, compress);
     let mut challenger = SerializingChallenger64::from_hasher(vec![], Keccak256Hash {});
     challenger.observe_slice(&relation_digest);
-    GenericStarkConfig::new(params, lmcs, Radix2DitParallel::default(), challenger)
+    GenericStarkConfig::new(params, grinding, lmcs, Radix2DitParallel::default(), challenger)
 }

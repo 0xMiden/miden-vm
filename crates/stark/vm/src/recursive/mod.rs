@@ -39,7 +39,7 @@ use miden_serde_utils::deserialize_schema_exact;
 use miden_stark::{
     PreprocessedValidationError, StarkConfig, VerifierInstance,
     air::Statement,
-    config::observe_protocol_params,
+    config::protocol_challenger,
     proof::{StarkProof, StarkProofData},
     recursive::advice::{
         AdviceError, MerkleAdvice, append_proof_payload, build_merkle_advice, package_for_request,
@@ -183,13 +183,12 @@ fn build_from_proof_bytes(
     pub_inputs: &PublicInputs,
     claim_commitment: Word,
 ) -> Result<RecursiveVerifierInputs, RecursiveVerifierInputsError> {
-    let config = eidos_config(config::pcs_params(), config::RELATION_DIGEST);
+    let config = eidos_config(config::pcs_params(), config::grinding(), config::RELATION_DIGEST);
 
     let proof = deserialize_proof(proof_bytes)?;
 
     let (public_values, aux_inputs) = pub_inputs.to_air_inputs();
-    let mut challenger = config.challenger();
-    observe_protocol_params(config.pcs(), &mut challenger);
+    let challenger = protocol_challenger(&config);
 
     let statement = Statement::<Felt, Challenge, _>::new(
         MidenMultiAir::new(),
@@ -260,7 +259,7 @@ fn build_advice(
     // The section order below mirrors the consumption-order list in the module doc; both are
     // pinned against the MASM verifier by the stark e2e differential tests.
 
-    let mut advice_stack = security_parameter_words(config.pcs()).to_vec();
+    let mut advice_stack = security_parameter_words(config.pcs(), config.grinding())?.to_vec();
 
     // Final deferred root, loaded by `public_inputs::stage_boundary_inputs`.
     advice_stack.extend_from_slice(pub_inputs.deferred_root().as_ref());
@@ -359,7 +358,8 @@ mod tests {
 
     #[test]
     fn eidos_preprocessed_commitment_matches_recursive_verifier_constant() {
-        let config = eidos_config(config::pcs_params(), config::RELATION_DIGEST);
+        let config =
+            eidos_config(config::pcs_params(), config::grinding(), config::RELATION_DIGEST);
         let statement = Statement::<Felt, Challenge, _>::new(
             MidenMultiAir::new(),
             vec![(0, vec![Felt::ZERO; miden_air::vm::NUM_PUBLIC_VALUES])],
@@ -475,8 +475,8 @@ mod tests {
         assert_eq!(
             digest,
             [
-                22, 205, 53, 144, 42, 118, 197, 91, 246, 128, 247, 36, 82, 227, 108, 189, 167, 67,
-                115, 236, 163, 158, 131, 74, 185, 255, 112, 93, 248, 168, 19, 246
+                60, 109, 91, 55, 108, 67, 144, 1, 137, 237, 54, 229, 27, 137, 225, 61, 182, 126,
+                26, 14, 239, 184, 104, 250, 185, 224, 236, 47, 108, 23, 126, 246
             ],
         );
     }

@@ -6,6 +6,7 @@ use p3_field::{ExtensionField, TwoAdicField};
 
 use crate::{
     domain::LiftedDomain,
+    grinding::FoldingGrinding,
     pcs::fri::FriParams,
     transcript::{TranscriptError, VerifierChannel},
 };
@@ -41,27 +42,28 @@ where
     /// reads the final polynomial. Does not verify low-degree claims;
     /// that validation happens in `FriOracle::test_low_degree`.
     pub(crate) fn read_from_channel<Ch>(
-        params: &FriParams,
+        params: FriParams,
+        folding: &FoldingGrinding,
         domain: &LiftedDomain<F>,
         channel: &mut Ch,
     ) -> Result<Self, TranscriptError>
     where
         Ch: VerifierChannel<F = F, Commitment = Commitment>,
     {
-        let num_rounds = params.num_rounds(domain);
-        let mut rounds = Vec::with_capacity(num_rounds);
+        let difficulties = params.round_difficulties(domain, folding);
+        let mut rounds = Vec::with_capacity(difficulties.len());
 
-        for _ in 0..num_rounds {
+        for bits in difficulties {
             let commitment = channel.receive_commitment()?.clone();
 
-            let pow_witness = channel.grind(params.folding_pow_bits)?;
+            let pow_witness = channel.grind(bits)?;
 
             let beta: EF = channel.sample_algebra_element();
             rounds.push(FriRoundProof { commitment, pow_witness, beta });
         }
 
-        let final_degree = params.final_poly_degree(domain);
-        let final_poly = channel.receive_algebra_slice(final_degree)?;
+        let final_poly_len = params.final_poly_len(domain);
+        let final_poly = channel.receive_algebra_slice(final_poly_len)?;
 
         Ok(Self { rounds, final_poly })
     }
