@@ -7,8 +7,12 @@
 #### Changes
 
 - [BREAKING] Removed the standalone STARK benchmarks and their fixtures from `miden-stark`'s `testing` feature, including the example AIRs and the Keccak and BLAKE3 test configurations.
+- [BREAKING] `miden-vm prove` now writes a deferred proof when the program uses precompiles. Its raw witness can disclose inputs from private advice. Use `prove-complete` to generate a fully STARK-backed proof. `verify` accepts either proof type, `verify-complete` requires a complete proof, and `verify-partial` requires a deferred proof and validates its witness. See [Complete and deferred proofs](docs/src/usage.md#complete-and-deferred-proofs) ([#4272](https://github.com/0xMiden/miden-vm/pull/4272)).
+- [BREAKING] Configure `miden-vm` with `miden-vm.toml`, `--config PATH` and repeatable `--set KEY=VALUE`. Execution and proving limits, display settings and bundle release mode replace their dedicated flags. The CLI now uses Eidos for proving by default. Set `proving.hasher = "blake3-256"` to keep the former hash selection. See the [migration table](docs/src/usage.md#migrating-command-lines) ([#4272](https://github.com/0xMiden/miden-vm/pull/4272)).
 
 #### Fixes
+
+- Fixed `Forest::with_height` panicking with a misleading size message for heights its docs called valid. The bound now matches `Forest::MAX_LEAVES`: heights above 31 on 64-bit targets (30 on 32-bit) panic with a message naming the height bound ([#4262](https://github.com/0xMiden/miden-vm/pull/4262)).
 
 ## v1.0.0-rc.2 (2026-12-04)
 
