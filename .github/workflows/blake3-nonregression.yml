@@ -329,14 +329,14 @@ jobs:
           git worktree add --detach "${WORKTREE_DIR}/baseline" "${BASELINE_SHA}"
           git worktree add --detach "${WORKTREE_DIR}/current" "${CURRENT_SHA}"
 
-      - name: Install missing Blake3 benchmark harness
+      - name: Prepare Blake3 benchmark harnesses with Eidos proofs
         env:
           WORKTREE_DIR: ${{ steps.dirs.outputs.worktree_dir }}
         shell: bash
         run: |
           set -euo pipefail
 
-          install_harness_if_missing() {
+          prepare_harness() {
             local target="$1"
             # Keep the ref's harness because it may target a different public API.
             if [[ ! -f "${target}/benches/blake3-bench/Cargo.toml" ]]; then
@@ -347,10 +347,19 @@ jobs:
             if ! grep -q '"benches/blake3-bench"' "${target}/Cargo.toml"; then
               perl -0pi -e 's/members = \[\n/members = [\n    "benches\/blake3-bench",\n/' "${target}/Cargo.toml"
             fi
+
+            # Older harnesses use Blake3 for both the MASM workload and the proof.
+            # Pin only the proof hash so both revisions measure the same work.
+            local harness="${target}/benches/blake3-bench/src/lib.rs"
+            perl -pi -e 's/(with_hash_fn|with_96_bit_security)\(HashFunction::Blake3_256\)/${1}(HashFunction::Eidos)/g' "${harness}"
+            if ! grep -qE '(with_hash_fn|with_96_bit_security)\(HashFunction::Eidos\)' "${harness}"; then
+              echo "Unable to confirm Eidos proof hashing in ${harness}" >&2
+              exit 1
+            fi
           }
 
-          install_harness_if_missing "${WORKTREE_DIR}/baseline"
-          install_harness_if_missing "${WORKTREE_DIR}/current"
+          prepare_harness "${WORKTREE_DIR}/baseline"
+          prepare_harness "${WORKTREE_DIR}/current"
 
       - name: Run baseline benchmark
         env:

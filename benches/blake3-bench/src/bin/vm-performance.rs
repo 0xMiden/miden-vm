@@ -1,4 +1,4 @@
-//! Measures the Blake3 MASM workload with selectable STARK proof hashes.
+//! Measures the Blake3 MASM workload with Eidos proofs.
 
 use std::{path::PathBuf, time::Instant};
 
@@ -20,8 +20,6 @@ struct Args {
     /// Number of Blake3 invocations in the MASM program.
     #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u32).range(1..))]
     iterations: u32,
-    #[arg(long, default_value = "eidos", value_parser = ["eidos", "blake3-256"])]
-    hash: String,
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
     threads: u32,
     /// Measured proofs after one unmeasured warmup proof.
@@ -48,8 +46,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut fixture = Blake3Fixture::load_from_repo(&root);
     fixture.advice_inputs = AdviceInputs::default()
         .with_stack(AdviceStack::try_from_values([u64::from(args.iterations)])?);
-    let hash = HashFunction::try_from(args.hash.as_str())?;
-    let prover = Prover::new().with_hash_fn(hash);
+    let prover = Prover::new().with_hash_fn(HashFunction::Eidos);
     let verifier = Verifier::new();
 
     let trace = build_trace(execute_for_proving(&fixture));
@@ -94,7 +91,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let result = serde_json::json!({
         "workload": "blake3_1to1",
         "iterations": args.iterations,
-        "proof_hash": args.hash,
+        "proof_hash": "eidos",
         "rayon_threads": rayon::current_num_threads(),
         "warmup_proofs": 1,
         "trace": {

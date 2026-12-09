@@ -3,7 +3,7 @@
 use std::{collections::BTreeSet, hint::black_box};
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use miden_core::mast::{MastNodeExt, SparseMastForest, SparseMastForestBuilder, VisitKind};
+use miden_core::mast::{MastNodeExt, SparseMastForest};
 use miden_core_lib::CoreLibrary;
 
 fn core_lib_sparse_extraction(c: &mut Criterion) {
@@ -50,17 +50,6 @@ fn core_lib_sparse_extraction(c: &mut Criterion) {
                 )
             });
         });
-        if root_count == exports.len() {
-            group.bench_function(BenchmarkId::new("replay_builder", &parameter), |bench| {
-                bench.iter(|| {
-                    let mut builder = SparseMastForestBuilder::new(source.clone());
-                    for &node_id in black_box(&reachable) {
-                        builder.record_visit(node_id, VisitKind::FullVisit);
-                    }
-                    black_box(builder.finalize())
-                });
-            });
-        }
     }
     group.finish();
 }

@@ -156,7 +156,7 @@ pub fn prove_and_verify_once(fixture: &Blake3Fixture) {
 pub fn prove_witness(witness: ExecutionWitness) -> (StackOutputs, ExecutionProof) {
     let stack_outputs = *witness.claim().stack_outputs();
     let proof = Prover::new()
-        .with_hash_fn(HashFunction::Blake3_256)
+        .with_hash_fn(HashFunction::Eidos)
         .prove_full(witness)
         .expect("failed to prove Blake3 benchmark witness");
     (stack_outputs, proof.into())

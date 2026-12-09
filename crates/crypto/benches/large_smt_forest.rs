@@ -1,5 +1,4 @@
-//! This module contains the benchmarks for the large SMT forest, focusing on the performance of key
-//! operations.
+//! Persistent large SMT forest reads, lineage creation, and updates.
 
 mod common;
 
@@ -9,11 +8,10 @@ use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use miden_crypto::{
     Map,
     merkle::smt::{
-        Backend, ForestPersistentBackend, LargeSmtForest, LineageId, PersistentBackendConfig,
+        ForestPersistentBackend, LargeSmtForest, LineageId, PersistentBackendConfig,
         SmtForestUpdateBatch, SmtUpdateBatch, TreeId,
     },
 };
-use miden_field::Word;
 
 use crate::common::{
     config::{DEFAULT_MEASUREMENT_TIME, DEFAULT_SAMPLE_SIZE},
@@ -32,35 +30,36 @@ const TREES_PER_BATCH: usize = 50;
 // SETUP FUNCTIONALITY
 // ================================================================================================
 
-/// The setup for a benchmark over the smt forest.
-#[derive(Debug)]
-struct ForestSetup<B: Backend> {
-    pub forest: LargeSmtForest<B>,
-    _file: Option<tempfile::TempDir>,
+// Drop the database before removing its directory.
+struct ForestSetup {
+    forest: LargeSmtForest<ForestPersistentBackend>,
+    _dir: tempfile::TempDir,
 }
-impl ForestSetup<ForestPersistentBackend> {
-    /// Sets up a new persistent forest as a benchmark setup.
-    fn new_persistent() -> Self {
+
+impl ForestSetup {
+    fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let backend =
             ForestPersistentBackend::load(PersistentBackendConfig::new(dir.path()).unwrap())
                 .unwrap();
         let forest = LargeSmtForest::new(backend).unwrap();
-        let _file = Some(dir);
-
-        Self { forest, _file }
+        Self { forest, _dir: dir }
     }
 }
 
-/// Generates a tree update batch containing `count` entries which may be additions or removals.
-fn generate_tree_update_batch(count: usize) -> SmtUpdateBatch {
-    let entries = generate_smt_entries_sequential(count);
-    SmtUpdateBatch::from(entries.into_iter())
+/// Start with each key as its own value. Sequential updates use the same keys with values
+/// offset by four, so even a batch contained entirely in the initial tree changes every pair.
+fn generate_initial_batch(count: usize) -> SmtUpdateBatch {
+    SmtUpdateBatch::from(generate_test_keys_sequential(count).into_iter().map(|key| (key, key)))
 }
 
-/// Generates a forest update batch containing `count` entries which may be additions or removals
-/// and which are allocated equally over the `lineages` in the forest.
+fn generate_tree_update_batch(count: usize) -> SmtUpdateBatch {
+    SmtUpdateBatch::from(generate_smt_entries_sequential(count).into_iter())
+}
+
+/// Divide the requested number of writes evenly among lineages.
 fn generate_forest_update_batch(lineages: &[LineageId], count: usize) -> SmtForestUpdateBatch {
+    assert!(count.is_multiple_of(lineages.len()));
     let mut updates = SmtForestUpdateBatch::empty();
     for lineage in lineages {
         *updates.operations(*lineage) = generate_tree_update_batch(count / lineages.len());
@@ -80,210 +79,54 @@ fn generate_lineages(count: usize) -> Vec<LineageId> {
 // FOREST WITH PERSISTENT BACKEND
 // ================================================================================================
 
-// Roughly equivalent to large_smt::large_smt_open in functionality.
-benchmark_with_setup_data! {
-    large_smt_forest_persistent_open_full_tree,
-    DEFAULT_MEASUREMENT_TIME,
-    DEFAULT_SAMPLE_SIZE,
-    "large_smt_forest_persistent_open_full_tree",
-    || {
-        let mut setup = ForestSetup::new_persistent();
-        let batch = generate_tree_update_batch(BATCH_SIZE);
-        let lineage = LineageId::new([0x42; 32]);
-        let version = 0;
-        setup.forest.add_lineage(lineage, version, batch).unwrap();
-        let keys = generate_test_keys_sequential(10);
-        let tree = TreeId::new(lineage, version);
-        (setup, keys, tree)
-    },
-    |b: &mut criterion::Bencher, (setup, keys, tree): &(ForestSetup<_>, Vec<Word>, TreeId)| {
-        b.iter(|| {
-            for key in keys {
-                hint::black_box(setup.forest.open(*tree, *key).unwrap());
+fn bench_read<T>(c: &mut Criterion, name: &str, mut read: impl FnMut() -> T) {
+    let mut group = c.benchmark_group(format!("large_smt_forest_persistent_{name}"));
+    group.measurement_time(DEFAULT_MEASUREMENT_TIME);
+    group.sample_size(DEFAULT_SAMPLE_SIZE);
+    group.bench_function("benchmark", |b| b.iter(&mut read));
+    group.finish();
+}
+
+fn bench_reads(c: &mut Criterion) {
+    let mut setup = ForestSetup::new();
+    let lineage = LineageId::new([0x42; 32]);
+    let tree = TreeId::new(lineage, 0);
+    let keys = generate_test_keys_sequential(10);
+    setup
+        .forest
+        .add_lineage(lineage, 0, generate_initial_batch(BATCH_SIZE))
+        .unwrap();
+
+    // Read the same version before and after it moves into the forest's history.
+    for historical in [false, true] {
+        let (lookup, scan) = if historical {
+            let updates = generate_tree_update_batch(BATCH_SIZE);
+            let latest = setup.forest.update_tree(lineage, 1, updates).unwrap();
+            assert_eq!(latest.version(), 1);
+            ("historical_tree", "historical_tree")
+        } else {
+            ("full_tree", "current_tree")
+        };
+
+        bench_read(c, &format!("open_{lookup}"), || {
+            for key in &keys {
+                hint::black_box(setup.forest.open(tree, *key).unwrap());
             }
-        })
+        });
+        bench_read(c, &format!("get_{lookup}"), || {
+            for key in &keys {
+                hint::black_box(setup.forest.get(tree, *key).unwrap());
+            }
+        });
+        bench_read(c, &format!("entry_count_{scan}"), || setup.forest.entry_count(tree).unwrap());
+        bench_read(c, &format!("entries_{scan}"), || {
+            setup.forest.entries(tree).unwrap().map(|e| e.unwrap()).collect::<Vec<_>>()
+        });
     }
 }
 
-// Doesn't have a direct analogue in large SMT, but should be roughly equivalent in performance to
-// large_smt_forest_persistent_open_full_tree above, as the historical portion should not dominate.
-benchmark_with_setup_data! {
-    large_smt_forest_persistent_open_historical_tree,
-    DEFAULT_MEASUREMENT_TIME,
-    DEFAULT_SAMPLE_SIZE,
-    "large_smt_forest_persistent_open_historical_tree",
-    || {
-        let mut setup = ForestSetup::new_persistent();
-        let initial_batch = generate_tree_update_batch(BATCH_SIZE);
-        let lineage = LineageId::new([0x42; 32]);
-        let version = 0;
-        setup.forest.add_lineage(lineage, version, initial_batch).unwrap();
-        let update_batch = generate_tree_update_batch(BATCH_SIZE);
-        setup.forest.update_tree(lineage, 1, update_batch).unwrap();
-
-        let keys = generate_test_keys_sequential(10);
-        let tree = TreeId::new(lineage, version);
-        (setup, keys, tree)
-    },
-    |b: &mut criterion::Bencher, (setup, keys, tree): &(ForestSetup<_>, Vec<Word>, TreeId)| {
-        b.iter(|| {
-            for key in keys {
-                hint::black_box(setup.forest.open(*tree, *key).unwrap());
-            }
-        })
-    },
-}
-
-// Measures iteration over the latest version of a tree (the WithoutHistory fast path).
-benchmark_with_setup_data! {
-    large_smt_forest_persistent_entries_current_tree,
-    DEFAULT_MEASUREMENT_TIME,
-    DEFAULT_SAMPLE_SIZE,
-    "large_smt_forest_persistent_entries_current_tree",
-    || {
-        let mut setup = ForestSetup::new_persistent();
-        let batch = generate_tree_update_batch(BATCH_SIZE);
-        let lineage = LineageId::new([0x42; 32]);
-        let version = 0;
-        setup.forest.add_lineage(lineage, version, batch).unwrap();
-        let tree = TreeId::new(lineage, version);
-        (setup, tree)
-    },
-    |b: &mut criterion::Bencher, (setup, tree): &(ForestSetup<_>, TreeId)| {
-        b.iter(|| {
-            hint::black_box(
-                setup.forest.entries(*tree).unwrap().map(|e| e.unwrap()).collect::<Vec<_>>()
-            );
-        })
-    }
-}
-
-// Measures iteration over a historical version of a tree (the WithHistory state machine path).
-benchmark_with_setup_data! {
-    large_smt_forest_persistent_entries_historical_tree,
-    DEFAULT_MEASUREMENT_TIME,
-    DEFAULT_SAMPLE_SIZE,
-    "large_smt_forest_persistent_entries_historical_tree",
-    || {
-        let mut setup = ForestSetup::new_persistent();
-        let initial_batch = generate_tree_update_batch(BATCH_SIZE);
-        let lineage = LineageId::new([0x42; 32]);
-        let version = 0;
-        setup.forest.add_lineage(lineage, version, initial_batch).unwrap();
-        let update_batch = generate_tree_update_batch(BATCH_SIZE);
-        setup.forest.update_tree(lineage, version + 1, update_batch).unwrap();
-        let tree = TreeId::new(lineage, version);
-        (setup, tree)
-    },
-    |b: &mut criterion::Bencher, (setup, tree): &(ForestSetup<_>, TreeId)| {
-        b.iter(|| {
-            hint::black_box(
-                setup.forest.entries(*tree).unwrap().map(|e| e.unwrap()).collect::<Vec<_>>()
-            );
-        })
-    },
-}
-
-// Roughly equivalent to large_smt::large_smt_get in functionality.
-benchmark_with_setup_data! {
-    large_smt_forest_persistent_get_full_tree,
-    DEFAULT_MEASUREMENT_TIME,
-    DEFAULT_SAMPLE_SIZE,
-    "large_smt_forest_persistent_get_full_tree",
-    || {
-        let mut setup = ForestSetup::new_persistent();
-        let batch = generate_tree_update_batch(BATCH_SIZE);
-        let lineage = LineageId::new([0x42; 32]);
-        let version = 0;
-        setup.forest.add_lineage(lineage, version, batch).unwrap();
-        let keys = generate_test_keys_sequential(10);
-        let tree = TreeId::new(lineage, version);
-        (setup, keys, tree)
-    },
-    |b: &mut criterion::Bencher, (setup, keys, tree): &(ForestSetup<_>, Vec<Word>, TreeId)| {
-        b.iter(|| {
-            for key in keys {
-                hint::black_box(setup.forest.get(*tree, *key).unwrap());
-            }
-        })
-    }
-}
-
-// Benchmarks `get` on a historical tree version.
-benchmark_with_setup_data! {
-    large_smt_forest_persistent_get_historical_tree,
-    DEFAULT_MEASUREMENT_TIME,
-    DEFAULT_SAMPLE_SIZE,
-    "large_smt_forest_persistent_get_historical_tree",
-    || {
-        let mut setup = ForestSetup::new_persistent();
-        let initial_batch = generate_tree_update_batch(BATCH_SIZE);
-        let lineage = LineageId::new([0x42; 32]);
-        let version = 0;
-        setup.forest.add_lineage(lineage, version, initial_batch).unwrap();
-        let update_batch = generate_tree_update_batch(BATCH_SIZE);
-        setup.forest.update_tree(lineage, 1, update_batch).unwrap();
-
-        let keys = generate_test_keys_sequential(10);
-        let tree = TreeId::new(lineage, version);
-        (setup, keys, tree)
-    },
-    |b: &mut criterion::Bencher, (setup, keys, tree): &(ForestSetup<_>, Vec<Word>, TreeId)| {
-        b.iter(|| {
-            for key in keys {
-                hint::black_box(setup.forest.get(*tree, *key).unwrap());
-            }
-        })
-    },
-}
-
-// Measures `entry_count` on the latest version of a tree.
-benchmark_with_setup_data! {
-    large_smt_forest_persistent_entry_count_current_tree,
-    DEFAULT_MEASUREMENT_TIME,
-    DEFAULT_SAMPLE_SIZE,
-    "large_smt_forest_persistent_entry_count_current_tree",
-    || {
-        let mut setup = ForestSetup::new_persistent();
-        let batch = generate_tree_update_batch(BATCH_SIZE);
-        let lineage = LineageId::new([0x42; 32]);
-        let version = 0;
-        setup.forest.add_lineage(lineage, version, batch).unwrap();
-        let tree = TreeId::new(lineage, version);
-        (setup, tree)
-    },
-    |b: &mut criterion::Bencher, (setup, tree): &(ForestSetup<_>, TreeId)| {
-        b.iter(|| {
-            hint::black_box(setup.forest.entry_count(*tree).unwrap());
-        })
-    }
-}
-
-// Measures `entry_count` on a historical version of a tree.
-benchmark_with_setup_data! {
-    large_smt_forest_persistent_entry_count_historical_tree,
-    DEFAULT_MEASUREMENT_TIME,
-    DEFAULT_SAMPLE_SIZE,
-    "large_smt_forest_persistent_entry_count_historical_tree",
-    || {
-        let mut setup = ForestSetup::new_persistent();
-        let initial_batch = generate_tree_update_batch(BATCH_SIZE);
-        let lineage = LineageId::new([0x42; 32]);
-        let version = 0;
-        setup.forest.add_lineage(lineage, version, initial_batch).unwrap();
-        let update_batch = generate_tree_update_batch(BATCH_SIZE);
-        setup.forest.update_tree(lineage, version + 1, update_batch).unwrap();
-        let tree = TreeId::new(lineage, version);
-        (setup, tree)
-    },
-    |b: &mut criterion::Bencher, (setup, tree): &(ForestSetup<_>, TreeId)| {
-        b.iter(|| {
-            hint::black_box(setup.forest.entry_count(*tree).unwrap());
-        })
-    },
-}
-
-// Roughly equivalent to large_smt::large_smt_insert_batch_to_empty_tree in functionality.
+// Return the forest from each timed closure so Criterion closes the database and removes
+// its directory after measurement. Keep only one database open per iteration.
 benchmark_batch! {
     large_smt_forest_persistent_add_lineage,
     &[100, 1_000, 10_000],
@@ -294,46 +137,43 @@ benchmark_batch! {
         b.iter_batched(
             || {
                 let batch = generate_tree_update_batch(entry_count);
-                let setup = ForestSetup::new_persistent();
+                let setup = ForestSetup::new();
                 (setup, batch)
             },
             |(mut setup, batch)| {
-                setup.forest.add_lineage(lineage, version, batch).unwrap()
+                let root = setup.forest.add_lineage(lineage, version, batch).unwrap();
+                (setup, root)
             },
-            BatchSize::LargeInput
+            BatchSize::PerIteration
         )
     },
-    |size| Some(criterion::Throughput::Elements(size as u64))
 }
 
-// Roughly equivalent to large_smt::large_smt_insert_batch_to_populated_tree in functionality.
 benchmark_batch! {
     large_smt_forest_persistent_update_tree,
     &[100, 1_000, 10_000],
     |b: &mut criterion::Bencher, entry_count: usize| {
-        let initial_batch = generate_tree_update_batch(BATCH_SIZE);
+        let initial_batch = generate_initial_batch(BATCH_SIZE);
         let lineage = LineageId::new([0x42; 32]);
         let version = 0;
 
         b.iter_batched(
             || {
-                let mut setup = ForestSetup::new_persistent();
+                let mut setup = ForestSetup::new();
                 setup.forest.add_lineage(lineage, version, initial_batch.clone()).unwrap();
                 let batch = generate_tree_update_batch(entry_count);
                 (setup, batch)
             },
             |(mut setup, batch)| {
-                setup.forest.update_tree(lineage, version + 1, batch).unwrap();
+                let root = setup.forest.update_tree(lineage, version + 1, batch).unwrap();
+                (setup, root)
             },
-            BatchSize::LargeInput
+            BatchSize::PerIteration
         )
     },
-    |size| Some(criterion::Throughput::Elements(size as u64))
 }
 
-// Benchmarks the addition of multiple lineages in a single batch through repeated calls to
-// `add_lineage` and thereby provides a point of comparison for the actual parallel `add_lineage`
-// implementation.
+// Compare repeated single-lineage additions with the batched operation below.
 benchmark_batch! {
     large_smt_forest_persistent_add_lineages_sequential,
     &[10, 100, 1000],
@@ -342,7 +182,7 @@ benchmark_batch! {
 
         b.iter_batched(
             || {
-                let setup = ForestSetup::new_persistent();
+                let setup = ForestSetup::new();
                 let batch = generate_forest_update_batch(&lineages, BATCH_SIZE)
                     .consume()
                     .into_iter()
@@ -354,11 +194,11 @@ benchmark_batch! {
                 for (lineage, batch) in batches {
                     hint::black_box(setup.forest.add_lineage(lineage, 0, batch).unwrap());
                 }
+                setup
             },
-            BatchSize::LargeInput
+            BatchSize::PerIteration
         )
     },
-    |size| Some(criterion::Throughput::Elements(size as u64))
 }
 
 // Benchmarks the addition of multiple lineages in a single batch.
@@ -370,32 +210,30 @@ benchmark_batch! {
 
         b.iter_batched(
             || {
-                let setup = ForestSetup::new_persistent();
+                let setup = ForestSetup::new();
                 let batch = generate_forest_update_batch(&lineages, BATCH_SIZE);
                 (setup, batch)
             },
             |(mut setup, batch)| {
-                hint::black_box(setup.forest.add_lineages(0, batch).unwrap())
+                let roots = setup.forest.add_lineages(0, batch).unwrap();
+                (setup, roots)
             },
-            BatchSize::LargeInput
+            BatchSize::PerIteration
         )
     },
-    |size| Some(criterion::Throughput::Elements(size as u64))
 }
 
-// Has no direct equivalent in the large smt, but should be broadly equivalent work-wise to the
-// large_smt_forest_persistent_update_tree above in time as we try and do as much in parallel as
-// possible.
+// Spread the same number of writes as the single-tree benchmark across 50 lineages.
 benchmark_batch! {
     large_smt_forest_persistent_update_forest,
     &[100, 1_000, 10_000],
     |b: &mut criterion::Bencher, entry_count: usize| {
-        let initial_batch = generate_tree_update_batch(100);
+        let initial_batch = generate_initial_batch(100);
         let lineages = generate_lineages(TREES_PER_BATCH);
 
         b.iter_batched(
             || {
-                let mut setup = ForestSetup::new_persistent();
+                let mut setup = ForestSetup::new();
                 let version = 0;
                 for lineage in &lineages {
                     setup.forest.add_lineage(*lineage, version, initial_batch.clone()).unwrap();
@@ -406,12 +244,12 @@ benchmark_batch! {
                 (setup, batch)
             },
             |(mut setup, batch)| {
-                hint::black_box(setup.forest.update_forest(1, batch).unwrap())
+                let roots = setup.forest.update_forest(1, batch).unwrap();
+                (setup, roots)
             },
-            BatchSize::LargeInput
+            BatchSize::PerIteration
         )
     },
-    |size| Some(criterion::Throughput::Elements(size as u64))
 }
 
 // BENCHMARK RUNS
@@ -419,14 +257,7 @@ benchmark_batch! {
 
 criterion_group!(
     large_smt_forest_persistent_group,
-    large_smt_forest_persistent_open_full_tree,
-    large_smt_forest_persistent_open_historical_tree,
-    large_smt_forest_persistent_get_full_tree,
-    large_smt_forest_persistent_get_historical_tree,
-    large_smt_forest_persistent_entry_count_current_tree,
-    large_smt_forest_persistent_entry_count_historical_tree,
-    large_smt_forest_persistent_entries_current_tree,
-    large_smt_forest_persistent_entries_historical_tree,
+    bench_reads,
     large_smt_forest_persistent_add_lineage,
     large_smt_forest_persistent_add_lineages_sequential,
     large_smt_forest_persistent_add_lineages,

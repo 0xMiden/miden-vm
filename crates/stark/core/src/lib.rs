@@ -114,7 +114,6 @@ pub mod hasher {
 
 /// Shared test support and FRI vector generation.
 ///
-/// Available during `cargo test`; external consumers must enable the `testing` feature. That
-/// feature also exposes hash configurations and example AIRs.
+/// External tests can enable the `testing` feature to access these fixtures.
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

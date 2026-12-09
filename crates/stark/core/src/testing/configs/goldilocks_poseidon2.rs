@@ -5,13 +5,12 @@
 
 use alloc::vec::Vec;
 
-use p3_challenger::DuplexChallenger;
+use p3_challenger::{CanFinalizeDigest, CanObserve, DuplexChallenger};
 #[cfg(test)]
 use p3_dft::Radix2DitParallel;
 #[cfg(test)]
 use p3_field::{BasedVectorSpace, PrimeCharacteristicRing};
 use p3_goldilocks::Poseidon2Goldilocks;
-#[cfg(test)]
 use p3_matrix::dense::RowMajorMatrix;
 use p3_symmetric::{Hash, TruncatedPermutation};
 use rand::{SeedableRng, rngs::SmallRng};
@@ -21,7 +20,8 @@ pub use super::{Felt, PackedFelt, PackedQuadFelt, QuadFelt};
 use crate::air::{ProverStatement, Statement};
 use crate::{
     air::{LiftedAir, MultiAir},
-    testing::TEST_SEED,
+    lmcs::Lmcs as LmcsTrait,
+    testing::params::TEST_SEED,
 };
 
 // =============================================================================
@@ -82,7 +82,36 @@ pub(crate) fn test_challenger() -> Challenger {
 pub(crate) type Lmcs =
     crate::lmcs::config::LmcsConfig<PackedFelt, PackedFelt, Sponge, Compress, WIDTH, DIGEST>;
 
-crate::testing::define_lmcs_test_helpers!();
+pub type TestTree = <Lmcs as LmcsTrait>::Tree<RowMajorMatrix<Felt>>;
+pub type TestCommitment = <Lmcs as LmcsTrait>::Commitment;
+pub type TestTranscriptData = crate::transcript::TranscriptData<Felt, TestCommitment>;
+pub type TestDigest = <Challenger as CanFinalizeDigest>::Digest;
+pub type TestProverChannel = crate::transcript::ProverTranscript<Felt, TestCommitment, Challenger>;
+pub type TestVerifierChannel<'a> =
+    crate::transcript::VerifierTranscript<'a, Felt, TestCommitment, Challenger>;
+
+pub fn prover_channel() -> TestProverChannel {
+    crate::transcript::ProverTranscript::new(test_challenger())
+}
+
+pub fn prover_channel_with_commitment(commitment: &TestCommitment) -> TestProverChannel {
+    let mut challenger = test_challenger();
+    challenger.observe(*commitment);
+    crate::transcript::ProverTranscript::new(challenger)
+}
+
+pub fn verifier_channel(data: &TestTranscriptData) -> TestVerifierChannel<'_> {
+    crate::transcript::VerifierTranscript::from_data(test_challenger(), data)
+}
+
+pub fn verifier_channel_with_commitment<'a>(
+    data: &'a TestTranscriptData,
+    commitment: &TestCommitment,
+) -> TestVerifierChannel<'a> {
+    let mut challenger = test_challenger();
+    challenger.observe(*commitment);
+    crate::transcript::VerifierTranscript::from_data(challenger, data)
+}
 
 /// Create a test LMCS instance.
 #[cfg(test)]
