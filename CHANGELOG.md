@@ -4,6 +4,8 @@
 
 #### Features
 
+- Added `RocksDbStorage::recompute_counts` to repair stored leaf and entry counts ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
+
 #### Changes
 
 - [BREAKING] Added native grinding before LogUp, constraint composition, and OOD sampling, plus per-fold FRI grinding. The MVM and PVM verifier roots changed ([#4278](https://github.com/0xMiden/miden-vm/pull/4278)).
@@ -15,6 +17,13 @@
 
 - [BREAKING] At some trace heights, the last full FRI fold enforced a weaker degree bound than the trace required. Proving, verification, and proof parsing now reject those heights with `FoldingExceedsDegree`, replacing the constructor's `FinalDegreeUnreachable` check. Both deployed presets satisfy `PcsParams::supports_every_trace_height` ([#4278](https://github.com/0xMiden/miden-vm/pull/4278)).
 - Fixed `Forest::with_height` panicking with a misleading size message for heights its docs called valid. The bound now matches `Forest::MAX_LEAVES`: heights above 31 on 64-bit targets (30 on 32-bit) panic with a message naming the height bound ([#4262](https://github.com/0xMiden/miden-vm/pull/4262)).
+- Fixed RocksDB leaf and entry counts for partial bulk writes, leaf removals, single-key edits involving stored zero values, and incremental batches. Storage writes treat a leaf with no entries as a removal. `RocksDbStorage::apply` rejects count underflow and overflow before writing ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
+- Fixed `RocksDbStorage::insert_value` to return `StorageError::Leaf` when a new key would exceed the leaf's capacity ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
+- Fixed `RocksDbStorage::apply` to reject a batch that stores a subtree at an index other than its root ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
+- Fixed RocksDB inner-node operations at leaf depth and subtree operations at unsupported root depths to return `StorageError::Unsupported` ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
+- Fixed RocksDB subtree writes to remove the cached root hash when a top-level subtree loses its root node ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
+- [BREAKING] Added `LargeSmtError::InconsistentStorage`. `LargeSmt::new` rejects nonzero counts in storage with no leaves. `load` and `load_with_root` check the stored counts against leaf presence and capacity, and require top-level subtree roots when leaves are present ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
+- Fixed `MemoryStorage` and `RocksDbStorage` to reject keys and leaves written at the wrong index and report misplaced leaves on reads ([#4294](https://github.com/0xMiden/miden-vm/pull/4294)).
 
 ## v1.0.0-rc.2 (2026-12-04)
 
@@ -23,7 +32,6 @@
 - Added `seal_and_commit` and `seal_preprocessed_and_commit` to encrypt with EcGFp5/Eidos and return the envelope commitment. Added `commit_envelope` to compute the same commitment from an envelope in memory. Rust callers use `Envelope::to_commitment` ([#4245](https://github.com/0xMiden/miden-vm/pull/4245)).
 - [BREAKING] Added sparse MAST extraction from local procedure roots with a predicate for known procedures. Dense conversion deduplicates local procedures by digest, represents unresolved digests as externals, and returns the source-to-dense node ID mapping. Exhaustive matches on `MastForestError` must handle the new `ExternalProcedureRoot` variant ([#4251](https://github.com/0xMiden/miden-vm/pull/4251)).
 - Added `Processor` for synchronous, asynchronous, and resumable VM execution. Record a witness for local or remote proving ([#4232](https://github.com/0xMiden/miden-vm/pull/4232)).
-- Added `RocksDbStorage::recompute_counts` to repair stored leaf and entry counts ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
 
 #### Changes
 
@@ -76,14 +84,7 @@
 - Fixed `LargeSmt` to leave the tree unchanged if writing a batch or mutation set to storage fails ([#4286](https://github.com/0xMiden/miden-vm/pull/4286)).
 - Fixed `LargeSmt` to return `TooManyLeafEntries` when an insertion, batch, or mutation set would exceed a leaf's capacity ([#4286](https://github.com/0xMiden/miden-vm/pull/4286)).
 - Fixed `Subtree` lookups and mutations that could use the wrong node for an index outside the subtree. These calls now panic in all builds ([#4290](https://github.com/0xMiden/miden-vm/pull/4290)).
-- Fixed RocksDB leaf and entry counts for partial bulk writes, leaf removals, single-key edits involving stored zero values, and incremental batches. Storage writes treat a leaf with no entries as a removal. `RocksDbStorage::apply` rejects count underflow and overflow before writing ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
-- Fixed `RocksDbStorage::insert_value` to return `StorageError::Leaf` when a new key would exceed the leaf's capacity ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
-- Fixed `RocksDbStorage::apply` to reject a batch that stores a subtree at an index other than its root ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
-- Fixed RocksDB inner-node operations at leaf depth and subtree operations at unsupported root depths to return `StorageError::Unsupported` ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
-- Fixed RocksDB subtree writes to remove the cached root hash when a top-level subtree loses its root node ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
-- [BREAKING] Added `LargeSmtError::InconsistentStorage`. `LargeSmt::new` rejects nonzero counts in storage with no leaves. `load` and `load_with_root` check the stored counts against leaf presence and capacity, and require top-level subtree roots when leaves are present ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
 - Fixed `LargeSmt::insert` and `LargeSmt::with_entries` to return errors from storage reads and writes ([#4292](https://github.com/0xMiden/miden-vm/pull/4292)).
-- Fixed `MemoryStorage` and `RocksDbStorage` to reject keys and leaves written at the wrong index and report misplaced leaves on reads ([#4294](https://github.com/0xMiden/miden-vm/pull/4294)).
 
 ## v0.36.7 (2026-12-03)
 
