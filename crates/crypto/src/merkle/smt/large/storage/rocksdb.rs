@@ -10,7 +10,7 @@ use rocksdb::{
 
 use super::{
     SmtStorage, SmtStorageReader, StorageError, StorageResult, StorageUpdateParts, StorageUpdates,
-    SubtreeUpdate,
+    SubtreeUpdate, subtree_root_for_inner_node,
 };
 use crate::{
     EMPTY_WORD, Word,
@@ -18,7 +18,7 @@ use crate::{
         NodeIndex,
         smt::{
             InnerNode, Map, SmtLeaf,
-            large::{IN_MEMORY_DEPTH, LargeSmt, subtree::Subtree},
+            large::{IN_MEMORY_DEPTH, subtree::Subtree},
             persistent_hash::ensure_hash_scheme,
         },
     },
@@ -48,7 +48,7 @@ const METADATA_CF: &str = "metadata";
 /// rebuilding.
 const IN_MEM_DEPTH_CF: &str = "in_mem_depth";
 
-/// The key used in the `METADATA_CF` column family to store the total count of non-empty leaves.
+/// The key used in the `METADATA_CF` column family to store the number of stored leaf rows.
 const LEAF_COUNT_KEY: &[u8] = b"leaf_count";
 /// The key used in the `METADATA_CF` column family to store the total count of key-value entries.
 const ENTRY_COUNT_KEY: &[u8] = b"entry_count";
@@ -58,24 +58,18 @@ const ENTRY_COUNT_KEY: &[u8] = b"entry_count";
 
 /// A RocksDB-backed persistent storage implementation for a Sparse Merkle Tree (SMT).
 ///
-/// Implements the `SmtStorage` trait, providing durable storage for SMT components
-/// including leaves, subtrees (for deeper parts of the tree), and metadata like the SMT root
-/// and counts. It leverages RocksDB column families to organize data:
-/// - `LEAVES_CF` ("leaves"): Stores `SmtLeaf` data, keyed by their logical u64 index.
-/// - `SUBTREE_16_CF` ("st16"): Stores serialized `Subtree` data at depth 16, keyed by their root
-///   `NodeIndex`.
-/// - `SUBTREE_24_CF` ("st24"): Stores serialized `Subtree` data at depth 24, keyed by their root
-///   `NodeIndex`.
-/// - `SUBTREE_32_CF` ("st32"): Stores serialized `Subtree` data at depth 32, keyed by their root
-///   `NodeIndex`.
-/// - `SUBTREE_40_CF` ("st40"): Stores serialized `Subtree` data at depth 40, keyed by their root
-///   `NodeIndex`.
-/// - `SUBTREE_48_CF` ("st48"): Stores serialized `Subtree` data at depth 48, keyed by their root
-///   `NodeIndex`.
-/// - `SUBTREE_56_CF` ("st56"): Stores serialized `Subtree` data at depth 56, keyed by their root
-///   `NodeIndex`.
-/// - `METADATA_CF` ("metadata"): Stores overall SMT metadata such as the current root hash, total
-///   leaf count, and total entry count.
+/// Serialize writes across handles to the same database. Cloned handles share the stored leaves
+/// and counts, and a writer may read both before committing its batch. Use [`SmtStorage::reader`]
+/// for a consistent snapshot across reads.
+///
+/// The database uses the following column families.
+///
+/// - `leaves` stores each serialized [`SmtLeaf`] under its leaf index.
+/// - `st16`, `st24`, `st32`, `st40`, `st48`, and `st56` store serialized subtrees at the
+///   corresponding root depths, keyed by the root's position at that depth.
+/// - `in_mem_depth` stores the subtree root hashes used to rebuild the in-memory top of the tree.
+/// - `metadata` stores the leaf and entry counts.
+/// - The default column family stores the hash-scheme marker checked by [`Self::open`].
 #[derive(Debug, Clone)]
 pub struct RocksDbStorage {
     db: Arc<DB>,
@@ -242,6 +236,43 @@ impl RocksDbStorage {
         Ok(storage)
     }
 
+    /// Recomputes the leaf and entry counts from the stored leaves and returns
+    /// `(leaf_count, entry_count)`.
+    ///
+    /// Keep other writers idle until the recount finishes. The scan reads every leaf and
+    /// replaces both counts in one batch after the scan succeeds.
+    ///
+    /// # Errors
+    /// - [`StorageError::BadKeyLen`] or [`StorageError::Value`] if a leaf key or value cannot be
+    ///   decoded.
+    /// - [`StorageError::Unsupported`] if a required column family is missing, the entry count
+    ///   exceeds `usize::MAX`, or a stored leaf is empty. For an empty leaf, remove the row at the
+    ///   reported index with [`SmtStorage::remove_leaf`] before retrying.
+    /// - [`StorageError::Backend`] if a RocksDB read or write fails.
+    pub fn recompute_counts(&mut self) -> StorageResult<(usize, usize)> {
+        let (mut leaf_count, mut entry_count) = (0usize, 0usize);
+        for row in self.iter_leaves()? {
+            let (index, leaf) = row?;
+            let entries = leaf.num_entries();
+            if entries == 0 {
+                return Err(StorageError::Unsupported(format!(
+                    "remove the empty leaf at index {index} before recomputing counts"
+                )));
+            }
+            entry_count = entry_count.checked_add(entries).ok_or_else(|| {
+                StorageError::Unsupported("entry count exceeds usize::MAX".into())
+            })?;
+            // Each counted leaf contributes an entry, so leaf_count cannot exceed entry_count.
+            leaf_count += 1;
+        }
+
+        let metadata_cf = self.cf_handle(METADATA_CF)?;
+        let mut batch = WriteBatch::default();
+        put_counts(&mut batch, metadata_cf, leaf_count, entry_count);
+        self.write_batch(batch)?;
+        Ok((leaf_count, entry_count))
+    }
+
     /// Syncs the RocksDB database to disk.
     ///
     /// This ensures that all data is persisted to disk.
@@ -271,6 +302,73 @@ impl RocksDbStorage {
         Ok(())
     }
 
+    /// Counts the rows and entries that will remain after replacing the leaves at `indices`.
+    /// Removed rows contribute to the old counts only and are omitted from `new_leaves`.
+    fn counts_after_replacing_leaves<'a>(
+        &self,
+        indices: impl Iterator<Item = u64>,
+        new_leaves: impl Iterator<Item = &'a SmtLeaf>,
+    ) -> StorageResult<(usize, usize)> {
+        let (mut added_leaves, mut added_entries) = (0, 0);
+        for leaf in new_leaves {
+            added_leaves += 1;
+            added_entries += leaf.num_entries();
+        }
+        // Bulk construction starts with an empty store, so there are no previous leaves to read.
+        if !self.has_leaves()? {
+            return Ok((added_leaves, added_entries));
+        }
+
+        let (mut removed_leaves, mut removed_entries) = (0, 0);
+        let indices: Vec<_> = indices.collect();
+        for leaf in self.get_leaves(&indices)?.into_iter().flatten() {
+            removed_leaves += 1;
+            removed_entries += leaf.num_entries();
+        }
+        Ok((
+            count_after_replacement("leaves", self.leaf_count()?, removed_leaves, added_leaves)?,
+            count_after_replacement(
+                "entries",
+                self.entry_count()?,
+                removed_entries,
+                added_entries,
+            )?,
+        ))
+    }
+
+    /// Writes one leaf change and its updated counts in one batch. `previous_entries` is
+    /// `None` for an absent row and `Some(0)` for a stored empty leaf.
+    fn write_leaf_change(
+        &mut self,
+        index: u64,
+        previous_entries: Option<usize>,
+        updated_leaf: Option<&SmtLeaf>,
+    ) -> StorageResult<()> {
+        let leaf_count = count_after_replacement(
+            "leaves",
+            self.leaf_count()?,
+            usize::from(previous_entries.is_some()),
+            usize::from(updated_leaf.is_some()),
+        )?;
+        let entry_count = count_after_replacement(
+            "entries",
+            self.entry_count()?,
+            previous_entries.unwrap_or(0),
+            updated_leaf.map_or(0, SmtLeaf::num_entries),
+        )?;
+
+        let cf = self.cf_handle(LEAVES_CF)?;
+        let metadata_cf = self.cf_handle(METADATA_CF)?;
+        let key = Self::index_db_key(index);
+        let mut batch = WriteBatch::default();
+        match updated_leaf {
+            Some(leaf) => batch.put_cf(cf, key, leaf.to_bytes()),
+            None => batch.delete_cf(cf, key),
+        }
+        put_counts(&mut batch, metadata_cf, leaf_count, entry_count);
+        self.write_batch(batch)
+    }
+
     fn write_options(&self) -> WriteOptions {
         let mut write_opts = WriteOptions::default();
         write_opts.set_sync(self.should_sync_writes());
@@ -292,87 +390,48 @@ impl RocksDbStorage {
         index.to_be_bytes()
     }
 
-    /// Converts a `NodeIndex` (for a subtree root) into a `KeyBytes` for use as a RocksDB key.
-    /// The `KeyBytes` is a wrapper around a 8-byte value with a variable-length prefix.
-    #[inline(always)]
-    fn subtree_db_key(index: NodeIndex) -> KeyBytes {
-        let keep = match index.depth() {
-            16 => 2,
-            24 => 3,
-            32 => 4,
-            40 => 5,
-            48 => 6,
-            56 => 7,
-            d => panic!("unsupported depth {d}"),
-        };
-        KeyBytes::new(index.position(), keep)
-    }
-
     /// Retrieves a handle to a RocksDB column family by its name.
     ///
     /// # Errors
-    /// Returns `StorageError::Backend` if the column family with the given `name` does not
-    /// exist.
+    /// Returns [`StorageError::Unsupported`] if the named column family is missing.
     fn cf_handle(&self, name: &str) -> StorageResult<&rocksdb::ColumnFamily> {
-        self.db
-            .cf_handle(name)
-            .ok_or_else(|| StorageError::Unsupported(format!("unknown column family `{name}`")))
-    }
-
-    /* helper: CF handle from NodeIndex ------------------------------------- */
-    #[inline(always)]
-    fn subtree_cf(&self, index: NodeIndex) -> &rocksdb::ColumnFamily {
-        let name = cf_for_depth(index.depth());
-        self.cf_handle(name).expect("CF handle missing")
+        column_family(&self.db, name)
     }
 }
 
 impl SmtStorageReader for RocksDbStorage {
-    /// Retrieves the total count of non-empty leaves from the `METADATA_CF` column family.
-    /// Returns 0 if the count is not found.
+    /// Returns the number of stored leaf rows, or zero if the metadata key is absent.
     ///
     /// # Errors
-    /// - `StorageError::Backend`: If the metadata column family is missing or a RocksDB error
-    ///   occurs.
-    /// - `StorageError::BadValueLen`: If the retrieved count bytes are invalid.
+    /// - [`StorageError::BadValueLen`] if the stored count is not eight bytes.
+    /// - [`StorageError::Unsupported`] if the metadata column family is missing.
+    /// - [`StorageError::Backend`] if the read fails.
     fn leaf_count(&self) -> StorageResult<usize> {
         let cf = self.cf_handle(METADATA_CF)?;
-        self.db.get_cf(cf, LEAF_COUNT_KEY)?.map_or(Ok(0), |bytes| {
-            let arr: [u8; 8] =
-                bytes.as_slice().try_into().map_err(|_| StorageError::BadValueLen {
-                    what: "leaf count",
-                    expected: 8,
-                    found: bytes.len(),
-                })?;
-            Ok(usize::from_be_bytes(arr))
-        })
+        self.db
+            .get_cf(cf, LEAF_COUNT_KEY)?
+            .map_or(Ok(0), |bytes| read_count("leaf count", &bytes))
     }
 
-    /// Retrieves the total count of key-value entries from the `METADATA_CF` column family.
-    /// Returns 0 if the count is not found.
+    /// Returns the number of key-value entries, or zero if the metadata key is absent.
     ///
     /// # Errors
-    /// - `StorageError::Backend`: If the metadata column family is missing or a RocksDB error
-    ///   occurs.
-    /// - `StorageError::BadValueLen`: If the retrieved count bytes are invalid.
+    /// - [`StorageError::BadValueLen`] if the stored count is not eight bytes.
+    /// - [`StorageError::Unsupported`] if the metadata column family is missing.
+    /// - [`StorageError::Backend`] if the read fails.
     fn entry_count(&self) -> StorageResult<usize> {
         let cf = self.cf_handle(METADATA_CF)?;
-        self.db.get_cf(cf, ENTRY_COUNT_KEY)?.map_or(Ok(0), |bytes| {
-            let arr: [u8; 8] =
-                bytes.as_slice().try_into().map_err(|_| StorageError::BadValueLen {
-                    what: "entry count",
-                    expected: 8,
-                    found: bytes.len(),
-                })?;
-            Ok(usize::from_be_bytes(arr))
-        })
+        self.db
+            .get_cf(cf, ENTRY_COUNT_KEY)?
+            .map_or(Ok(0), |bytes| read_count("entry count", &bytes))
     }
 
-    /// Retrieves a single SMT leaf node by its logical `index` from the `LEAVES_CF` column family.
+    /// Retrieves the leaf at `index`, or returns `None` if the row is absent.
     ///
     /// # Errors
-    /// - `StorageError::Backend`: If the leaves column family is missing or a RocksDB error occurs.
-    /// - `StorageError::DeserializationError`: If the retrieved leaf data is corrupt.
+    /// - [`StorageError::Unsupported`] if the leaves column family is missing.
+    /// - [`StorageError::Backend`] if a RocksDB read fails.
+    /// - [`StorageError::Value`] if the stored leaf cannot be decoded.
     fn get_leaf(&self, index: u64) -> StorageResult<Option<SmtLeaf>> {
         let cf = self.cf_handle(LEAVES_CF)?;
         let key = Self::index_db_key(index);
@@ -388,8 +447,9 @@ impl SmtStorageReader for RocksDbStorage {
     /// Retrieves multiple SMT leaf nodes by their logical `indices` using RocksDB's `multi_get_cf`.
     ///
     /// # Errors
-    /// - `StorageError::Backend`: If the leaves column family is missing or a RocksDB error occurs.
-    /// - `StorageError::DeserializationError`: If any retrieved leaf data is corrupt.
+    /// - [`StorageError::Unsupported`] if the leaves column family is missing.
+    /// - [`StorageError::Backend`] if a RocksDB read fails.
+    /// - [`StorageError::Value`] if any retrieved leaf data is corrupt.
     fn get_leaves(&self, indices: &[u64]) -> StorageResult<Vec<Option<SmtLeaf>>> {
         let cf = self.cf_handle(LEAVES_CF)?;
         let db_keys: Vec<[u8; 8]> = indices.iter().map(|&idx| Self::index_db_key(idx)).collect();
@@ -407,35 +467,24 @@ impl SmtStorageReader for RocksDbStorage {
             .collect()
     }
 
-    /// Returns true if the storage has any leaves.
+    /// Returns true if the storage contains a leaf row, even if the stored count is stale.
     ///
     /// # Errors
     /// Returns `StorageError` if the storage read operation fails.
     fn has_leaves(&self) -> StorageResult<bool> {
-        Ok(self.leaf_count()? > 0)
+        let cf = self.cf_handle(LEAVES_CF)?;
+        has_leaf_row(self.db.raw_iterator_cf(cf))
     }
 
-    /// Batch-retrieves multiple subtrees from RocksDB by their node indices.
+    /// Retrieves the subtree rooted at `index`, or `None` if it is absent.
     ///
-    /// This method groups requests by subtree depth into column family buckets,
-    /// then performs parallel `multi_get` operations to efficiently retrieve
-    /// all subtrees. Results are deserialized and placed in the same order as
-    /// the input indices.
-    ///
-    /// Note: Retrieval is performed in parallel. If multiple errors occur (e.g.,
-    /// deserialization or backend errors), only the first one encountered is returned.
-    /// Other errors will be discarded.
-    ///
-    /// # Parameters
-    /// - `indices`: A slice of subtree root indices to retrieve.
-    ///
-    /// # Returns
-    /// - A `Vec<Option<Subtree>>` where each index corresponds to the original input.
-    /// - `Ok(...)` if all fetches succeed.
-    /// - `Err(StorageError)` if any RocksDB access or deserialization fails.
+    /// # Errors
+    /// - [`StorageError::Unsupported`] if there is no column family for the root depth.
+    /// - [`StorageError::Subtree`] if the stored subtree cannot be decoded.
+    /// - [`StorageError::Backend`] if the RocksDB read fails.
     fn get_subtree(&self, index: NodeIndex) -> StorageResult<Option<Subtree>> {
-        let cf = self.subtree_cf(index);
-        let key = Self::subtree_db_key(index);
+        let (column, key) = SubtreeColumn::address(index)?;
+        let cf = self.cf_handle(column)?;
         match self.db.get_cf(cf, key)? {
             Some(bytes) => {
                 let subtree = Subtree::from_vec(index, &bytes)?;
@@ -445,99 +494,30 @@ impl SmtStorageReader for RocksDbStorage {
         }
     }
 
-    /// Batch-retrieves multiple subtrees from RocksDB by their node indices.
+    /// Returns one subtree per requested index, in input order, with `None` for each missing row.
     ///
-    /// This method groups requests by subtree depth into column family buckets,
-    /// then performs parallel `multi_get` operations to efficiently retrieve
-    /// all subtrees. Results are deserialized and placed in the same order as
-    /// the input indices.
+    /// Reads from different column families run in parallel. Use [`SmtStorage::reader`] when all
+    /// subtrees must come from the same point in time.
     ///
-    /// # Parameters
-    /// - `indices`: A slice of subtree root indices to retrieve.
-    ///
-    /// # Returns
-    /// - A `Vec<Option<Subtree>>` where each index corresponds to the original input.
-    /// - `Ok(...)` if all fetches succeed.
-    /// - `Err(StorageError)` if any RocksDB access or deserialization fails.
+    /// # Errors
+    /// Returns an error if a root depth is unsupported, a required column family is missing, or
+    /// a read or subtree decode fails. If several parallel reads fail, any one of their errors
+    /// may be returned.
     fn get_subtrees(&self, indices: &[NodeIndex]) -> StorageResult<Vec<Option<Subtree>>> {
-        use p3_maybe_rayon::prelude::*;
-
-        let mut depth_buckets: [Vec<(usize, NodeIndex)>; 6] = Default::default();
-
-        for (original_index, &node_index) in indices.iter().enumerate() {
-            let depth = node_index.depth();
-            let bucket_index = match depth {
-                56 => 0,
-                48 => 1,
-                40 => 2,
-                32 => 3,
-                24 => 4,
-                16 => 5,
-                _ => {
-                    return Err(StorageError::Unsupported(format!(
-                        "unsupported subtree depth {depth}"
-                    )));
-                },
-            };
-            depth_buckets[bucket_index].push((original_index, node_index));
-        }
-        let mut results = vec![None; indices.len()];
-
-        // Process depth buckets in parallel
-        let bucket_results: StorageResult<Vec<_>> = depth_buckets
-            .into_par_iter()
-            .enumerate()
-            .filter(|(_, bucket)| !bucket.is_empty())
-            .map(|(bucket_index, bucket)| -> StorageResult<Vec<(usize, Option<Subtree>)>> {
-                let depth = LargeSmt::<RocksDbStorage>::SUBTREE_DEPTHS[bucket_index];
-                let cf = self.cf_handle(cf_for_depth(depth))?;
-                let keys: Vec<_> =
-                    bucket.iter().map(|(_, idx)| Self::subtree_db_key(*idx)).collect();
-
-                let db_results = self.db.multi_get_cf(keys.iter().map(|k| (cf, k.as_ref())));
-
-                // Process results for this bucket
-                bucket
-                    .into_iter()
-                    .zip(db_results)
-                    .map(|((original_index, node_index), db_result)| {
-                        let subtree = match db_result {
-                            Ok(Some(bytes)) => Some(Subtree::from_vec(node_index, &bytes)?),
-                            Ok(None) => None,
-                            Err(e) => return Err(e.into()),
-                        };
-                        Ok((original_index, subtree))
-                    })
-                    .collect()
-            })
-            .collect();
-
-        // Flatten results and place them in correct positions
-        for bucket_result in bucket_results? {
-            for (original_index, subtree) in bucket_result {
-                results[original_index] = subtree;
-            }
-        }
-
-        Ok(results)
+        read_subtrees(&self.db, indices, &ReadOptions::default())
     }
 
     /// Retrieves a single inner node (non-leaf node) from within a Subtree.
     ///
-    /// This method is intended for accessing nodes at depths greater than or equal to
-    /// `IN_MEMORY_DEPTH`. It first finds the appropriate Subtree containing the `index`, then
-    /// delegates to `Subtree::get_inner_node()`.
+    /// Finds the subtree containing `index` and delegates to `Subtree::get_inner_node()`.
+    /// Stored inner nodes occupy depths `IN_MEMORY_DEPTH..SMT_DEPTH`.
     ///
     /// # Errors
-    /// - `StorageError::Backend`: If `index.depth() < IN_MEMORY_DEPTH`, or if RocksDB errors occur.
-    /// - `StorageError::Value`: If the containing Subtree data is corrupt.
+    /// - [`StorageError::Unsupported`] if `index.depth()` is outside `IN_MEMORY_DEPTH..SMT_DEPTH`.
+    /// - [`StorageError::Backend`] if a RocksDB operation fails.
+    /// - [`StorageError::Subtree`] if the stored subtree cannot be decoded.
     fn get_inner_node(&self, index: NodeIndex) -> StorageResult<Option<InnerNode>> {
-        if index.depth() < IN_MEMORY_DEPTH {
-            return Err(StorageError::Unsupported(
-                "Cannot get inner node from upper part of the tree".into(),
-            ));
-        }
-        let subtree_root_index = Subtree::find_subtree_root(index);
+        let subtree_root_index = subtree_root_for_inner_node(index)?;
         Ok(self
             .get_subtree(subtree_root_index)?
             .and_then(|subtree| subtree.get_inner_node(index)))
@@ -565,29 +545,18 @@ impl SmtStorageReader for RocksDbStorage {
 
     /// Returns an iterator over all `Subtree` instances across all subtree column families.
     ///
-    /// The iterator uses a RocksDB snapshot and iterates in lexicographical order of keys
-    /// (subtree root NodeIndex) across all depth column families (24, 32, 40, 48, 56).
-    /// Errors during iteration (e.g., deserialization issues) are returned as iterator items.
+    /// Visits depths 16, 24, 32, 40, 48, and 56 in order and reads each column family in key
+    /// order. For a consistent view across all depths, use a snapshot from [`Self::reader`].
+    /// Read and decoding errors are returned as iterator items.
     ///
     /// # Errors
-    /// - `StorageError::Backend`: If any subtree column family is missing or a RocksDB error occurs
-    ///   during iterator creation.
+    /// Returns [`StorageError::Unsupported`] if a subtree column family is missing.
     fn iter_subtrees(
         &self,
     ) -> StorageResult<Box<dyn Iterator<Item = StorageResult<Subtree>> + '_>> {
-        // All subtree column family names in order
-        const SUBTREE_CFS: [&str; 6] = [
-            SUBTREE_16_CF,
-            SUBTREE_24_CF,
-            SUBTREE_32_CF,
-            SUBTREE_40_CF,
-            SUBTREE_48_CF,
-            SUBTREE_56_CF,
-        ];
-
         let mut cf_handles = Vec::new();
-        for cf_name in SUBTREE_CFS {
-            cf_handles.push(self.cf_handle(cf_name)?);
+        for column in SubtreeColumn::ALL {
+            cf_handles.push(self.cf_handle(column.name)?);
         }
 
         Ok(Box::new(RocksDbSubtreeIterator::new(&self.db, cf_handles)))
@@ -626,10 +595,12 @@ impl SmtStorage for RocksDbStorage {
     }
 
     /// Inserts a key-value pair into the SMT leaf at the specified logical `index`.
+    /// Returns the previous value associated with `key`, if any. Replacing a stored value,
+    /// including `EMPTY_WORD`, preserves the entry count.
     ///
     /// This operation involves:
     /// 1. Retrieving the current leaf (if any) at `index`.
-    /// 2. Inserting the new key-value pair into the leaf.
+    /// 2. Inserting the key or replacing its existing value.
     /// 3. Updating the leaf and entry counts in the metadata column family.
     /// 4. Writing all changes (leaf data, counts) to RocksDB in a single batch.
     ///
@@ -637,59 +608,24 @@ impl SmtStorage for RocksDbStorage {
     /// persisting the corresponding inner nodes.
     ///
     /// # Errors
-    /// - `StorageError::Backend`: If column families are missing or a RocksDB error occurs.
-    /// - `StorageError::DeserializationError`: If existing leaf data is corrupt.
+    /// - [`StorageError::Leaf`] if adding a new key would exceed the leaf's capacity.
+    /// - [`StorageError::Value`] if the stored leaf cannot be decoded.
+    /// - [`StorageError::BadValueLen`] if either stored count has the wrong length.
+    /// - [`StorageError::Unsupported`] if a required column family is missing, a stored count is
+    ///   too small to account for the old leaf, or a resulting count exceeds `usize::MAX`.
+    /// - [`StorageError::Backend`] if a RocksDB read or write fails.
+    ///
+    /// # Panics
+    /// Panics in debug builds if `value` is `EMPTY_WORD`.
     fn insert_value(&mut self, index: u64, key: Word, value: Word) -> StorageResult<Option<Word>> {
         debug_assert_ne!(value, EMPTY_WORD);
 
-        let mut batch = WriteBatch::default();
-
-        // Fetch initial counts.
-        let mut current_leaf_count = self.leaf_count()?;
-        let mut current_entry_count = self.entry_count()?;
-
-        let leaves_cf = self.cf_handle(LEAVES_CF)?;
-        let db_key = Self::index_db_key(index);
-
-        let maybe_leaf = self.get_leaf(index)?;
-
-        let value_to_return: Option<Word> = match maybe_leaf {
-            Some(mut existing_leaf) => {
-                let old_value = existing_leaf.insert(key, value).expect("Failed to insert value");
-                // Determine if the overall SMT entry_count needs to change.
-                // entry_count increases if:
-                //   1. The key was not present in this leaf before (`old_value` is `None`).
-                //   2. The key was present but held `EMPTY_WORD` (`old_value` is
-                //      `Some(EMPTY_WORD)`).
-                if old_value.is_none_or(|old_v| old_v == EMPTY_WORD) {
-                    current_entry_count += 1;
-                }
-                // current_leaf_count does not change because the leaf itself already existed.
-                batch.put_cf(leaves_cf, db_key, existing_leaf.to_bytes());
-                old_value
-            },
-            None => {
-                // Leaf at `index` does not exist, so create a new one.
-                let new_leaf = SmtLeaf::Single((key, value));
-                // A new leaf is created.
-                current_leaf_count += 1;
-                // This new leaf contains one new SMT entry.
-                current_entry_count += 1;
-                batch.put_cf(leaves_cf, db_key, new_leaf.to_bytes());
-                // No previous value, as the leaf (and thus the key in it) was new.
-                None
-            },
-        };
-
-        // Add updated metadata counts to the batch.
-        let metadata_cf = self.cf_handle(METADATA_CF)?;
-        batch.put_cf(metadata_cf, LEAF_COUNT_KEY, current_leaf_count.to_be_bytes());
-        batch.put_cf(metadata_cf, ENTRY_COUNT_KEY, current_entry_count.to_be_bytes());
-
-        // Atomically write all changes (leaf data and metadata counts).
-        self.write_batch(batch)?;
-
-        Ok(value_to_return)
+        let stored_leaf = self.get_leaf(index)?;
+        let previous_entries = stored_leaf.as_ref().map(SmtLeaf::num_entries);
+        let mut leaf = stored_leaf.unwrap_or_else(|| SmtLeaf::new_empty(key.into()));
+        let previous_value = leaf.insert(key, value)?;
+        self.write_leaf_change(index, previous_entries, Some(&leaf))?;
+        Ok(previous_value)
     }
 
     /// Removes a key-value pair from the SMT leaf at the specified logical `index`.
@@ -700,131 +636,119 @@ impl SmtStorage for RocksDbStorage {
     /// 3. Updating the leaf and entry counts in the metadata column family.
     /// 4. Writing all changes (leaf data/deletion, counts) to RocksDB in a single batch.
     ///
-    /// Returns `Ok(None)` if the leaf at `index` does not exist or the `key` is not found.
+    /// Returns `Ok(None)` without writing if the leaf or key is absent.
     ///
     /// Note: This only updates the leaf. Callers are responsible for recomputing and
     /// persisting the corresponding inner nodes.
     ///
     /// # Errors
-    /// - `StorageError::Backend`: If column families are missing or a RocksDB error occurs.
-    /// - `StorageError::DeserializationError`: If existing leaf data is corrupt.
+    /// - [`StorageError::Value`] if the stored leaf cannot be decoded.
+    /// - [`StorageError::BadValueLen`] if either stored count has the wrong length.
+    /// - [`StorageError::Unsupported`] if a required column family is missing or a stored count is
+    ///   too small to account for the leaf.
+    /// - [`StorageError::Backend`] if a RocksDB read or write fails.
     fn remove_value(&mut self, index: u64, key: Word) -> StorageResult<Option<Word>> {
         let Some(mut leaf) = self.get_leaf(index)? else {
             return Ok(None);
         };
 
-        let mut batch = WriteBatch::default();
-        let cf = self.cf_handle(LEAVES_CF)?;
-        let metadata_cf = self.cf_handle(METADATA_CF)?;
-        let db_key = Self::index_db_key(index);
-        let mut entry_count = self.entry_count()?;
-        let mut leaf_count = self.leaf_count()?;
-
-        let (current_value, is_empty) = leaf.remove(key);
-        if let Some(current_value) = current_value
-            && current_value != EMPTY_WORD
-        {
-            entry_count -= 1;
-        }
-        if is_empty {
-            leaf_count -= 1;
-            batch.delete_cf(cf, db_key);
-        } else {
-            batch.put_cf(cf, db_key, leaf.to_bytes());
-        }
-        batch.put_cf(metadata_cf, LEAF_COUNT_KEY, leaf_count.to_be_bytes());
-        batch.put_cf(metadata_cf, ENTRY_COUNT_KEY, entry_count.to_be_bytes());
-        self.write_batch(batch)?;
-        Ok(current_value)
+        let previous_entries = leaf.num_entries();
+        let (Some(previous_value), was_last_entry) = leaf.remove(key) else {
+            return Ok(None);
+        };
+        let remaining_leaf = (!was_last_entry).then_some(&leaf);
+        self.write_leaf_change(index, Some(previous_entries), remaining_leaf)?;
+        Ok(Some(previous_value))
     }
 
-    /// Sets or updates multiple SMT leaf nodes in the `LEAVES_CF` column family.
+    /// Stores the supplied leaves and updates the global leaf and entry counts in the same batch.
+    /// Rows at other indices retain their contribution to both counts.
     ///
-    /// This method performs a batch write to RocksDB. It also updates the global
-    /// leaf and entry counts in the `METADATA_CF` based on the provided `leaves` map,
-    /// overwriting any previous counts.
-    ///
-    /// Note: This method assumes the provided `leaves` map represents the entirety
-    /// of leaves to be stored or that counts are being explicitly reset.
-    /// Note: This only updates the leaves. Callers are responsible for recomputing and
-    /// persisting the corresponding inner nodes.
+    /// Callers are responsible for recomputing and persisting the corresponding inner nodes.
     ///
     /// # Errors
-    /// - `StorageError::Backend`: If column families are missing or a RocksDB error occurs.
+    /// - [`StorageError::Value`] if a leaf being replaced cannot be decoded.
+    /// - [`StorageError::BadValueLen`] if a stored count has the wrong length.
+    /// - [`StorageError::Unsupported`] if a required column family is missing, a stored count is
+    ///   smaller than the contribution being replaced, or a resulting count exceeds `usize::MAX`.
+    /// - [`StorageError::Backend`] if a RocksDB read or write fails.
     fn set_leaves(&mut self, leaves: Map<u64, SmtLeaf>) -> StorageResult<()> {
-        let cf = self.cf_handle(LEAVES_CF)?;
-        let leaf_count: usize = leaves.len();
-        let entry_count: usize = leaves.values().map(|leaf| leaf.entries().len()).sum();
-        let mut batch = WriteBatch::default();
-        for (idx, leaf) in leaves {
-            let key = Self::index_db_key(idx);
-            let value = leaf.to_bytes();
-            batch.put_cf(cf, key, &value);
+        if leaves.is_empty() {
+            return Ok(());
         }
-        let metadata_cf = self.cf_handle(METADATA_CF)?;
-        batch.put_cf(metadata_cf, LEAF_COUNT_KEY, leaf_count.to_be_bytes());
-        batch.put_cf(metadata_cf, ENTRY_COUNT_KEY, entry_count.to_be_bytes());
-        self.write_batch(batch)?;
-        Ok(())
+
+        let mut updates = StorageUpdates::new();
+        for (index, leaf) in leaves {
+            updates.insert_leaf(index, leaf);
+        }
+        self.apply(updates)
     }
 
-    /// Removes a single SMT leaf node by its logical `index` from the `LEAVES_CF` column family.
+    /// Removes and returns the leaf at `index`, or returns `None` if the row is absent.
+    /// The row deletion and the updated leaf and entry counts are written in the same batch.
+    /// Callers are responsible for recomputing and persisting the corresponding inner nodes.
     ///
-    /// Important: This method currently *does not* update the global leaf and entry counts
-    /// in the metadata. Callers are responsible for managing these counts separately
-    /// if using this method directly, or preferably use `apply` or `remove_value` which handle
-    /// counts.
-    ///
-    /// Note: This only removes the leaf. Callers are responsible for recomputing and
-    /// persisting the corresponding inner nodes.
+    /// If an empty row blocks [`Self::recompute_counts`], remove it and retry the recount.
+    /// Removal of an empty row also works when the stored counts are missing or malformed.
     ///
     /// # Errors
-    /// - `StorageError::Backend`: If the leaves column family is missing or a RocksDB error occurs.
-    /// - `StorageError::DeserializationError`: If the retrieved (to be returned) leaf data is
-    ///   corrupt.
+    /// - [`StorageError::Value`] if the stored leaf cannot be decoded.
+    /// - [`StorageError::BadValueLen`] if a count needed to remove a nonempty leaf is malformed.
+    /// - [`StorageError::Unsupported`] if a required column family is missing or a stored count is
+    ///   too small to account for a nonempty leaf.
+    /// - [`StorageError::Backend`] if a RocksDB read or write fails.
     fn remove_leaf(&mut self, index: u64) -> StorageResult<Option<SmtLeaf>> {
-        let key = Self::index_db_key(index);
-        let cf = self.cf_handle(LEAVES_CF)?;
-        let old_bytes = self.db.get_cf(cf, key)?;
+        let Some(leaf) = self.get_leaf(index)? else {
+            return Ok(None);
+        };
+        let removed_entries = leaf.num_entries();
+        if removed_entries > 0 {
+            self.write_leaf_change(index, Some(removed_entries), None)?;
+            return Ok(Some(leaf));
+        }
+
+        // A recount stops at an empty row. Decrement a positive leaf count and leave a zero,
+        // missing, or malformed count for the recount to repair.
+        let remaining_leaves = match self.leaf_count() {
+            Ok(count) => count.checked_sub(1),
+            Err(StorageError::BadValueLen { .. }) => None,
+            Err(err) => return Err(err),
+        };
         let mut batch = WriteBatch::default();
-        batch.delete_cf(cf, key);
+        if let Some(count) = remaining_leaves {
+            batch.put_cf(
+                self.cf_handle(METADATA_CF)?,
+                LEAF_COUNT_KEY,
+                (count as u64).to_be_bytes(),
+            );
+        }
+        batch.delete_cf(self.cf_handle(LEAVES_CF)?, Self::index_db_key(index));
         self.write_batch(batch)?;
-        Ok(old_bytes.map(|bytes| {
-            SmtLeaf::read_from_bytes_with_budget(&bytes, bytes.len())
-                .expect("failed to deserialize leaf")
-        }))
+        Ok(Some(leaf))
     }
 
-    /// Stores a single subtree in RocksDB and optionally updates the in-memory-depth root cache.
+    /// Stores a single subtree in RocksDB.
     ///
-    /// The subtree is serialized and written to its corresponding column family.
-    /// If it’s an in-memory-depth subtree, the root node’s hash is also stored in the
-    /// dedicated `IN_MEM_DEPTH_CF` cache to support top-level reconstruction.
+    /// The subtree is serialized and written to its corresponding column family. At
+    /// `IN_MEMORY_DEPTH`, the same batch updates the root hash used to rebuild the top of the
+    /// tree. Storing a subtree without a root node removes its cached hash.
     ///
     /// # Parameters
     /// - `subtree`: A reference to the subtree to be stored.
     ///
     /// # Errors
-    /// - Returns `StorageError` if column family lookup, serialization, or the write operation
-    ///   fails.
+    /// - [`StorageError::Unsupported`] if the root depth is unsupported or a required column family
+    ///   is missing.
+    /// - [`StorageError::Backend`] if the RocksDB write fails.
     fn set_subtree(&mut self, subtree: &Subtree) -> StorageResult<()> {
-        let subtrees_cf = self.subtree_cf(subtree.root_index());
+        let (column, key) = SubtreeColumn::address(subtree.root_index())?;
+        let subtrees_cf = self.cf_handle(column)?;
         let mut batch = WriteBatch::default();
-
-        let key = Self::subtree_db_key(subtree.root_index());
         let value = subtree.to_vec();
         batch.put_cf(subtrees_cf, key, value);
 
-        // Also update in-memory-depth hash cache if this is an in-memory-depth subtree
-        if subtree.root_index().depth() == IN_MEMORY_DEPTH {
-            let root_hash = subtree
-                .get_inner_node(subtree.root_index())
-                .ok_or_else(|| StorageError::Unsupported("Subtree root node not found".into()))?
-                .hash();
-
-            let in_mem_depth_cf = self.cf_handle(IN_MEM_DEPTH_CF)?;
-            let hash_key = Self::index_db_key(subtree.root_index().position());
-            batch.put_cf(in_mem_depth_cf, hash_key, root_hash.to_bytes());
+        if let Some(update) = TopSubtreeRootUpdate::new(subtree.root_index(), Some(subtree)) {
+            update.write_to(&mut batch, self.cf_handle(IN_MEM_DEPTH_CF)?);
         }
 
         self.write_batch(batch)?;
@@ -844,22 +768,21 @@ impl SmtStorage for RocksDbStorage {
     /// - `subtrees`: A vector of `Subtree` objects to be serialized and persisted.
     ///
     /// # Errors
-    /// - Returns `StorageError::Backend` if any column family lookup or RocksDB write fails.
+    /// - [`StorageError::Unsupported`] if a root depth is unsupported or a required column family
+    ///   is missing.
+    /// - [`StorageError::Backend`] if the RocksDB write fails.
     fn set_subtrees(&mut self, subtrees: Vec<Subtree>) -> StorageResult<()> {
         let in_mem_depth_cf = self.cf_handle(IN_MEM_DEPTH_CF)?;
         let mut batch = WriteBatch::default();
 
         for subtree in subtrees {
-            let subtrees_cf = self.subtree_cf(subtree.root_index());
-            let key = Self::subtree_db_key(subtree.root_index());
+            let (column, key) = SubtreeColumn::address(subtree.root_index())?;
+            let subtrees_cf = self.cf_handle(column)?;
             let value = subtree.to_vec();
             batch.put_cf(subtrees_cf, key, value);
 
-            if subtree.root_index().depth() == IN_MEMORY_DEPTH
-                && let Some(root_node) = subtree.get_inner_node(subtree.root_index())
-            {
-                let hash_key = Self::index_db_key(subtree.root_index().position());
-                batch.put_cf(in_mem_depth_cf, hash_key, root_node.hash().to_bytes());
+            if let Some(update) = TopSubtreeRootUpdate::new(subtree.root_index(), Some(&subtree)) {
+                update.write_to(&mut batch, in_mem_depth_cf);
             }
         }
 
@@ -870,20 +793,17 @@ impl SmtStorage for RocksDbStorage {
     /// Removes a single SMT Subtree from storage, identified by its root `NodeIndex`.
     ///
     /// # Errors
-    /// - `StorageError::Backend`: If the subtrees column family is missing or a RocksDB error
-    ///   occurs.
+    /// - [`StorageError::Unsupported`] if the root depth is unsupported or a required column family
+    ///   is missing.
+    /// - [`StorageError::Backend`] if the RocksDB write fails.
     fn remove_subtree(&mut self, index: NodeIndex) -> StorageResult<()> {
-        let subtrees_cf = self.subtree_cf(index);
+        let (column, key) = SubtreeColumn::address(index)?;
+        let subtrees_cf = self.cf_handle(column)?;
         let mut batch = WriteBatch::default();
-
-        let key = Self::subtree_db_key(index);
         batch.delete_cf(subtrees_cf, key);
 
-        // Also remove in-memory-depth hash cache if this is an in-memory-depth subtree
-        if index.depth() == IN_MEMORY_DEPTH {
-            let in_mem_depth_cf = self.cf_handle(IN_MEM_DEPTH_CF)?;
-            let hash_key = Self::index_db_key(index.position());
-            batch.delete_cf(in_mem_depth_cf, hash_key);
+        if let Some(update) = TopSubtreeRootUpdate::new(index, None) {
+            update.write_to(&mut batch, self.cf_handle(IN_MEM_DEPTH_CF)?);
         }
 
         self.write_batch(batch)?;
@@ -892,25 +812,20 @@ impl SmtStorage for RocksDbStorage {
 
     /// Sets or updates a single inner node (non-leaf node) within a Subtree.
     ///
-    /// This method is intended for `index.depth() >= IN_MEMORY_DEPTH`.
+    /// `index.depth()` must be in `IN_MEMORY_DEPTH..SMT_DEPTH`.
     /// If the target Subtree does not exist, it is created. The `node` is then
     /// inserted into the Subtree, and the modified Subtree is written back to storage.
     ///
     /// # Errors
-    /// - `StorageError::Backend`: If `index.depth() < IN_MEMORY_DEPTH`, or if RocksDB errors occur.
-    /// - `StorageError::Value`: If existing Subtree data is corrupt.
+    /// - [`StorageError::Unsupported`] if `index.depth()` is outside `IN_MEMORY_DEPTH..SMT_DEPTH`.
+    /// - [`StorageError::Backend`] if a RocksDB operation fails.
+    /// - [`StorageError::Subtree`] if the stored subtree cannot be decoded.
     fn set_inner_node(
         &mut self,
         index: NodeIndex,
         node: InnerNode,
     ) -> StorageResult<Option<InnerNode>> {
-        if index.depth() < IN_MEMORY_DEPTH {
-            return Err(StorageError::Unsupported(
-                "Cannot set inner node in upper part of the tree".into(),
-            ));
-        }
-
-        let subtree_root_index = Subtree::find_subtree_root(index);
+        let subtree_root_index = subtree_root_for_inner_node(index)?;
         let mut subtree = self
             .get_subtree(subtree_root_index)?
             .unwrap_or_else(|| Subtree::new(subtree_root_index));
@@ -921,21 +836,16 @@ impl SmtStorage for RocksDbStorage {
 
     /// Removes a single inner node (non-leaf node) from within a Subtree.
     ///
-    /// This method is intended for `index.depth() >= IN_MEMORY_DEPTH`.
+    /// `index.depth()` must be in `IN_MEMORY_DEPTH..SMT_DEPTH`.
     /// If the Subtree becomes empty after removing the node, the Subtree itself
     /// is removed from storage.
     ///
     /// # Errors
-    /// - `StorageError::Backend`: If `index.depth() < IN_MEMORY_DEPTH`, or if RocksDB errors occur.
-    /// - `StorageError::Value`: If existing Subtree data is corrupt.
+    /// - [`StorageError::Unsupported`] if `index.depth()` is outside `IN_MEMORY_DEPTH..SMT_DEPTH`.
+    /// - [`StorageError::Backend`] if a RocksDB operation fails.
+    /// - [`StorageError::Subtree`] if the stored subtree cannot be decoded.
     fn remove_inner_node(&mut self, index: NodeIndex) -> StorageResult<Option<InnerNode>> {
-        if index.depth() < IN_MEMORY_DEPTH {
-            return Err(StorageError::Unsupported(
-                "Cannot remove inner node from upper part of the tree".into(),
-            ));
-        }
-
-        let subtree_root_index = Subtree::find_subtree_root(index);
+        let subtree_root_index = subtree_root_for_inner_node(index)?;
         self.get_subtree(subtree_root_index)
             .and_then(|maybe_subtree| match maybe_subtree {
                 Some(mut subtree) => {
@@ -956,15 +866,21 @@ impl SmtStorage for RocksDbStorage {
     /// This is the primary method for persisting changes to the SMT. It constructs a single
     /// RocksDB `WriteBatch` containing all specified changes:
     /// - Leaf updates/deletions in `LEAVES_CF`.
-    /// - Subtree updates/deletions in `SUBTREE_24_CF`, `SUBTREE_32_CF`, `SUBTREE_40_CF`,
-    ///   `SUBTREE_48_CF`, `SUBTREE_56_CF`.
-    /// - Updates to leaf and entry counts in `METADATA_CF` based on `leaf_count_delta` and
-    ///   `entry_count_delta`.
+    /// - Subtree updates/deletions in `SUBTREE_16_CF`, `SUBTREE_24_CF`, `SUBTREE_32_CF`,
+    ///   `SUBTREE_40_CF`, `SUBTREE_48_CF`, and `SUBTREE_56_CF`.
+    /// - Updates to cached top-level subtree roots in `IN_MEM_DEPTH_CF`.
+    /// - Updates to leaf and entry counts in `METADATA_CF`. When the batch supplies no deltas, the
+    ///   counts are derived from the leaf rows it replaces.
     ///
     /// All operations in the batch are applied atomically by RocksDB.
     ///
     /// # Errors
-    /// - `StorageError::Backend`: If any column family is missing or a RocksDB write error occurs.
+    /// - [`StorageError::Unsupported`] if a subtree's storage and root indices differ, its root
+    ///   depth is unsupported, a required column family is missing, or the count update would
+    ///   underflow or overflow.
+    /// - [`StorageError::Value`] if a previous leaf needed to derive counts cannot be decoded.
+    /// - [`StorageError::BadValueLen`] if a stored count has the wrong length.
+    /// - [`StorageError::Backend`] if a RocksDB read or write fails.
     fn apply(&mut self, updates: StorageUpdates) -> StorageResult<()> {
         use p3_maybe_rayon::prelude::*;
 
@@ -974,14 +890,57 @@ impl SmtStorage for RocksDbStorage {
         let metadata_cf = self.cf_handle(METADATA_CF)?;
         let in_mem_depth_cf = self.cf_handle(IN_MEM_DEPTH_CF)?;
 
-        let StorageUpdateParts {
-            leaf_updates,
-            subtree_updates,
-            leaf_count_delta,
-            entry_count_delta,
-        } = updates.into_parts();
+        let count_deltas = updates.supplied_count_deltas();
+        let StorageUpdateParts { leaf_updates, subtree_updates, .. } = updates.into_parts();
 
-        // Process leaf updates
+        // Serialize subtrees and compute root hashes in parallel before building the batch.
+        let subtree_ops: StorageResult<Vec<_>> = subtree_updates
+            .into_par_iter()
+            .map(|update| -> StorageResult<_> {
+                let (index, subtree) = match update {
+                    SubtreeUpdate::Store { index, subtree } => {
+                        if subtree.root_index() != index {
+                            return Err(StorageError::Unsupported(format!(
+                                "subtree rooted at {:?} cannot be stored at {index:?}",
+                                subtree.root_index()
+                            )));
+                        }
+                        (index, Some(subtree))
+                    },
+                    SubtreeUpdate::Delete { index } => (index, None),
+                };
+
+                let (column, key) = SubtreeColumn::address(index)?;
+                let cf = self.cf_handle(column)?;
+                let root_update = TopSubtreeRootUpdate::new(index, subtree.as_ref());
+                let bytes = subtree.as_ref().map(Subtree::to_vec);
+                Ok((cf, key, bytes, root_update))
+            })
+            .collect();
+
+        for (cf, key, bytes, root_update) in subtree_ops? {
+            match bytes {
+                Some(bytes) => batch.put_cf(cf, key, bytes),
+                None => batch.delete_cf(cf, key),
+            }
+            if let Some(update) = root_update {
+                update.write_to(&mut batch, in_mem_depth_cf);
+            }
+        }
+
+        let counts = match count_deltas {
+            Some((0, 0)) => None,
+            Some((leaf_delta, entry_delta)) => Some((
+                count_after_delta("leaves", self.leaf_count()?, leaf_delta)?,
+                count_after_delta("entries", self.entry_count()?, entry_delta)?,
+            )),
+            None if leaf_updates.is_empty() => None,
+            None => Some(self.counts_after_replacing_leaves(
+                leaf_updates.keys().copied(),
+                leaf_updates.values().flatten(),
+            )?),
+        };
+
         for (index, maybe_leaf) in leaf_updates {
             let key = Self::index_db_key(index);
             match maybe_leaf {
@@ -990,65 +949,8 @@ impl SmtStorage for RocksDbStorage {
             }
         }
 
-        // Helper for in-memory-depth operations
-        let is_in_mem_depth = |index: NodeIndex| index.depth() == IN_MEMORY_DEPTH;
-
-        // Parallel preparation of subtree operations
-        let subtree_ops: StorageResult<Vec<_>> = subtree_updates
-            .into_par_iter()
-            .map(|update| -> StorageResult<_> {
-                let (index, maybe_bytes, in_mem_depth_op) = match update {
-                    SubtreeUpdate::Store { index, subtree } => {
-                        let bytes = subtree.to_vec();
-                        let in_mem_depth_op = is_in_mem_depth(index)
-                            .then(|| subtree.get_inner_node(index))
-                            .flatten()
-                            .map(|root_node| {
-                                let hash_key = Self::index_db_key(index.position());
-                                (hash_key, Some(root_node.hash().to_bytes()))
-                            });
-                        (index, Some(bytes), in_mem_depth_op)
-                    },
-                    SubtreeUpdate::Delete { index } => {
-                        let in_mem_depth_op = is_in_mem_depth(index).then(|| {
-                            let hash_key = Self::index_db_key(index.position());
-                            (hash_key, None)
-                        });
-                        (index, None, in_mem_depth_op)
-                    },
-                };
-
-                let key = Self::subtree_db_key(index);
-                let subtrees_cf = self.subtree_cf(index);
-
-                Ok((subtrees_cf, key, maybe_bytes, in_mem_depth_op))
-            })
-            .collect();
-
-        // Sequential batch building
-        for (subtrees_cf, key, maybe_bytes, in_mem_depth_op) in subtree_ops? {
-            match maybe_bytes {
-                Some(bytes) => batch.put_cf(subtrees_cf, key, bytes),
-                None => batch.delete_cf(subtrees_cf, key),
-            }
-
-            if let Some((hash_key, maybe_hash_bytes)) = in_mem_depth_op {
-                match maybe_hash_bytes {
-                    Some(hash_bytes) => batch.put_cf(in_mem_depth_cf, hash_key, hash_bytes),
-                    None => batch.delete_cf(in_mem_depth_cf, hash_key),
-                }
-            }
-        }
-
-        if leaf_count_delta != 0 || entry_count_delta != 0 {
-            let current_leaf_count = self.leaf_count()?;
-            let current_entry_count = self.entry_count()?;
-
-            let new_leaf_count = current_leaf_count.saturating_add_signed(leaf_count_delta);
-            let new_entry_count = current_entry_count.saturating_add_signed(entry_count_delta);
-
-            batch.put_cf(metadata_cf, LEAF_COUNT_KEY, new_leaf_count.to_be_bytes());
-            batch.put_cf(metadata_cf, ENTRY_COUNT_KEY, new_entry_count.to_be_bytes());
+        if let Some((leaves, entries)) = counts {
+            put_counts(&mut batch, metadata_cf, leaves, entries);
         }
 
         self.write_batch(batch)?;
@@ -1098,7 +1000,7 @@ impl Iterator for RocksDbDirectLeafIterator<'_> {
 
 /// An iterator over subtrees from multiple RocksDB column families.
 ///
-/// Iterates through all subtree column families (24, 32, 40, 48, 56) sequentially.
+/// Iterates through all subtree column families (16, 24, 32, 40, 48, 56) sequentially.
 /// When one column family is exhausted, it moves to the next one.
 struct RocksDbSubtreeIterator<'a> {
     db: &'a DB,
@@ -1136,9 +1038,8 @@ impl<'a> RocksDbSubtreeIterator<'a> {
     ) -> Option<StorageResult<Subtree>> {
         iter.next().map(|result| {
             result.map_err(StorageError::from).and_then(|(key_bytes, value_bytes)| {
-                let depth = IN_MEMORY_DEPTH + (cf_index * 8) as u8;
-
-                let node_idx = subtree_root_from_key_bytes(&key_bytes, depth)?;
+                let column = SubtreeColumn::ALL[cf_index];
+                let node_idx = subtree_root_from_key_bytes(&key_bytes, column)?;
                 let value_vec = value_bytes.into_vec();
                 Ok(Subtree::from_vec(node_idx, &value_vec)?)
             })
@@ -1439,43 +1340,134 @@ impl Default for RocksDbBloomFilterBitsPerKey {
     }
 }
 
-// SUBTREE DB KEY
+// SUBTREE STORAGE
 // --------------------------------------------------------------------------------------------
+
+/// A change to the cached root hashes used to rebuild the in-memory top of the tree.
+struct TopSubtreeRootUpdate {
+    key: [u8; 8],
+    hash: Option<Word>,
+}
+
+impl TopSubtreeRootUpdate {
+    /// Only subtrees at the in-memory boundary have cache entries. Deleting a subtree or
+    /// storing one without a root node removes its entry.
+    fn new(index: NodeIndex, subtree: Option<&Subtree>) -> Option<Self> {
+        if index.depth() != IN_MEMORY_DEPTH {
+            return None;
+        }
+        let hash = subtree
+            .and_then(|subtree| subtree.get_inner_node(index))
+            .map(|node| node.hash());
+        Some(Self {
+            key: RocksDbStorage::index_db_key(index.position()),
+            hash,
+        })
+    }
+
+    fn write_to(self, batch: &mut WriteBatch, cf: &rocksdb::ColumnFamily) {
+        match self.hash {
+            Some(hash) => batch.put_cf(cf, self.key, hash.as_bytes()),
+            None => batch.delete_cf(cf, self.key),
+        }
+    }
+}
+
+/// A RocksDB column family for subtrees rooted at a particular depth.
+#[derive(Clone, Copy)]
+struct SubtreeColumn {
+    depth: u8,
+    name: &'static str,
+}
+
+impl SubtreeColumn {
+    /// Column families in the order used by subtree iterators.
+    const ALL: [Self; 6] = [
+        Self { depth: 16, name: SUBTREE_16_CF },
+        Self { depth: 24, name: SUBTREE_24_CF },
+        Self { depth: 32, name: SUBTREE_32_CF },
+        Self { depth: 40, name: SUBTREE_40_CF },
+        Self { depth: 48, name: SUBTREE_48_CF },
+        Self { depth: 56, name: SUBTREE_56_CF },
+    ];
+
+    fn index_for_depth(depth: u8) -> StorageResult<usize> {
+        Self::ALL
+            .iter()
+            .position(|column| column.depth == depth)
+            .ok_or_else(|| StorageError::Unsupported(format!("unsupported subtree depth {depth}")))
+    }
+
+    fn address(index: NodeIndex) -> StorageResult<(&'static str, KeyBytes)> {
+        let column = Self::ALL[Self::index_for_depth(index.depth())?];
+        Ok((column.name, column.key(index.position())))
+    }
+
+    fn key_len(self) -> usize {
+        usize::from(self.depth / 8)
+    }
+
+    fn key(self, position: u64) -> KeyBytes {
+        let len = self.key_len();
+        let bytes = position.to_be_bytes();
+        debug_assert!(bytes[..8 - len].iter().all(|&byte| byte == 0));
+        KeyBytes { bytes, len: len as u8 }
+    }
+}
 
 /// Compact key wrapper for variable-length subtree prefixes.
 ///
 /// * `bytes` always holds the big-endian 8-byte value.
-/// * `len` is how many leading bytes are significant (3-7).
+/// * `len` is the number of trailing bytes stored in RocksDB (2-7).
 #[derive(Copy, Clone, Eq, PartialEq, Debug, Hash)]
-pub(crate) struct KeyBytes {
+struct KeyBytes {
     bytes: [u8; 8],
     len: u8,
 }
 
-impl KeyBytes {
-    #[inline(always)]
-    pub fn new(value: u64, keep: usize) -> Self {
-        debug_assert!((2..=7).contains(&keep));
-        let bytes = value.to_be_bytes();
-        debug_assert!(bytes[..8 - keep].iter().all(|&b| b == 0));
-        Self { bytes, len: keep as u8 }
-    }
-
-    #[inline(always)]
-    pub fn as_slice(&self) -> &[u8] {
-        &self.bytes[8 - self.len as usize..]
-    }
-}
-
 impl AsRef<[u8]> for KeyBytes {
-    #[inline(always)]
     fn as_ref(&self) -> &[u8] {
-        self.as_slice()
+        &self.bytes[8 - usize::from(self.len)..]
     }
 }
 
 // HELPERS
 // --------------------------------------------------------------------------------------------
+
+fn column_family<'a>(db: &'a DB, name: &str) -> StorageResult<&'a rocksdb::ColumnFamily> {
+    db.cf_handle(name)
+        .ok_or_else(|| StorageError::Unsupported(format!("unknown column family `{name}`")))
+}
+
+fn count_after_delta(kind: &str, stored: usize, delta: isize) -> StorageResult<usize> {
+    stored.checked_add_signed(delta).ok_or_else(|| {
+        StorageError::Unsupported(format!(
+            "cannot apply delta {delta} to a stored total of {stored} {kind}"
+        ))
+    })
+}
+
+fn count_after_replacement(
+    kind: &str,
+    stored: usize,
+    removed: usize,
+    added: usize,
+) -> StorageResult<usize> {
+    stored
+        .checked_sub(removed)
+        .and_then(|rest| rest.checked_add(added))
+        .ok_or_else(|| {
+            StorageError::Unsupported(format!(
+                "cannot replace {removed} {kind} with {added} in a stored total of {stored}"
+            ))
+        })
+}
+
+fn has_leaf_row(mut iter: rocksdb::DBRawIterator<'_>) -> StorageResult<bool> {
+    iter.seek_to_first();
+    iter.status()?;
+    Ok(iter.valid())
+}
 
 /// Deserializes an index (u64) from a RocksDB key byte slice.
 /// Expects `key_bytes` to be exactly 8 bytes long.
@@ -1491,6 +1483,11 @@ fn index_from_key_bytes(key_bytes: &[u8]) -> StorageResult<u64> {
     Ok(u64::from_be_bytes(arr))
 }
 
+fn put_counts(batch: &mut WriteBatch, cf: &rocksdb::ColumnFamily, leaves: usize, entries: usize) {
+    batch.put_cf(cf, LEAF_COUNT_KEY, (leaves as u64).to_be_bytes());
+    batch.put_cf(cf, ENTRY_COUNT_KEY, (entries as u64).to_be_bytes());
+}
+
 fn read_count(what: &'static str, bytes: &[u8]) -> StorageResult<usize> {
     let arr: [u8; 8] = bytes.try_into().map_err(|_| StorageError::BadValueLen {
         what,
@@ -1498,6 +1495,56 @@ fn read_count(what: &'static str, bytes: &[u8]) -> StorageResult<usize> {
         found: bytes.len(),
     })?;
     Ok(usize::from_be_bytes(arr))
+}
+
+/// Groups subtree reads by column family and restores the requested order.
+fn read_subtrees(
+    db: &DB,
+    indices: &[NodeIndex],
+    options: &ReadOptions,
+) -> StorageResult<Vec<Option<Subtree>>> {
+    use p3_maybe_rayon::prelude::*;
+
+    let mut depth_buckets: [Vec<(usize, NodeIndex)>; SubtreeColumn::ALL.len()] = Default::default();
+
+    for (original_index, &node_index) in indices.iter().enumerate() {
+        let bucket_index = SubtreeColumn::index_for_depth(node_index.depth())?;
+        depth_buckets[bucket_index].push((original_index, node_index));
+    }
+    let mut results = vec![None; indices.len()];
+
+    let bucket_results: StorageResult<Vec<_>> = depth_buckets
+        .into_par_iter()
+        .enumerate()
+        .filter(|(_, bucket)| !bucket.is_empty())
+        .map(|(bucket_index, bucket)| -> StorageResult<Vec<(usize, Option<Subtree>)>> {
+            let column = SubtreeColumn::ALL[bucket_index];
+            let cf = column_family(db, column.name)?;
+            let keys = bucket.iter().map(|(_, index)| (cf, column.key(index.position())));
+            let db_results = db.multi_get_cf_opt(keys, options);
+
+            bucket
+                .into_iter()
+                .zip(db_results)
+                .map(|((original_index, node_index), db_result)| {
+                    let subtree = match db_result? {
+                        Some(bytes) => Some(Subtree::from_vec(node_index, &bytes)?),
+                        None => None,
+                    };
+                    Ok((original_index, subtree))
+                })
+                .collect()
+        })
+        .collect();
+
+    // A key may occur more than once in the request. Fill each original position.
+    for bucket_result in bucket_results? {
+        for (original_index, subtree) in bucket_result {
+            results[original_index] = subtree;
+        }
+    }
+
+    Ok(results)
 }
 
 fn collect_to_subtree_roots(
@@ -1528,20 +1575,14 @@ fn collect_to_subtree_roots(
 ///   - depth 16 → 2 bytes
 ///
 /// # Errors
-/// * `StorageError::Unsupported` -  `depth` is not one of 24/32/40/48/56.
-/// * `StorageError::DeserializationError` - `key_bytes.len()` does not match the length required by
-///   `depth`.
+/// Returns [`StorageError::BadSubtreeKeyLen`] if the key length does not match the column depth.
 #[inline(always)]
-fn subtree_root_from_key_bytes(key_bytes: &[u8], depth: u8) -> StorageResult<NodeIndex> {
-    let expected = match depth {
-        16 => 2,
-        24 => 3,
-        32 => 4,
-        40 => 5,
-        48 => 6,
-        56 => 7,
-        d => return Err(StorageError::Unsupported(format!("unsupported subtree depth {d}"))),
-    };
+fn subtree_root_from_key_bytes(
+    key_bytes: &[u8],
+    column: SubtreeColumn,
+) -> StorageResult<NodeIndex> {
+    let depth = column.depth;
+    let expected = column.key_len();
 
     if key_bytes.len() != expected {
         return Err(StorageError::BadSubtreeKeyLen { depth, expected, found: key_bytes.len() });
@@ -1550,20 +1591,6 @@ fn subtree_root_from_key_bytes(key_bytes: &[u8], depth: u8) -> StorageResult<Nod
     buf[8 - expected..].copy_from_slice(key_bytes);
     let value = u64::from_be_bytes(buf);
     Ok(NodeIndex::new_unchecked(depth, value))
-}
-
-/// Helper that maps an SMT depth to its column family.
-#[inline(always)]
-fn cf_for_depth(depth: u8) -> &'static str {
-    match depth {
-        16 => SUBTREE_16_CF,
-        24 => SUBTREE_24_CF,
-        32 => SUBTREE_32_CF,
-        40 => SUBTREE_40_CF,
-        48 => SUBTREE_48_CF,
-        56 => SUBTREE_56_CF,
-        _ => panic!("unsupported subtree depth: {depth}"),
-    }
 }
 
 impl From<rocksdb::Error> for StorageError {
@@ -1633,21 +1660,12 @@ impl RocksDbSnapshotStorage {
 
     /// Retrieves a handle to a RocksDB column family by its name.
     fn cf_handle(&self, name: &str) -> StorageResult<&rocksdb::ColumnFamily> {
-        self.inner
-            .db
-            .cf_handle(name)
-            .ok_or_else(|| StorageError::Unsupported(format!("unknown column family `{name}`")))
-    }
-
-    #[inline(always)]
-    fn subtree_cf(&self, index: NodeIndex) -> &rocksdb::ColumnFamily {
-        let name = cf_for_depth(index.depth());
-        self.cf_handle(name).expect("CF handle missing")
+        column_family(&self.inner.db, name)
     }
 }
 
 impl SmtStorageReader for RocksDbSnapshotStorage {
-    /// Retrieves the total count of non-empty leaves from the snapshot.
+    /// Returns the number of stored leaf rows in the snapshot.
     fn leaf_count(&self) -> StorageResult<usize> {
         let cf = self.cf_handle(METADATA_CF)?;
         self.inner
@@ -1697,15 +1715,16 @@ impl SmtStorageReader for RocksDbSnapshotStorage {
             .collect()
     }
 
-    /// Returns true if the snapshot has any leaves.
+    /// Returns true if the snapshot contains a leaf row, even if the stored count is stale.
     fn has_leaves(&self) -> StorageResult<bool> {
-        Ok(self.leaf_count()? > 0)
+        let cf = self.cf_handle(LEAVES_CF)?;
+        has_leaf_row(self.inner.snapshot.raw_iterator_cf(cf))
     }
 
     /// Retrieves a single SMT Subtree by its root `NodeIndex` from the snapshot.
     fn get_subtree(&self, index: NodeIndex) -> StorageResult<Option<Subtree>> {
-        let cf = self.subtree_cf(index);
-        let key = RocksDbStorage::subtree_db_key(index);
+        let (column, key) = SubtreeColumn::address(index)?;
+        let cf = self.cf_handle(column)?;
         match self.inner.snapshot.get_cf(cf, key)? {
             Some(bytes) => {
                 let subtree = Subtree::from_vec(index, &bytes)?;
@@ -1717,74 +1736,14 @@ impl SmtStorageReader for RocksDbSnapshotStorage {
 
     /// Retrieves multiple subtrees from the snapshot.
     fn get_subtrees(&self, indices: &[NodeIndex]) -> StorageResult<Vec<Option<Subtree>>> {
-        use p3_maybe_rayon::prelude::*;
-
-        let mut depth_buckets: [Vec<(usize, NodeIndex)>; 6] = Default::default();
-
-        for (original_index, &node_index) in indices.iter().enumerate() {
-            let depth = node_index.depth();
-            let bucket_index = match depth {
-                56 => 0,
-                48 => 1,
-                40 => 2,
-                32 => 3,
-                24 => 4,
-                16 => 5,
-                _ => {
-                    return Err(StorageError::Unsupported(format!(
-                        "unsupported subtree depth {depth}"
-                    )));
-                },
-            };
-            depth_buckets[bucket_index].push((original_index, node_index));
-        }
-        let mut results = vec![None; indices.len()];
-
-        let bucket_results: StorageResult<Vec<_>> = depth_buckets
-            .into_par_iter()
-            .enumerate()
-            .filter(|(_, bucket)| !bucket.is_empty())
-            .map(|(bucket_index, bucket)| -> StorageResult<Vec<(usize, Option<Subtree>)>> {
-                let depth = LargeSmt::<RocksDbStorage>::SUBTREE_DEPTHS[bucket_index];
-                let cf = self.cf_handle(cf_for_depth(depth))?;
-                let keys: Vec<_> =
-                    bucket.iter().map(|(_, idx)| RocksDbStorage::subtree_db_key(*idx)).collect();
-
-                let db_results =
-                    self.inner.snapshot.multi_get_cf(keys.iter().map(|k| (cf, k.as_ref())));
-
-                bucket
-                    .into_iter()
-                    .zip(db_results)
-                    .map(|((original_index, node_index), db_result)| {
-                        let subtree = match db_result {
-                            Ok(Some(bytes)) => Some(Subtree::from_vec(node_index, &bytes)?),
-                            Ok(None) => None,
-                            Err(e) => return Err(e.into()),
-                        };
-                        Ok((original_index, subtree))
-                    })
-                    .collect()
-            })
-            .collect();
-
-        for bucket_result in bucket_results? {
-            for (original_index, subtree) in bucket_result {
-                results[original_index] = subtree;
-            }
-        }
-
-        Ok(results)
+        let mut options = ReadOptions::default();
+        options.set_snapshot(&self.inner.snapshot);
+        read_subtrees(&self.inner.db, indices, &options)
     }
 
     /// Retrieves a single inner node from within a snapshot subtree.
     fn get_inner_node(&self, index: NodeIndex) -> StorageResult<Option<InnerNode>> {
-        if index.depth() < IN_MEMORY_DEPTH {
-            return Err(StorageError::Unsupported(
-                "Cannot get inner node from upper part of the tree".into(),
-            ));
-        }
-        let subtree_root_index = Subtree::find_subtree_root(index);
+        let subtree_root_index = subtree_root_for_inner_node(index)?;
         Ok(self
             .get_subtree(subtree_root_index)?
             .and_then(|subtree| subtree.get_inner_node(index)))
@@ -1806,18 +1765,9 @@ impl SmtStorageReader for RocksDbSnapshotStorage {
     fn iter_subtrees(
         &self,
     ) -> StorageResult<Box<dyn Iterator<Item = StorageResult<Subtree>> + '_>> {
-        const SUBTREE_CFS: [&str; 6] = [
-            SUBTREE_16_CF,
-            SUBTREE_24_CF,
-            SUBTREE_32_CF,
-            SUBTREE_40_CF,
-            SUBTREE_48_CF,
-            SUBTREE_56_CF,
-        ];
-
         let mut cf_handles = Vec::new();
-        for cf_name in SUBTREE_CFS {
-            cf_handles.push(self.cf_handle(cf_name)?);
+        for column in SubtreeColumn::ALL {
+            cf_handles.push(self.cf_handle(column.name)?);
         }
 
         Ok(Box::new(RocksDbSnapshotSubtreeIterator::new(&self.inner.snapshot, cf_handles)))

@@ -76,7 +76,10 @@ pub trait SmtStorageReader: 'static + fmt::Debug + Send + Sync {
     /// will be `Some(SmtLeaf)` if found, or `None` if not found.
     fn get_leaves(&self, indices: &[u64]) -> StorageResult<Vec<Option<SmtLeaf>>>;
 
-    /// Returns true if the storage has any leaves.
+    /// Returns true if storage contains at least one leaf.
+    ///
+    /// Tree initialization uses this result to check the leaf count. Backends that cache the
+    /// count must check for stored leaves independently.
     ///
     /// # Errors
     /// Returns `StorageError` if the storage read operation fails.
@@ -264,7 +267,8 @@ pub trait SmtStorage: SmtStorageReader {
     ///
     /// # Errors
     /// Returns `StorageError` if the storage operation fails (e.g., backend database error,
-    /// insufficient space, serialization failures).
+    /// insufficient space, serialization failures). Adding a new key to a full leaf returns
+    /// [`StorageError::Leaf`].
     fn insert_value(&mut self, index: u64, key: Word, value: Word) -> StorageResult<Option<Word>>;
 
     /// Removes a key-value pair from the SMT leaf at the specified logical `index`.
@@ -291,7 +295,8 @@ pub trait SmtStorage: SmtStorageReader {
     ///
     /// For each entry in the `leaves` map, if a leaf at the given index already exists,
     /// it should be overwritten with the new `SmtLeaf` data.
-    /// If it does not exist, a new leaf is stored.
+    /// If it does not exist, a new leaf is stored. A leaf with no entries removes the leaf at its
+    /// index instead, so that storage keeps no empty leaves.
     ///
     /// Note: This only updates the leaves. Callers are responsible for recomputing and
     /// persisting the corresponding inner nodes.

@@ -11,8 +11,8 @@ use crate::{
     EMPTY_WORD, Word,
     hash::eidos::Eidos,
     merkle::smt::{
-        EmptySubtreeRoots, InnerNode, Map, NodeIndex, Smt, SmtLeaf, SparseMerkleTree,
-        SparseMerkleTreeReader,
+        EmptySubtreeRoots, InnerNode, MAX_LEAF_ENTRIES, Map, NodeIndex, Smt, SmtLeaf,
+        SparseMerkleTree, SparseMerkleTreeReader,
         full::concurrent::{
             PairComputations, SUBTREE_DEPTH, SubtreeLeaf, SubtreeLeavesIter, build_subtree,
         },
@@ -35,7 +35,9 @@ impl<S: SmtStorageReader> LargeSmt<S> {
     /// instead.
     ///
     /// # Errors
-    /// - Returns [`LargeSmtError::StorageNotEmpty`] if the storage already contains data.
+    /// - Returns [`LargeSmtError::StorageNotEmpty`] if the storage already contains leaves.
+    /// - Returns [`LargeSmtError::InconsistentStorage`] if storage has no leaves but reports a
+    ///   nonzero leaf or entry count.
     /// - Returns a storage error if checking the storage state fails.
     ///
     /// # Example
@@ -48,7 +50,7 @@ impl<S: SmtStorageReader> LargeSmt<S> {
         if storage.has_leaves()? {
             return Err(LargeSmtError::StorageNotEmpty);
         }
-        Self::initialize_from_storage(storage)
+        Self::initialize_from_storage(storage, false)
     }
 
     /// Loads an existing [LargeSmt] from storage without validating the root.
@@ -62,7 +64,11 @@ impl<S: SmtStorageReader> LargeSmt<S> {
     /// [`Self::load_with_root()`].
     ///
     /// # Errors
-    /// Returns an error if fetching data from storage fails.
+    /// - Returns [`LargeSmtError::InconsistentStorage`] if the leaf count disagrees with the
+    ///   presence of stored leaves, the entry count is outside the bounds for that many nonempty
+    ///   leaves, or stored leaves have no top-level subtree roots. For stale RocksDB counts, see
+    ///   `RocksDbStorage::recompute_counts`.
+    /// - Returns a storage error if reading from the backend fails.
     ///
     /// # Example
     /// ```no_run
@@ -74,7 +80,8 @@ impl<S: SmtStorageReader> LargeSmt<S> {
     /// # }
     /// ```
     pub fn load(storage: S) -> LargeSmtResult<Self> {
-        Self::initialize_from_storage(storage)
+        let has_leaves = storage.has_leaves()?;
+        Self::initialize_from_storage(storage, has_leaves)
     }
 
     /// Loads an existing [LargeSmt] from storage and validates it against the expected root.
@@ -82,13 +89,13 @@ impl<S: SmtStorageReader> LargeSmt<S> {
     /// This method reconstructs the in-memory top of the tree from the cached in-memory-depth
     /// subtree hashes, computes the root, and validates it against `expected_root`.
     ///
-    /// Use this method when reloading a tree to ensure the storage contains the expected
-    /// data and hasn't been corrupted or tampered with.
+    /// Pass a trusted root when reloading a tree. The comparison covers the cached subtree
+    /// hashes. Verifying individual leaf and subtree records requires reading those records.
     ///
     /// # Errors
     /// - Returns [`LargeSmtError::RootMismatch`] if the reconstructed root does not match
     ///   `expected_root`.
-    /// - Returns a storage error if fetching data from storage fails.
+    /// - Propagates storage and consistency errors from [`Self::load`].
     ///
     /// # Example
     /// ```no_run
@@ -122,7 +129,22 @@ impl<S: SmtStorageReader> LargeSmt<S> {
     ///
     /// For empty storage, returns an empty tree. For non-empty storage,
     /// rebuilds the in-memory top from cached in-memory-depth hashes.
-    fn initialize_from_storage(storage: S) -> LargeSmtResult<Self> {
+    fn initialize_from_storage(storage: S, has_leaves: bool) -> LargeSmtResult<Self> {
+        let leaf_count = storage.leaf_count()?;
+        let entry_count = storage.entry_count()?;
+        if has_leaves != (leaf_count > 0) {
+            let state = if has_leaves { "contains leaves" } else { "has no leaves" };
+            return Err(LargeSmtError::InconsistentStorage(format!(
+                "storage {state} but reports a leaf count of {leaf_count}"
+            )));
+        }
+        if entry_count < leaf_count || entry_count > leaf_count.saturating_mul(MAX_LEAF_ENTRIES) {
+            return Err(LargeSmtError::InconsistentStorage(format!(
+                "storage reports {entry_count} entries for {leaf_count} leaves, but each nonempty \
+                 leaf holds 1 to {MAX_LEAF_ENTRIES} entries"
+            )));
+        }
+
         // Initialize in-memory nodes
         let mut in_memory_nodes: Vec<Word> = vec![EMPTY_WORD; NUM_IN_MEMORY_NODES];
 
@@ -136,9 +158,7 @@ impl<S: SmtStorageReader> LargeSmt<S> {
             in_memory_nodes[start..end].fill(child_empty_hash);
         }
 
-        let is_empty = !storage.has_leaves()?;
-        // If the tree is empty, return it
-        if is_empty {
+        if !has_leaves {
             return Ok(Self {
                 storage,
                 in_memory_nodes: in_memory_nodes.into(),
@@ -147,12 +167,13 @@ impl<S: SmtStorageReader> LargeSmt<S> {
             });
         }
 
-        // Initialize counts from storage
-        let leaf_count = storage.leaf_count()?;
-        let entry_count = storage.entry_count()?;
-
         // Get the tops of subtrees from storage; these become the leaves of the in-memory tree
         let in_memory_tree_leaves = storage.get_top_subtree_roots()?;
+        if in_memory_tree_leaves.is_empty() {
+            return Err(LargeSmtError::InconsistentStorage(
+                "storage has leaves but no subtree roots at the in-memory depth".into(),
+            ));
+        }
 
         // Convert in-memory top of tree leaves to SubtreeLeaf
         let mut leaf_subtrees: Vec<SubtreeLeaf> = in_memory_tree_leaves

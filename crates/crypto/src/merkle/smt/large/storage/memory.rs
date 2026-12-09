@@ -2,7 +2,7 @@ use alloc::{boxed::Box, vec::Vec};
 
 use super::{
     SmtStorage, SmtStorageReader, StorageError, StorageResult, StorageUpdateParts, StorageUpdates,
-    SubtreeUpdate, subtree_root_for_inner_node,
+    SubtreeUpdate, subtree_root_for_inner_node, updates::nonempty_leaf,
 };
 use crate::{
     EMPTY_WORD, Map, MapEntry, Word,
@@ -233,7 +233,12 @@ impl SmtStorage for MemoryStorage {
     fn set_leaves(&mut self, leaves_map: Map<u64, SmtLeaf>) -> StorageResult<()> {
         #[cfg(test)]
         self.check_failure(StorageOp::SetLeaves)?;
-        self.leaves.extend(leaves_map);
+        for (index, leaf) in leaves_map {
+            match nonempty_leaf(leaf) {
+                Some(leaf) => self.leaves.insert(index, leaf),
+                None => self.leaves.remove(&index),
+            };
+        }
         Ok(())
     }
 

@@ -38,7 +38,7 @@ pub struct StorageUpdateParts {
     /// Vector of subtree storage operations (Store or Delete) to be applied atomically.
     pub subtree_updates: Vec<SubtreeUpdate>,
 
-    /// Net change in the count of non-empty leaves.
+    /// Net change in the number of stored leaf rows.
     ///
     /// Positive values indicate more leaves were added than removed,
     /// negative values indicate more leaves were removed than added.
@@ -68,30 +68,23 @@ pub struct StorageUpdates {
     /// Vector of subtree storage operations (Store or Delete) to be applied atomically.
     subtree_updates: Vec<SubtreeUpdate>,
 
-    /// The net change in the total count of non-empty leaves resulting from this batch of updates.
-    /// For example, if one leaf is added and one is removed, this would be 0.
-    /// If two new leaves are added, this would be +2.
-    leaf_count_delta: isize,
-
-    /// The net change in the total count of key-value entries across all leaves
-    /// resulting from this batch of updates.
-    entry_count_delta: isize,
+    /// Caller-supplied changes to the leaf and entry counts, respectively.
+    count_deltas: Option<(isize, isize)>,
 }
 
 impl StorageUpdates {
-    /// Creates a new `StorageUpdates` with default empty updates.
+    /// Creates an empty batch. By default, storage derives the counts from the leaf updates.
     ///
-    /// This constructor is ideal for incremental building where you'll add updates
-    /// one by one using the convenience methods like `insert_leaf()` and `insert_subtree()`.
+    /// Setting or adjusting either count delta supplies both deltas, with the other initially zero.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Creates a new `StorageUpdates` from pre-computed components.
+    /// Creates a batch with precomputed changes to the leaf and entry counts.
     ///
-    /// This constructor is ideal for bulk operations where you already have
-    /// the complete maps of updates and calculated deltas, such as when applying
-    /// a batch of mutations.
+    /// A leaf with no entries removes the leaf at its index. The deltas must equal the net changes
+    /// in stored leaf rows and key-value entries. RocksDB uses the supplied values, including
+    /// zero, without reading the previous leaves.
     pub fn from_parts(
         leaf_updates: Map<u64, Option<SmtLeaf>>,
         subtree_updates: impl IntoIterator<Item = SubtreeUpdate>,
@@ -99,18 +92,20 @@ impl StorageUpdates {
         entry_count_delta: isize,
     ) -> Self {
         Self {
-            leaf_updates,
+            leaf_updates: leaf_updates
+                .into_iter()
+                .map(|(index, leaf)| (index, leaf.and_then(nonempty_leaf)))
+                .collect(),
             subtree_updates: subtree_updates.into_iter().collect(),
-            leaf_count_delta,
-            entry_count_delta,
+            count_deltas: Some((leaf_count_delta, entry_count_delta)),
         }
     }
 
-    /// Adds a leaf insertion/update to the batch.
+    /// Adds a leaf insertion/update to the batch. A leaf with no entries is added as a removal.
     ///
     /// If a leaf at the same index was previously added to this batch, it will be replaced.
     pub fn insert_leaf(&mut self, index: u64, leaf: SmtLeaf) {
-        self.leaf_updates.insert(index, Some(leaf));
+        self.leaf_updates.insert(index, nonempty_leaf(leaf));
     }
 
     /// Adds a leaf removal to the batch.
@@ -139,7 +134,7 @@ impl StorageUpdates {
         self.subtree_updates.push(SubtreeUpdate::Delete { index });
     }
 
-    /// Returns true if this update batch contains no changes.
+    /// Returns true if the batch contains no leaf or subtree updates.
     pub fn is_empty(&self) -> bool {
         self.leaf_updates.is_empty() && self.subtree_updates.is_empty()
     }
@@ -164,34 +159,40 @@ impl StorageUpdates {
         &self.subtree_updates
     }
 
-    /// Returns the leaf count delta.
-    pub fn leaf_count_delta(&self) -> isize {
-        self.leaf_count_delta
+    /// Returns the supplied changes to the leaf and entry counts, or `None` if storage must
+    /// derive them from the leaf updates.
+    pub fn supplied_count_deltas(&self) -> Option<(isize, isize)> {
+        self.count_deltas
     }
 
-    /// Returns the entry count delta.
+    /// Returns the supplied leaf count delta, or zero if the batch has no supplied deltas.
+    pub fn leaf_count_delta(&self) -> isize {
+        self.count_deltas.unwrap_or_default().0
+    }
+
+    /// Returns the supplied entry count delta, or zero if the batch has no supplied deltas.
     pub fn entry_count_delta(&self) -> isize {
-        self.entry_count_delta
+        self.count_deltas.unwrap_or_default().1
     }
 
     /// Sets the leaf count delta.
     pub fn set_leaf_count_delta(&mut self, delta: isize) {
-        self.leaf_count_delta = delta;
+        self.count_deltas.get_or_insert_default().0 = delta;
     }
 
     /// Sets the entry count delta.
     pub fn set_entry_count_delta(&mut self, delta: isize) {
-        self.entry_count_delta = delta;
+        self.count_deltas.get_or_insert_default().1 = delta;
     }
 
     /// Adjusts the leaf count delta by the specified amount.
     pub fn adjust_leaf_count_delta(&mut self, adjustment: isize) {
-        self.leaf_count_delta += adjustment;
+        self.count_deltas.get_or_insert_default().0 += adjustment;
     }
 
     /// Adjusts the entry count delta by the specified amount.
     pub fn adjust_entry_count_delta(&mut self, adjustment: isize) {
-        self.entry_count_delta += adjustment;
+        self.count_deltas.get_or_insert_default().1 += adjustment;
     }
 
     /// Consumes this StorageUpdates and returns the leaf updates map.
@@ -205,12 +206,22 @@ impl StorageUpdates {
     }
 
     /// Consumes this `StorageUpdates` and returns its owned parts as a [`StorageUpdateParts`].
+    ///
+    /// Both delta fields default to zero. Backends that maintain counts should check
+    /// [`Self::supplied_count_deltas`] before consuming the batch.
     pub fn into_parts(self) -> StorageUpdateParts {
+        let (leaf_count_delta, entry_count_delta) = self.count_deltas.unwrap_or_default();
         StorageUpdateParts {
             leaf_updates: self.leaf_updates,
             subtree_updates: self.subtree_updates,
-            leaf_count_delta: self.leaf_count_delta,
-            entry_count_delta: self.entry_count_delta,
+            leaf_count_delta,
+            entry_count_delta,
         }
     }
+}
+
+/// Returns `None` for a leaf with no entries. Storage removes such a leaf instead of keeping an
+/// empty row, which loading and count recomputation would reject.
+pub(super) fn nonempty_leaf(leaf: SmtLeaf) -> Option<SmtLeaf> {
+    (leaf.num_entries() > 0).then_some(leaf)
 }
