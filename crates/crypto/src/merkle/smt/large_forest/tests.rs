@@ -1839,7 +1839,7 @@ fn check_reader_history<B: super::Backend>(backend: B) -> Result<()> {
         ops.add_remove(deleted);
         ops.add_insert(inserted, key);
     }
-    forest.update_forest(14, batch)?;
+    let updated = forest.update_forest(14, batch)?;
     forest.truncate(6);
     let partial = forest.reader()?;
     forest.truncate(14);
@@ -1847,6 +1847,12 @@ fn check_reader_history<B: super::Backend>(backend: B) -> Result<()> {
     for (tree, root, entries, member, absent) in expected {
         let mut observed = old.entries(tree)?.collect::<Result<Vec<_>>>()?;
         observed.sort();
+        let captured = if tree.version() == 9 {
+            RootInfo::LatestVersion(root)
+        } else {
+            RootInfo::HistoricalVersion(root)
+        };
+        assert_eq!(old.root_info(tree), captured);
         assert_eq!(observed, entries);
         assert_eq!(old.open(tree, key)?, member);
         assert_eq!(old.open(tree, inserted)?, absent);
@@ -1858,13 +1864,15 @@ fn check_reader_history<B: super::Backend>(backend: B) -> Result<()> {
         if tree.version() == 2 {
             assert_eq!(partial.root_info(tree), RootInfo::Missing);
         }
-        if tree.version() < 9 {
+        if tree.version() < 9 || tree.lineage() != lineages[2] {
             assert_eq!(latest.root_info(tree), RootInfo::Missing);
             assert_eq!(forest.root_info(tree), RootInfo::Missing);
         }
     }
-    for lineage in &lineages[..2] {
-        let tree = TreeId::new(*lineage, 14);
+    assert_eq!(updated.len(), 2);
+    for update in updated {
+        let tree = TreeId::new(update.lineage(), 14);
+        assert_eq!(latest.open(tree, inserted)?.compute_root(), update.root());
         assert_eq!(latest.get(tree, key)?, Some(inserted));
         assert_eq!(latest.get(tree, deleted)?, None);
         assert_eq!(latest.get(tree, inserted)?, Some(key));
