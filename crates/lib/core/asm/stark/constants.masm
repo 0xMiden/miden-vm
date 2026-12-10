@@ -14,8 +14,14 @@ pub const LOG_BLOWUP_FACTOR = 3
 
 pub use {LOG_FINAL_DEGREE, FRI_FOLD_ARITY} from miden::core::pcs::fri::parameters
 
+# Minimum query count accepted by the recursive verifier. The security estimators accept fewer.
+pub const NUM_QUERIES_MIN = 7
+
 # Maximum accepted query count, also bounding the backward FRI query allocation.
 pub const NUM_QUERIES_MAX = 150
+
+# Largest accepted grinding difficulty. A proof-of-work check computes 2^bits as a u32.
+pub const POW_BITS_MAX = 31
 
 # MEMORY POINTERS
 # =================================================================================================
@@ -59,8 +65,7 @@ pub const LDE_DOMAIN_SIZE_PTR = 3223322624
 pub const LOG_LDE_DOMAIN_SIZE_PTR = 3223322625
 pub const LDE_DOMAIN_GENERATOR_PTR = 3223322626
 
-### Address to store the number of FRI queries
-pub const NUM_QUERIES_PTR = 3223322628
+### Unused after the LDE domain info: 1 felt at 3223322628..3223322629.
 
 ### Address to store the size of the FRI remainder polynomial: the number of coefficients,
 ### equivalently its degree plus one.
@@ -162,14 +167,14 @@ pub const PREPROCESSED_TRACE_COM_PTR = 3223322740
 ### miden_ace::MAX_ORDER_AIRS (u32 permutation tags).
 pub const LOG_AIR_TRACE_LENGTHS_PTR = 3223322744
 
-### Unused after AIR heights: 4 felts at 3223322760..3223322764.
+### The two packed proof-parameter felts read from advice. `utils::validate_inputs` decodes
+### them, and the generic verifier returns them unchanged for the security descriptor.
+pub const PROOF_STARK_PARAMS_PTR = 3223322760
+pub const PROOF_FRI_GRINDING_PTR = 3223322761
 
-### Addresses to store proof-of-work bit counts.
-### query_pow_bits: PoW before query index sampling (PCS_PARAMS.query_pow_bits)
-### deep_pow_bits: PoW before DEEP challenge sampling (PCS_PARAMS.deep.deep_pow_bits)
-### folding_pow_bits: PoW per FRI folding round (PCS_PARAMS.fri.folding_pow_bits), same for all layers
-pub const QUERY_POW_BITS_PTR = 3223322764
-pub const DEEP_POW_BITS_PTR = 3223322765
+### Unused after the proof-parameter felts: 4 felts at 3223322762..3223322766.
+
+### Difficulty of the FRI fold being processed.
 pub const FOLDING_POW_BITS_PTR = 3223322766
 
 ### Random-coin buffer lengths.
@@ -179,7 +184,23 @@ pub const RANDOM_COIN_INPUT_LENGTH_PTR = 3223322767
 pub const RANDOM_COIN_OUTPUT_LENGTH_PTR = 3223322768
 pub const RANDOM_COIN_COUNTER_PTR = 3223322769
 
-### Unused before proof-order maps: 10 felts at 3223322770..3223322780.
+### Unused after the random-coin state: 2 felts at 3223322770..3223322772.
+
+### The decoded proof parameters: the eight felts that `proof_parameters::decode` returns, which
+### `utils::validate_inputs` stores as two words. `PROOF_PARAMETER_WORDS_PTR` is the base of the
+### block, and `FOLD_SCHEDULE_PTR` names its first cell. That cell holds a uniform schedule's
+### difficulty, or the five-bit difficulties of an explicit schedule, first fold in the low bits.
+### `load_fri_layer_commitments` consumes an explicit schedule in place, one entry per fold. The
+### tag is zero for a uniform schedule and n + 1 for n explicit entries.
+pub const PROOF_PARAMETER_WORDS_PTR = 3223322772
+pub const FOLD_SCHEDULE_PTR = 3223322772
+pub const QUERY_POW_BITS_PTR = 3223322773
+pub const DEEP_POW_BITS_PTR = 3223322774
+pub const FOLD_SCHEDULE_TAG_PTR = 3223322775
+pub const OOD_POW_BITS_PTR = 3223322776
+pub const COMPOSITION_POW_BITS_PTR = 3223322777
+pub const AUXILIARY_POW_BITS_PTR = 3223322778
+pub const NUM_QUERIES_PTR = 3223322779
 
 ### Proof-order maps, with sixteen scalar cells each.
 ### The positions map sends canonical AIR ids to proof positions; the ids map is its inverse.

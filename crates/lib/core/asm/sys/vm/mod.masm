@@ -41,9 +41,6 @@ pub mod ood_frames
 pub mod parameters
 pub mod public_inputs
 
-# Auxiliary (lookup) grinding difficulty required by this verifier.
-const LOOKUP_POW_BITS = 0
-
 # Number of fixed boundary lookup fractions.
 const FIXED_LOOKUP_ERROR_TERMS = 3
 
@@ -162,19 +159,20 @@ proc materialize_kernel_witness()
     # => [...]
 end
 
-#! Builds the common security descriptor from the four transcript-bound proof parameters returned
-#! by the generic STARK verifier and the MVM relation data.
+#! Builds the common security descriptor from the two proof-parameter felts returned by the
+#! generic STARK verifier and the MVM relation data.
 #!
 #! The AIR shape and per-row lookup count are fixed by this relation. The per-proof lookup error
 #! budget adds one term per kernel procedure to `FIXED_LOOKUP_ERROR_TERMS`. The procedure count
 #! is derived from the kernel witness and authenticated against the claim's kernel commitment
 #! before proof verification.
 #!
-#! Inputs:  [num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits, ...]
-#! Outputs: [lookup_pow_bits, num_composed_constraints, max_constraint_degree, num_deep_terms,
-#!          max_message_width, num_lookup_boundary_terms, lookup_fractions_per_row,
-#!          log_max_height, num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits, ...]
+#! Inputs:  [stark_params, fri_grinding, ...]
+#! Outputs: [stark_params, fri_grinding, num_composed_constraints, max_constraint_degree,
+#!          num_deep_terms, max_message_width, num_lookup_boundary_terms,
+#!          lookup_fractions_per_row, log_max_height, 0, 0, 0, ...]
 proc build_security_descriptor(parameters: types::StackProofParameters) -> types::StackSecurityDescriptor
+    push.0.0.0
     mem_load.LOG_TRACE_LENGTH_PTR
     push.LOOKUP_FRACTIONS_PER_ROW
     mem_load.NUM_KERNEL_PROCEDURES_PTR
@@ -183,7 +181,7 @@ proc build_security_descriptor(parameters: types::StackProofParameters) -> types
     push.NUM_DEEP_TERMS
     push.MAX_CONSTRAINT_DEGREE
     push.NUM_COMPOSED_CONSTRAINTS
-    push.LOOKUP_POW_BITS
+    movup.11 movup.11
 end
 
 #! Verifies a lifted-STARK proof of the Miden VM execution claim named by the caller-provided
@@ -197,7 +195,7 @@ end
 #! `proof_request_key(verifier_root, claim_commitment)` with `sys::build_proof_request_key`, and
 #! moves the registered proof package onto the advice stack before calling it.
 #!
-#! The four proof parameters are loaded from advice, structurally validated, and bound into the
+#! The two proof-parameter felts are loaded from advice, validated, and bound into the
 #! Fiat-Shamir transcript. The maximum trace height is likewise transcript-bound. The remaining
 #! descriptor fields are fixed by this verifier's relation, except for the boundary count derived
 #! from the kernel witness authenticated against the claim. The caller passes the returned twelve
@@ -208,9 +206,10 @@ end
 #! root. A change to the proof format or to any value supplied by the verifier still changes this
 #! procedure.
 #!
-#! This verifier accepts 7..=150 queries, 0..=31 query/DEEP/folding grinding bits, fixed zero
-#! lookup grinding, 6..=29 for non-fixed AIR log heights, and 0..=255 kernel procedures.
-#! The And8 lookup height is fixed at 16.
+#! This verifier accepts 7..=150 queries, difficulties of 0..=31 bits at every grinding site, a
+#! uniform or explicit FRI schedule that covers the proof's folds in at most eleven entries,
+#! 6..=29 for non-fixed AIR log heights, and 0..=255 kernel procedures. The And8 lookup height is
+#! fixed at 16.
 #!
 #! The claim preimage is encoded as `P (+0) | K (+4) | I (+8) | O (+24)`. The verifier checks its
 #! commitment before using these values as AIR public inputs.
@@ -226,10 +225,9 @@ end
 #! below the claim commitment.
 #!
 #! Inputs:  [CLAIM_COMMITMENT(4), ...]
-#! Outputs: [lookup_pow_bits, num_composed_constraints, max_constraint_degree, num_deep_terms,
-#!           max_message_width, num_lookup_boundary_terms, lookup_fractions_per_row,
-#!           log_max_height, num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits,
-#!           D(4), ...]
+#! Outputs: [stark_params, fri_grinding, num_composed_constraints, max_constraint_degree,
+#!           num_deep_terms, max_message_width, num_lookup_boundary_terms,
+#!           lookup_fractions_per_row, log_max_height, 0, 0, 0, D(4), ...]
 #!
 #! Where:
 #! - CLAIM_COMMITMENT is supplied by the caller and binds the advice-supplied claim preimage.
@@ -267,7 +265,7 @@ proc verify_proof_inner(claim_commitment: types::Digest) -> (types::StackSecurit
 
     # --- Prepare MVM verifier state --------------------------------------------------------------
 
-    exec.utils::load_security_params
+    exec.utils::load_proof_parameters
     # => [scratch(16)]
 
     exec.materialize_kernel_witness
@@ -290,7 +288,7 @@ proc verify_proof_inner(claim_commitment: types::Digest) -> (types::StackSecurit
     # => [D0(4), D1(4), D2(4), D3(4), D4(4), scratch(16)]
 
     exec.verifier::verify
-    # => [num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits, scratch(16)]
+    # => [stark_params, fri_grinding, scratch(16)]
 
     # --- Return result ---------------------------------------------------------------------------
 

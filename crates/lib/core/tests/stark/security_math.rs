@@ -6,11 +6,8 @@ use miden_stark::grinding::FoldingGrinding;
 use miden_vm_stark::security::{self, ProofSecurityParameters, ProtocolParams};
 use p3_security::{
     budget::{
-        AirShape, LookupShape, SecurityReport,
-        report::{
-            COLLISION_LABEL, COMPOSITION_LABEL, DEEP_COMPOSITION_LABEL, FOLDING_LABEL,
-            LOOKUP_LABEL, OUT_OF_DOMAIN_LABEL, QUERY_LABEL,
-        },
+        AirShape, SecurityReport,
+        report::{COMPOSITION_LABEL, DEEP_COMPOSITION_LABEL, FOLDING_LABEL, OUT_OF_DOMAIN_LABEL},
     },
     fixed,
 };
@@ -120,8 +117,8 @@ fn lookup_slack_bound_is_conservative_at_every_transition() {
     }
 
     // The largest lookup coefficient and boundary correction can occur together when the
-    // fractions-per-row count is one. Check every accepted height to show that the estimator's
-    // `base >= 1` assertion follows from the preceding envelope bounds.
+    // fractions-per-row count is one. Check every accepted height to show that the envelope keeps
+    // the estimator's lookup subtraction `x - r_w - borrow` from wrapping.
     let field_whole_bits =
         miden_stark::security::EIDOS_CHALLENGE_SAMPLE_BITS >> fixed::FRACTIONAL_BITS;
     let mut minimum_base = u64::MAX;
@@ -134,76 +131,57 @@ fn lookup_slack_bound_is_conservative_at_every_transition() {
     assert_eq!(minimum_base, 12);
 }
 
-/// Checks that the four terms omitted by the MASM estimator remain above the lookup term.
+/// The MASM out-of-domain and composition rounds use closed forms in whole bits:
 ///
-/// The minimum lookup coefficient and zero boundary correction make the lookup term as large as
-/// the accepted bounds permit. The maximum constraint count and degree make the omitted terms as
-/// small as the bounds permit. Moving any of these values away from this corner increases the
-/// margin. Every accepted height is checked because the
-/// out-of-domain, lookup, and FRI folding terms all depend on height.
+///   ood = min(126 + ood_pow - height - k, 125), k = bitlen(max(d, c) + 1),
+///   composition = min(126 + composition_pow - ceil(log2(n)), 126),
+///
+/// for degree d = max(max_constraint_degree, 1) and c = next_pow2(max(d - 1, 1)) quotient chunks.
+/// Both must match the native fixed-point rounds, including the OOD round's base-field correction,
+/// at every accepted degree and height, around each power-of-two constraint count, and at both
+/// grinding extremes.
 #[test]
-fn omitted_rounds_are_dominated_at_envelope_extremes() {
-    let base = miden_stark::security::protocol_params(&config::pcs_params(), &config::grinding());
-    let air_shape = AirShape {
-        num_composed_constraints: 8192,
-        max_constraint_degree: 9,
-        num_quotient_chunks: 8,
-        max_combo: metadata::AIR_SHAPE.max_combo,
-        num_deep_terms: Some(8192),
-        lookup: Some(LookupShape {
-            fractions_per_row: 1,
-            max_message_width: 255,
-        }),
+fn ood_and_composition_whole_bit_formulas_match_native_rounding() {
+    let whole_bits = |report: &SecurityReport, label| {
+        report.terms().iter().find(|term| term.label == label).unwrap().bits
+            >> metadata::FIXED_POINT_FRACTIONAL_BITS
     };
-
-    for log_max_height in 6..=29 {
-        for (num_queries, query_pow_bits) in [(7, 0), (150, 31)] {
-            let protocol_params = ProtocolParams {
-                num_queries,
-                query_pow_bits,
-                deep_pow_bits: 0,
-                folding_grinding: FoldingGrinding::uniform(0),
-                ..base
+    let base = miden_stark::security::protocol_params(&config::pcs_params(), &config::grinding());
+    for degree in 0..=9u32 {
+        let chunks = degree.saturating_sub(1).max(1).next_power_of_two();
+        let k = u64::from(32 - (degree.max(1).max(chunks) + 1).leading_zeros());
+        // The MASM estimator evaluates k in this closed form.
+        assert_eq!(k, 2 + u64::from(degree >= 3) + u64::from(degree >= 6), "degree {degree}");
+        for composed in [1, 2, 3, 4, 5, 4096, 4097, 8191, 8192] {
+            let air_shape = AirShape {
+                num_composed_constraints: composed,
+                max_constraint_degree: degree,
+                num_quotient_chunks: chunks,
+                ..metadata::AIR_SHAPE
             };
-            let report = security_parameters(protocol_params, log_max_height, air_shape, 0)
-                .conjectured_security_report();
-            let lookup = report
-                .terms()
-                .iter()
-                .find(|term| term.label == LOOKUP_LABEL)
-                .expect("the lookup round must be present")
-                .bits;
-
-            for label in [COMPOSITION_LABEL, OUT_OF_DOMAIN_LABEL, FOLDING_LABEL, COLLISION_LABEL] {
-                let term = report
-                    .terms()
-                    .iter()
-                    .find(|term| term.label == label)
-                    .expect("every native round must be present");
-                assert!(
-                    term.bits > lookup,
-                    "{label} is not dominated by lookup at height {log_max_height}"
-                );
+            let q = u64::from(32 - (composed - 1).leading_zeros());
+            for log_max_height in 6..=29 {
+                for pow_bits in [0, 31] {
+                    let protocol_params = ProtocolParams {
+                        ood_pow_bits: pow_bits,
+                        composition_pow_bits: pow_bits,
+                        ..base
+                    };
+                    let report = security_parameters(protocol_params, log_max_height, air_shape, 0)
+                        .conjectured_security_report();
+                    let (height, pow) = (u64::from(log_max_height), u64::from(pow_bits));
+                    assert_eq!(
+                        whole_bits(&report, OUT_OF_DOMAIN_LABEL),
+                        (126 + pow - height - k).min(125),
+                        "OOD at degree {degree}, height {log_max_height}, grinding {pow_bits}"
+                    );
+                    assert_eq!(
+                        whole_bits(&report, COMPOSITION_LABEL),
+                        (126 + pow - q).min(126),
+                        "composition at {composed} constraints, grinding {pow_bits}"
+                    );
+                }
             }
-
-            let computed_minimum = report
-                .terms()
-                .iter()
-                .filter(|term| {
-                    term.label == LOOKUP_LABEL
-                        || term.label == QUERY_LABEL
-                        || term.label == DEEP_COMPOSITION_LABEL
-                })
-                .map(|term| term.bits)
-                .min()
-                .expect("all computed rounds must be present")
-                >> metadata::FIXED_POINT_FRACTIONAL_BITS;
-            assert_eq!(
-                u64::from(report.security_level()),
-                computed_minimum,
-                "a dominated round binds at height {log_max_height}, queries {num_queries}, \
-                 query grinding {query_pow_bits}"
-            );
         }
     }
 }

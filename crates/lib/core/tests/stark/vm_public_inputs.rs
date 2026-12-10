@@ -9,7 +9,9 @@ use miden_core::{
     field::{BasedVectorSpace, Field, PrimeCharacteristicRing, QuadFelt},
     program::{KernelDescriptor, NUM_CLAIM_ELEMENTS},
 };
-use miden_stark::{Preprocessed, StarkConfig, air::Statement};
+use miden_stark::{
+    Preprocessed, StarkConfig, air::Statement, recursive::advice::packed_proof_parameters,
+};
 use miden_vm_stark::setup::config::eidos_config;
 use p3_challenger::{CanObserve, FieldChallenger};
 use rand::{Rng, SeedableRng};
@@ -34,10 +36,10 @@ fn and8_preprocessed_commitment() -> [Felt; WORD_SIZE] {
     commitment.map(Felt::new_unchecked)
 }
 
-/// Step-I transcript parity: the MASM Fiat-Shamir schedule (relation digest + PCS params via
-/// `init_seed`, preprocessed commitment, `[CLAIM_HASH | D]`, AIR shape as five single felts,
-/// main-trace commitment) squeezes the same word as the Rust Eidos challenger fed the identical
-/// observation stream.
+/// Step-I transcript parity: the MASM Fiat-Shamir schedule (relation digest, proof parameters,
+/// and preprocessed commitment via `random_coin::init_seed`, `[CLAIM_HASH | D]`, AIR shape as
+/// five single felts, main-trace commitment) squeezes the same word as the Rust Eidos challenger
+/// fed the identical observation stream.
 #[test]
 fn public_input_transcript_matches_rust_challenger() {
     const SQUEEZED_WORD_PTR: u32 = 1000;
@@ -59,25 +61,24 @@ fn public_input_transcript_matches_rust_challenger() {
     advice_stack.extend_from_slice(&main_trace_commitment);
 
     let params = config::pcs_params();
-    let grinding = config::grinding();
+    let [stark_params, fri_grinding] = packed_proof_parameters(&params, &config::grinding())
+        .expect("the MVM preset fits the recursive verifier");
     let source = format!(
         "
         use miden::core::sys::vm
         use {{
-            DEEP_POW_BITS_PTR, FOLDING_POW_BITS_PTR, MAIN_TRACE_COM_PTR, NUM_QUERIES_PTR,
-            QUERY_POW_BITS_PTR
+            MAIN_TRACE_COM_PTR, PROOF_FRI_GRINDING_PTR, PROOF_STARK_PARAMS_PTR
         }} from miden::core::stark::constants
         use miden::core::stark::random_coin
+        use miden::core::stark::utils
         use {{CLAIM_COMMITMENT_PTR, CLAIM_PTR}} from miden::core::sys::vm::layout
         use miden::core::sys::vm::public_inputs
 
         {COPY_ADVICE_TO_MEM}
 
         begin
-            push.{num_queries} mem_store.NUM_QUERIES_PTR
-            push.{query_pow_bits} mem_store.QUERY_POW_BITS_PTR
-            push.{deep_pow_bits} mem_store.DEEP_POW_BITS_PTR
-            push.{folding_pow_bits} mem_store.FOLDING_POW_BITS_PTR
+            push.{stark_params} mem_store.PROOF_STARK_PARAMS_PTR
+            push.{fri_grinding} mem_store.PROOF_FRI_GRINDING_PTR
             exec.vm::load_air_context
 
             # Stage the claim region and commitment the way `vm::verify_proof` leaves them.
@@ -86,6 +87,7 @@ fn public_input_transcript_matches_rust_challenger() {
             push.CLAIM_COMMITMENT_PTR mem_storew_le dropw
             exec.public_inputs::stage_boundary_inputs
 
+            exec.utils::validate_inputs
             exec.random_coin::init_seed
             exec.public_inputs::process_public_inputs
 
@@ -98,10 +100,6 @@ fn public_input_transcript_matches_rust_challenger() {
             dropw
         end
         ",
-        num_queries = params.num_queries(),
-        query_pow_bits = grinding.pcs().query(),
-        deep_pow_bits = grinding.pcs().deep(),
-        folding_pow_bits = grinding.pcs().folding().uniform_bits().expect("uniform FRI grinding"),
         ch0 = claim_hash[0],
         ch1 = claim_hash[1],
         ch2 = claim_hash[2],
@@ -142,53 +140,6 @@ fn public_input_transcript_matches_rust_challenger() {
         read_memory_felt(&output, stark_constant("RANDOM_COIN_OUTPUT_LENGTH_PTR")),
         Felt::ZERO
     );
-}
-
-#[test]
-fn eidos_init_seed_matches_rust_challenger() {
-    const SQUEEZED_WORD_PTR: u32 = 1000;
-
-    let params = config::pcs_params();
-    let grinding = config::grinding();
-    let source = format!(
-        "
-        use miden::core::sys::vm
-        use {{
-            DEEP_POW_BITS_PTR, FOLDING_POW_BITS_PTR, NUM_QUERIES_PTR, QUERY_POW_BITS_PTR
-        }} from miden::core::stark::constants
-        use miden::core::stark::random_coin
-
-        begin
-            push.{num_queries} mem_store.NUM_QUERIES_PTR
-            push.{query_pow_bits} mem_store.QUERY_POW_BITS_PTR
-            push.{deep_pow_bits} mem_store.DEEP_POW_BITS_PTR
-            push.{folding_pow_bits} mem_store.FOLDING_POW_BITS_PTR
-            exec.vm::load_air_context
-            exec.random_coin::init_seed
-            exec.random_coin::eidos_squeeze_word
-            push.{SQUEEZED_WORD_PTR} mem_storew_le
-            dropw
-        end
-        ",
-        num_queries = params.num_queries(),
-        query_pow_bits = grinding.pcs().query(),
-        deep_pow_bits = grinding.pcs().deep(),
-        folding_pow_bits = grinding.pcs().folding().uniform_bits().expect("uniform FRI grinding"),
-    );
-
-    let shape = [10_u64, 11, 12];
-    let test = build_test!(source.as_str(), &[], &shape);
-    let (output, _host) = test.execute_for_output().expect("execution failed");
-
-    let config = eidos_config(params, config::grinding(), config::RELATION_DIGEST);
-    let mut challenger = miden_stark::config::protocol_challenger(&config);
-    // `init_seed` absorbs the trusted preprocessed-trace commitment next.
-    for element in and8_preprocessed_commitment() {
-        challenger.observe(element);
-    }
-    let expected_word = Word::new(array::from_fn(|_| challenger.sample_algebra_element()));
-
-    assert_eq!(read_memory_word(&output, SQUEEZED_WORD_PTR), expected_word);
 }
 
 #[test]

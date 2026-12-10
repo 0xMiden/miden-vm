@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
-use miden_air::precompiles::NUM_CHIPLETS;
+use miden_air::precompiles::{
+    ChipletAir, NUM_CHIPLETS,
+    policy::{precompile_grinding, precompile_pcs_params},
+};
 use miden_assembly::{Assembler, Linkage};
 use miden_core::{
     Felt, Word,
@@ -12,6 +15,7 @@ use miden_core::{
         DEFERRED_AND_FRAME, DeferredState, Node, PrecompileWitness, PrecompileWitnessEntry,
         deferred_chunks_frame,
     },
+    field::QuadFelt,
     program::proof_request_key,
     proof::{HashFunction, PrecompileProof, StarkProof},
     serde::Deserializable,
@@ -22,22 +26,34 @@ use miden_core_lib::{
     dsa::{ecdsa_p256_sha256, eddsa_25519_sha512},
 };
 use miden_crypto::dsa::eddsa_25519_sha512::SigningKey as Ed25519SigningKey;
-use miden_precompiles::{Keccak256Precompile, Sha256Precompile, Sha512Precompile};
+use miden_precompiles::{
+    Keccak256Precompile, Sha256Precompile, Sha512Precompile, default_verification_precompile_limits,
+};
 use miden_precompiles_stark::{
-    prover::prove_precompiles,
+    prover::{prove_precompiles, testing},
     recursive::{PvmRecursiveVerifierInputs, PvmRecursiveVerifierInputsError},
 };
 use miden_processor::{
     DefaultHost, ExecutionError, Processor, ProcessorError, operation::OperationError,
 };
-
-use super::verifier_stack::{CALLER_WORD, VERIFIER_RETURN, VerifierStack};
-use crate::{
-    helpers::{masm_push_word, masm_store_felts},
-    support::ecdsa::valid_fixture,
+use miden_stark::{
+    air::LiftedAir, grinding::GrindingSchedule, recursive::advice::packed_proof_parameters,
 };
 
-const SECURITY_PARAM_COUNT: usize = 4;
+use super::{
+    grinding::{self, GrindingSite},
+    verifier_stack::{CALLER_WORD, VERIFIER_RETURN, VerifierStack},
+};
+use crate::{
+    helpers::{masm_push_word, masm_store_felts},
+    support::{
+        ecdsa::valid_fixture,
+        security::{logup_grinding, nonuniform_grinding},
+    },
+};
+
+/// The proof stream starts with the two proof-parameter felts.
+const PROOF_PARAMETER_COUNT: usize = 2;
 
 /// A Keccak-only proof still pays every chiplet's fixed verifier cost, which bounds its recursive
 /// trace at 2^19 rows. Tightening this to 2^18 is tracked in
@@ -102,7 +118,7 @@ fn pvm_verifies_sha512_and_mixed_hash_claims() {
             state.log_statement(assertion).unwrap();
         }
         let witness = state
-            .into_witness(&miden_precompiles::default_verification_precompile_limits())
+            .into_witness(&default_verification_precompile_limits())
             .unwrap()
             .expect("the state logs hash claims");
         let proof = prove_precompiles(vec![witness], HashFunction::Eidos).unwrap();
@@ -130,7 +146,7 @@ fn pvm_verifies_sha256_claims() {
     let assertion = state.register(Sha256Precompile::assert_node(56, preimage, expected)).unwrap();
     state.log_statement(assertion).unwrap();
     let witness = state
-        .into_witness(&miden_precompiles::default_verification_precompile_limits())
+        .into_witness(&default_verification_precompile_limits())
         .unwrap()
         .expect("the state logs a hash claim");
     let proof = prove_precompiles(vec![witness], HashFunction::Eidos).unwrap();
@@ -215,6 +231,119 @@ fn pvm_verifies_a_session_mixing_every_precompile() {
     assert_pvm_verifies(&inputs);
 }
 
+/// `pvm::verify_proof` accepts a native proof that grinds before every challenge with an explicit
+/// fold schedule, which has a zero entry and later entries below earlier ones. The descriptor it
+/// returns carries that schedule, both estimators grade it as the native estimator does, and the
+/// claim, shape, and header checks reject tampering as they do for the preset.
+#[test]
+fn pvm_verifies_grinding_before_every_challenge() {
+    let grinding = nonuniform_grinding();
+    let proof = prove_keccak_claim_with_grinding(&[0x61; 32], grinding);
+    let inputs = PvmRecursiveVerifierInputs::for_request_with_grinding(
+        pvm_verify_proof_root(),
+        &proof,
+        grinding,
+    )
+    .expect("host adapter must parse the proof");
+    assert_pvm_verifies_with(&inputs, &grinding);
+    assert_pvm_rejects_tampering(&inputs);
+}
+
+/// LogUp grinding lifts the Keccak proof, whose lookup round binds at height 16, from 97 to 100
+/// conjectured bits. The runner requires both MASM estimates to match the native one.
+#[test]
+fn pvm_reaches_100_conjectured_bits_with_logup_grinding() {
+    for (logup_bits, expected_level) in [(0, 97), (3, 100)] {
+        let grinding = logup_grinding(logup_bits);
+        let proof = prove_keccak_claim_with_grinding(&[0x61; 32], grinding);
+        let inputs = PvmRecursiveVerifierInputs::for_request_with_grinding(
+            pvm_verify_proof_root(),
+            &proof,
+            grinding,
+        )
+        .unwrap();
+        assert_eq!(pvm_log_max_height(&inputs), 16);
+        let native = assert_pvm_verifies_with(&inputs, &grinding);
+        assert_eq!(
+            native.conjectured_security_level(),
+            expected_level,
+            "LogUp grinding bits: {logup_bits}"
+        );
+    }
+}
+
+/// `pvm::verify_proof` checks each grinding witness immediately before its challenge: before the
+/// auxiliary, composition, OOD, and DEEP challenges, before each fold at that fold's difficulty,
+/// and before the query positions. Where the difficulty is zero, which the preset uses at the
+/// first three sites, the witness must be zero.
+#[test]
+fn pvm_checks_each_grinding_witness_before_its_challenge() {
+    let proof = prove_keccak_claim(&[0x61; 32]);
+    let preset = PvmRecursiveVerifierInputs::for_request(pvm_verify_proof_root(), &proof)
+        .expect("host adapter must parse the proof");
+    let sites: Vec<_> = pvm_grinding_sites(&preset, &precompile_grinding())
+        .into_iter()
+        .filter(|site| !site.fold)
+        .collect();
+    assert_eq!(
+        sites.iter().filter(|site| site.difficulty == 0).count(),
+        3,
+        "the preset grinds only in the PCS"
+    );
+    grinding::assert_grinding_witnesses_are_checked(&stream_values(&preset), &sites, |stream| {
+        verify_pvm_stream(&preset, stream)
+    });
+
+    let schedule = nonuniform_grinding();
+    let proof = prove_keccak_claim_with_grinding(&[0x61; 32], schedule);
+    let inputs = PvmRecursiveVerifierInputs::for_request_with_grinding(
+        pvm_verify_proof_root(),
+        &proof,
+        schedule,
+    )
+    .expect("host adapter must parse the proof");
+    let sites = pvm_grinding_sites(&inputs, &schedule);
+    assert!(sites.iter().any(|site| site.fold && site.difficulty == 0));
+    grinding::assert_grinding_witnesses_are_checked(&stream_values(&inputs), &sites, |stream| {
+        verify_pvm_stream(&inputs, stream)
+    });
+}
+
+/// The grinding witnesses of a PVM proof stream, whose payload starts after
+/// `[stark_params, fri_grinding]` and the chiplet heights.
+fn pvm_grinding_sites(
+    inputs: &PvmRecursiveVerifierInputs,
+    schedule: &GrindingSchedule,
+) -> Vec<GrindingSite> {
+    let aux_values: usize = ChipletAir::all()
+        .iter()
+        .map(<ChipletAir as LiftedAir<Felt, QuadFelt>>::num_aux_values)
+        .sum();
+    grinding::grinding_sites(
+        proof_stream(inputs).len(),
+        PROOF_PARAMETER_COUNT + NUM_CHIPLETS,
+        2 * aux_values,
+        pvm_log_max_height(inputs) as usize,
+        precompile_pcs_params(),
+        schedule,
+    )
+}
+
+fn stream_values(inputs: &PvmRecursiveVerifierInputs) -> Vec<u64> {
+    proof_stream(inputs).iter().map(Felt::as_canonical_u64).collect()
+}
+
+fn verify_pvm_stream(
+    inputs: &PvmRecursiveVerifierInputs,
+    changed: Vec<u64>,
+) -> Result<(), ExecutionError> {
+    let mut advice = inputs.advice().clone();
+    mutate_proof_stream(inputs, &mut advice, |stream| {
+        *stream = changed.iter().map(|&value| Felt::new_unchecked(value)).collect();
+    });
+    run_pvm_verifier_with_advice(&advice, inputs.claim_commitment()).map(|_| ())
+}
+
 #[test]
 fn pvm_verifies_distinct_orders_and_rejects_tampering() {
     let verifier_root = pvm_verify_proof_root();
@@ -277,11 +406,11 @@ fn assert_pvm_rejects_tampering(inputs: &PvmRecursiveVerifierInputs) {
     for chiplet in (0..NUM_CHIPLETS).filter(|&chiplet| chiplet != FIXED_CHIPLET) {
         let mut wrong_shape = inputs.advice().clone();
         mutate_proof_stream(inputs, &mut wrong_shape, |stream| {
-            stream[SECURITY_PARAM_COUNT + chiplet] += Felt::ONE;
+            stream[PROOF_PARAMETER_COUNT + chiplet] += Felt::ONE;
         });
 
         let mut forged_heights: Vec<Felt> = self::proof_stream(inputs)
-            [SECURITY_PARAM_COUNT..SECURITY_PARAM_COUNT + NUM_CHIPLETS]
+            [PROOF_PARAMETER_COUNT..PROOF_PARAMETER_COUNT + NUM_CHIPLETS]
             .to_vec();
         forged_heights[chiplet] += Felt::ONE;
         let mut forged_order: Vec<usize> = (0..NUM_CHIPLETS).collect();
@@ -297,7 +426,7 @@ fn assert_pvm_rejects_tampering(inputs: &PvmRecursiveVerifierInputs) {
         "no forged height moved the proof order, so this fixture cannot cover order binding"
     );
 
-    for index in 0..SECURITY_PARAM_COUNT {
+    for index in 0..PROOF_PARAMETER_COUNT {
         let mut wrong_params = inputs.advice().clone();
         mutate_proof_stream(inputs, &mut wrong_params, |stream| {
             stream[index] += Felt::ONE;
@@ -329,6 +458,21 @@ fn assert_pvm_rejects_tampering(inputs: &PvmRecursiveVerifierInputs) {
 }
 
 pub(super) fn prove_keccak_claim(input: &[u8]) -> PrecompileProof {
+    prove_precompiles(vec![keccak_claim_witness(input)], HashFunction::Eidos)
+        .expect("fixture must produce a PVM STARK proof")
+}
+
+/// Proves the claim of [`prove_keccak_claim`] with `grinding` in place of the preset schedule.
+fn prove_keccak_claim_with_grinding(input: &[u8], grinding: GrindingSchedule) -> PrecompileProof {
+    testing::import(vec![keccak_claim_witness(input)], &default_verification_precompile_limits())
+        .expect("the fixture must fit the verification limits")
+        .build_trace()
+        .prove_with_grinding(grinding)
+        .expect("fixture must produce a PVM STARK proof")
+}
+
+/// The portable witness for the claim that `input` hashes to its Keccak-256 digest.
+fn keccak_claim_witness(input: &[u8]) -> PrecompileWitness {
     let input_node = Node::chunks_from_bytes(input);
     let digest_bytes: [u8; 32] = Keccak256::hash(input).into();
     let digest_chunk = core::array::from_fn(|i| {
@@ -341,7 +485,7 @@ pub(super) fn prove_keccak_claim(input: &[u8]) -> PrecompileProof {
         input_node.digest(),
         Node::chunks([digest_chunk]).unwrap().digest(),
     );
-    let witness = PrecompileWitness::from_entries(vec![
+    PrecompileWitness::from_entries(vec![
         PrecompileWitnessEntry::Data {
             frame: deferred_chunks_frame(
                 u32::try_from(input_node.payload().as_data().unwrap().len())
@@ -364,9 +508,7 @@ pub(super) fn prove_keccak_claim(input: &[u8]) -> PrecompileProof {
             rhs: 3,
         },
     ])
-    .expect("Keccak fixture has a canonical portable graph");
-    prove_precompiles(vec![witness], HashFunction::Eidos)
-        .expect("fixture must produce a PVM STARK proof")
+    .expect("Keccak fixture has a canonical portable graph")
 }
 
 fn run_pvm_verifier_with_advice(
@@ -410,6 +552,16 @@ fn run_pvm_verifier_with_advice(
 
 #[track_caller]
 fn assert_pvm_verifies(inputs: &PvmRecursiveVerifierInputs) {
+    assert_pvm_verifies_with(inputs, &precompile_grinding());
+}
+
+/// Runs `pvm::verify_proof` on a proof made with `grinding`, then checks the returned descriptor
+/// and both estimates of it against the native estimator. Returns the native security parameters.
+#[track_caller]
+fn assert_pvm_verifies_with(
+    inputs: &PvmRecursiveVerifierInputs,
+    grinding: &GrindingSchedule,
+) -> miden_stark::security::ProofSecurityParameters {
     use miden_precompiles_stark::setup::security;
 
     let air_shape = miden_air::precompiles::protocol::metadata().air_shape;
@@ -417,14 +569,13 @@ fn assert_pvm_verifies(inputs: &PvmRecursiveVerifierInputs) {
     let verifier_stack = run_pvm_verifier_with_advice(inputs.advice(), inputs.claim_commitment())
         .expect("PVM MASM verifier rejected a valid proof");
 
-    let stream = proof_stream(inputs);
-    let log_max_height = stream[SECURITY_PARAM_COUNT..SECURITY_PARAM_COUNT + NUM_CHIPLETS]
-        .iter()
-        .map(Felt::as_canonical_u64)
-        .max()
-        .expect("the PVM relation has chiplet AIRs");
+    let log_max_height = pvm_log_max_height(inputs);
+    // The verifier returns the two proof-parameter felts it validated, which encode `grinding`.
+    let [stark_params, fri_grinding] = packed_proof_parameters(&precompile_pcs_params(), grinding)
+        .expect("the schedule fits the recursive verifier");
     let expected = [
-        u64::from(security::testing::LOOKUP_POW_BITS),
+        stark_params.as_canonical_u64(),
+        fri_grinding.as_canonical_u64(),
         u64::from(air_shape.num_composed_constraints),
         u64::from(air_shape.max_constraint_degree),
         u64::from(air_shape.num_deep_terms.unwrap()),
@@ -432,12 +583,30 @@ fn assert_pvm_verifies(inputs: &PvmRecursiveVerifierInputs) {
         u64::from(security::FIXED_LOOKUP_ERROR_TERMS),
         u64::from(security::testing::LOOKUP_SHAPE.fractions_per_row),
         log_max_height,
-        stream[0].as_canonical_u64(),
-        stream[1].as_canonical_u64(),
-        stream[2].as_canonical_u64(),
-        stream[3].as_canonical_u64(),
+        0,
+        0,
+        0,
     ];
     verifier_stack.assert_outputs_and_caller(&expected);
+
+    let native = security::proof_security_parameters(
+        &precompile_pcs_params(),
+        grinding,
+        log_max_height as u32,
+        miden_air::vm::security::COMMITMENT_ALIGNMENT,
+        HashFunction::Eidos,
+    );
+    super::security::assert_estimates_match_native(&expected, &native);
+    native
+}
+
+/// The largest log trace height among the chiplet heights after `[stark_params, fri_grinding]`.
+fn pvm_log_max_height(inputs: &PvmRecursiveVerifierInputs) -> u64 {
+    proof_stream(inputs)[PROOF_PARAMETER_COUNT..PROOF_PARAMETER_COUNT + NUM_CHIPLETS]
+        .iter()
+        .map(Felt::as_canonical_u64)
+        .max()
+        .expect("the PVM relation has chiplet AIRs")
 }
 
 #[track_caller]
@@ -453,7 +622,8 @@ fn assert_pvm_rejects(advice: &AdviceInputs, claim_commitment: Word) {
 /// The chiplet instances in committed-trace order: ascending log height, instance index breaking
 /// ties.
 fn pvm_proof_order(inputs: &PvmRecursiveVerifierInputs) -> Vec<usize> {
-    let heights = &proof_stream(inputs)[SECURITY_PARAM_COUNT..SECURITY_PARAM_COUNT + NUM_CHIPLETS];
+    let heights =
+        &proof_stream(inputs)[PROOF_PARAMETER_COUNT..PROOF_PARAMETER_COUNT + NUM_CHIPLETS];
     let mut proof_order: Vec<usize> = (0..NUM_CHIPLETS).collect();
     proof_order.sort_by_key(|&i| (heights[i].as_canonical_u64(), i));
     proof_order
