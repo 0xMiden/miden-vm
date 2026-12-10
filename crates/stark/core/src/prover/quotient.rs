@@ -115,7 +115,7 @@ where
             return Ok(dft.coset_idft_algebra(values, grid.shift()));
         };
         // The first odd coset of the doubled grid is already committed when D < blowup.
-        // At full blowup the same points are in the separate m-row scratch matrices.
+        // At full blowup the private scratch matrices supply these points and their successors.
         let extra = if log_d < native.log_blowup() {
             let doubled = native.evaluation_domain(log_d + 1);
             self.evaluate_grid(

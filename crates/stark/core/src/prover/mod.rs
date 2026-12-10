@@ -293,11 +293,22 @@ where
             trace.clone()
         })
         .collect();
-    let needs_extra =
-        |j: usize| log_quotient_degrees[trace_order.instance_indices()[j] as usize] == log_blowup;
+    let scratch_samples = |j: usize| {
+        let air = trace_order.instance_indices()[j] as usize;
+        extra_samples
+            .get(air)
+            .copied()
+            .filter(|&k| k != 0 && log_quotient_degrees[air] == log_blowup)
+    };
     let (main_committed, main_extra) =
         trace_span!(target: "miden::vm::prove", "commit to main traces").in_scope(|| {
-            commit_traces(config, &instance_domains, main_traces, blinding.as_mut(), needs_extra)
+            commit_traces(
+                config,
+                &instance_domains,
+                main_traces,
+                blinding.as_mut(),
+                scratch_samples,
+            )
         })?;
     channel.send_commitment(main_committed.root());
 
@@ -325,7 +336,7 @@ where
 
     let (aux_committed, aux_extra) =
         trace_span!(target: "miden::vm::prove", "commit to aux traces").in_scope(|| {
-            commit_traces(config, &instance_domains, aux_traces, blinding.as_mut(), needs_extra)
+            commit_traces(config, &instance_domains, aux_traces, blinding.as_mut(), scratch_samples)
         })?;
     channel.send_commitment(aux_committed.root());
 

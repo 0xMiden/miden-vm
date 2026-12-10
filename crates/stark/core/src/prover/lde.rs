@@ -16,7 +16,7 @@ pub(super) fn masked_lde<F: TwoAdicField>(
     trace: RowMajorMatrix<F>,
     domain: LiftedDomain<F>,
     blinding: &mut Blinding<'_, F>,
-    extra_shift: Option<F>,
+    samples: Option<usize>,
 ) -> (RowMajorMatrix<F>, Option<RowMajorMatrix<F>>) {
     let width = trace.width;
     let m = domain.trace_height();
@@ -37,18 +37,20 @@ pub(super) fn masked_lde<F: TwoAdicField>(
     for (lo, &rho) in coeffs.iter_mut().zip(&mask) {
         *lo -= rho;
     }
-    let result = coefficient_lde(RowMajorMatrix::new(coeffs, width), &mask, domain, extra_shift);
+    let result = coefficient_lde(RowMajorMatrix::new(coeffs, width), &mask, domain, samples);
     blinding.tails.push(mask);
     result
 }
 
 /// Reduce each block of m coefficients modulo X^m - s^m before its coset FFT.
+/// When requested, return the odd-coset samples and their row successors in
+/// bit-reversed pairs, or the full odd coset if it is at least as compact.
 /// The FRI rounding of the independent DEEP mask can give it several high blocks.
 pub(super) fn coefficient_lde<F: TwoAdicField>(
     low: RowMajorMatrix<F>,
     high: &[F],
     domain: LiftedDomain<F>,
-    extra_shift: Option<F>,
+    samples: Option<usize>,
 ) -> (RowMajorMatrix<F>, Option<RowMajorMatrix<F>>) {
     let width = low.width;
     let mut coeffs = low.values;
@@ -74,9 +76,54 @@ pub(super) fn coefficient_lde<F: TwoAdicField>(
         out.copy_from_slice(&coeffs);
         evaluate(out, domain.lde_coset().point_at(exponent as u64));
     });
-    let extra = extra_shift.map(|shift| {
-        evaluate(&mut coeffs, shift);
-        RowMajorMatrix::new(coeffs, width)
+    let extra = samples.map(|k| {
+        let shift = domain.odd_lde_coset().lde_shift();
+        debug_assert!(k.is_power_of_two() && k <= m);
+        if k >= m / 2 {
+            evaluate(&mut coeffs, shift);
+            return RowMajorMatrix::new(coeffs, width);
+        }
+
+        // At x in s·H_k, the j-th block of k coefficients contributes with weight
+        // (s^k)^j. Fold both shifts together so each coefficient is read only once.
+        // The high tail starts at degree m, a multiple of k.
+        let log_k = k.ilog2() as usize;
+        let next_shift = shift * roots[log_m - 1];
+        let step = shift.exp_power_of_2(log_k);
+        let next_step = next_shift.exp_power_of_2(log_k);
+        let len = k * width;
+        let mut pairs = F::zero_vec(2 * len);
+        let (current, next) = pairs.split_at_mut(len);
+        // Split the two accumulators into cache-sized slices shared by all blocks.
+        const TILE: usize = 2048;
+        current
+            .par_chunks_mut(TILE)
+            .zip(next.par_chunks_mut(TILE))
+            .enumerate()
+            .for_each(|(i, (cur, nxt))| {
+                let start = i * TILE;
+                let first = &coeffs[start..start + cur.len()];
+                cur.copy_from_slice(first);
+                nxt.copy_from_slice(first);
+                let blocks = coeffs[len..].chunks(len).chain(high.chunks(len));
+                let mut a = step;
+                let mut b = next_step;
+                for block in blocks {
+                    let Some(src) = block.get(start..) else { break };
+                    for ((x, y), &v) in cur.iter_mut().zip(nxt.iter_mut()).zip(src) {
+                        *x += a * v;
+                        *y += b * v;
+                    }
+                    a *= step;
+                    b *= next_step;
+                }
+            });
+        // Bit reversal of the concatenation interleaves the two transforms in natural order.
+        join(
+            || coset_fft(current, shift, &roots[..log_k]),
+            || coset_fft(next, next_shift, &roots[..log_k]),
+        );
+        RowMajorMatrix::new(pairs, width)
     });
     (RowMajorMatrix::new(values, width), extra)
 }

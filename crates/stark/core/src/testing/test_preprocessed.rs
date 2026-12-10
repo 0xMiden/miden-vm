@@ -884,24 +884,30 @@ fn equally_sized_public_setup_with_a_different_shift_is_rejected() {
 fn blinded_selected_cosets_use_projected_preprocessed_rows() {
     use rand::{SeedableRng, rngs::StdRng};
 
-    let trace = row_index_trace(8);
-    let air = RowCounterAir {
-        transition_power: 3,
-        ..RowCounterAir::new(trace.clone())
-    };
-    assert_eq!(crate::log_quotient_degree(&air), 1);
-    let witness = prover_statement(vec![air], vec![trace]);
-    let mut config = test_config().with_log_preprocessed_expansion(1);
-    config.lmcs = config.lmcs.with_salt_width(4);
-    let setup = Preprocessed::build(witness.statement().airs(), &config).unwrap().unwrap();
-    let (output, statement) = crate::prove(
-        crate::ZkConfig::new(&config, &mut StdRng::seed_from_u64(12)),
-        witness,
-        Some(&setup),
-        test_challenger(),
-    )
-    .unwrap();
-    verify_and_reparse(&config, &statement, &output, &setup);
+    // Exercise a committed subcoset and a separate compact scratch pair.
+    for (transition_power, log_d, expansion) in [(3, 1, 1), (9, 3, 0)] {
+        let trace = row_index_trace(8);
+        let air = RowCounterAir {
+            transition_power,
+            ..RowCounterAir::new(trace.clone())
+        };
+        assert_eq!(crate::log_quotient_degree(&air), log_d);
+        let witness = prover_statement(vec![air], vec![trace]);
+        let mut config = test_config().with_log_preprocessed_expansion(expansion);
+        if expansion == 0 {
+            config.pcs = config.pcs.with_rate_slack(1, 4).unwrap();
+        }
+        config.lmcs = config.lmcs.with_salt_width(4);
+        let setup = Preprocessed::build(witness.statement().airs(), &config).unwrap().unwrap();
+        let (output, statement) = crate::prove(
+            crate::ZkConfig::new(&config, &mut StdRng::seed_from_u64(12)),
+            witness,
+            Some(&setup),
+            test_challenger(),
+        )
+        .unwrap();
+        verify_and_reparse(&config, &statement, &output, &setup);
+    }
 }
 
 #[test]
