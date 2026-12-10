@@ -173,7 +173,7 @@ pub type EidosLmcs = LmcsConfig<
 
 /// Creates the Eidos LMCS configuration used by Miden STARK proofs.
 pub(crate) const fn lmcs_config() -> EidosLmcs {
-    LmcsConfig::new(EidosLmcsHasher, EidosLmcsCompressor)
+    LmcsConfig::new_with_salt(EidosLmcsHasher, EidosLmcsCompressor, SALT_WIDTH)
 }
 
 #[cfg(test)]
@@ -201,10 +201,12 @@ mod tests {
             (FoldingGrinding::per_round(&[]).unwrap(), 0, 1, &[0]),
             (FoldingGrinding::per_round(&[3]).unwrap(), 0, 1, &[1, 3]),
             (FoldingGrinding::per_round(&[3, 0]).unwrap(), 0, 1, &[2, 3, 0]),
+            (FoldingGrinding::per_round(&[1, 2, 3]).unwrap(), 0, 1, &[3, 1, 2, 3]),
+            (FoldingGrinding::per_round(&[1, 2, 3, 4]).unwrap(), 0, 1, &[4, 1, 2, 3, 4]),
         ] {
             let pcs = PcsGrinding::new(11, folding, 13).unwrap();
             let grinding = GrindingSchedule::new(2, 3, 7, pcs).unwrap();
-            let config = blake3_256_config(params, grinding.clone(), [Felt::ONE; 4]);
+            let config = blake3_256_config(params, grinding, [Felt::ONE; 4]);
             let mut expected_challenger = config.challenger();
             let prefix = [19, 13, 11, uniform_bits, 4, 6, 8, explicit_flag, 2, 3, 7];
             for value in prefix.into_iter().chain(length_and_entries.iter().copied()) {
@@ -218,6 +220,8 @@ mod tests {
                 1 => &[0x0108, 0, 0, 0],
                 2 => &[0x0108, 0, 0],
                 3 => &[0x0108, 0],
+                4 => &[0x0108],
+                5 => &[0x0108, 0, 0, 0, 0, 0, 0, 0],
                 _ => unreachable!(),
             };
             let mut expected = blinded.challenger();
@@ -268,7 +272,7 @@ mod tests {
 
     #[test]
     fn block_hashing_preserves_length_bound_salted_commitment() {
-        let lmcs = lmcs_config().with_salt_width(4);
+        let lmcs = lmcs_config();
         let mut rng = SmallRng::seed_from_u64(42);
         for with_prefix in [false, true] {
             let mut matrices = Vec::new();
@@ -279,7 +283,8 @@ mod tests {
                 (1..=2 * PACKED_LANES * 9).map(Felt::from_usize).collect(),
                 9,
             ));
-            let salt = RowMajorMatrix::rand(&mut rng, matrices.last().unwrap().height(), 4);
+            let salt =
+                RowMajorMatrix::rand(&mut rng, matrices.last().unwrap().height(), SALT_WIDTH);
             let expected =
                 lmcs.build_aligned_with_optional_salt(matrices.clone(), Some(salt.clone()));
             let expected_root = expected.root();

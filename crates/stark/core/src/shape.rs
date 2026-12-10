@@ -69,6 +69,13 @@ pub(crate) struct AirDomain<F: TwoAdicField> {
     pub samples: usize,
 }
 
+impl<F: TwoAdicField> AirDomain<F> {
+    /// At full blowup the native quotient grid exhausts the committed LDE.
+    pub(crate) fn needs_scratch(&self) -> bool {
+        self.samples > 0 && self.log_degree == self.domain.log_blowup()
+    }
+}
+
 pub(crate) struct ProofShape<F: TwoAdicField> {
     pub order: TraceOrder,
     /// Native domains in private commitment order.
@@ -87,6 +94,9 @@ impl<F: TwoAdicField> ProofShape<F> {
     ) -> Result<Self, ShapeError> {
         let params = config.pcs();
         let blowup = params.log_blowup();
+        // Infer per-AIR quotient degrees. The default `constraint_degree` runs symbolic
+        // evaluation and may panic if the AIR is invalid. The AIR is trusted (see
+        // `crate::air::debug::assert_multi_air_valid` for the structural check).
         let degrees: Vec<_> = airs.iter().map(log_quotient_degree::<F, EF, A>).collect();
         let max_degree = *degrees.iter().max().expect("validated nonempty trace order");
         if max_degree > blowup {
@@ -118,6 +128,7 @@ impl<F: TwoAdicField> ProofShape<F> {
             crate::proof::check_repetition::<F, EF, A>(airs, &order, log_rows)?;
         }
         let domain = LiftedDomain::try_canonical(log_rows, blowup)?;
+        // Pair the max LDE domain with the constraint degree for the constraint layer.
         let reconstruction = domain.evaluation_domain(max_degree);
         let mut degree_bound = reconstruction.size();
         let mut native = Vec::with_capacity(airs.len());

@@ -35,13 +35,12 @@ fn repeated_trace_and_scratch_match_polynomial_evaluation() {
         .unwrap();
         let tree = result.committed.tree();
         assert_eq!(tree.salt_width(), 4);
+        let (coefficients, remainder) = result.tails[0].as_chunks::<2>();
+        assert!(remainder.is_empty());
         let expected = |x: Felt| {
             let mut row = [x.exp_u64(4), x.exp_u64(8) + Felt::ONE];
             for (col, value) in row.iter_mut().enumerate() {
-                let rho = result.tails[0]
-                    .chunks_exact(2)
-                    .rev()
-                    .fold(Felt::ZERO, |acc, r| acc * x + r[col]);
+                let rho = coefficients.iter().rev().fold(Felt::ZERO, |acc, r| acc * x + r[col]);
                 *value += (x.exp_u64(16) - Felt::ONE) * rho;
             }
             row

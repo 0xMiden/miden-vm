@@ -1,4 +1,10 @@
-//! Trace commitment and private polynomial data for quotient evaluation.
+//! Trace commitment (LDE + LMCS).
+//!
+//! This module provides types and functions for committing traces with lifting support:
+//!
+//! - [`commit_traces`]: Commit traces with lifting support (LDE → LMCS)
+//! - [`Committed`]: Wrapper around the LMCS tree with quotient domain views
+//! - [`TraceCommitment`]: Committed traces and private polynomial data for quotient evaluation
 
 use alloc::vec::Vec;
 
@@ -119,8 +125,37 @@ pub(super) struct TraceCommitment<F: TwoAdicField, L: Lmcs<F = F>> {
     pub tails: Vec<Vec<F>>,
 }
 
-/// Commit traces in ascending native height order. Domain shifts already
-/// account for lifting each matrix into the largest LDE in the batch.
+/// Commit multiple trace matrices with lifting: LDE → LMCS tree.
+///
+/// Traces must be sorted by native height in ascending order. Each trace is lifted to
+/// the max LDE domain using the appropriate nested coset shift.
+///
+/// Only the bit-reversed LDEs enter the tree. Scratch rows and high coefficients
+/// stay with the prover for quotient evaluation and OOD openings.
+///
+/// Returns a [`TraceCommitment`] whose [`Committed`] wrapper provides:
+/// - Commitment root via [`Committed::root()`]
+/// - Underlying LMCS tree via [`Committed::tree()`]
+/// - Quotient domain views via [`Committed::evals_on_quotient_domain()`]
+///
+/// Lifting note: for a trace of native height `n` embedded into a max height `n_max`, let
+/// `r = n_max / n`. The commitment should behave as if it contains evaluations of the
+/// lifted polynomial `f_lift(X) = f(Xʳ)` on the max LDE coset. This is achieved by
+/// evaluating the native trace on a *nested* coset with shift gʳ: the map
+/// `(g·ω)ʳ = gʳ·ωʳ` sends the max domain down to the smaller one.
+///
+/// # Arguments
+/// - `config`: STARK configuration containing PCS params, LMCS, and DFT
+/// - `domains`: One pre-validated [`AirDomain`] per trace, in the same order as `traces`. The last
+///   entry is the batch's max-trace domain (heights are sorted ascending).
+/// - `traces`: Trace matrices, in the same order as `domains`. Each input height must divide its
+///   native height `domains[i].domain.trace_height()`. Ordinary proofs require equality.
+/// - `blinding`: Private randomness for masks and leaf salts. Blinded proofs can repeat the input
+///   before masking.
+///
+/// # Panics
+/// - If `domains` and `traces` have different lengths
+/// - If the batch is empty
 pub(super) fn commit_traces<F, EF, SC>(
     config: &SC,
     domains: &[AirDomain<F>],
@@ -137,6 +172,8 @@ where
     let mut scratch = Vec::new();
     let mut tails = Vec::new();
 
+    // With block hashing, the LMCS consumes the last trace's LDE blocks as the DFT
+    // produces them. Blinded proofs also need the mask coefficients and leaf salts.
     let last = (blinding.is_none() && config.hash_lde_blocks()).then(|| traces.pop().unwrap());
     let mut ldes = Vec::with_capacity(domains.len());
     for (idx, (trace, air)) in traces.into_iter().zip(domains).enumerate() {
@@ -169,8 +206,8 @@ where
             for (coeff, mask) in low.values.iter_mut().zip(&high) {
                 *coeff -= *mask;
             }
-            let needs_scratch = air.samples > 0 && air.log_degree == domain.log_blowup();
-            scratch.push(needs_scratch.then(|| scratch_evals(&low, &high, domain, air.samples)));
+            scratch
+                .push(air.needs_scratch().then(|| scratch_evals(&low, &high, domain, air.samples)));
             ldes.push(coefficient_lde(low, &high, domain));
             tails.push(high);
         } else {

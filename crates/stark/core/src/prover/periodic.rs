@@ -75,7 +75,8 @@ impl<F: TwoAdicField> PeriodicLde<F> {
         Self { ldes: Some(ldes) }
     }
 
-    /// Get packed values for natural indices `i + lane * stride`.
+    /// Get packed values for natural indices `i + lane * stride`. For `stride = 1`,
+    /// these are consecutive natural indices `[i, i+1, ..., i+WIDTH-1]`.
     ///
     /// Returns an empty iterator when there are no periodic columns.
     #[inline]

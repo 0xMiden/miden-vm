@@ -204,7 +204,10 @@ pub const CHALLENGE_FIELD_BITS: u64 = EXTENSION_DEGREE as u64 * fixed::floor_log
 /// the cardinality of the field in which the polynomials are defined instead.
 pub const EIDOS_CHALLENGE_SAMPLE_BITS: u64 = fixed::from_bits(63 * EXTENSION_DEGREE as u32);
 
-/// Computes conjectured security bounds for the ordinary, zero-slack PCS.
+/// Computes conjectured security bounds for the proof's hash and challenger configuration.
+///
+/// This entry point assumes an ordinary, zero-slack PCS. For blinded proofs use
+/// [`ProofSecurityParameters::conjectured_security_report`] after verification.
 ///
 /// Eidos root-counting bounds use its 126-bit sampling support. The FRI query rate still uses
 /// `instance.field_bits`, and the commitment cap uses `instance.collision_resistance`.
@@ -348,6 +351,9 @@ pub fn fri_degree_slack(params: &PcsParams, log_rows: u32) -> u64 {
 }
 
 /// Builds security metadata from the PCS geometry and grinding schedule used to verify the proof.
+///
+/// The transcript binds the PCS geometry and grinding schedule. The additional coefficient count
+/// depends on the verified height and is recorded in [`ProofSecurityParameters::fri_degree_slack`].
 pub fn protocol_params(params: &PcsParams, grinding: &GrindingSchedule) -> ProtocolParams {
     let pcs = grinding.pcs();
     ProtocolParams {
@@ -436,7 +442,8 @@ impl ProofSecurityParameters {
         self.conjectured_security_report().security_level()
     }
 
-    /// Computes proven round-by-round security bounds for the ordinary layout.
+    /// Computes proven round-by-round security bounds in both decoding regimes.
+    /// Returns `None` for blinded proofs or nonzero FRI degree slack.
     ///
     /// Each list-decoding candidate is graded with the configured grinding at every grinding site
     /// before selecting the strongest complete bound. The report retains both decoding regimes

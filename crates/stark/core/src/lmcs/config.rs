@@ -46,13 +46,32 @@ use crate::{
 ///   padding from arbitrary values unless they check those columns in the opened rows or constrain
 ///   them elsewhere.
 ///
-/// Both salted and unsalted trees borrow this configuration.
+/// Both salted and unsalted trees borrow this configuration. For hiding commitments,
+/// the prover supplies random salt during tree construction. The hint layout and proof
+/// shape match the non-hiding implementation except for the presence of salt. Use
+/// [`Lmcs::open_batch_with_salt`] and [`Lmcs::read_batch_proof_with_salt`] for these trees.
+///
+/// # Type Parameters
+///
+/// - `PF`: Packed field element type for SIMD operations.
+/// - `PD`: Packed hash word element type.
+/// - `H`: Stateful hasher/sponge type.
+/// - `C`: 2-to-1 compression function type.
+/// - `WIDTH`: State width for the hasher.
+/// - `DIGEST`: Number of elements in a hash.
+///
+/// # Security notes
+///
+/// - Size `salt_width` so the entropy of each salt row meets the target security parameter.
+/// - Sample independent salt for each leaf with an appropriately seeded CSPRNG. Weaker RNGs can
+///   undermine hiding.
 #[derive(Clone, Debug)]
 pub struct LmcsConfig<PF, PD, H, C, const WIDTH: usize, const DIGEST: usize> {
     /// Stateful sponge for hashing matrix rows into leaf hashes.
     pub(crate) sponge: H,
     /// 2-to-1 compression function for building internal tree nodes.
     pub(crate) compress: C,
+    /// Number of salt elements per leaf (0 = non-hiding, >0 permits hiding).
     salt_width: usize,
     _phantom: PhantomData<(PF, PD)>,
 }
@@ -63,10 +82,16 @@ impl<PF, PD, H, C, const WIDTH: usize, const DIGEST: usize>
     /// Create a new LMCS configuration.
     #[inline]
     pub const fn new(sponge: H, compress: C) -> Self {
+        Self::new_with_salt(sponge, compress, 0)
+    }
+
+    /// Configure the number of salt elements per leaf for hiding commitments.
+    /// The same configuration can still commit unsalted public tables.
+    pub const fn new_with_salt(sponge: H, compress: C, salt_width: usize) -> Self {
         Self {
             sponge,
             compress,
-            salt_width: 0,
+            salt_width,
             _phantom: PhantomData,
         }
     }
@@ -197,6 +222,15 @@ where
         )
     }
 
+    /// Build a tree with optional per-leaf salt and hasher alignment padding.
+    ///
+    /// As in [`Self::build_tree`], matrix heights must be powers of two and sorted
+    /// from shortest to tallest. The caller supplies bit-reversed matrices and salt.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `leaves` is empty or if the supplied salt does not have one row
+    /// per leaf with the configured nonzero salt width.
     fn build_aligned_with_optional_salt(
         &self,
         leaves: Vec<RowMajorMatrix<Self::F>>,

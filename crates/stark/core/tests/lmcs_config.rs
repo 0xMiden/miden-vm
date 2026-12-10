@@ -13,6 +13,7 @@ type PackedFelt = <Goldilocks as Field>::Packing;
 type Perm = Poseidon2Goldilocks<12>;
 type Sponge = StatefulSponge<Perm, 12, 8, 4>;
 type Compress = TruncatedPermutation<Perm, 2, 4, 12>;
+type Config = LmcsConfig<PackedFelt, PackedFelt, Sponge, Compress, 12, 4>;
 
 #[test]
 fn constructs_public_lmcs_configs_from_external_crate() {
@@ -20,8 +21,8 @@ fn constructs_public_lmcs_configs_from_external_crate() {
     let perm = Perm::new_from_rng_128(&mut rng);
     let sponge = Sponge::new(perm.clone());
     let compress = Compress::new(perm);
-    let config: LmcsConfig<PackedFelt, PackedFelt, Sponge, Compress, 12, 4> =
-        LmcsConfig::new(sponge, compress);
+    let config = Config::new(sponge.clone(), compress.clone());
     assert_eq!(config.salt_width(), 0);
     assert_eq!(config.with_salt_width(4).salt_width(), 4);
+    assert_eq!(Config::new_with_salt(sponge, compress, 4).salt_width(), 4);
 }

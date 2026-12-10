@@ -89,12 +89,12 @@ impl<T: Send + Sync + Clone, M: Matrix<T>> Matrix<T> for RowPrefix<'_, M> {
         &self,
         row: usize,
     ) -> impl IntoIterator<Item = T, IntoIter = impl Iterator<Item = T> + Send + Sync> {
-        // Safety: the prefix never exceeds the underlying matrix height.
+        // Safety: `row < self.height <= inner.height()`, and the column range is unchanged.
         unsafe { self.inner.row_unchecked(row) }
     }
 
     unsafe fn row_slice_unchecked(&self, row: usize) -> impl Deref<Target = [T]> {
-        // Safety: the prefix never exceeds the underlying matrix height.
+        // Safety: `row < self.height <= inner.height()`, and the column range is unchanged.
         unsafe { self.inner.row_slice_unchecked(row) }
     }
 
@@ -238,6 +238,10 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, const N: usize> PointQuotients<F, E
             });
 
         // Interpolate the residue of each column on its native coset.
+        // f(zⱼʳ) = sⱼ(zⱼ)·Σᵢ wᵢⱼ(zⱼ)·f(xᵢ)
+        // For each matrix, evaluate at all N points using columnwise_dot_product_batched.
+        // Returns one FieldArray per column where result[col][point] is the evaluation
+        // of column col at the given point.
         let mut all_evals: Vec<_> = matrices
             .iter()
             .map(|&inner| {

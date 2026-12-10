@@ -63,6 +63,9 @@ pub(crate) struct FriParams {
 }
 
 impl FriParams {
+    /// Each full fold divides both the coefficient count and domain size by the arity,
+    /// so the LDE blowup cancels. The last fold can take the ordinary count below the
+    /// cap. Rate slack preserves this schedule.
     pub(super) fn try_num_rounds(self, log_trace_height: u8) -> Result<usize, PcsParamsError> {
         self.fold
             .num_rounds(u32::from(log_trace_height), u32::from(self.log_final_degree))
@@ -90,7 +93,10 @@ impl FriParams {
         })
     }
 
-    /// Number of final polynomial coefficients after all full folds on a validated domain.
+    /// Number of terminal coefficients read or written on the wire.
+    ///
+    /// After folding, the ordinary bound is the final domain size divided by the blowup.
+    /// Apply the rate slack to that actual count, including when it falls below the cap.
     #[inline]
     pub fn final_poly_len<F: TwoAdicField>(self, domain: &LiftedDomain<F>) -> usize {
         let folded_bits = self.num_rounds(domain) * usize::from(self.fold.log_arity());

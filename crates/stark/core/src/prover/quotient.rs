@@ -1,26 +1,31 @@
-//! Recover each quotient on its native grid, then lift and commit the aggregate.
+//! Quotient polynomial helpers used by the prover's per-AIR pipeline.
+//!
+//! - [`compute`]: Recover each quotient on its native grid, lift it and accumulate with beta.
+//! - [`commit_quotient`]: Decompose Q into chunks and commit on gK.
+//!
+//! For native height `m` and quotient factor `D`, the first `m * D` bit-reversed LDE
+//! rows determine the ordinary quotient. Masking can raise its degree beyond this grid.
+//! In that case the same rows determine a residue, and [`recover_tail`] uses a smaller
+//! coset to recover the missing coefficients. When `D` is below the LDE blowup, the
+//! extra points are already committed. At full blowup they come from private scratch.
 
 use alloc::{vec, vec::Vec};
 
 use p3_dft::TwoAdicSubgroupDft;
 use p3_field::{BasedVectorSpace, ExtensionField, TwoAdicField};
-use p3_matrix::{
-    bitrev::BitReversibleMatrix,
-    dense::{RowMajorMatrix, RowMajorMatrixView},
-};
+use p3_matrix::{bitrev::BitReversibleMatrix, dense::RowMajorMatrix};
 use p3_maybe_rayon::prelude::*;
 
 use super::{
     ProofShape, ProverError,
     blinding::{Blinding, salt_matrix},
     commit::{Committed, TraceCommitment},
-    constraints::{Rows, evaluate_constraints_into, layout::get_constraint_layout},
+    constraints::{ConstraintEvaluator, Rows},
     lde::coefficient_lde,
-    periodic::PeriodicLde,
 };
 use crate::{
     StarkConfig,
-    air::{BaseAir, LiftedAir, MultiAir, Statement},
+    air::{EvalInputs, LiftedAir, MultiAir, Statement},
     domain::{Coset, EvaluationDomain},
     lmcs::{Lmcs, LmcsTree},
     preprocessed::Preprocessed,
@@ -28,6 +33,8 @@ use crate::{
 
 /// Compute Σ beta^(a-1-j) Q_j(X^(L/m_j)) in commitment order. Working in
 /// coefficients makes the lift a strided addition even when native degrees differ.
+/// The native and sparse evaluations of each AIR share its constraint layout and
+/// decomposed powers of `alpha`. Each grid needs its own selectors and vanishing inverses.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn compute<F, EF, MA, SC>(
     config: &SC,
@@ -48,6 +55,8 @@ where
     SC: StarkConfig<F, EF>,
     <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
 {
+    // Map each AIR to its preprocessed trace index. Only used when a preprocessed
+    // tree is present.
     let setup_slots = shape.order.preprocessed_trace_index_for_air::<F, EF, _>(statement.airs());
     // The lifted tail of each maximal-degree AIR rounds up to a power of two.
     let grid = shape.reconstruction.size();
@@ -57,55 +66,46 @@ where
     for position in shape.order.positions(&setup_slots) {
         let j = position.private;
         let air = &statement.airs()[position.air];
-        let layout = get_constraint_layout::<F, EF, _>(air);
+        let evaluator = ConstraintEvaluator::new(
+            air,
+            alpha,
+            EvalInputs {
+                public_values: &statement.air_inputs()[position.air],
+                challenges: &challenges[..air.num_randomness()],
+                aux_values: &aux_values[j],
+            },
+        );
         let spec = &shape.airs[j];
         let m = spec.domain.trace_height();
         let repeat = spec.domain.log_trace_height() - shape.order.log_heights()[position.air];
+        // Per-AIR native quotient evaluation domain `gJ_j` (size m_j · D_j).
         let native = spec.domain.evaluation_domain(spec.log_degree);
-        let evaluate = |main: RowMajorMatrixView<'_, F>,
-                        aux: RowMajorMatrixView<'_, F>,
-                        setup: Option<RowMajorMatrixView<'_, F>>,
-                        projected: EvaluationDomain<F>,
-                        private: Rows,
-                        public: Rows,
-                        count: usize| {
-            let _span = tracing::debug_span!(target: "miden::vm::prove", "eval_instance",
-                instance = position.air, native_height = m * projected.quotient_degree(), samples = count).entered();
-            let periodic = PeriodicLde::build(&projected, air.periodic_columns_matrix());
-            let mut values = EF::zero_vec(count);
-            evaluate_constraints_into(
-                &mut values,
-                air,
-                main,
-                setup,
-                aux,
-                private,
-                public,
-                &projected,
-                alpha,
-                &challenges[..air.num_randomness()],
-                &statement.air_inputs()[position.air],
-                &periodic,
-                &layout,
-                &aux_values[j],
-            );
-            values
+        let eval_span = |native_height: usize, samples: usize| {
+            tracing::debug_span!(target: "miden::vm::prove", "eval_instance",
+                instance = position.air, native_height, samples)
+            .entered()
         };
 
-        // A bit-reversed prefix selects a smaller subgroup. Projection by X^r
+        // Truncate the committed LDE to the AIR's quotient evaluation domain gJ_j.
+        // Since B >= D_j, the committed LDE on gK (size m_j*B) contains gJ_j as a prefix
+        // in bit-reversed storage, so this is a zero-copy view. Projection by X^r
         // preserves the logical index modulo the public grid size.
-        let committed = |log_degree, rows, count| {
-            let grid = spec.domain.evaluation_domain(log_degree);
-            let projected = spec.domain.project_rows(repeat).evaluation_domain(log_degree);
+        let committed = |grid: EvaluationDomain<F>, rows, count| {
+            let _span = eval_span(grid.size(), count);
+            let projected =
+                spec.domain.project_rows(repeat).evaluation_domain(grid.log_quotient_degree());
+            // Preprocessed view: fetched only when this AIR declares preprocessed
+            // columns. Resolve the committed trace via the inverse mapping in
+            // `position.setup` and truncate it to the projected grid at its original height.
             let setup = position.setup.map(|index| {
                 let tree = preprocessed.expect("validated setup").committed().tree();
                 tree.leaves()[index].split_rows(projected.size()).0
             });
-            evaluate(
+            evaluator.evaluate(
                 main.committed.evals_on_quotient_domain(j, &grid).inner,
                 aux.committed.evals_on_quotient_domain(j, &grid).inner,
                 setup,
-                projected,
+                &projected,
                 rows,
                 rows,
                 count,
@@ -116,19 +116,13 @@ where
             stride: 1,
             next: native.quotient_degree(),
         };
-        let values = committed(spec.log_degree, rows, native.size());
+        let values = committed(native, rows, native.size());
         let mut coefficients = config.dft().coset_idft_algebra(values, native.shift());
-        let k = spec.samples;
-        if let Some(stride) = m.checked_div(k) {
-            let (shift, extra) = if spec.log_degree < spec.domain.log_blowup() {
-                let doubled = spec.domain.evaluation_domain(spec.log_degree + 1);
-                let rows = Rows {
-                    offset: 1,
-                    stride: stride * doubled.quotient_degree(),
-                    next: doubled.quotient_degree(),
-                };
-                (doubled.point_at(1), committed(spec.log_degree + 1, rows, k))
-            } else {
+        if spec.samples > 0 {
+            let k = spec.samples;
+            let stride = m / k;
+            let (shift, extra) = if spec.needs_scratch() {
+                let _span = eval_span(m, k);
                 let odd = spec.domain.odd_lde_coset();
                 let projected = odd.project_rows(repeat).evaluation_domain(0);
                 // The setup commitment only covers the even coset. Evaluate the
@@ -140,16 +134,24 @@ where
                             .coset_lde_batch(trace.clone(), 0, projected.shift())
                             .bit_reverse_rows()
                     });
-                let extra = evaluate(
+                let extra = evaluator.evaluate(
                     main.scratch[j].as_ref().expect("main scratch").as_view(),
                     aux.scratch[j].as_ref().expect("aux scratch").as_view(),
                     setup.as_ref().map(|matrix| matrix.as_view()),
-                    projected,
+                    &projected,
                     Rows { offset: 0, stride: 2, next: 1 },
                     Rows { offset: 0, stride, next: 1 },
                     k,
                 );
                 (odd.lde_shift(), extra)
+            } else {
+                let doubled = spec.domain.evaluation_domain(spec.log_degree + 1);
+                let rows = Rows {
+                    offset: 1,
+                    stride: stride * doubled.quotient_degree(),
+                    next: doubled.quotient_degree(),
+                };
+                (doubled.point_at(1), committed(doubled, rows, k))
             };
             recover_tail(config.dft(), &mut coefficients, native.shift(), shift, extra);
         }
@@ -260,10 +262,27 @@ fn chunks<F: TwoAdicField, EF: ExtensionField<F>>(
     } else {
         debug_assert!(tail.is_empty());
     }
+    // Column t holds the coefficients of qₜ. The commitment is base-valued and
+    // the coset DFT is F-linear, so flattening to the base field commutes with
+    // evaluating each chunk on the LDE coset.
     let flatten = <EF as BasedVectorSpace<F>>::flatten_to_base;
     (RowMajorMatrix::new(flatten(low), d * EF::DIMENSION), flatten(high))
 }
 
+/// Commit the quotient polynomial by splitting across the `D` quotient cosets.
+///
+/// The quotient evaluation coset `gJ` has size `L·D` (L = maximum native trace height,
+/// D = constraint degree). We view `J` as `D` disjoint `H`-cosets:
+/// `J = ⋃_{t=0..D−1} ω_Jᵗ·H`. Each chunk qₜ agrees with the aggregate quotient on
+/// `g·ω_Jᵗ·H`. Blinding preserves this agreement and correlates the masks so
+/// reconstruction also holds off the cosets.
+///
+/// We commit to all qₜ by LDE-extending them to the PCS domain `gK` (size `L·B`) and
+/// hashing the resulting matrix. The quotient is committed on the same LDE coset
+/// as the private traces.
+///
+/// The second return value contains the chunk coefficients from degree `L` onward,
+/// flattened into base-field coordinates for the PCS opening correction.
 #[allow(clippy::type_complexity)]
 pub(super) fn commit_quotient<F, EF, SC>(
     config: &SC,
@@ -328,14 +347,15 @@ mod tests {
     use chacha20::ChaCha12Rng;
     use p3_dft::{NaiveDft, TwoAdicSubgroupDft};
     use p3_field::{BasedVectorSpace, PrimeCharacteristicRing};
+    use p3_matrix::Matrix;
     use rand::SeedableRng;
 
-    use super::{Blinding, chunks, recover_tail};
+    use super::{Blinding, chunks, quotient_chunk_lde_from_coefficients, recover_tail};
     use crate::{
         domain::Coset,
         testing::{
             canonical_domain,
-            configs::goldilocks_poseidon2::{Felt, QuadFelt},
+            configs::goldilocks_poseidon2::{Felt, QuadFelt, test_config},
         },
     };
 
@@ -371,6 +391,29 @@ mod tests {
                 .collect();
             recover_tail(&NaiveDft, &mut residue, grid.shift(), shift, extra);
             assert_eq!(residue, coeffs);
+        }
+    }
+
+    #[test]
+    fn ordinary_chunks_recover_quotient_evaluations_on_each_coset() {
+        let config = test_config();
+        let domain = canonical_domain::<Felt>(4, 3);
+        for log_degree in [0, 1, 3] {
+            let grid = domain.evaluation_domain(log_degree);
+            let q = polynomial(grid.size());
+            let evals = NaiveDft.coset_dft_algebra(q.clone(), grid.shift());
+            let chunks = quotient_chunk_lde_from_coefficients(&config, q, &grid);
+            // Column j is Q modulo X^L - a_j. It agrees with Q at the original
+            // points g ω_(DL)^j H_L even when the PCS grid is denser.
+            let stride = domain.lde_height() / grid.size();
+            for (i, q) in evals.into_iter().enumerate() {
+                let row = chunks.row_slice(i * stride).unwrap();
+                let j = i % grid.quotient_degree();
+                assert_eq!(
+                    QuadFelt::from_basis_coefficients_slice(&row[2 * j..2 * j + 2]),
+                    Some(q)
+                );
+            }
         }
     }
 

@@ -86,6 +86,8 @@ fn prove_vm(
     let (core_matrix, chiplets_matrix, eidos_compression_matrix, and8_matrix) =
         trace.into_air_matrices();
 
+    // `air_inputs` are the public values read by the AIRs (stack i/o). `aux_inputs` are the
+    // statement inputs read during observation/boundary correction.
     let statement = Statement::new(MidenMultiAir::new(), vec![(0, public_values)], aux_inputs)
         .map_err(ProverError::from)?;
     let witness = ProverStatement::new(
@@ -116,6 +118,15 @@ fn prove_vm(
     Ok(VmProof { proof, precompile_root })
 }
 
+// STARK PROOF GENERATION
+// ================================================================================================
+
+/// Generates a multi-AIR STARK proof for the Miden trace set and public values.
+///
+/// Pre-seeds the challenger with the protocol parameters. The lifted multi-AIR prover
+/// then absorbs the AIR public values and the statement `aux_inputs` (program hash, final
+/// deferred root, and the concatenated kernel-procedure digests).
+///
 /// Both layouts reuse the unsalted public And8 setup. Only private commitments consume salts.
 #[instrument(target = "miden::vm::prove", level = "trace", skip_all)]
 fn prove_stark<SC>(

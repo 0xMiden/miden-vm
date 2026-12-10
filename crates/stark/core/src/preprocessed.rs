@@ -65,14 +65,19 @@ where
     F: TwoAdicField,
     L: Lmcs<F = F>,
 {
-    /// Build the unsalted setup tree from the statement's AIRs, or return `None` when
-    /// no AIR declares preprocessed columns. Tables are sorted by original height and
-    /// then AIR index, independently of private trace repetition.
+    /// Build the preprocessed bundle from a statement's AIRs, or `None` when no
+    /// AIR declares preprocessed columns.
+    ///
+    /// Calls [`BaseAir::preprocessed_trace`] once per AIR (caching the by-value
+    /// result), then LDEs the declared matrices — sorted height-ascending,
+    /// tiebroken by AIR index, the fixed setup order both sides reproduce —
+    /// and builds the aligned tree.
     ///
     /// # Panics
     ///
-    /// Panics if a table has an invalid height, disagrees with the AIR declaration,
-    /// or requires an LDE domain beyond the field or host limits.
+    /// Panics if a preprocessed matrix's height is less than 2 or not a power of two, its presence
+    /// or log height differs from [`LiftedAir::log_preprocessed_height`], or its LDE order exceeds
+    /// the field's two-adicity or the host's address space. These are AIR setup errors.
     pub fn build<EF, MA, C>(statement: &Statement<F, EF, MA>, config: &C) -> Option<Self>
     where
         EF: ExtensionField<F>,
@@ -105,6 +110,10 @@ where
             return None;
         }
 
+        // Sort by (native height, AIR index), independently of private trace repetition.
+        // TraceOrder requires each preprocessed AIR's main trace height to equal the declared
+        // height checked above. AIRs without preprocessing can vary in height without changing
+        // this subset's order.
         let mut pairs: Vec<(usize, &RowMajorMatrix<F>)> = traces
             .iter()
             .enumerate()
@@ -143,7 +152,7 @@ where
         &self.traces
     }
 
-    /// Build an LMCS batch opening for ordinary PCS queries against fixed setup.
+    /// Build an LMCS batch opening for setup-fixed preprocessed rows.
     ///
     /// The returned proof opens the queried rows against [`Self::commitment`].
     /// Callers that need standalone row authentication can pair this proof with
@@ -177,7 +186,7 @@ where
 /// Validate a [`Preprocessed`] bundle against a prover statement and STARK config:
 /// per-AIR presence, raw matrix shape, committed LDE shape, and LMCS alignment.
 ///
-/// Called by [`prove`](crate::prove) only when both
+/// Called by [`prove`](crate::prove) and [`prove_zk`](crate::prove_zk) only when both
 /// the AIRs declare preprocessed columns and a bundle is supplied; aggregate
 /// presence parity is checked by the caller.
 pub(crate) fn validate_preprocessed<F, EF, MA, SC>(
@@ -212,6 +221,7 @@ where
         });
     }
 
+    // TraceOrder validated fixed preprocessing heights before this table-to-AIR mapping.
     let preprocessed_trace_to_air = trace_order.preprocessed_air_for_trace_index::<F, EF, _>(airs);
     let air_to_preprocessed_trace = trace_order.preprocessed_trace_index_for_air::<F, EF, _>(airs);
 

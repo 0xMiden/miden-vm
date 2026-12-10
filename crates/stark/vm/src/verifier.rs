@@ -62,6 +62,11 @@ pub fn verify(
         Some(2) => config::zk_pcs_params(),
         _ => return Err(VerificationError::InvalidLayout),
     };
+
+    // `air_inputs` are the public values read by the AIRs (stack i/o). `aux_inputs` are the
+    // statement inputs read during observation/boundary correction. The lifted verifier absorbs
+    // both into Fiat-Shamir internally, and derives the multi-AIR ordering deterministically
+    // from the proof's per-AIR trace heights, AIR degrees and PCS parameters.
     let statement = Statement::new(MidenMultiAir::new(), vec![(0, public_values)], aux_inputs)
         .map_err(VerifierError::from)?;
     let num_kernel_procedures = claim.kernel().proc_hashes().len() as u32;
@@ -102,7 +107,12 @@ pub fn verify(
     }
 }
 
-/// Derives security parameters from the authenticated proof and the configuration used to verify it.
+/// Verifies the VM STARK and derives its security parameters from the authenticated encoded
+/// height, blinding mode, and configuration used to verify it.
+///
+/// Pre-seeds the challenger with protocol parameters. The lifted multi-AIR verifier then
+/// absorbs the AIR public values and statement `aux_inputs` (program hash, final deferred
+/// root, and kernel-procedure digests).
 fn verify_stark_proof<SC>(
     config: &SC,
     hash_fn: HashFunction,
