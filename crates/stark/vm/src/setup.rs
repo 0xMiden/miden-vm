@@ -49,10 +49,7 @@ pub mod config {
                 vec![],
             )
             .expect("canonical VM statement");
-            Preprocessed::build(statement.airs(), config)
-                .expect("valid setup domain")
-                .expect("fixed And8 setup")
-                .commitment()
+            Preprocessed::build(&statement, config).expect("fixed And8 setup").commitment()
         }
 
         /// Each pinned And8 setup commitment must be the one its configuration builds from the

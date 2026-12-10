@@ -255,8 +255,7 @@ impl EcStackTraces {
         let prover_statement = self.prover_statement();
         // The subset includes BytePairLut, which declares preprocessed
         // columns, so the bundle is `Some`.
-        let preprocessed = Preprocessed::build(prover_statement.statement().airs(), &config)
-            .expect("valid setup domain");
+        let preprocessed = Preprocessed::build(prover_statement.statement(), &config);
         let (output, statement) =
             miden_stark::prove(&config, prover_statement, preprocessed.as_ref(), test_challenger())
                 .expect("prove");

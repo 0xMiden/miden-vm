@@ -737,8 +737,7 @@ mod tests {
         )
         .unwrap();
 
-        let commitment = miden_stark::Preprocessed::build(statement.airs(), &config)
-            .expect("valid setup domain")
+        let commitment = miden_stark::Preprocessed::build(&statement, &config)
             .map(|preprocessed| preprocessed.commitment());
 
         assert_eq!(commitment, Some(config::EIDOS_PREPROCESSED_COMMITMENT.into()));

@@ -131,13 +131,11 @@ where
     let challenger = protocol_challenger(config);
 
     #[cfg(feature = "std")]
-    let setup =
-        cached_preprocessed_setup(witness.statement(), config).map_err(ProverError::from)?;
+    let setup = cached_preprocessed_setup(witness.statement(), config);
     #[cfg(feature = "std")]
     let setup = setup.as_deref();
     #[cfg(not(feature = "std"))]
-    let setup =
-        Preprocessed::build(witness.statement().airs(), config).map_err(ProverError::from)?;
+    let setup = Preprocessed::build(witness.statement(), config);
     #[cfg(not(feature = "std"))]
     let setup = setup.as_ref();
 

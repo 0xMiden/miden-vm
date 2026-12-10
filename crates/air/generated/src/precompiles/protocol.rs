@@ -194,8 +194,7 @@ mod tests {
         );
         assert_eq!(
             <[u8; 32]>::from(
-                miden_stark::Preprocessed::build(statement.airs(), &blake3_config)
-                    .expect("valid setup domain")
+                miden_stark::Preprocessed::build(&statement, &blake3_config)
                     .unwrap()
                     .commitment(),
             ),
@@ -209,8 +208,7 @@ mod tests {
         );
         assert_eq!(
             <[u64; 4]>::from(
-                miden_stark::Preprocessed::build(statement.airs(), &keccak_config)
-                    .expect("valid setup domain")
+                miden_stark::Preprocessed::build(&statement, &keccak_config)
                     .unwrap()
                     .commitment(),
             ),
@@ -224,10 +222,7 @@ mod tests {
             miden_core::program::domain::STARK_TRANSCRIPT,
         );
         let commitment = <[u64; 4]>::from(
-            miden_stark::Preprocessed::build(statement.airs(), &config)
-                .expect("valid setup domain")
-                .unwrap()
-                .commitment(),
+            miden_stark::Preprocessed::build(&statement, &config).unwrap().commitment(),
         );
         assert_eq!(commitment, PVM_PREPROCESSED_COMMITMENT, "{UPDATE_HINT}");
     }
