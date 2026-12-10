@@ -5,13 +5,14 @@
 //! pinned commitments. Under `std`, each hash function's bundle is built once per process
 //! and reused via `OnceLock`; without `std`, each accessor call builds an owned bundle.
 
+use alloc::vec;
 use core::ops::Deref;
 
-use miden_air::precompiles::{ChipletMultiAir, policy::precompile_pcs_params};
+use miden_air::precompiles::{ChipletAir, ChipletMultiAir, policy::precompile_pcs_params};
 use miden_core::{Felt, field::QuadFelt};
 use miden_stark::{
     Preprocessed, StarkConfig,
-    air::MultiAir,
+    air::{BaseAir, Statement},
     config::{Blake3Config, KeccakConfig, blake3_256_config, keccak_config},
     lmcs::Lmcs,
 };
@@ -46,12 +47,28 @@ where
     }
 }
 
+/// The AIR list never varies across calls (the fixed twelve-chiplet stack), and
+/// `Preprocessed::build` reads only `statement.airs()` — never the public
+/// inputs — so a scratch statement with dummy public inputs builds the exact
+/// same bundle as the real per-proof statement would.
+fn scratch_statement() -> Statement<Felt, QuadFelt, ChipletMultiAir> {
+    Statement::new(
+        ChipletMultiAir::new(),
+        vec![(
+            ChipletAir::TRANSCRIPT_EVAL_INDEX,
+            vec![Felt::ZERO; ChipletAir::TRANSCRIPT_EVAL.num_public_values()],
+        )],
+        vec![],
+    )
+    .expect("chiplet statement inputs are valid")
+}
+
 fn build<SC>(config: &SC) -> Preprocessed<Felt, SC::Lmcs>
 where
     SC: StarkConfig<Felt, QuadFelt>,
 {
-    Preprocessed::build(ChipletMultiAir::new().airs(), config)
-        .expect("fixed PVM setup domain")
+    let statement = scratch_statement();
+    Preprocessed::build(&statement, config)
         .expect("chiplet stack always declares BytePairLut preprocessed columns")
 }
 

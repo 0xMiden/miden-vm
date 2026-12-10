@@ -376,8 +376,7 @@ mod tests {
             vec![],
         )
         .expect("valid Miden statement shape");
-        let commitment: [u64; 4] = Preprocessed::build(statement.airs(), &config)
-            .expect("valid setup domain")
+        let commitment: [u64; 4] = Preprocessed::build(&statement, &config)
             .expect("And8 declares a preprocessed table")
             .commitment()
             .into();

@@ -23,7 +23,7 @@ use tracing::trace_span;
 
 use crate::{
     StarkConfig,
-    air::{BaseAir, LiftedAir, MultiAir, ProverStatement, log2_strict_u8},
+    air::{BaseAir, LiftedAir, MultiAir, ProverStatement, Statement, log2_strict_u8},
     domain::LiftedDomain,
     lmcs::{Lmcs, LmcsError, LmcsTree, tree_indices::TreeIndices},
     order::{ShapeError, TraceOrder},
@@ -65,22 +65,23 @@ where
     F: TwoAdicField,
     L: Lmcs<F = F>,
 {
-    /// Build an unsalted setup tree from trusted AIR tables at the configured blowup.
-    ///
-    /// Returns `Ok(None)` when there are no tables and a domain error when the configured
-    /// physical grid exceeds field or host limits. Tables are committed in original-height
-    /// order, with AIR index breaking ties.
+    /// Build the unsalted setup tree from the statement's AIRs, or return `None` when
+    /// no AIR declares preprocessed columns. Tables are sorted by original height and
+    /// then AIR index, independently of private trace repetition.
     ///
     /// # Panics
     ///
-    /// Panics if a table has an invalid height or its dimensions differ from the AIR contract.
-    pub fn build<EF, A, C>(airs: &[A], config: &C) -> Result<Option<Self>, crate::DomainError>
+    /// Panics if a table has an invalid height, disagrees with the AIR declaration,
+    /// or requires an LDE domain beyond the field or host limits.
+    pub fn build<EF, MA, C>(statement: &Statement<F, EF, MA>, config: &C) -> Option<Self>
     where
         EF: ExtensionField<F>,
-        A: LiftedAir<F, EF>,
+        MA: MultiAir<F, EF>,
         C: StarkConfig<F, EF, Lmcs = L>,
     {
-        let traces: Vec<Option<RowMajorMatrix<F>>> = airs.iter()
+        let traces: Vec<Option<RowMajorMatrix<F>>> = statement
+            .airs()
+            .iter()
             .enumerate()
             .map(|(air_idx, air)| {
                 let trace = air.preprocessed_trace();
@@ -101,10 +102,9 @@ where
             })
             .collect();
         if traces.iter().all(Option::is_none) {
-            return Ok(None);
+            return None;
         }
 
-        // Public setup order is independent of private trace repetition.
         let mut pairs: Vec<(usize, &RowMajorMatrix<F>)> = traces
             .iter()
             .enumerate()
@@ -117,18 +117,19 @@ where
             .into_iter()
             .map(|(air_idx, trace)| {
                 let log_h = log2_strict_u8(trace.height());
-                let domain = LiftedDomain::<F>::try_canonical(log_h, log_blowup)?;
+                let domain = LiftedDomain::<F>::try_canonical(log_h, log_blowup)
+                    .expect("invalid preprocessed LDE domain");
                 let width = trace.width();
-                Ok(trace_span!(target: "miden::vm::prove", "preprocessed LDE", air = air_idx, log_height = log_h, width).in_scope(
+                trace_span!(target: "miden::vm::prove", "preprocessed LDE", air = air_idx, log_height = log_h, width).in_scope(
                     || config.dft().coset_lde_batch(trace.clone(), domain.log_blowup() as usize, domain.lde_shift()),
-                ))
+                )
             })
-            .collect::<Result<_, crate::DomainError>>()?;
+            .collect();
 
-        Ok(Some(Self {
+        Some(Self {
             traces,
             committed: Committed::new(config.lmcs().build_aligned_tree(ldes)),
-        }))
+        })
     }
 
     /// Commitment (Merkle root) of the preprocessed LDE tree — handed to the
