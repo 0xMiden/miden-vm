@@ -28,7 +28,7 @@ use miden_vm_stark::recursive::RecursiveVerifierInputs;
 
 use super::{
     cache_key::{INNER_PROOF_HASH, pcs_params_bytes, tx_proof_cache_key},
-    config::BenchConfig,
+    config::{BenchConfig, env_usize_allow_zero},
     measurements::{print_bench_shape, trace_shape_summary_for},
     recursive_host,
 };
@@ -259,6 +259,16 @@ fn load_pvm_proof(config: &BenchConfig, ecdsa_count: usize) -> PrecompileProof {
         sha256_1kib: 0,
     })
     .precompile_witness();
+    for run in 0..env_usize_allow_zero("RECURSION_PVM_PROVE_REPEATS", 0) {
+        let witness = witness.clone();
+        let start = std::time::Instant::now();
+        Prover::new()
+            .with_hash_fn(INNER_PROOF_HASH)
+            .prove_precompiles(vec![witness])
+            .expect("prove precompile witness");
+        let prove_ms = start.elapsed().as_secs_f64() * 1_000.0;
+        println!("BENCH_PVM_PROVE ecdsas={ecdsa_count} run={run} prove_ms={prove_ms:.3}");
+    }
     let cache_key = pvm_proof_cache_key(root);
     let cache_dir = config.pvm_proof_cache_dir();
     let cached = load_cached_pvm_proof(cache_dir, cache_key.as_str(), root);

@@ -12,6 +12,7 @@ const DEFAULT_PROOF_COUNTS: [usize; 5] = [3, 4, 5, 6, 7];
 #[derive(Clone, Copy)]
 pub(super) struct ProofComposition {
     mvm: usize,
+    pvm: bool,
 }
 
 impl ProofComposition {
@@ -19,18 +20,28 @@ impl ProofComposition {
         self.mvm
     }
 
+    pub(super) const fn has_pvm(self) -> bool {
+        self.pvm
+    }
+
     pub(super) const fn pvm_count(self) -> usize {
-        1
+        self.pvm as usize
     }
 
     pub(super) fn label(self) -> String {
-        format!("{} mvm + 1 pvm ({} ecdsa)", self.mvm, self.mvm)
+        if self.pvm {
+            format!("{} mvm + 1 pvm ({} ecdsa)", self.mvm, self.mvm)
+        } else {
+            format!("{} mvm", self.mvm)
+        }
     }
 
     pub(super) fn machine_fields(self) -> String {
+        let ecdsas = self.mvm * self.pvm_count();
         format!(
-            "mvm_proofs={} pvm_proofs=1 pvm_ecdsas={} pvm_keccaks={}",
-            self.mvm, self.mvm, self.mvm
+            "mvm_proofs={} pvm_proofs={} pvm_ecdsas={ecdsas} pvm_keccaks={ecdsas}",
+            self.mvm,
+            self.pvm_count()
         )
     }
 }
@@ -58,10 +69,11 @@ impl BenchConfig {
         let cache_root = env_path("CARGO_TARGET_DIR")
             .unwrap_or_else(|| workspace_root().join("target"))
             .join("recursive-bench-cache");
+        let pvm = std::env::var_os("RECURSION_NO_PVM").is_none();
         Self {
             compositions: proof_counts_from_env(&DEFAULT_PROOF_COUNTS)
                 .into_iter()
-                .map(|mvm| ProofComposition { mvm })
+                .map(|mvm| ProofComposition { mvm, pvm })
                 .collect(),
             tx_proof_cache_dir: cache_path_from_env(
                 "RECURSION_BENCH_TX_PROOF_CACHE_DIR",
@@ -143,7 +155,7 @@ fn proof_counts_from_env(default: &[usize]) -> Vec<usize> {
     let mut seen = HashSet::new();
     for entry in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         let value = entry.parse::<usize>().expect("RECURSION_PROOF_COUNTS entries must be usize");
-        assert!((3..=7).contains(&value), "RECURSION_PROOF_COUNTS must be between 3 and 7");
+        assert!((1..=16).contains(&value), "RECURSION_PROOF_COUNTS must be between 1 and 16");
         assert!(seen.insert(value), "duplicate RECURSION_PROOF_COUNTS entry: {value}");
         counts.push(value);
     }

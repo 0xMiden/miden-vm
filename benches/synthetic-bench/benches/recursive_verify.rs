@@ -109,13 +109,14 @@ fn verify_pvm_proof_call_masm(claim_commitment: Word) -> String {
 
 /// Full MASM program used by the benchmark.
 ///
-/// `verify_calls` contains the MVM calls followed by exactly one PVM call.
-fn recursive_verifier_program_masm(verify_calls: &str) -> String {
+/// `verify_calls` contains the MVM calls, followed by one PVM call if `verifies_pvm` is set.
+fn recursive_verifier_program_masm(verify_calls: &str, verifies_pvm: bool) -> String {
+    let pvm_import = if verifies_pvm { "use miden::core::sys::pvm" } else { "" };
     format!(
         "
         use miden::core::sys
         use miden::core::sys::vm
-        use miden::core::sys::pvm
+        {pvm_import}
 
         begin
             {verify_calls}
@@ -153,7 +154,7 @@ fn dump_recursive_program_source(scenario: &str, composition: ProofComposition, 
 fn build_recursive_verifier_case(
     fixtures: &[TxProofFixture],
     composition: ProofComposition,
-    pvm_advice: &RecursiveProofAdvice,
+    pvm_advice: Option<&RecursiveProofAdvice>,
     scenario: &str,
     write_recursive_masm: bool,
 ) -> RecursionCase {
@@ -171,9 +172,11 @@ fn build_recursive_verifier_case(
         verify_calls.push_str(&vm_verify_proof_call_masm(proof_advice.claim_commitment));
         advice_inputs.extend(proof_advice.advice_inputs);
     }
-    verify_calls.push_str(&verify_pvm_proof_call_masm(pvm_advice.claim_commitment));
-    advice_inputs.extend(pvm_advice.advice_inputs.clone());
-    let source = recursive_verifier_program_masm(&verify_calls);
+    if let Some(pvm_advice) = pvm_advice {
+        verify_calls.push_str(&verify_pvm_proof_call_masm(pvm_advice.claim_commitment));
+        advice_inputs.extend(pvm_advice.advice_inputs.clone());
+    }
+    let source = recursive_verifier_program_masm(&verify_calls, pvm_advice.is_some());
     if write_recursive_masm {
         dump_recursive_program_source(scenario, composition, &source);
     }
@@ -217,7 +220,11 @@ fn bench_recursive_verify(c: &mut Criterion) {
     let pvm_fixtures: Vec<_> = config
         .compositions()
         .iter()
-        .map(|&composition| (composition, load_pvm_advice(&config, composition.mvm_count())))
+        .map(|&composition| {
+            let pvm_advice =
+                composition.has_pvm().then(|| load_pvm_advice(&config, composition.mvm_count()));
+            (composition, pvm_advice)
+        })
         .collect();
     let mut cases = Vec::new();
     for scenario in scenarios {
@@ -229,7 +236,7 @@ fn bench_recursive_verify(c: &mut Criterion) {
             cases.push(build_recursive_verifier_case(
                 &fixtures,
                 *composition,
-                pvm_advice,
+                pvm_advice.as_ref(),
                 &slug,
                 config.write_recursive_masm(),
             ));

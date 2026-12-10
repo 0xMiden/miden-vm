@@ -33,8 +33,8 @@ verification of a proof generated during setup.
 
 ## Recursive benchmarks
 
-Each case verifies X distinct MVM proofs and one PVM proof, for X = 3, 4, 5, 6, 7. All X MVM
-proofs use the same P2ID scenario and signing scheme.
+Each case verifies X distinct MVM proofs and one PVM proof, for X = 3, 4, 5, 6, 7 by default. All
+X MVM proofs use the same P2ID scenario and signing scheme.
 
 The single PVM proof covers X secp256k1 ECDSA verifications and their X Keccak prehashes, each
 over a distinct 32-byte message. Both signing schemes use this PVM workload for comparison;
@@ -91,7 +91,9 @@ and proof size. Outer-proof verification happens outside the timer.
 
 | Environment variable | Meaning |
 | --- | --- |
-| `RECURSION_PROOF_COUNTS` | Comma-separated counts from 3 through 7; default: all five |
+| `RECURSION_PROOF_COUNTS` | Comma-separated counts from 1 through 16; default: 3 through 7 |
+| `RECURSION_NO_PVM` | Verify only the MVM proofs, without the PVM proof |
+| `RECURSION_PVM_PROVE_REPEATS` | Prove each PVM proof this many times during setup and print each proving time; default: 0 |
 | `RECURSION_HASH_LDE_BLOCKS` | Hash completed LDE blocks when proving the outer MVM: `0` or `1`; default: `0` |
 | `RECURSION_PROFILE_ONLY` | Prepare inner proofs and print trace sizes, without collecting timings |
 | `RECURSION_SAMPLE_SIZE` | Criterion sample size; default: 10 |
