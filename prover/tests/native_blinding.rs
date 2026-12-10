@@ -35,8 +35,8 @@ fn native_eidos_blinded_execution() {
     let outcome = verifier.verify(&claim, &proof).unwrap();
     assert!(outcome.is_complete());
     assert!(outcome.vm_security_parameters().blinded);
-    assert_eq!(outcome.vm_security_parameters().protocol_params.num_queries, 28);
-    assert_eq!(outcome.vm_security_parameters().fri_degree_slack, 5 * 1024);
+    assert_eq!(outcome.vm_security_parameters().protocol_params.num_queries, 29);
+    assert_eq!(outcome.vm_security_parameters().fri_degree_slack, 1 << 13);
     assert!(outcome.vm_security_parameters().conjectured_security_level() >= 96);
     assert_eq!(outcome.vm_security_parameters().proven_security_level(), None);
 
