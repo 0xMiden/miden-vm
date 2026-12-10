@@ -118,6 +118,29 @@ mod tests {
     use super::{testing::*, *};
 
     #[test]
+    fn blinded_vm_query_round_meets_target() {
+        let pcs = config::zk_pcs_params();
+        assert_eq!(pcs.mask_coefficients(2), Some(64));
+        for log_rows in 16u8..=28 {
+            let arity = pcs.log_folding_arity();
+            let folded = (log_rows - pcs.log_final_degree()).div_ceil(arity) * arity;
+            let terminal = pcs.coefficient_bound(log_rows).unwrap() >> folded;
+            assert_eq!(terminal, if log_rows % 2 == 0 { 72 } else { 144 });
+            let mut params = proof_security_parameters(
+                &pcs,
+                log_rows.into(),
+                0,
+                COMMITMENT_ALIGNMENT,
+                HashFunction::Eidos,
+            );
+            params.blinded = true;
+            let report = params.conjectured_security_report();
+            let query = report.terms().iter().find(|term| term.label == QUERY_LABEL).unwrap();
+            assert!(query.bits >= 96 * fixed::ONE, "height 2^{log_rows}");
+        }
+    }
+
+    #[test]
     fn masked_security_charges_the_rounded_fri_rate() {
         use p3_security::budget::report::{
             DEEP_COMPOSITION_LABEL, FOLDING_LABEL, OUT_OF_DOMAIN_LABEL,

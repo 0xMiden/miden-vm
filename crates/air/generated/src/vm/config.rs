@@ -33,10 +33,11 @@ pub fn pcs_params() -> PcsParams {
     params_with_queries(NUM_QUERIES)
 }
 
-/// Native Eidos masking admits 69 coefficients for every 64 ordinary coefficients.
-/// One additional query compensates for the higher FRI rate.
+/// Native blinded proofs admit nine coefficients for every eight ordinary coefficients.
+/// With 29 queries and three quadratic-extension openings, each private column needs
+/// 2 × 29 + 3 × 2 = 64 random base-field coefficients.
 pub fn zk_pcs_params() -> PcsParams {
-    params_with_queries(28).with_rate_slack(5, 64).expect("valid VM rate slack")
+    params_with_queries(29).with_rate_slack(1, 8).expect("valid VM rate slack")
 }
 
 fn params_with_queries(queries: usize) -> PcsParams {
