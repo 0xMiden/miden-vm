@@ -703,3 +703,34 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn cloned_history_detaches_only_on_mutation() -> Result<()> {
+    let mut history = History::empty(2);
+    let add = |history: &mut History, version: u32| {
+        let value = Word::from([version, 0, 0, 0]);
+        history.add_version(
+            value,
+            version.into(),
+            NodeChanges::default(),
+            [(EMPTY_WORD, value)].into_iter().collect(),
+            version as usize,
+        )
+    };
+    add(&mut history, 1)?;
+    add(&mut history, 2)?;
+    let snapshot = history.clone();
+    assert!(add(&mut history, 2).is_err());
+    assert_eq!(history.truncate(1), 0);
+    assert!(core::ptr::eq(history.get_view_at(1)?.delta, snapshot.get_view_at(1)?.delta));
+    add(&mut history, 3)?;
+    assert!(history.get_view_at(1).is_err());
+    let old = snapshot.get_view_at(1)?;
+    assert_eq!(old.entry_count(), 1);
+    assert_eq!(old.value(&EMPTY_WORD), Some(Word::from([1u32, 0, 0, 0])));
+    assert_eq!(
+        snapshot.roots().collect::<Vec<_>>(),
+        [Word::from([2u32, 0, 0, 0]), Word::from([1u32, 0, 0, 0])]
+    );
+    Ok(())
+}
