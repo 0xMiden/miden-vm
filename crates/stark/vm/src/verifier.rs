@@ -44,6 +44,7 @@ pub fn verify(
     claim: &ExecutionClaim,
     proof: &VmProof,
 ) -> Result<ProofSecurityParameters, VerificationError> {
+    preflight(proof)?;
     let pub_inputs = PublicInputs::new(
         claim.to_program_info(),
         *claim.stack_inputs(),
@@ -54,25 +55,23 @@ pub fn verify(
 
     let stark = &proof.proof;
     let proof_bytes = stark.bytes();
-    // The first byte selects a candidate preset. The shared header reader validates the
-    // layout against that preset, and verification binds both to the transcript.
-    let pcs_params = if stark.hash_fn() == HashFunction::Eidos
-        && proof_bytes.first().is_some_and(|&tag| tag != 0)
-    {
-        config::zk_pcs_params()
-    } else {
-        config::pcs_params()
+    // The tag only selects a candidate preset. Verification binds the layout, capacity and
+    // protocol parameters to the transcript before we return any security information.
+    let pcs_params = match proof_bytes.first() {
+        Some(0) => config::pcs_params(),
+        Some(2) => config::zk_pcs_params(),
+        _ => return Err(VerificationError::InvalidLayout),
     };
+    let statement = Statement::new(MidenMultiAir::new(), vec![(0, public_values)], aux_inputs)
+        .map_err(VerifierError::from)?;
     let num_kernel_procedures = claim.kernel().proc_hashes().len() as u32;
     match stark.hash_fn() {
         HashFunction::Blake3_256 => {
             let config = blake3_256_config(pcs_params, config::RELATION_DIGEST);
             verify_stark_proof(
                 &config,
-                &public_values,
-                &aux_inputs,
+                &statement,
                 proof_bytes,
-                proof.precompile_root,
                 config::BLAKE3_PREPROCESSED_COMMITMENT.into(),
             )
         },
@@ -80,10 +79,8 @@ pub fn verify(
             let config = eidos_config(pcs_params, config::RELATION_DIGEST);
             verify_stark_proof(
                 &config,
-                &public_values,
-                &aux_inputs,
+                &statement,
                 proof_bytes,
-                proof.precompile_root,
                 config::EIDOS_PREPROCESSED_COMMITMENT.into(),
             )
         },
@@ -91,52 +88,36 @@ pub fn verify(
             let config = keccak_config(pcs_params, config::RELATION_DIGEST);
             verify_stark_proof(
                 &config,
-                &public_values,
-                &aux_inputs,
+                &statement,
                 proof_bytes,
-                proof.precompile_root,
                 config::KECCAK_PREPROCESSED_COMMITMENT.into(),
             )
         },
     }
-    .map(|(log_max_height, alignment, blinded)| {
-        let mut parameters = security::proof_security_parameters(
+    .map(|(log_capacity, alignment, blinded)| {
+        let mut params = security::proof_security_parameters(
             &pcs_params,
-            log_max_height,
+            log_capacity,
             num_kernel_procedures,
             alignment,
             stark.hash_fn(),
         );
-        parameters.blinded = blinded;
-        parameters
+        params.blinded = blinded;
+        params
     })
 }
 
-/// Verifies a multi-AIR STARK proof for the Miden VM statement, returning the proof's largest
-/// AIR log height and the LMCS's column alignment for grading.
-///
-/// Pre-seeds the challenger with protocol parameters, AIR public values, and statement
-/// `aux_inputs` (program hash, final deferred root, and kernel-procedure digests). Then
-/// delegates to the lifted multi-AIR verifier.
+/// Returns the authenticated log₂ encoded height, commitment alignment and blinding mode.
 fn verify_stark_proof<SC>(
     config: &SC,
-    public_values: &[Felt],
-    aux_inputs: &[Felt],
+    statement: &Statement<Felt, QuadFelt, MidenMultiAir>,
     proof_bytes: &[u8],
-    precompile_root: miden_core::Word,
     preprocessed_commitment: PreprocessedCommitment<SC>,
 ) -> Result<(u32, usize, bool), VerificationError>
 where
     SC: StarkConfig<Felt, QuadFelt>,
     PreprocessedCommitment<SC>: DeserializeOwned,
 {
-    if proof_bytes.len() > MAX_STARK_PROOF_BYTES {
-        return Err(VerificationError::ProofTooLarge {
-            size: proof_bytes.len(),
-            max: MAX_STARK_PROOF_BYTES,
-        });
-    }
-
     let proof_encoding_config = wincode::config::Configuration::default()
         .with_preallocation_size_limit::<MAX_STARK_PROOF_BYTES>();
     let proof = deserialize_schema_exact::<SerdeCompat<StarkProofData<Felt, QuadFelt, SC>>, _>(
@@ -144,25 +125,10 @@ where
         proof_encoding_config,
     )?;
 
-    if proof.is_blinded() && precompile_root != miden_core::deferred::TRUE_DIGEST {
-        return Err(VerificationError::BlindedPrecompiles);
-    }
-
     let mut challenger = config.challenger();
     observe_protocol_params(config.pcs(), &mut challenger);
 
-    // `air_inputs` are the public values read by the AIRs (stack i/o); `aux_inputs` are the
-    // statement inputs read during observation/boundary correction. The lifted verifier absorbs
-    // both into Fiat-Shamir internally, and derives the multi-AIR ordering deterministically
-    // from the proof's per-AIR trace heights.
-    let statement = Statement::<Felt, QuadFelt, _>::new(
-        MidenMultiAir::new(),
-        vec![(0, public_values.to_vec())],
-        aux_inputs.to_vec(),
-    )
-    .map_err(|error| VerificationError::Verifier(VerifierError::from(error)))?;
-
-    VerifierInstance::new(config, &statement, Some(preprocessed_commitment))?
+    VerifierInstance::new(config, statement, Some(preprocessed_commitment))?
         .verify(&proof, challenger)?;
 
     Ok((u32::from(proof.log_capacity()), config.lmcs().alignment(), proof.is_blinded()))
@@ -171,8 +137,8 @@ where
 /// Errors that can occur during low-level STARK proof verification.
 #[derive(Debug, thiserror::Error)]
 pub enum VerificationError {
-    #[error("blinded VM proofs require an empty deferred precompile obligation")]
-    BlindedPrecompiles,
+    #[error("missing or unsupported VM STARK proof layout")]
+    InvalidLayout,
     #[error("failed to deserialize proof: {0}")]
     Deserialization(#[from] wincode::error::ReadError),
     #[error("STARK proof is too large: {size} bytes exceeds the {max} byte limit")]

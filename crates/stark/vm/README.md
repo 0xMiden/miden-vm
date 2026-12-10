@@ -45,9 +45,10 @@ live in `miden_stark::{config,security}`.
 
 ## Native blinded proofs
 
-The Eidos VM prover accepts a caller-owned cryptographic RNG and uses the existing
-trace builder. The verifier accepts the blinded layout for an empty deferred
-precompile obligation. Both layouts use the ordinary And8 setup root and
+`Prover::prove_zk` accepts a caller-owned cryptographic RNG with Eidos, Keccak
+or Blake3. Deferred precompile witnesses remain public and their obligations
+remain outstanding. The hiding argument below covers Eidos. For each hash,
+both layouts use the same And8 setup root and
 query its leaves directly. The recursive advice boundary accepts only the
 ordinary layout (tag 0). Native blinded proofs use tag 2.
 
@@ -99,27 +100,30 @@ counting transition selectors as degree one raises the maximum constraint
 degree by at most one. Each ordinary factor has degree at most `m+h-1`,
 and each transition contributes `r`. Since `r <= m+h-1`, the quotient has
 degree below `Dm + delta`, where `delta = (D+1)(h-1) + r + 1`. The prover
-chooses the smallest power-of-two repetition with `h <= 5m/64` and
-`delta <= m`. AIRs using all global chunks also require `delta <= 5m/64`.
+chooses the smallest power-of-two repetition with `h <= m/8` and
+`delta <= m`. AIRs using all global chunks also require `delta <= m/8`.
 For smaller AIRs the unused chunks absorb the overflow.
 
 The verifier derives the ordinary terminal length from the public height and
-folding schedule, then multiplies by `69/64` and rounds up. The VM's 64 or 128
-coefficients become 69 or 138. The independent DEEP mask fills the resulting
-capacity. The security estimate charges the accepted rate of `69/512` and
-the extra DEEP batching challenge. With 28 queries and grinding, the query
-term is about 96.6 bits. Other terms can lower the overall estimate.
+folding schedule, then multiplies by `9/8` and rounds up. The VM's 64 or 128
+coefficients become 72 or 144. The independent DEEP mask fills the resulting
+capacity. The security estimate charges the accepted rate of `9/64` and
+the extra DEEP batching challenge. With 29 queries and 17 bits of grinding, the query
+term is about 97.7 bits. Other terms can lower the overall estimate.
 
 Each AIR uses its ordinary `Dm` quotient grid and a power-of-two subset of
 one additional coset large enough to recover the overflow. Lower-degree AIRs
 read these samples from their committed LDE. At full blowup the prover uses
-a separate uncommitted coset. The successor is always one native trace row
+two short transforms. For `k` samples at `c H_k`, it reduces each private column
+modulo `X^k - c^k` and `X^k - (ω_m c)^k`. This gives exactly the current and
+successor rows in `2k` scratch rows. A successor is always one native trace row
 ahead, even when the samples are far apart.
 
 Let `G = g^(Dm)`. The ordinary grid determines `R = Q mod (X^(Dm) - G)`.
 On the extra coset `X^(Dm) = -G`, so `(R - Q)/(2G)` determines the high
-coefficients. If the symbolic degree bound exceeds the compact grid's
-capacity, the prover uses the full doubled grid for that AIR.
+coefficients. The prover and verifier derive the same grid from the AIR degree
+and original height. They reject heights that cannot fit the masks and grid.
+The compiler checks the degree contract ahead of time.
 
 The prover lifts each native coefficient at index `i` directly to `iL/m`,
 retaining the original challenge weights. It checks the aggregate degree
@@ -137,10 +141,10 @@ The hiding claim is relative to the public proof shape and the LogUp sums.
 The simulator receives the sums for the sampled lookup challenges. AIR-level
 LogUp privacy is deferred.
 
-For 28 queries, forming quotient values requires masked witness rows at each
-query and its successor and at `z, zω, zω²`. That is at most 56 base points and
-three quadratic points per native base-field column, hence at most 62 base-field
-conditions. The prover uses `h = 2 * queries + 3 * extension_degree = 62`. The mask vanishing factor is
+For 29 queries, forming quotient values requires masked witness rows at each
+query and its successor and at `z, zω, zω²`. That is at most 58 base points and
+three quadratic points per native base-field column, hence at most 64 base-field
+conditions. The prover uses `h = 2 * queries + 3 * extension_degree = 64`. The mask vanishing factor is
 nonzero at those points after projection to each native domain. Interpolation
 over distinct base points and quadratic minimal polynomials gives jointly
 uniform mask evaluations, with repeated or conjugate points sharing conditions.
@@ -153,8 +157,8 @@ reconstruction node the matching chunk equals the quotient and the other chunks
 vary freely. To recover the two base-field limbs of the quotient at an OOD
 point, evaluate it there and at its conjugate using the same AIR challenges.
 Conjugating the masked trace limb evaluations supplies the extra inputs. Each
-independent chunk mask has at most 32 conditions per base-field limb from the
-28 query points and the two quadratic OOD points.
+independent chunk mask has at most 33 conditions per base-field limb from the
+29 query points and the two quadratic OOD points.
 
 The independent full-capacity DEEP mask `R` makes the polynomial
 `S = R + γd` given to FRI uniform, where `d` is the DEEP composition. The
@@ -191,11 +195,12 @@ the error from simulating salted commitments in this hybrid is at most
 prime. The first term covers calls using a still-hidden salt block at any
 chaining value. The second covers duplicate salts. Count both honest and
 adversarial calls, including all attempted grinding lanes. There are three
-salted trees with `8L` leaves each. The field ceiling gives `M <= 3 * 2^32`. At
-`Q = 2^64`, the salt term is approximately `2^-158.4`. For the implemented
+salted trees with `8L` leaves each. The extra coset requires a root of order `16L`, so
+`L <= 2^28` and `M <= 3 * 2^31`. At
+`Q = 2^64`, the salt term is approximately `2^-159.4`. For the implemented
 prover, add the caller CSPRNG's distinguishing advantage and the advantage of
 distinguishing ChaCha12 streams from independent random bytes across all tree
 keys, stream IDs, and output bytes used in the proofs under consideration.
-[Domain ceiling](../core/src/domain.rs)
+[Domain ceiling](../core/src/shape.rs)
 
 The masked profile's soundness grade remains conjectured.
