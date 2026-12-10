@@ -9,6 +9,7 @@ use miden_core::{
 };
 use miden_processor::{ExecutionWitness, TraceGenerationError, VmWitness, trace::VmTraceBudget};
 use miden_utils_diagnostics::Diagnostic;
+use rand::CryptoRng;
 
 use crate::{PrecompileProvingError, VmProvingError};
 
@@ -123,15 +124,17 @@ impl Prover {
         self.prove_execution(witness, None)
     }
 
-    /// Produces a native Eidos proof with the experimental blinded layout and caller-owned entropy.
+    /// Blinds the VM trace using the configured hash and caller-supplied private randomness.
     ///
-    /// Supply a securely seeded private RNG and use fresh randomness for each proof.
-    /// Hiding is relative to the public proof shape and LogUp sums under the Eidos model.
-    /// The VM must have an empty deferred precompile obligation.
+    /// Supply a cryptographically secure RNG with fresh, secret randomness for every proof.
+    /// Never reset it to a previously used state. Public inputs, trace heights and per-AIR
+    /// lookup sums remain visible, so blinding alone does not guarantee zero knowledge.
+    /// As in [`Self::prove`], any deferred precompile witness is included in the clear and
+    /// remains an outstanding obligation.
     pub fn prove_zk(
         &self,
         witness: ExecutionWitness,
-        rng: &mut dyn rand::CryptoRng,
+        rng: &mut dyn CryptoRng,
     ) -> Result<ExecutionProof, ProverError> {
         self.prove_execution(witness, Some(rng))
     }
@@ -139,21 +142,9 @@ impl Prover {
     fn prove_execution(
         &self,
         witness: ExecutionWitness,
-        rng: Option<&mut dyn rand::CryptoRng>,
+        rng: Option<&mut dyn CryptoRng>,
     ) -> Result<ExecutionProof, ProverError> {
         let (vm, precompile) = witness.into_parts();
-        if rng.is_some() {
-            if self.hash_fn != HashFunction::Eidos {
-                return Err(ProverError::VmProofGeneration(
-                    miden_vm_stark::prover::ProvingError::UnsupportedBlindingHash,
-                ));
-            }
-            if vm.has_precompiles() || precompile.is_some() {
-                return Err(ProverError::VmProofGeneration(
-                    miden_vm_stark::prover::ProvingError::BlindedPrecompiles,
-                ));
-            }
-        }
         let vm = self.prove_vm(vm, rng)?;
         let status = precompile.map_or(PrecompileStatus::Empty, PrecompileStatus::Deferred);
         Ok(ExecutionProof::new(vm, status))
@@ -227,13 +218,15 @@ impl Prover {
     fn prove_vm(
         &self,
         witness: VmWitness,
-        rng: Option<&mut dyn rand::CryptoRng>,
+        rng: Option<&mut dyn CryptoRng>,
     ) -> Result<VmProof, ProverError> {
         let budget =
             miden_vm_stark::memory::budget_for(self.max_prover_memory_bytes, rng.is_some());
         let trace = witness.build_trace(&budget)?;
         match rng {
-            Some(rng) => miden_vm_stark::prover::prove_zk(trace, rng),
+            Some(rng) => {
+                miden_vm_stark::prover::prove_zk(trace, self.hash_fn, self.hash_lde_blocks, rng)
+            },
             None => miden_vm_stark::prover::prove(trace, self.hash_fn, self.hash_lde_blocks),
         }
         .map_err(ProverError::VmProofGeneration)

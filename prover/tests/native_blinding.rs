@@ -56,6 +56,10 @@ fn native_eidos_blinded_execution() {
         assert!(verifier.verify(&claim, &altered(bytes.clone())).is_err());
     }
 
+    let mut bytes = proof.vm().proof.bytes().to_vec();
+    bytes[1] += 1;
+    assert!(verifier.verify(&claim, &altered(bytes)).is_err());
+
     let (ordinary, _) = witness(7).witness.into_parts();
     let (blinded, _) = witness(7).witness.into_parts();
     let budget = miden_vm_stark::memory::budget_for(u64::MAX, true);
@@ -85,21 +89,59 @@ fn native_eidos_blinded_execution() {
         miden_vm_stark::recursive::RecursiveVerifierInputsError::UnsupportedZkProof,
     ));
 
-    let WitnessOutput { claim: second_claim, witness: second, .. } = witness(29);
-    assert_eq!(claim, second_claim);
-    let second_proof = prover.prove_zk(second, &mut StdRng::seed_from_u64(5)).unwrap();
+    // The witness and claim are identical. Only the RNG state advances.
+    let second_proof = prover.prove_zk(witness(7).witness, &mut rng).unwrap();
     assert_ne!(proof.vm().proof.bytes(), second_proof.vm().proof.bytes());
     assert!(verifier.verify(&claim, &second_proof).unwrap().is_complete());
+}
 
-    let err = prover
-        .clone()
-        .with_hash_fn(HashFunction::Keccak)
-        .prove_zk(witness(7).witness, &mut rng)
-        .unwrap_err();
+#[test]
+fn native_blinding_with_byte_hashes() {
+    let program = Assembler::default()
+        .assemble_program("private_advice", "begin adv_push drop end")
+        .unwrap()
+        .unwrap_program();
+    let mut rng = StdRng::seed_from_u64(17);
+    for hash in [HashFunction::Blake3_256, HashFunction::Keccak] {
+        let WitnessOutput { claim, witness, .. } = Processor::new(&program)
+            .with_advice(AdviceInputs::default().with_stack(vec![Felt::new_unchecked(7)].into()))
+            .record_witness()
+            .run_sync(&mut DefaultHost::default())
+            .unwrap();
+        let proof = Prover::new().with_hash_fn(hash).prove_zk(witness, &mut rng).unwrap();
+        let outcome = Verifier::new().verify(&claim, &proof).unwrap();
+        let params = outcome.vm_security_parameters();
+        assert!(outcome.is_complete());
+        assert!(params.blinded);
+        assert_eq!(params.hash_fn, hash);
+        assert_eq!(params.protocol_params.num_queries, 29);
+        assert_eq!(params.fri_degree_slack, 1 << 13);
+        assert!(params.conjectured_security_level() >= 96);
+        assert_eq!(params.proven_security_level(), None);
+    }
+}
+
+#[test]
+fn blinded_vm_keeps_deferred_precompile_obligations() {
+    let program = Assembler::default()
+        .assemble_program("deferred", "begin log_deferred end")
+        .unwrap()
+        .unwrap_program();
+    let WitnessOutput { claim, witness, .. } = Processor::new(&program)
+        .record_witness()
+        .run_sync(&mut DefaultHost::default())
+        .unwrap();
+    let proof = Prover::new().prove_zk(witness, &mut StdRng::seed_from_u64(23)).unwrap();
+    assert!(matches!(proof.precompile(), PrecompileStatus::Deferred(_)));
+    let verifier = Verifier::new();
+    let outcome = verifier.verify(&claim, &proof).unwrap();
+    assert!(outcome.vm_security_parameters().blinded);
+    assert!(!outcome.is_complete());
+    assert_eq!(outcome.outstanding_precompile_root(), Some(proof.vm().precompile_root));
+
+    let stripped = ExecutionProof::new(proof.vm().clone(), PrecompileStatus::Empty);
     assert!(matches!(
-        err,
-        ProverError::VmProofGeneration(
-            miden_vm_stark::prover::ProvingError::UnsupportedBlindingHash,
-        )
+        verifier.verify(&claim, &stripped),
+        Err(miden_verifier::VerificationError::MissingPrecompileProof)
     ));
 }
