@@ -78,7 +78,8 @@ impl QuotientCosets {
 ///
 /// Trace views must be [`BitReversedMatrixView`] over dense row-major storage (as
 /// returned by [`crate::prover::commit::Committed::evals_on_quotient_domain`]), in
-/// natural order on `gJ_j`.
+/// natural order on `gJ_j`. Shorter private views store consecutive current/next
+/// pairs for the selected samples, while public views retain their original grid.
 ///
 /// Uses SIMD-packed parallel iteration via rayon for optimal performance:
 /// - Processes `WIDTH` points simultaneously using packed field types
@@ -160,6 +161,11 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
 
     // Main trace width
     let main_width = main_on_gj.width();
+    let paired = main_on_gj.height() < gj_height;
+    if paired {
+        debug_assert_eq!(quotient_degree, 1);
+        debug_assert_eq!(main_on_gj.height(), 2 * output.len());
+    }
     // Preprocessed trace view, constructed only when the AIR declares one.
     let preproc_trace_view = preprocessed_on_gj.map(|m| {
         let w = m.width();
@@ -203,6 +209,7 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
             // columns cycle on their original (possibly shorter) evaluation grid.
             let mut rows = [0; MAX_PACKING_WIDTH];
             let rows = &mut rows[..width];
+            let sample = |lane: usize| i_start + lane.min(chunk.len() - 1);
             let selectors = match cosets {
                 QuotientCosets::All => {
                     for (lane, row) in rows.iter_mut().enumerate() {
@@ -213,7 +220,7 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
                 QuotientCosets::Subcoset { offset, stride } => {
                     for (lane, row) in rows.iter_mut().enumerate() {
                         // Unused lanes in the final pack duplicate the last real point.
-                        *row = offset + stride * (i_start + lane.min(chunk.len() - 1));
+                        *row = offset + stride * sample(lane);
                     }
                     let pack = |values: &[F]| {
                         P::<F>::from_fn(|lane| values[rows[lane] & (public_height - 1)])
@@ -226,10 +233,22 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
                 },
             };
 
+            // Compact scratch stores x and ω_m x at natural indices 2i and 2i+1.
+            // Public columns and selectors still use the original grid indices.
+            let mut pair_rows = [0; MAX_PACKING_WIDTH];
+            let private_rows = if paired {
+                for (lane, row) in pair_rows[..width].iter_mut().enumerate() {
+                    *row = 2 * sample(lane);
+                }
+                &pair_rows[..width]
+            } else {
+                &rows[..]
+            };
+
             // Get main trace as packed row pair (stays in base field)
             collect_vertically_packed_row_pair_bitrev_into::<F, P<F>>(
                 &main_trace_view,
-                rows,
+                private_rows,
                 quotient_degree,
                 main_buf,
             );
@@ -255,7 +274,7 @@ pub(super) fn evaluate_constraints_into<F, EF, A>(
             // Get aux trace as packed row pair and convert to packed extension field
             collect_vertically_packed_row_pair_bitrev_into::<F, P<F>>(
                 &aux_trace_view,
-                rows,
+                private_rows,
                 quotient_degree,
                 aux_base_buf,
             );

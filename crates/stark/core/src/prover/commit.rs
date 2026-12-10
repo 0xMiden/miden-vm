@@ -119,7 +119,7 @@ where
 /// The per-coset FFT writes rows in bit-reversed order for the LMCS.
 ///
 /// Returns the committed traces and, for masked traces whose quotient grid would exceed the
-/// commitment domain, one private scratch coset in the same matrix order. Only the former
+/// commitment domain, private scratch evaluations in the same matrix order. Only the former
 /// enters the transcript. The [`Committed`] wrapper provides:
 /// - Commitment root via [`Committed::root()`]
 /// - Underlying LMCS tree via [`Committed::tree()`]
@@ -146,7 +146,7 @@ pub(super) fn commit_traces<F, EF, SC>(
     domains: &[LiftedDomain<F>],
     mut traces: Vec<RowMajorMatrix<F>>,
     blinding: Option<&mut Blinding<'_, F>>,
-    needs_extra: impl Fn(usize) -> bool,
+    scratch_samples: impl Fn(usize) -> Option<usize>,
 ) -> Result<(Committed<F, RowMajorMatrix<F>, SC::Lmcs>, Vec<Option<RowMajorMatrix<F>>>), ProverError>
 where
     F: TwoAdicField,
@@ -166,9 +166,9 @@ where
     let mut extra = Vec::new();
     let slack = blinding.is_some() && config.pcs().rate_slack().0 != 0;
     for (idx, (trace, domain)) in traces.into_iter().zip(domains).enumerate() {
-        let shift = (slack && needs_extra(idx)).then(|| domain.odd_lde_coset().lde_shift());
+        let samples = if slack { scratch_samples(idx) } else { None };
         let (lde, scratch) =
-            trace_lde(config, idx, trace, domain, blinding.as_deref_mut(), shift, None);
+            trace_lde(config, idx, trace, domain, blinding.as_deref_mut(), samples, None);
         ldes.push(lde);
         if slack {
             extra.push(scratch);
@@ -198,7 +198,7 @@ fn trace_lde<F, EF, SC>(
     trace: RowMajorMatrix<F>,
     domain: &LiftedDomain<F>,
     blinding: Option<&mut Blinding<'_, F>>,
-    extra_shift: Option<F>,
+    samples: Option<usize>,
     make_consumer: Option<BlockConsumerFactory<'_, F>>,
 ) -> (RowMajorMatrix<F>, Option<RowMajorMatrix<F>>)
 where
@@ -214,7 +214,7 @@ where
             if let Some(blinding) = blinding {
                 // Layout 1 includes the extra coefficient bit in its commitment height.
                 let log_m = log_trace_height - u8::from(config.pcs().rate_slack().0 == 0);
-                return masked_lde(dft, trace, domain.with_row_subgroup(log_m), blinding, extra_shift);
+                return masked_lde(dft, trace, domain.with_row_subgroup(log_m), blinding, samples);
             }
             if let Some(make_consumer) = make_consumer {
                 let lde = dft.coset_lde_batch_with_blocks(
@@ -317,23 +317,29 @@ mod tests {
         let (full, _) = trace_lde(&config, 0, trace.clone(), &wide, Some(&mut mode), None, None);
 
         config.pcs = config.pcs.with_rate_slack(5, 64).unwrap();
-        let mut rng = StdRng::seed_from_u64(91);
-        let mut mode = crate::prover::blinding::test_blinding(5, &mut rng);
-        let (even, extra) = trace_lde(
-            &config,
-            0,
-            trace,
-            &native,
-            Some(&mut mode),
-            Some(native.odd_lde_coset().lde_shift()),
-            None,
-        );
         // In bit-reversed order the first m odd points follow all Bm even points.
         let (expected, odd) = full.values.split_at(native.lde_height() * full.width);
-        assert_eq!(even.values, expected);
-        let extra = extra.unwrap();
-        assert_eq!(extra.height(), native.trace_height());
-        assert_eq!(extra.values, &odd[..native.trace_height() * full.width]);
+        let m = native.trace_height();
+        let odd = RowMajorMatrixView::new(&odd[..m * full.width], full.width).bit_reverse_rows();
+        for k in [1, 2, 4, 8, 16] {
+            let mut rng = StdRng::seed_from_u64(91);
+            let mut mode = crate::prover::blinding::test_blinding(5, &mut rng);
+            let (even, extra) =
+                trace_lde(&config, 0, trace.clone(), &native, Some(&mut mode), Some(k), None);
+            assert_eq!(even.values, expected);
+            let extra = extra.unwrap().bit_reverse_rows();
+            assert_eq!(extra.height(), (2 * k).min(m));
+            for i in 0..k {
+                let row = i * (m / k);
+                let stored = if 2 * k < m { 2 * i } else { row };
+                for offset in 0..=1 {
+                    assert_eq!(
+                        extra.row_slice((stored + offset) % extra.height()).unwrap().as_ref(),
+                        odd.row_slice((row + offset) % m).unwrap().as_ref(),
+                    );
+                }
+            }
+        }
     }
 
     #[test]
