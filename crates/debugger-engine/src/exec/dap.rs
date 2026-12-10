@@ -1112,6 +1112,7 @@ fn update_top_frame_with_debug<H: Host>(
 /// listener and waits for a DAP client (e.g. VS Code) to connect. The client then controls
 /// execution via standard DAP commands (continue, step, breakpoints, inspect stack/memory).
 pub struct DapExecutor {
+    processor: FastProcessor,
     stack_inputs: StackInputs,
     advice_inputs: AdviceInputs,
     options: ExecutionOptions,
@@ -1187,11 +1188,17 @@ impl DapDebugVarState {
 }
 
 impl DapExecutor {
+    /// Initializes the VM before waiting for a debugger client.
+    ///
+    /// Returns an [`ExecutionError`] if the initial advice or precompile limits are invalid.
     pub fn new(
         stack_inputs: StackInputs,
         advice_inputs: AdviceInputs,
         options: ExecutionOptions,
-    ) -> Self {
+    ) -> Result<Self, ExecutionError> {
+        // Keep the original inputs for restarts and replay snapshots.
+        let processor =
+            FastProcessor::new_with_options(stack_inputs, advice_inputs.clone(), options.clone())?;
         let config = DAP_CONFIG.get().cloned().unwrap_or_default();
         // Writing a snapshot requires both the event log and the resolved forests. Ensure an
         // event recorder exists (reusing the config's shared one if present) and turn on forest
@@ -1204,14 +1211,15 @@ impl DapExecutor {
         } else {
             (config.event_recorder.clone(), None)
         };
-        DapExecutor {
+        Ok(Self {
+            processor,
             stack_inputs,
             advice_inputs,
             options,
             config,
             event_recorder,
             forest_recorder,
-        }
+        })
     }
 
     /// Record the advice mutations produced by each event handler invocation of the wrapped
@@ -1294,8 +1302,8 @@ impl DapExecutor {
     ) -> Result<ExecutionOutput, ExecutionError> {
         assert!(root_package.is_program(), "cannot execute a non-executable package");
 
-        // Clone inputs so they can be reused across restarts.
         let Self {
+            mut processor,
             stack_inputs,
             advice_inputs,
             options,
@@ -1352,13 +1360,6 @@ impl DapExecutor {
         // solves this by creating a completely fresh host.
         loop {
             inspection.invalidate();
-            let mut processor = FastProcessor::new_with_options(
-                stack_inputs,
-                advice_inputs.clone(),
-                options.clone(),
-            )
-            .expect("advice inputs should fit advice map limits");
-
             let resume_ctx =
                 processor.get_initial_resume_context_for_package(root_package.clone())?;
             // Each pass through this loop starts execution from the beginning, so any mutations
@@ -2190,8 +2191,11 @@ impl DapExecutor {
             if restart_requested {
                 is_restart = true;
                 log::debug!("DAP restart requested. Resetting processor...");
-                // wrapper is dropped here, releasing the &mut H borrow.
-                // The outer loop creates a fresh processor and wrapper.
+                processor = FastProcessor::new_with_options(
+                    stack_inputs,
+                    advice_inputs.clone(),
+                    options.clone(),
+                )?;
                 continue;
             }
 

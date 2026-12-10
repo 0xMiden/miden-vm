@@ -41,9 +41,9 @@ pub use miden_processor as processor;
 pub use miden_processor::{
     BaseHost, DefaultHost, Execute, ExecutionError, ExecutionOptions, ExecutionOutput,
     ExecutionPlan, ExecutionSession, ExecutionWitness, FutureMaybeSend, HaltedExecution, Host,
-    HostError, Memory, PackageSourceDebugContext, Processor, ProcessorError, RecordWitness,
-    StepStatus, SyncHost, TraceGenerationError, WitnessOutput, advice, crypto, field, serde, trace,
-    utils,
+    HostError, Memory, PackageSourceDebugContext, Processor, ProcessorError, ProgramExecutor,
+    RecordWitness, StepStatus, SyncHost, TraceGenerationError, WitnessOutput, advice, crypto,
+    field, serde, trace, utils,
 };
 pub use miden_prover::{PrecompileProvingError, Prover, ProverError, VmProvingError};
 pub use miden_verifier::{
