@@ -98,7 +98,6 @@ fn main() {
             &domain,
             [z1, z2],
             trace_trees,
-            0,
             None,
             &mut channel,
         );

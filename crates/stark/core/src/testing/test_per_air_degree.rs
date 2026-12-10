@@ -274,7 +274,7 @@ fn blinded_mixed_height_proof_verifies_and_replays() {
     use rand::{SeedableRng, rngs::StdRng};
 
     use crate::{
-        VerifierInstance, ZkConfig,
+        VerifierInstance,
         proof::StarkProof,
         testing::configs::goldilocks_poseidon2::{test_challenger, test_config},
     };
@@ -291,20 +291,16 @@ fn blinded_mixed_height_proof_verifies_and_replays() {
         )
         .unwrap()
     };
-    for slack in [(0, 1), (1, 4)] {
+    for slack in [(1, 4), (1, 3)] {
         let mut config = test_config();
         config.pcs = config.pcs.with_rate_slack(slack.0, slack.1).unwrap();
         config.lmcs = config.lmcs.with_salt_width(4);
 
         let run = |seed| {
             let mut rng = StdRng::seed_from_u64(seed);
-            let (output, statement) = crate::prove(
-                ZkConfig::new(&config, &mut rng),
-                make_witness(),
-                None,
-                test_challenger(),
-            )
-            .unwrap();
+            let (output, statement) =
+                crate::prove_zk(&config, make_witness(), None, test_challenger(), &mut rng)
+                    .unwrap();
             assert_eq!(output.proof.log_trace_heights(), &[3, 4]);
             assert_eq!(output.proof.commitment_order, &[1, 0]);
             let verifier = VerifierInstance::new(&config, &statement, None).unwrap();
@@ -319,6 +315,12 @@ fn blinded_mixed_height_proof_verifies_and_replays() {
                 vec![vec![QuadFelt::from_u8(11)], vec![QuadFelt::from_u8(7)]]
             );
             let mut relabeled = output.proof;
+            relabeled.commitment_order.swap(0, 1);
+            assert!(matches!(
+                verifier.verify(&relabeled, test_challenger()),
+                Err(crate::VerifierError::Shape(crate::ShapeError::InvalidCommitmentOrder))
+            ));
+            relabeled.commitment_order.swap(0, 1);
             relabeled.layout = 0;
             assert!(verifier.verify(&relabeled, test_challenger()).is_err());
             proof.main_commit
@@ -333,11 +335,11 @@ fn blinded_prover_rejects_invalid_traces_at_both_quotient_degrees() {
     use rand::{SeedableRng, rngs::StdRng};
 
     use crate::{
-        ProverError, VerifierError, ZkConfig,
+        ProverError, VerifierError,
         testing::configs::goldilocks_poseidon2::{test_challenger, test_config},
     };
 
-    for slack in [(0, 1), (1, 4)] {
+    for slack in [(1, 4), (1, 3)] {
         let mut config = test_config();
         config.pcs = config.pcs.with_rate_slack(slack.0, slack.1).unwrap();
         config.lmcs = config.lmcs.with_salt_width(4);
@@ -350,11 +352,12 @@ fn blinded_prover_rejects_invalid_traces_at_both_quotient_degrees() {
                 generate_pow_trace(2, Felt::from_u64(11), 16),
             ];
             traces[corrupt].values[1] += Felt::ONE;
-            crate::prove(
-                ZkConfig::new(&config, &mut StdRng::seed_from_u64(3)),
+            crate::prove_zk(
+                &config,
                 ProverStatement::new(statement, traces).unwrap(),
                 None,
                 test_challenger(),
+                &mut StdRng::seed_from_u64(3),
             )
         };
 
@@ -369,14 +372,14 @@ fn blinded_prover_rejects_invalid_traces_at_both_quotient_degrees() {
 }
 
 #[test]
-fn ordinary_excess_capacity_keeps_native_trace_commitment_depth() {
+fn ordinary_rejects_noncanonical_capacity_and_layout() {
     use crate::{
         VerifierInstance,
         proof::StarkProof,
         testing::configs::goldilocks_poseidon2::{test_challenger, test_config},
     };
 
-    let config = test_config().with_min_log_capacity(5);
+    let config = test_config();
     let relation = TwoTraceMultiAir::new(vec![PowerAir { power: 2 }, PowerAir { power: 9 }]);
     let statement = Statement::new(relation, vec![], vec![]).unwrap();
     let witness = ProverStatement::new(
@@ -388,14 +391,15 @@ fn ordinary_excess_capacity_keeps_native_trace_commitment_depth() {
     )
     .unwrap();
     let (output, statement) = crate::prove(&config, witness, None, test_challenger()).unwrap();
-    assert_eq!(output.proof.log_capacity(), 5);
+    assert_eq!(output.proof.log_capacity(), 4);
     let verifier = VerifierInstance::new(&config, &statement, None).unwrap();
     let digest = verifier.verify(&output.proof, test_challenger()).unwrap();
     let (_, replay) = StarkProof::from_data(&verifier, &output.proof, test_challenger()).unwrap();
     assert_eq!(digest, replay);
     let mut malformed = output.proof;
-    malformed.log_capacity -= 1;
+    malformed.log_capacity += 1;
     assert!(verifier.verify(&malformed, test_challenger()).is_err());
+    malformed.log_capacity -= 1;
     malformed.layout = 1;
     assert!(StarkProof::from_data(&verifier, &malformed, test_challenger()).is_err());
 }

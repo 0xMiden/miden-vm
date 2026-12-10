@@ -154,20 +154,9 @@ impl TraceOrder {
         Ok(Self { log_heights, instance_indices })
     }
 
-    /// Apply a commitment order chosen from native coefficient capacities.
-    pub(crate) fn use_commitment_order(&mut self, indices: Vec<u8>) -> Result<(), ShapeError> {
-        if indices.len() != self.len() {
-            return Err(ShapeError::InvalidCommitmentOrder);
-        }
-        let mut seen = [false; 256];
-        for &i in &indices {
-            let i = i as usize;
-            if i >= self.len() || core::mem::replace(&mut seen[i], true) {
-                return Err(ShapeError::InvalidCommitmentOrder);
-            }
-        }
-        self.instance_indices = indices;
-        Ok(())
+    /// Repeated traces are committed in native height order, with AIR index breaking ties.
+    pub(crate) fn sort_by_capacity(&mut self, heights: &[u8]) {
+        self.instance_indices.sort_unstable_by_key(|&i| (heights[i as usize], i));
     }
 
     /// Number of AIR instances.
@@ -286,7 +275,7 @@ impl TraceOrder {
     ///
     /// The preprocessed commitment contains one committed LDE trace per AIR with
     /// [`preprocessed_width`](crate::air::BaseAir::preprocessed_width)
-    /// `> 0`, in proof order (the LMCS height-monotone committed-trace order). The result
+    /// `> 0`, sorted by original height and then AIR index. The result
     /// length is the number of preprocessed AIRs, which is `<= len()`.
     pub(crate) fn preprocessed_air_for_trace_index<F, EF, A>(&self, airs: &[A]) -> Vec<u8>
     where
@@ -329,11 +318,15 @@ impl TraceOrder {
 /// caller-order `&[u8]` of log trace heights carried on the proof).
 #[derive(Debug, Error)]
 pub enum ShapeError {
+    #[error(transparent)]
+    Domain(#[from] crate::DomainError),
+    #[error("the masked AIR does not fit the available polynomial domain")]
+    BlindingCapacity,
     #[error("invalid commitment permutation")]
     InvalidCommitmentOrder,
     #[error("invalid proof layout tag {0}")]
     InvalidLayout(u8),
-    #[error("coefficient capacity 2^{capacity} is too small for log row height {rows}")]
+    #[error("coefficient capacity 2^{capacity} does not match derived log row height {rows}")]
     InvalidCapacity { capacity: u8, rows: u8 },
     #[error("the configuration does not accept blinded proofs")]
     UnsupportedBlinding,

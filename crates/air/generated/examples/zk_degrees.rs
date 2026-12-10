@@ -2,9 +2,10 @@
 //! Run with `cargo run -p miden-air --example zk_degrees [-- QUERIES]`.
 //! B/E identify zero-based base/extension indices. Parentheses give the global assertion index.
 //! Each height shows the unrepeated bound and, if needed, the first encoding that fits
-//! the configured relative slack. Only a divisible constraint numerator has the stated
-//! quotient bound. The graph walk bounds sums by their largest term, so a specific witness can have
-//! lower degree.
+//! the configured relative slack under the graph-specific bound. The prover uses a conservative
+//! degree envelope and can choose a larger encoding. Only a divisible constraint numerator has the
+//! stated quotient bound. The graph walk bounds sums by their largest term, so a specific witness
+//! can have lower degree.
 
 use miden_air::vm::{BaseAir, config};
 use miden_air_definitions::vm::{

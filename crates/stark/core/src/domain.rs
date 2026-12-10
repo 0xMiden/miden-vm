@@ -385,15 +385,6 @@ impl<F: TwoAdicField> LiftedDomain<F> {
     /// `testing::canonical_domain` helper.
     #[inline]
     pub(crate) fn try_canonical(log_trace_height: u8, log_blowup: u8) -> Result<Self, DomainError> {
-        Self::try_with_extra_capacity(log_trace_height, log_blowup, 0)
-    }
-
-    /// Build a PCS coset while retaining the shift from the grid before extra capacity.
-    pub(crate) fn try_with_extra_capacity(
-        log_trace_height: u8,
-        log_blowup: u8,
-        extra_capacity: u8,
-    ) -> Result<Self, DomainError> {
         let log_lde_order = log_trace_height as usize + log_blowup as usize;
         let bound = F::TWO_ADICITY.min((usize::BITS - 1) as usize);
         if log_lde_order > bound {
@@ -401,7 +392,7 @@ impl<F: TwoAdicField> LiftedDomain<F> {
         }
         // Bound check passed → both sub-sizes fit in u8 and inside F's two-adicity.
         let log_lde_height = log_lde_order as u8;
-        let shift = Self::canonical_lde_shift(log_lde_height - extra_capacity)
+        let shift = Self::canonical_lde_shift(log_lde_height)
             .expect("log_lde_order ≤ F::TWO_ADICITY validated above");
         Ok(Self {
             trace_subgroup: TwoAdicSubgroup::new(log_trace_height),
@@ -438,16 +429,6 @@ impl<F: TwoAdicField> LiftedDomain<F> {
             lde_coset: TwoAdicCoset::new(TwoAdicSubgroup::new(new_log_lde), shift),
             log_lift_ratio: new_log_lift_ratio,
         })
-    }
-
-    /// Change the subgroup used for constraint vanishing and successor rotation
-    /// while retaining the same evaluation coset.
-    pub(crate) fn with_row_subgroup(self, log_rows: u8) -> Self {
-        assert!(log_rows <= self.log_trace_height());
-        Self {
-            trace_subgroup: TwoAdicSubgroup::new(log_rows),
-            ..self
-        }
     }
 
     /// Move to the odd half of the doubled LDE, preserving the row subgroup and lift.

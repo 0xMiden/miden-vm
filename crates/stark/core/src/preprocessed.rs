@@ -38,8 +38,8 @@ use crate::{
 /// committed LDE tree.
 ///
 /// `traces[i]` is `Some` exactly when AIR `i` declares preprocessed columns;
-/// the LDE tree commits one LDE trace per such AIR, in proof order. Built at
-/// setup via [`Preprocessed::build`] and borrowed by prover instances.
+/// the LDE tree commits one LDE trace per such AIR, sorted by original height and AIR index. Built
+/// at setup via [`Preprocessed::build`] and borrowed by prover instances.
 ///
 /// Parameterized over the LMCS `L` rather than a full [`StarkConfig`] so the
 /// value can be borrowed by prover instances with the same commitment type. The
@@ -58,7 +58,6 @@ where
     traces: Vec<Option<RowMajorMatrix<F>>>,
     /// Committed LDE tree, one committed LDE trace per preprocessed AIR.
     committed: Committed<F, RowMajorMatrix<F>, L>,
-    log_blowup: u8,
 }
 
 impl<F, L> Preprocessed<F, L>
@@ -66,7 +65,7 @@ where
     F: TwoAdicField,
     L: Lmcs<F = F>,
 {
-    /// Build an unsalted setup tree from trusted AIR tables at the configured expansion.
+    /// Build an unsalted setup tree from trusted AIR tables at the configured blowup.
     ///
     /// Returns `Ok(None)` when there are no tables and a domain error when the configured
     /// physical grid exceeds field or host limits. Tables are committed in original-height
@@ -105,10 +104,7 @@ where
             return Ok(None);
         }
 
-        // Sort by (native height, AIR index), matching the preprocessed subset of proof order.
-        // TraceOrder requires each preprocessed AIR's main trace height to equal the declared
-        // height checked above. AIRs without preprocessing can vary in height without changing
-        // this subset's order.
+        // Public setup order is independent of private trace repetition.
         let mut pairs: Vec<(usize, &RowMajorMatrix<F>)> = traces
             .iter()
             .enumerate()
@@ -117,30 +113,20 @@ where
         pairs.sort_by_key(|(air_idx, m)| (m.height(), *air_idx));
 
         let log_blowup = config.pcs().log_blowup();
-        let expansion = config.log_preprocessed_expansion();
         let ldes: Vec<_> = pairs
             .into_iter()
             .map(|(air_idx, trace)| {
                 let log_h = log2_strict_u8(trace.height());
-                let physical_log = log_h.checked_add(expansion).ok_or(
-                    crate::DomainError::LdeOrderTooLarge {
-                        log_lde_order: log_h as usize + expansion as usize + log_blowup as usize,
-                        bound: F::TWO_ADICITY.min(usize::BITS as usize - 1),
-                    },
-                )?;
-                let domain = LiftedDomain::<F>::try_with_extra_capacity(
-                    physical_log, log_blowup, expansion,
-                )?;
+                let domain = LiftedDomain::<F>::try_canonical(log_h, log_blowup)?;
                 let width = trace.width();
                 Ok(trace_span!(target: "miden::vm::prove", "preprocessed LDE", air = air_idx, log_height = log_h, width).in_scope(
-                    || config.dft().coset_lde_batch(trace.clone(), domain.log_blowup() as usize + expansion as usize, domain.lde_shift()),
+                    || config.dft().coset_lde_batch(trace.clone(), domain.log_blowup() as usize, domain.lde_shift()),
                 ))
             })
             .collect::<Result<_, crate::DomainError>>()?;
 
         Ok(Some(Self {
             traces,
-            log_blowup,
             committed: Committed::new(config.lmcs().build_aligned_tree(ldes)),
         }))
     }
@@ -173,8 +159,7 @@ where
     {
         let tree = self.committed.tree();
         let indices = TreeIndices::new(query_indices, query_log_height)?;
-        let leaves =
-            indices.project(log2_strict_u8(tree.height()), config.log_preprocessed_expansion())?;
+        let leaves = indices.fold_to_depth(log2_strict_u8(tree.height()))?;
         config.lmcs().batch_proof(tree, &leaves)
     }
 
@@ -199,8 +184,7 @@ pub(crate) fn validate_preprocessed<F, EF, MA, SC>(
     prover_statement: &ProverStatement<F, EF, MA>,
     preprocessed: &Preprocessed<F, SC::Lmcs>,
     trace_order: &TraceOrder,
-    extra: u8,
-) -> Result<u8, PreprocessedValidationError>
+) -> Result<(), PreprocessedValidationError>
 where
     F: TwoAdicField,
     EF: ExtensionField<F>,
@@ -295,58 +279,31 @@ where
         }
 
         let main_height = main_traces[air_idx].height();
-        let needed = log_blowup + extra;
-        let declared = log_blowup.saturating_add(config.log_preprocessed_expansion());
-        let configured_height =
-            1usize.checked_shl(u32::from(trace_order.log_heights()[air_idx]) + u32::from(declared));
         let required = 1usize
-            .checked_shl(u32::from(trace_order.log_heights()[air_idx]) + u32::from(needed))
+            .checked_shl(u32::from(trace_order.log_heights()[air_idx]) + u32::from(log_blowup))
             .ok_or(PreprocessedValidationError::LdeHeightOverflow {
                 air: air_idx,
                 main: main_height,
-                log_blowup: needed,
+                log_blowup,
             })?;
         let actual = committed_trace.height();
-        if Some(actual) != configured_height {
+        if actual != required {
             return Err(PreprocessedValidationError::LdeHeightMismatch {
                 trace: preprocessed_trace_idx,
                 air: air_idx,
                 log_blowup,
-                expected: configured_height.unwrap_or(required),
+                expected: required,
                 actual,
             });
-        }
-        if required > actual {
-            return Err(PreprocessedValidationError::InsufficientSetupGrid {
-                air: air_idx,
-                required,
-                actual,
-            });
-        }
-        // The setup constructor retains the ordinary coset shift when widening.
-        // Equal base blowup therefore fixes the shift for this original height.
-        // The quotient degree is at most the blowup, so its grid is a subset of the
-        // checked PCS grid and both use the same canonical generators.
-        if preprocessed.log_blowup != log_blowup {
-            return Err(PreprocessedValidationError::SetupCosetMismatch { air: air_idx });
         }
     }
-
-    Ok(config.log_preprocessed_expansion() - extra)
+    Ok(())
 }
 
 /// Errors from constructing a stark-layer instance: preprocessed presence
 /// parity and (prover side) the bundle's shape against the AIR declarations.
 #[derive(Debug, Error)]
 pub enum PreprocessedValidationError {
-    #[error("AIR {air}: public setup requires {required} rows but provides {actual}")]
-    InsufficientSetupGrid {
-        air: usize,
-        required: usize,
-        actual: usize,
-    },
-    #[error("AIR {air}: public setup has an incompatible coset shift")]
-    SetupCosetMismatch { air: usize },
     #[error(transparent)]
     Shape(#[from] ShapeError),
     #[error(

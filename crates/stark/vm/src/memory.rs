@@ -3,11 +3,17 @@
 use miden_air::vm::{MIDEN_AIR_COUNT, MidenMultiAir};
 use miden_core::{Felt, field::QuadFelt};
 pub use miden_stark::memory::{ProverMemoryModel, ProvingBudget};
-use miden_stark::pcs::PcsParams;
+use miden_stark::{config::SALT_WIDTH, pcs::PcsParams};
 
 /// Derives the shared STARK model from generated production AIR metadata.
 pub fn memory_model(params: &PcsParams) -> Option<ProverMemoryModel<MIDEN_AIR_COUNT>> {
-    ProverMemoryModel::from_multi_air::<Felt, QuadFelt, _>(&MidenMultiAir::new(), params)
+    let model =
+        ProverMemoryModel::from_multi_air::<Felt, QuadFelt, _>(&MidenMultiAir::new(), params)?;
+    if params.rate_slack().0 != 0 {
+        model.with_blinding::<Felt, QuadFelt>(params, SALT_WIDTH)
+    } else {
+        Some(model)
+    }
 }
 
 /// Estimates peak proving memory from padded heights in VM AIR order.
@@ -30,12 +36,7 @@ pub fn budget_for(limit_bytes: u64, blinded: bool) -> ProvingBudget<MIDEN_AIR_CO
     } else {
         miden_air::vm::config::pcs_params()
     };
-    let mut model = memory_model(&params).expect("canonical VM model fits");
-    if blinded {
-        model = model
-            .with_blinding::<Felt, QuadFelt>(&params, 4)
-            .expect("canonical VM blinding model fits");
-    }
+    let model = memory_model(&params).expect("canonical VM model fits");
     ProvingBudget::new(model, limit_bytes)
 }
 

@@ -60,15 +60,14 @@ See the "Mathematical background" in `src/prover/README.md` and
 ## Proving modes
 
 Call `miden_stark::prove(&config, witness, setup, challenger)` for an ordinary
-proof. A supported configuration can also supply
-`config.with_zk(&mut rng)` as the first argument. The prover derives the
+proof. For a blinded proof, configure positive PCS rate slack and call
+`miden_stark::prove_zk(&config, witness, setup, challenger, &mut rng)`. The prover derives the
 per-column mask budget from the configured query count and the extension degree.
 It uses the original trace matrices to construct auxiliary rows in both modes.
 
 The payload carries a layout tag, the global log height before LDE expansion,
 original heights, and a private commitment permutation. Ordinary proofs use tag 0.
-Blinded proofs use tag 1 for a doubled domain or tag 2 for positive rate slack.
-With tag 2, both parties derive the coefficient bound from the height, fold
+Blinded proofs use tag 2. Both parties derive the coefficient bound from the height, fold
 schedule and transcript-bound slack. The final polynomial can have a
 non-power-of-two length. A blinded prover interpolates
 the original rows, spaces coefficients in the native polynomial, and adds a

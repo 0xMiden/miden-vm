@@ -8,13 +8,12 @@ use p3_field::PackedValue;
 use p3_matrix::dense::RowMajorMatrixView;
 use p3_util::{log2_strict_usize, reverse_bits_len};
 
-pub(super) const MAX_PACKING_WIDTH: usize = 16;
-
-/// Pack current rows at natural indices `rows` and their successors at offset `step`, as in
-/// `Matrix::vertically_packed_row_pair`.
+/// Gather one pair per lane. Samples are `stride` rows apart, while each successor
+/// stays `step` rows ahead of its own current row (modulo the matrix height).
 pub(super) fn collect_vertically_packed_row_pair_bitrev_into<F: Copy, P: PackedValue<Value = F>>(
     matrix: &RowMajorMatrixView<'_, F>,
-    rows: &[usize],
+    i_start: usize,
+    stride: usize,
     step: usize,
     out: &mut Vec<P>,
 ) {
@@ -24,15 +23,17 @@ pub(super) fn collect_vertically_packed_row_pair_bitrev_into<F: Copy, P: PackedV
     let log_h = log2_strict_usize(height);
     debug_assert_eq!(1usize << log_h, height);
 
+    const MAX_WIDTH: usize = 16;
     const {
-        assert!(P::WIDTH <= MAX_PACKING_WIDTH);
+        assert!(P::WIDTH <= MAX_WIDTH);
     }
-    debug_assert_eq!(rows.len(), P::WIDTH);
-    let mut cur_off = [0usize; MAX_PACKING_WIDTH];
-    let mut nxt_off = [0usize; MAX_PACKING_WIDTH];
-    for (lane, &row) in rows.iter().enumerate() {
-        cur_off[lane] = reverse_bits_len(row & (height - 1), log_h) * width;
-        nxt_off[lane] = reverse_bits_len((row + step) & (height - 1), log_h) * width;
+
+    let mut cur_off = [0usize; MAX_WIDTH];
+    let mut nxt_off = [0usize; MAX_WIDTH];
+    for lane in 0..P::WIDTH {
+        cur_off[lane] = reverse_bits_len((i_start + stride * lane) & (height - 1), log_h) * width;
+        nxt_off[lane] =
+            reverse_bits_len((i_start + step + stride * lane) & (height - 1), log_h) * width;
     }
 
     out.clear();

@@ -1,0 +1,162 @@
+//! Canonical geometry shared by the prover, verifier and witness memory budget.
+
+use alloc::vec::Vec;
+
+use p3_field::{ExtensionField, TwoAdicField};
+
+use crate::{
+    DomainError, ShapeError, StarkConfig,
+    air::{LiftedAir, log2_strict_u8},
+    domain::{Coset, EvaluationDomain, LiftedDomain, log_quotient_degree},
+    order::TraceOrder,
+    pcs::PcsParams,
+};
+
+/// Inputs to masked sizing that do not depend on the witness.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Masking {
+    pub h: usize,
+    slack: (u8, u8),
+    max_rows: usize,
+}
+
+impl Masking {
+    pub fn new<F: TwoAdicField, EF: ExtensionField<F>>(params: &PcsParams) -> Option<Self> {
+        let slack = params.rate_slack();
+        if slack.0 == 0 {
+            return None;
+        }
+        // Reserve the root for the odd half of the doubled quotient domain.
+        let log_max = F::TWO_ADICITY
+            .min(usize::BITS as usize - 1)
+            .checked_sub(usize::from(params.log_blowup()) + 1)?;
+        Some(Self {
+            h: params.mask_coefficients(EF::DIMENSION)?,
+            slack,
+            max_rows: 1 << log_max,
+        })
+    }
+
+    /// Return the smallest repeated height m and the unrounded quotient tail length.
+    /// The AIR contract bounds a masked numerator by (D+1)(m+h-1) + m/n.
+    /// Division removes m degrees. Smaller AIRs can use the next global chunk,
+    /// while a maximal-degree AIR must fit the overflow in the FRI slack.
+    pub fn size(self, n: usize, log_d: u8, max_log_d: u8) -> Option<(usize, usize)> {
+        if !n.is_power_of_two() || n < 2 {
+            return None;
+        }
+        let d = 1usize.checked_shl(log_d.into())?;
+        let base = (d + 1).checked_mul(self.h - 1)?.checked_add(1)?;
+        let mut m = n;
+        while m <= self.max_rows {
+            let tail = base.checked_add(m / n)?;
+            let room = (m as u128 * u128::from(self.slack.0) / u128::from(self.slack.1)) as usize;
+            // Full-degree scratch needs at most m/2 current/next pairs.
+            let limit = if log_d == max_log_d { room.min(m / 2) } else { m };
+            if self.h <= room && tail <= limit {
+                return Some((m, tail));
+            }
+            m = m.checked_mul(2)?;
+        }
+        None
+    }
+}
+
+pub(crate) struct AirDomain<F: TwoAdicField> {
+    pub domain: LiftedDomain<F>,
+    pub log_degree: u8,
+    /// Additional evaluations required beyond the ordinary quotient grid.
+    pub samples: usize,
+}
+
+pub(crate) struct ProofShape<F: TwoAdicField> {
+    pub order: TraceOrder,
+    /// Native domains in private commitment order.
+    pub airs: Vec<AirDomain<F>>,
+    pub reconstruction: EvaluationDomain<F>,
+    /// Exclusive coefficient bound after lifting into the common domain.
+    pub degree_bound: usize,
+}
+
+impl<F: TwoAdicField> ProofShape<F> {
+    pub fn new<EF: ExtensionField<F>, A: LiftedAir<F, EF>>(
+        config: &impl StarkConfig<F, EF>,
+        airs: &[A],
+        mut order: TraceOrder,
+        blinded: bool,
+    ) -> Result<Self, ShapeError> {
+        let params = config.pcs();
+        let blowup = params.log_blowup();
+        let degrees: Vec<_> = airs.iter().map(log_quotient_degree::<F, EF, A>).collect();
+        let max_degree = *degrees.iter().max().expect("validated nonempty trace order");
+        if max_degree > blowup {
+            return Err(DomainError::ConstraintDegreeTooHigh {
+                log_quotient: max_degree,
+                log_blowup: blowup,
+            }
+            .into());
+        }
+        if blinded != (params.rate_slack().0 != 0) || (blinded && config.blinding_salt_width() == 0)
+        {
+            return Err(ShapeError::UnsupportedBlinding);
+        }
+        let mut heights = order.log_heights().to_vec();
+        let mut tails = alloc::vec![0; airs.len()];
+        if blinded {
+            let mask = Masking::new::<F, EF>(params).ok_or(ShapeError::BlindingCapacity)?;
+            for (i, log) in heights.iter_mut().enumerate() {
+                let (m, tail) = mask
+                    .size(1 << *log, degrees[i], max_degree)
+                    .ok_or(ShapeError::BlindingCapacity)?;
+                *log = log2_strict_u8(m);
+                tails[i] = tail;
+            }
+            order.sort_by_capacity(&heights);
+        }
+        let log_rows = *heights.iter().max().expect("validated nonempty trace order");
+        if blinded {
+            crate::proof::check_repetition::<F, EF, A>(airs, &order, log_rows)?;
+        }
+        let domain = LiftedDomain::try_canonical(log_rows, blowup)?;
+        let reconstruction = domain.evaluation_domain(max_degree);
+        let mut degree_bound = reconstruction.size();
+        let mut native = Vec::with_capacity(airs.len());
+        for &index in order.instance_indices() {
+            let i = index as usize;
+            let log_degree = degrees[i];
+            let tail = tails[i];
+            if log_degree == max_degree && tail != 0 {
+                // X -> X^(L/m) multiplies the highest index, not the coefficient count.
+                let overflow = 1 + ((tail - 1) << (log_rows - heights[i]));
+                degree_bound = degree_bound.max(reconstruction.size() + overflow);
+            }
+            native.push(AirDomain {
+                domain: domain.try_sub_domain(heights[i])?,
+                log_degree,
+                samples: if tail == 0 { 0 } else { tail.next_power_of_two() },
+            });
+        }
+        Ok(Self {
+            order,
+            airs: native,
+            reconstruction,
+            degree_bound,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Masking;
+
+    #[test]
+    fn masking_chooses_the_smallest_feasible_height() {
+        let mask = Masking { h: 64, slack: (1, 8), max_rows: 1 << 28 };
+        assert_eq!(mask.size(1 << 16, 3, 3), Some((1 << 16, 569)));
+        assert_eq!(mask.size(16, 3, 3), Some((1 << 14, 1592)));
+        assert_eq!(mask.size(8, 3, 3), None);
+        assert_eq!(mask.size(256, 1, 3), Some((512, 192)));
+        assert!(mask.size(1 << 28, 3, 3).is_some());
+        assert_eq!(mask.size(1 << 29, 3, 3), None);
+    }
+}
