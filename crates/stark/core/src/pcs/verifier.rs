@@ -46,7 +46,6 @@ pub(crate) struct CommitmentGroup<C> {
     pub root: C,
     pub widths: Vec<usize>,
     pub log_height: u8,
-    pub setup_stride: u8,
     pub mask: bool,
     pub salt_width: usize,
 }

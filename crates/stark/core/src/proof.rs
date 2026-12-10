@@ -26,7 +26,7 @@ pub use crate::transcript::{TranscriptChallenger, TranscriptData, TranscriptErro
 use crate::{
     ShapeError, StarkConfig,
     air::{BaseAir, LiftedAir, MultiAir},
-    domain::{Coset, DomainError, LiftedDomain, log_quotient_degree},
+    domain::{Coset, LiftedDomain},
     lmcs::Lmcs,
     order::TraceOrder,
     pcs::{proof::PcsProof, verifier::CommitmentGroup},
@@ -38,7 +38,7 @@ use crate::{
 type Commitment<F, EF, SC> = <<SC as StarkConfig<F, EF>>::Lmcs as Lmcs>::Commitment;
 
 /// Public proof layout and raw STARK transcript. The layout tag is the first
-/// field on the wire, followed by the coefficient capacity and commitment order.
+/// field on the wire, followed by the log₂ encoded height and commitment order.
 // Bounds target `Commitment` directly; `SC` itself isn't `Serialize`/`Debug`.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(bound(serialize = "TranscriptData<F, Commitment<F, EF, SC>>: Serialize"))]
@@ -57,7 +57,7 @@ pub struct StarkProofData<F: TwoAdicField, EF: ExtensionField<F>, SC: StarkConfi
 fn read_layout<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
     let tag = u8::deserialize(deserializer)?;
     match tag {
-        0..=2 => Ok(tag),
+        0 | 2 => Ok(tag),
         _ => Err(serde::de::Error::custom("unknown STARK proof layout")),
     }
 }
@@ -229,31 +229,28 @@ where
     let config = instance.config();
     let statement = instance.statement();
     let preprocessed = instance.preprocessed_commitment();
-    let mut order =
-        TraceOrder::from_log_heights::<F, EF, _>(statement.airs(), data.log_trace_heights.clone())?;
-    let slack = config.pcs().rate_slack().0 != 0;
-    let blinded = data.is_blinded();
-    if blinded && config.blinding_salt_width() == 0 {
-        return Err(ShapeError::UnsupportedBlinding.into());
+    if !matches!(data.layout, 0 | 2) {
+        return Err(ShapeError::InvalidLayout(data.layout).into());
     }
-    let extra = match data.layout {
-        0 if !slack => 0,
-        1 if !slack => 1,
-        2 if slack => 0,
-        tag => return Err(ShapeError::InvalidLayout(tag).into()),
-    };
-    let minimum = order.max_log_height() + extra;
-    if data.log_capacity < minimum {
+    let blinded = data.is_blinded();
+    let order =
+        TraceOrder::from_log_heights::<F, EF, _>(statement.airs(), data.log_trace_heights.clone())?;
+    let shape = crate::shape::ProofShape::new::<EF, _>(config, statement.airs(), order, blinded)
+        .map_err(|err| match err {
+            ShapeError::Domain(domain) => VerifierError::Domain(domain),
+            other => VerifierError::Shape(other),
+        })?;
+    let order = shape.order;
+    let reconstruction = shape.reconstruction;
+    let pcs = *reconstruction.lifted();
+    if data.log_capacity != pcs.log_trace_height() {
         return Err(ShapeError::InvalidCapacity {
             capacity: data.log_capacity,
-            rows: minimum,
+            rows: pcs.log_trace_height(),
         }
         .into());
     }
-    if blinded {
-        order.use_commitment_order(data.commitment_order.clone())?;
-        check_repetition::<F, EF, _>(statement.airs(), &order, data.log_capacity - extra)?;
-    } else if data.commitment_order != order.instance_indices() {
+    if data.commitment_order != order.instance_indices() {
         return Err(ShapeError::InvalidCommitmentOrder.into());
     }
 
@@ -263,20 +260,6 @@ where
         .map(|&i| &statement.airs()[i as usize])
         .collect();
     let log_blowup = config.pcs().log_blowup();
-    let log_degree = airs
-        .iter()
-        .map(|&air| log_quotient_degree::<F, EF, _>(air))
-        .max()
-        .expect("validated AIR count");
-    if log_degree > log_blowup {
-        return Err(
-            DomainError::ConstraintDegreeTooHigh { log_quotient: log_degree, log_blowup }.into()
-        );
-    }
-    let pcs = LiftedDomain::<F>::try_with_extra_capacity(data.log_capacity, log_blowup, extra)?;
-    let row_domain = pcs.with_row_subgroup(data.log_capacity - extra);
-    let reconstruction = row_domain.evaluation_domain(log_degree);
-
     if let Some(root) = preprocessed {
         challenger.observe(root.clone());
     }
@@ -296,57 +279,36 @@ where
     let beta = channel.sample_algebra_element();
     let quotient = channel.receive_commitment()?.clone();
     let z: EF = pcs.sample_ood_point(&mut channel);
-    let points = [z, z * row_domain.trace_subgroup().generator()];
+    let points = [z, z * pcs.trace_subgroup().generator()];
 
     let mut groups = Vec::with_capacity(4);
     if let Some(root) = preprocessed {
         let slots = order.preprocessed_air_for_trace_index::<F, EF, _>(statement.airs());
         let table_log = order.log_heights()[*slots.last().expect("setup AIR") as usize];
-        let expansion = config.log_preprocessed_expansion();
-        let table_capacity =
-            table_log.checked_add(expansion).ok_or(DomainError::LdeOrderTooLarge {
-                log_lde_order: table_log as usize + expansion as usize + log_blowup as usize,
-                bound: F::TWO_ADICITY.min(usize::BITS as usize - 1),
-            })?;
-        let log_physical =
-            LiftedDomain::<F>::try_with_extra_capacity(table_capacity, log_blowup, expansion)?
-                .log_lde_height();
-        let setup_stride = config
-            .log_preprocessed_expansion()
-            .checked_sub(extra)
-            .ok_or(ShapeError::UnsupportedBlinding)?;
         groups.push(CommitmentGroup {
             root: root.clone(),
             widths: slots
                 .iter()
                 .map(|&i| statement.airs()[i as usize].preprocessed_width())
                 .collect(),
-            log_height: log_physical,
-            setup_stride,
+            log_height: table_log + log_blowup,
             mask: false,
             salt_width: 0,
         });
     }
     let salt_width = if blinded { config.blinding_salt_width() } else { 0 };
-    let private_depth = if blinded {
-        pcs.log_lde_height()
-    } else {
-        order.max_log_height() + log_blowup
-    };
     groups.extend([
         CommitmentGroup {
             root: main,
             widths: airs.iter().map(|air| air.width()).collect(),
-            log_height: private_depth,
-            setup_stride: 0,
+            log_height: pcs.log_lde_height(),
             mask: false,
             salt_width,
         },
         CommitmentGroup {
             root: aux,
             widths: airs.iter().map(|air| air.aux_width() * EF::DIMENSION).collect(),
-            log_height: private_depth,
-            setup_stride: 0,
+            log_height: pcs.log_lde_height(),
             mask: false,
             salt_width,
         },
@@ -354,7 +316,6 @@ where
             root: quotient,
             widths: vec![reconstruction.quotient_degree() * EF::DIMENSION],
             log_height: pcs.log_lde_height(),
-            setup_stride: 0,
             mask: blinded,
             salt_width,
         },
@@ -422,7 +383,7 @@ where
     }
 
     /// The proof's AIR ordering: position `j` holds the instance index of the
-    /// AIR at proof position `j`. Derived deterministically from the heights.
+    /// AIR at proof position `j`. Derived from the heights, AIR degrees and PCS parameters.
     pub fn air_order(&self) -> Vec<u8> {
         self.trace_order.instance_indices().to_vec()
     }
@@ -431,7 +392,7 @@ where
     ///
     /// Mirrors the transcript-facing steps of
     /// [`VerifierInstance::verify`](crate::VerifierInstance::verify):
-    /// 0. Reconstruct and validate AIR ordering from the proof heights, observe the optional
+    /// 0. Reconstruct and validate AIR ordering from the proof shape, observe the optional
     ///    preprocessed commitment, then absorb statement-owned inputs and trace-shape data.
     /// 1. Receive the main trace commitment.
     /// 2. Sample randomness for auxiliary traces.

@@ -12,10 +12,7 @@ use crate::{
     lmcs::{Lmcs, LmcsTree, row_list::RowList},
     pcs::{
         PcsParams,
-        deep::{
-            DeepParams,
-            interpolate::{PointQuotients, RowPrefix},
-        },
+        deep::{DeepParams, interpolate::PointQuotients},
     },
     transcript::ProverChannel,
     util::align::aligned_widths,
@@ -61,7 +58,6 @@ impl<EF> DeepPoly<EF> {
         domain: &LiftedDomain<L::F>,
         trace_trees: &[&L::Tree<M>],
         eval_points: [EF; N],
-        setup_stride: u8,
         tails: Option<&[Vec<L::F>]>,
         channel: &mut Ch,
     ) -> Self
@@ -75,19 +71,15 @@ impl<EF> DeepPoly<EF> {
         let blinded = tails.is_some();
         let alignment = trace_trees[0].alignment();
         let last_group = trace_trees.len() - 1;
-        let views: Vec<_> = trace_trees
+        let matrices: Vec<_> = trace_trees
             .iter()
             .enumerate()
             .flat_map(|(i, tree)| {
                 assert_eq!(tree.alignment(), alignment);
                 let query_only = usize::from(i == last_group && blinded);
-                let stride = if i == 0 { setup_stride } else { 0 };
-                tree.leaves()[..tree.leaves().len() - query_only]
-                    .iter()
-                    .map(move |inner| RowPrefix { height: inner.height() >> stride, inner })
+                tree.leaves()[..tree.leaves().len() - query_only].iter()
             })
             .collect();
-        let matrices: Vec<_> = views.iter().collect();
         let coset_points = domain.lde_coset().bit_reversed_points();
         let quotient = PointQuotients::new(FieldArray::from(eval_points), &coset_points);
         // A generic PCS caller can supply only the LDE. In that case a positive

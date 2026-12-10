@@ -10,7 +10,7 @@ type PreprocessedSetup<SC> = Preprocessed<Felt, <SC as StarkConfig<Felt, QuadFel
 type SetupCell<SC> = std::sync::OnceLock<
     Result<Option<std::sync::Arc<PreprocessedSetup<SC>>>, miden_stark::DomainError>,
 >;
-type PreprocessedCache = std::collections::HashMap<(TypeId, u8, u8), Box<dyn Any + Send + Sync>>;
+type PreprocessedCache = std::collections::HashMap<(TypeId, u8), Box<dyn Any + Send + Sync>>;
 static PREPROCESSED_SETUPS: std::sync::OnceLock<std::sync::Mutex<PreprocessedCache>> =
     std::sync::OnceLock::new();
 
@@ -29,11 +29,7 @@ where
     SC: StarkConfig<Felt, QuadFelt> + 'static,
     PreprocessedSetup<SC>: Send + Sync + 'static,
 {
-    let key = (
-        TypeId::of::<SC>(),
-        config.pcs().log_blowup(),
-        config.log_preprocessed_expansion(),
-    );
+    let key = (TypeId::of::<SC>(), config.pcs().log_blowup());
     // Hold the map lock only while finding the cell. Each setup initializes once, without
     // blocking cache hits or construction for other configurations and blowup factors.
     let cell = {

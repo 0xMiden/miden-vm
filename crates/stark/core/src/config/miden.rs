@@ -36,6 +36,9 @@ pub type MidenStarkConfig<L, Ch> =
 /// Number of inputs to the Merkle compression function.
 const COMPRESSION_INPUTS: usize = 2;
 
+/// Independent field elements appended to each private leaf. Public trees remain unsalted.
+pub const SALT_WIDTH: usize = 4;
+
 /// Relation digest absorbed into the Fiat-Shamir transcript domain separator.
 pub type RelationDigest = [Felt; 4];
 
@@ -101,7 +104,8 @@ pub fn blake3_256_config(params: PcsParams, relation_digest: RelationDigest) -> 
     let lmcs = LmcsConfig::new(
         ChainingHasher::new(Blake3Hasher),
         CompressionFunctionFromHasher::new(Blake3Hasher),
-    );
+    )
+    .with_salt_width(SALT_WIDTH);
     let mut challenger = SerializingChallenger64::from_hasher(vec![], Blake3Hasher);
     challenger.observe_slice(&relation_digest);
     GenericStarkConfig::new(params, lmcs, Radix2DitParallel::default(), challenger)
@@ -113,16 +117,6 @@ pub fn blake3_256_config(params: PcsParams, relation_digest: RelationDigest) -> 
 /// Concrete STARK configuration type for Eidos.
 pub type EidosConfig = MidenStarkConfig<EidosLmcs, MidenEidosChallenger>;
 
-impl EidosConfig {
-    /// Select blinded proving with a mask budget derived from the configured query count.
-    pub fn with_zk<'a>(
-        &'a self,
-        rng: &'a mut dyn rand::CryptoRng,
-    ) -> crate::ZkConfig<'a, Felt, Self> {
-        crate::ZkConfig::new(self, rng)
-    }
-}
-
 /// Creates an Eidos-based STARK configuration bound to `relation_digest` and `domain`.
 ///
 /// The caller owns the transcript domain and supplies its registered, typed value.
@@ -131,7 +125,7 @@ pub fn eidos_config(
     relation_digest: RelationDigest,
     domain: impl EidosDomain<Encoding = Transcript>,
 ) -> EidosConfig {
-    let lmcs = lmcs_config().with_salt_width(4);
+    let lmcs = lmcs_config().with_salt_width(SALT_WIDTH);
     let transcript_init_cv = Eidos::transcript_init_cv(domain);
     let challenger = MidenEidosChallenger::new(transcript_init_cv, relation_digest.into());
     GenericStarkConfig::new(params, lmcs, Radix2DitParallel::default(), challenger)
@@ -177,7 +171,7 @@ pub fn keccak_config(params: PcsParams, relation_digest: RelationDigest) -> Kecc
     let mmcs_sponge = KeccakMmcsSponge::new(KeccakF {});
     let compress = CompressionFunctionFromHasher::new(mmcs_sponge);
     let sponge = SerializingStatefulSponge::new(StatefulSponge::new(KeccakF {}));
-    let lmcs = LmcsConfig::new(sponge, compress);
+    let lmcs = LmcsConfig::new(sponge, compress).with_salt_width(SALT_WIDTH);
     let mut challenger = SerializingChallenger64::from_hasher(vec![], Keccak256Hash {});
     challenger.observe_slice(&relation_digest);
     GenericStarkConfig::new(params, lmcs, Radix2DitParallel::default(), challenger)

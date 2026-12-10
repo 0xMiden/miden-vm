@@ -68,7 +68,6 @@ fn bench_pcs(c: &mut Criterion) {
                         &domain,
                         [z1, z2],
                         trace_trees,
-                        0,
                         None,
                         &mut channel,
                     );

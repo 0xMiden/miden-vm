@@ -9,7 +9,7 @@ use miden_core::{
     proof::{HashFunction, VmProof},
 };
 use miden_stark::{
-    Preprocessed, ProvingConfig, StarkConfig,
+    Preprocessed, StarkConfig,
     air::{ProverStatement, Statement},
     config::{blake3_256_config, keccak_config, observe_protocol_params},
     lmcs::Lmcs,
@@ -99,20 +99,17 @@ fn prove_vm(
         HashFunction::Blake3_256 => {
             let mut config = blake3_256_config(params, config::RELATION_DIGEST);
             config.hash_lde_blocks = hash_lde_blocks;
-            prove_stark(&config, &config, witness)
+            prove_stark(&config, witness, None)
         },
         HashFunction::Keccak => {
             let mut config = keccak_config(params, config::RELATION_DIGEST);
             config.hash_lde_blocks = hash_lde_blocks;
-            prove_stark(&config, &config, witness)
+            prove_stark(&config, witness, None)
         },
         HashFunction::Eidos => {
             let mut config = eidos_config(params, config::RELATION_DIGEST);
             config.hash_lde_blocks = hash_lde_blocks;
-            match rng {
-                Some(rng) => prove_stark(&config, config.with_zk(rng), witness),
-                None => prove_stark(&config, &config, witness),
-            }
+            prove_stark(&config, witness, rng)
         },
     }?;
 
@@ -129,10 +126,10 @@ fn prove_vm(
 /// statement `aux_inputs` (program hash, final deferred root, and the concatenated kernel-procedure
 /// digests). Then delegates to the lifted multi-AIR prover.
 #[instrument(target = "miden::vm::prove", level = "trace", name = "prove_stark", skip_all)]
-fn prove_stark<'a, SC>(
-    config: &'a SC,
-    proving_config: impl ProvingConfig<'a, Felt, SC>,
+fn prove_stark<SC>(
+    config: &SC,
     prover_statement: ProverStatement<Felt, QuadFelt, MidenMultiAir>,
+    rng: Option<&mut dyn rand::CryptoRng>,
 ) -> Result<Vec<u8>, ProvingError>
 where
     SC: StarkConfig<Felt, QuadFelt> + 'static,
@@ -151,8 +148,10 @@ where
     #[cfg(not(feature = "std"))]
     let preprocessed = preprocessed_owned.as_ref();
 
-    let (output, _statement): (StarkOutput<Felt, QuadFelt, SC>, _) =
-        miden_stark::prove(proving_config, prover_statement, preprocessed, challenger)?;
+    let (output, _statement): (StarkOutput<Felt, QuadFelt, SC>, _) = match rng {
+        Some(rng) => miden_stark::prove_zk(config, prover_statement, preprocessed, challenger, rng),
+        None => miden_stark::prove(config, prover_statement, preprocessed, challenger),
+    }?;
 
     let proof_encoding_config = wincode::config::Configuration::default();
     let proof_bytes =

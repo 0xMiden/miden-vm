@@ -64,7 +64,6 @@ fn deep_quotient_end_to_end() {
         &max_domain,
         trace_trees,
         [z1, z2],
-        0,
         None,
         &mut prover_channel,
     );
@@ -80,7 +79,6 @@ fn deep_quotient_end_to_end() {
         root: commitment,
         widths,
         log_height: log_lde_height,
-        setup_stride: 0,
         mask: false,
         salt_width: 0,
     }];
@@ -154,15 +152,7 @@ fn rate_slack_preserves_high_coefficients_in_lifted_openings() {
     let mut prover = prover_channel_with_commitment(&commitment);
     let mut rng = SmallRng::seed_from_u64(42);
     let points: [QuadFelt; 2] = rng.sample(StandardUniform);
-    DeepPoly::from_trees::<BaseLmcs, _, 2, _>(
-        &pcs,
-        &domain,
-        &[&tree],
-        points,
-        0,
-        None,
-        &mut prover,
-    );
+    DeepPoly::from_trees::<BaseLmcs, _, 2, _>(&pcs, &domain, &[&tree], points, None, &mut prover);
     let (_, transcript) = prover.finalize();
     let mut reader = verifier_channel_with_commitment(&transcript, &commitment);
     let proof = DeepProof::<Felt, QuadFelt>::read_from_channel(

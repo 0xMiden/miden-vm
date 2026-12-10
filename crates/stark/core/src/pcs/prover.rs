@@ -43,7 +43,6 @@ pub fn open_with_channel<F, EF, L, M, Ch, const N: usize>(
     domain: &LiftedDomain<F>,
     eval_points: [EF; N],
     trace_trees: &[&L::Tree<M>],
-    setup_stride: u8,
     tails: Option<&[Vec<F>]>,
     channel: &mut Ch,
 ) where
@@ -68,7 +67,6 @@ pub fn open_with_channel<F, EF, L, M, Ch, const N: usize>(
             domain,
             trace_trees,
             eval_points,
-            setup_stride,
             tails,
             channel,
         )
@@ -107,12 +105,8 @@ pub fn open_with_channel<F, EF, L, M, Ch, const N: usize>(
         // Open input trees at all query indices at once (one proof per tree)
         trace_span!(target: "miden::vm::prove", "open input trees", n_trees = trace_trees.len())
             .in_scope(|| {
-                for (i, tree) in trace_trees.iter().enumerate() {
-                    let stride = if i == 0 { setup_stride } else { 0 };
-                    let depth = crate::air::log2_strict_u8(tree.height());
-                    let leaves =
-                        tree_indices.project(depth, stride).expect("checked commitment domain");
-                    tree.prove_batch(lmcs, &leaves, channel);
+                for tree in trace_trees {
+                    tree.prove_lifted_batch(lmcs, &tree_indices, channel);
                 }
             });
 

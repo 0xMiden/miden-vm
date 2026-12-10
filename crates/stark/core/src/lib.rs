@@ -84,6 +84,7 @@ pub mod prover;
 pub mod recursive;
 pub mod security;
 mod selectors;
+mod shape;
 pub mod transcript;
 pub(crate) mod util;
 pub mod verifier;
@@ -98,11 +99,7 @@ pub use domain::{
 };
 pub use order::ShapeError;
 pub use preprocessed::{Preprocessed, PreprocessedValidationError};
-pub use prover::{
-    ProverError,
-    blinding::{ProvingConfig, ZkConfig},
-    prove,
-};
+pub use prover::{ProverError, prove, prove_zk};
 pub use verifier::{VerifierError, VerifierInstance};
 
 // ============================================================================

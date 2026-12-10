@@ -14,8 +14,8 @@ mod miden;
 use core::marker::PhantomData;
 
 pub use miden::{
-    Blake3Config, EidosConfig, KeccakConfig, MidenStarkConfig, RelationDigest, blake3_256_config,
-    eidos_config, keccak_config, observe_protocol_params, relation_digest,
+    Blake3Config, EidosConfig, KeccakConfig, MidenStarkConfig, RelationDigest, SALT_WIDTH,
+    blake3_256_config, eidos_config, keccak_config, observe_protocol_params, relation_digest,
 };
 use miden_crypto::hash::eidos::{
     DIGEST_WIDTH, EidosLmcsCompressor, EidosLmcsHasher, PACKED_LANES, PackedFelt,
@@ -55,16 +55,6 @@ pub trait StarkConfig<F: TwoAdicField, EF: ExtensionField<F>>: Clone {
     /// Create a fresh challenger for a new proof/verification.
     fn challenger(&self) -> Self::Challenger;
 
-    /// Optional lower bound on the ordinary proof's global coefficient capacity.
-    fn min_log_capacity(&self) -> u8 {
-        0
-    }
-
-    /// Physical expansion of fixed public setup relative to the ordinary PCS grid.
-    fn log_preprocessed_expansion(&self) -> u8 {
-        0
-    }
-
     /// Width of private commitment salts. Zero disables blinded proving and verification.
     fn blinding_salt_width(&self) -> usize {
         self.lmcs().salt_width()
@@ -91,8 +81,6 @@ pub struct GenericStarkConfig<F, EF, L, Dft, Ch> {
     pub(crate) challenger: Ch,
     /// Whether to hash completed blocks during the final trace LDE. Defaults to `false`.
     pub hash_lde_blocks: bool,
-    log_preprocessed_expansion: u8,
-    min_log_capacity: u8,
     _phantom: PhantomData<fn() -> (F, EF)>,
 }
 
@@ -104,21 +92,8 @@ impl<F, EF, L, Dft, Ch> GenericStarkConfig<F, EF, L, Dft, Ch> {
             dft,
             challenger,
             hash_lde_blocks: false,
-            log_preprocessed_expansion: 0,
-            min_log_capacity: 0,
             _phantom: PhantomData,
         }
-    }
-    /// Allow an ordinary proof to use a larger global PCS domain.
-    pub fn with_min_log_capacity(mut self, log_capacity: u8) -> Self {
-        self.min_log_capacity = log_capacity;
-        self
-    }
-
-    /// Set the fixed public setup expansion for a deployed configuration.
-    pub fn with_log_preprocessed_expansion(mut self, log_expansion: u8) -> Self {
-        self.log_preprocessed_expansion = log_expansion;
-        self
     }
 }
 
@@ -131,8 +106,6 @@ impl<F, EF, L: Clone, Dft: Clone, Ch: Clone> Clone for GenericStarkConfig<F, EF,
             dft: self.dft.clone(),
             challenger: self.challenger.clone(),
             hash_lde_blocks: self.hash_lde_blocks,
-            log_preprocessed_expansion: self.log_preprocessed_expansion,
-            min_log_capacity: self.min_log_capacity,
             _phantom: PhantomData,
         }
     }
@@ -165,14 +138,6 @@ where
 
     fn challenger(&self) -> Ch {
         self.challenger.clone()
-    }
-
-    fn min_log_capacity(&self) -> u8 {
-        self.min_log_capacity
-    }
-
-    fn log_preprocessed_expansion(&self) -> u8 {
-        self.log_preprocessed_expansion
     }
 
     fn hash_lde_blocks(&self) -> bool {

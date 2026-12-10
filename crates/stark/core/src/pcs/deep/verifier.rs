@@ -154,7 +154,7 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> DeepOracle<F, EF, L
                 tree: group_idx,
             };
             let leaves = tree_indices
-                .project(group.log_height, group.setup_stride)
+                .fold_to_depth(group.log_height)
                 .map_err(|source| DeepError::LmcsError { source, tree: group_idx })?;
             let widths = group.query_widths(aligned_len(EF::DIMENSION, lmcs.alignment()));
             let opened_rows = lmcs
@@ -162,8 +162,7 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> DeepOracle<F, EF, L
                 .map_err(|source| DeepError::LmcsError { source, tree: group_idx })?;
 
             for (&tree_idx, acc) in &mut reduced_rows {
-                let leaf =
-                    TreeIndices::projected_leaf(tree_idx, group.log_height, group.setup_stride);
+                let leaf = tree_idx & ((1usize << group.log_height) - 1);
                 let rows = opened_rows
                     .get(&leaf)
                     .ok_or(DeepError::InvalidOpening { tree: group_idx, tree_index: tree_idx })?;
@@ -262,7 +261,6 @@ mod tests {
             root,
             widths: vec![1],
             log_height: domain.log_lde_height(),
-            setup_stride: 0,
             mask: true,
             salt_width: 4,
         };
@@ -282,7 +280,6 @@ mod tests {
             &domain,
             points,
             &[&tree],
-            0,
             Some(&[]),
             &mut prover,
         );

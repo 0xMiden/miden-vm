@@ -14,6 +14,7 @@ use crate::{
     air::{LiftedAir, MultiAir},
     log_quotient_degree,
     pcs::PcsParams,
+    shape::Masking,
 };
 
 const DIGEST_BYTES: u64 = 32;
@@ -247,10 +248,7 @@ pub struct ProverMemoryModel<const N: usize> {
     proof_bytes_per_max_row: u64,
     setup_bytes_per_preprocessed_row: u64,
     blowup: u64,
-    log_setup_expansion: u8,
-    h: usize,
-    rate_slack: (u8, u8),
-    max_polynomial_height: usize,
+    masking: Option<Masking>,
     extra_private_bytes_per_capacity: u64,
 }
 
@@ -279,18 +277,9 @@ impl<const N: usize> ProverMemoryModel<N> {
             proof_bytes_per_max_row,
             setup_bytes_per_preprocessed_row,
             blowup: 1u64.checked_shl(params.log_blowup().into()).unwrap_or(0),
-            log_setup_expansion: 0,
-            h: 0,
-            rate_slack: (0, 1),
-            max_polynomial_height: 0,
+            masking: None,
             extra_private_bytes_per_capacity: 0,
         })
-    }
-
-    /// Account for a fixed expanded setup while preserving the ordinary private buffers.
-    pub fn with_preprocessed_expansion(mut self, log_expansion: u8) -> Self {
-        self.log_setup_expansion = log_expansion;
-        self
     }
 
     /// Account for the same private capacities used by blinded proof preparation.
@@ -299,13 +288,7 @@ impl<const N: usize> ProverMemoryModel<N> {
         params: &PcsParams,
         salt_width: usize,
     ) -> Option<Self> {
-        self.h = params.mask_coefficients(EF::DIMENSION)?;
-        self.rate_slack = params.rate_slack();
-        let max_log = F::TWO_ADICITY
-            .min(usize::BITS as usize - 1)
-            .checked_sub(params.log_blowup().into())?
-            .checked_sub(usize::from(self.rate_slack.0 != 0))?;
-        self.max_polynomial_height = 1usize << max_log;
+        self.masking = Some(Masking::new::<F, EF>(params)?);
         let extra_columns = salt_width.checked_mul(3)?.checked_add(EF::DIMENSION)?;
         self.extra_private_bytes_per_capacity = (size_of::<F>() as u64)
             .checked_mul(extra_columns as u64)?
@@ -315,39 +298,33 @@ impl<const N: usize> ProverMemoryModel<N> {
 
     /// Returns estimated peak bytes for padded AIR heights, or `None` on arithmetic overflow.
     pub fn prover_peak_bytes(&self, heights: &[usize; N]) -> Option<u64> {
-        if self.h != 0 || self.log_setup_expansion != 0 {
+        if let Some(mask) = self.masking {
             let mut trace_bytes = 0u64;
             let mut max_capacity = 0u64;
             let mut max_setup = 0u64;
             let max_degree = self.costs.iter().map(|c| c.log_quotient_degree).max()?;
             for (cost, &height) in self.costs.iter().zip(heights) {
-                let capacity = if self.h == 0 || height == 0 {
-                    height
+                let (capacity, tail) = if height == 0 {
+                    (0, 0)
                 } else {
-                    crate::prover::blinding::blinded_trace_height(
-                        height,
-                        cost.log_quotient_degree,
-                        self.h,
-                        self.max_polynomial_height,
-                        max_degree,
-                        self.rate_slack,
-                    )?
+                    mask.size(height, cost.log_quotient_degree, max_degree)?
                 };
                 let height = u64::try_from(height).ok()?;
                 let capacity = u64::try_from(capacity).ok()?;
                 max_capacity = max_capacity.max(capacity);
-                // One uncommitted coset for maximum-degree masked columns at full blowup.
-                let extra =
-                    self.rate_slack.0 != 0 && (1u64 << cost.log_quotient_degree) == self.blowup;
+                // Only full-degree AIRs need private scratch for the sampled row pairs.
+                let scratch = if tail != 0 && (1u64 << cost.log_quotient_degree) == self.blowup {
+                    2 * tail.next_power_of_two() as u64
+                } else {
+                    0
+                };
                 let private_rows =
-                    height.checked_add(capacity.checked_mul(self.blowup + u64::from(extra))?)?;
+                    height.checked_add(capacity.checked_mul(self.blowup)?)?.checked_add(scratch)?;
                 trace_bytes =
                     trace_bytes.checked_add(cost.private_row_bytes.checked_mul(private_rows)?)?;
                 if cost.has_preprocessed {
-                    let expansion = 1u64.checked_shl(self.log_setup_expansion.into())?;
-                    let setup = height.checked_mul(expansion)?;
-                    max_setup = max_setup.max(setup);
-                    let public_rows = height.checked_add(setup.checked_mul(self.blowup)?)?;
+                    max_setup = max_setup.max(height);
+                    let public_rows = height.checked_mul(self.blowup + 1)?;
                     trace_bytes =
                         trace_bytes.checked_add(cost.setup_row_bytes.checked_mul(public_rows)?)?;
                 }
@@ -517,10 +494,7 @@ mod tests {
             }),
             proof_bytes_per_max_row: proof_cost,
             blowup: 1,
-            log_setup_expansion: 0,
-            h: 0,
-            rate_slack: (0, 1),
-            max_polynomial_height: 0,
+            masking: None,
             extra_private_bytes_per_capacity: 0,
             setup_bytes_per_preprocessed_row: 0,
         }

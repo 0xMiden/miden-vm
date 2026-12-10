@@ -102,7 +102,7 @@ where
             .map(|(tree, group)| {
                 use crate::pcs::deep::verifier::DeepError;
                 let mut parse = || {
-                    let leaves = tree_indices.project(group.log_height, group.setup_stride)?;
+                    let leaves = tree_indices.fold_to_depth(group.log_height)?;
                     let mask_width =
                         crate::util::align::aligned_len(EF::DIMENSION, lmcs.alignment());
                     lmcs.read_batch_proof_with_salt(

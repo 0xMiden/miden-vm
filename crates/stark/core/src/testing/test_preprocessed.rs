@@ -863,29 +863,11 @@ fn constraint_checker_uses_prover_hooks() {
 }
 
 #[test]
-fn equally_sized_public_setup_with_a_different_shift_is_rejected() {
-    let statement = row_counter_statement(vec![row_index_trace(8)]);
-    let config = test_config().with_log_preprocessed_expansion(1);
-    let mut other_config = test_config();
-    other_config.pcs = PcsParams::new(4, 2, 2, 0, 0, 2, 0).unwrap();
-    let setup = Preprocessed::build(statement.statement().airs(), &other_config)
-        .unwrap()
-        .unwrap();
-    let result = crate::prove(&config, statement, Some(&setup), test_challenger());
-    assert!(matches!(
-        result,
-        Err(crate::ProverError::Preprocessed(
-            PreprocessedValidationError::SetupCosetMismatch { air: 0 },
-        )),
-    ));
-}
-
-#[test]
 fn blinded_selected_cosets_use_projected_preprocessed_rows() {
     use rand::{SeedableRng, rngs::StdRng};
 
     // Exercise a committed subcoset and a separate compact scratch pair.
-    for (transition_power, log_d, expansion) in [(3, 1, 1), (9, 3, 0)] {
+    for (transition_power, log_d) in [(3, 1), (9, 3)] {
         let trace = row_index_trace(8);
         let air = RowCounterAir {
             transition_power,
@@ -893,17 +875,16 @@ fn blinded_selected_cosets_use_projected_preprocessed_rows() {
         };
         assert_eq!(crate::log_quotient_degree(&air), log_d);
         let witness = prover_statement(vec![air], vec![trace]);
-        let mut config = test_config().with_log_preprocessed_expansion(expansion);
-        if expansion == 0 {
-            config.pcs = config.pcs.with_rate_slack(1, 4).unwrap();
-        }
+        let mut config = test_config();
+        config.pcs = config.pcs.with_rate_slack(1, 4).unwrap();
         config.lmcs = config.lmcs.with_salt_width(4);
         let setup = Preprocessed::build(witness.statement().airs(), &config).unwrap().unwrap();
-        let (output, statement) = crate::prove(
-            crate::ZkConfig::new(&config, &mut StdRng::seed_from_u64(12)),
+        let (output, statement) = crate::prove_zk(
+            &config,
             witness,
             Some(&setup),
             test_challenger(),
+            &mut StdRng::seed_from_u64(12),
         )
         .unwrap();
         verify_and_reparse(&config, &statement, &output, &setup);
@@ -911,29 +892,17 @@ fn blinded_selected_cosets_use_projected_preprocessed_rows() {
 }
 
 #[test]
-fn setup_grid_must_cover_the_blinded_projection() {
+fn blinded_proof_requires_positive_rate_slack() {
     use rand::{SeedableRng, rngs::StdRng};
 
-    // Fit the query-derived mask and quotient without repeating the fixture's trace.
     let witness = row_counter_statement(vec![row_index_trace(32)]);
     let mut config = test_config();
     config.lmcs = config.lmcs.with_salt_width(4);
     let setup = Preprocessed::build(witness.statement().airs(), &config).unwrap().unwrap();
     let mut rng = StdRng::seed_from_u64(12);
-    let result = crate::prove(
-        crate::ZkConfig::new(&config, &mut rng),
-        witness,
-        Some(&setup),
-        test_challenger(),
-    );
+    let result = crate::prove_zk(&config, witness, Some(&setup), test_challenger(), &mut rng);
     assert!(matches!(
         result,
-        Err(crate::ProverError::Preprocessed(
-            PreprocessedValidationError::InsufficientSetupGrid {
-                air: 0,
-                required: 512,
-                actual: 256
-            },
-        )),
+        Err(crate::ProverError::Shape(crate::ShapeError::UnsupportedBlinding)),
     ));
 }

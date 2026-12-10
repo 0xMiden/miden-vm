@@ -11,12 +11,14 @@ Protocol-level overview lives in `miden-stark/README.md`.
 | Item | Purpose |
 |------|---------|
 | `prove` | Prove one or more AIR instances |
+| `prove_zk` | Blind private columns with fresh caller-supplied randomness |
 | `ProverStatement` | Validated proving input: a `Statement` plus per-AIR main witness traces in instance order |
 | `Statement` | A `MultiAir` plus the per-proof inputs (`air_inputs`, optional `aux_inputs`) |
 | `MultiAir` | Trusted statement definition: AIR instances, cross-AIR assertions, and a Fiat-Shamir `observe` hook |
 
 ```text
-prove(config, &prover_statement, challenger)
+prove(&config, witness, setup, challenger)
+prove_zk(&config, witness, setup, challenger, &mut rng)
 ```
 
 A `MultiAir` impl exposes its AIRs via `type Air` + `fn airs() -> &[Self::Air]`
@@ -36,215 +38,53 @@ with `traces()` (per-AIR main witness traces in instance order); `ProverStatemen
 validates the trace shape. The same `MultiAir` drives both proving and
 verification — the verifier takes the `Statement`, the prover the `ProverStatement`.
 
-The proof is written into the provided transcript channel. This crate does not
-prescribe the *initial* challenger state used for Fiat-Shamir.
+## Transcript and proof shape
 
-## Fiat-Shamir / transcript binding
+Seed the challenger with the protocol parameters and AIR configuration.
+Both entry points observe the optional public setup, statement inputs and original
+heights. The blinded transcript also binds the layout, maximum encoded height
+and private commitment order before the first private root. The verifier
+derives these values independently from the AIRs, original heights and PCS
+parameters. Public tables stay in their original height order.
 
-The caller must bind protocol parameters and AIR configurations into the
-challenger before calling `prove`. The wire-format AIR ordering is derived
-deterministically from the trace heights (no explicit `air_order` to bind).
-The statement's `air_inputs` and `aux_inputs` are absorbed by
-`Statement::observe` using the `MultiAir::observe` framing; the protocol then
-observes the instance count and log trace heights in instance order. See the
-Rust module-level docs for the full contract and code examples.
+## Trace commitments
 
-## Protocol flow
+For each AIR, let `n` be the original height, `m` its encoded height and `L`
+the largest encoded height. Ordinary proofs use `m = n`. In a blinded proof,
+the prover interpolates each private column `T` and commits to
 
-0. Absorb caller-supplied inputs via `Statement::observe`, then absorb the instance count and per-instance log trace heights into the challenger.
-1. Validate trace dimensions against AIR definition.
-2. Commit main trace LDE on nested coset (bit-reversed), observe commitment.
-3. Sample aux randomness, build aux trace, commit aux LDE.
-4. Sample constraint folding challenge `alpha` and cross-trace accumulator `beta`.
-5. Build periodic LDEs for periodic columns.
-6. Compute each AIR's quotient on its native quotient coset.
-7. Lift and accumulate per-AIR quotients onto the max quotient domain.
-8. Commit quotient chunks via fused iDFT + scaling + DFT pipeline.
-9. Sample OOD point `z` (rejection-sampled outside trace domain), derive `z_next`.
-10. Open via PCS at `[z, z_next]` for main, aux, and quotient trees.
+```text
+T(X^(m/n)) + (X^m - 1) rho(X).
+```
 
-## Mathematical background
+The first term repeats the rows. The mask vanishes on those rows. The prover
+builds auxiliary traces from the original witness after sampling the lookup
+challenges. It uses the same encoder for main and auxiliary columns. Each
+blinded private tree also has independent leaf salts.
 
-This section assumes familiarity with classic STARKs and focuses on what
-changes with **lifting** — how the prover avoids work on the largest
-("lifted") domains. All sizes are powers of two.
+## Quotient recovery
 
-### Domains and cosets
+For quotient degree factor `D`, the first `Dm` bit-reversed LDE rows give the
+native quotient grid. Interpolation gives `R = Q mod (X^(Dm) - G)`, where
+`G` is the grid shift raised to `Dm`. For ordinary traces this determines `Q`.
 
-Let:
+Blinded traces can have a short tail `T` with `Q = R + (X^(Dm) - G)T`.
+On the odd half of the doubled grid, `X^(Dm) = -G`. Interpolate the extra
+`k` samples and reduce `R` modulo `X^k - c^k` to recover `T = (R - Q)/(2G)`
+on that coset. Each successor uses the native row generator, even when the
+samples are sparse. If the committed grid has no spare rows, two short FFTs
+provide the current and successor rows. See the [VM sizing example](../../../vm/README.md#encoder-sizing).
 
-- $N$ be the **maximum** trace height across all AIRs in the proof; $n_j$ is AIR
-  $j$'s trace height and $r_j = N / n_j$.
-- $D_j$ be AIR $j$'s **quotient degree factor**, derived from its
-  constraint-degree bound; its native quotient evaluation domain has size
-  $n_j D_j$. Let $D_{\max} = \max_j D_j$.
-- $B$ be the **PCS/FRI blowup** used for commitment domains, with
-  $D_{\max} \le B$.
-- $g$ be the fixed multiplicative shift (`F::GENERATOR`).
+## Aggregation and openings
 
-Define two-adic subgroups:
+Lifting a native quotient replaces `X` by `X^(L/m)`. The prover accumulates
+coefficient `i` at index `iL/m`, weighted by the AIR's power of the batching
+challenge. It checks the aggregate degree and computes chunk residues on the
+reconstruction cosets. In blinded mode the chunk masks are correlated so
+the weighted recombination still gives the aggregate quotient.
 
-$$
-H = \langle \omega_H \rangle,\ |H| = N
-\qquad
-J = \langle \omega_J \rangle,\ |J| = N\,D_{\max}
-\qquad
-K = \langle \omega_K \rangle,\ |K| = N\,B
-$$
-
-with the usual relationships:
-
-$$
-\omega_H = \omega_J^{D_{\max}} = \omega_K^B
-\qquad
-H = J^{D_{\max}} = K^B
-\qquad
-J = K^{B/D_{\max}}.
-$$
-
-We work over shifted cosets $gH, gJ, gK$. The **global quotient coset** is
-$gJ$ of size $N D_{\max}$.
-
-### Mixed heights via lifting
-
-Trace $T_j$ has height $n_j = N / r_j$ with $r_j$ a power of two.
-
-Intuitively, **lifting** makes $T_j$ look like a height-$N$ trace by stacking $r_j$
-copies of it. Algebraically, if $t_j(X)$ is the degree-$<n_j$ interpolant over $H^{r_j}$,
-the *lifted* polynomial is
-
-$$
-t_j^*(X) = t_j(X^{r_j}),
-$$
-
-which has degree $< N$.
-
-The key map is the projection
-
-$$
-\pi_{r}(X) = X^{r}.
-$$
-
-It maps max-size domains onto smaller ones:
-
-$$
-\pi_{r_j}(H) = H^{r_j} \quad\text{and}\quad \pi_{r_j}(gK) = (gK)^{r_j} = g^{r_j} K^{r_j}.
-$$
-
-#### Commitment domains: nested cosets without extra LDE work
-
-For each trace $T_j$, the prover commits to its LDE evaluations on the **nested**
-coset $(gK)^{r_j}$ (size $n_j B$), not on the full $gK$ (size $N B$).
-
-Concretely, `commit_traces` chooses the per-trace coset shift
-
-$$
-\text{shift}_j = g^{r_j},
-$$
-
-so that evaluating on $\text{shift}_j \cdot K^{r_j}$ matches the image of $gK$
-under $X \mapsto X^{r_j}$. This is the core "no work on the lifted domain" win:
-computing an LDE for a short trace stays $\Theta(n_j B)$, not $\Theta(N B)$.
-
-### Quotient-domain constraint evaluation
-
-As in a classic STARK, constraints produce a numerator polynomial divisible by the
-trace vanishing polynomial. The twist is **where** we evaluate it.
-
-For a single AIR with quotient degree factor $D_j$, the quotient $Q_j$ has
-degree bound $n_j D_j$, so it suffices to evaluate it on a coset of
-size $n_j D_j$ rather than on the full commitment coset of size $n_j B$.
-
-Implementation-wise:
-
-- The committed trace LDEs are stored on $gK$ (or its nested coset for short
-  traces) in **bit-reversed** row order.
-- The native quotient coset of size $n_j D_j$ is the first $n_j D_j$ points of
-  the per-trace LDE coset under this ordering.
-- We obtain a zero-copy natural-order view of trace values on that coset by
-  truncating and bit-reversing. This is what
-  `Committed::evals_on_quotient_domain` encodes.
-
-### Folding per-AIR quotients
-
-Each AIR divides its folded numerator by the vanishing polynomial on its
-native quotient coset. The prover then combines the quotient coefficients
-directly in the global polynomial.
-
-This is the implementation form of the older "lift numerators, divide once on
-$gJ$" identity. The two views agree because, with $Y = X^{r_j}$,
-
-$$
-Z_{H^{r_j}}(X^{r_j}) = X^N - 1 = Z_H(X),
-$$
-
-so if a numerator factors as $N_j(Y) = Z_{H^{r_j}}(Y)\,Q_j(Y)$ on the small
-domain, then on the global domain
-
-$$
-\frac{N_j(X^{r_j})}{Z_H(X)} = Q_j(X^{r_j}).
-$$
-
-Lifting the small quotient $Q_j$ by $X \mapsto X^{r_j}$ produces exactly what
-the lifted numerator would have produced after a global division by $Z_H$. So
-we may divide AIR-by-AIR on the small domain and fold afterwards.
-
-For ordinary proofs, interpolate $Q_j$ on its native coset $gJ_j$ of size
-$n_j D_j$. With $k$ AIRs numbered from zero in commitment order, the combined
-quotient is
-
-$$
-Q(X) = \sum_{j=0}^{k-1} \beta^{k-1-j} Q_j(X^{r_j}).
-$$
-
-Coefficient $i$ of $Q_j$ contributes to index $i r_j$ of the accumulator with
-weight $\beta^{k-1-j}$. For example, a half-height trace contributes only to
-even indices. This preserves the verifier's Horner weights and avoids extending
-each AIR's evaluations to the maximum quotient degree.
-
-### Vanishing division (periodicity trick)
-
-On $gJ_j$ (size $n_j D_j$), the AIR's local vanishing polynomial
-
-$$
-Z_{H^{r_j}}(X) = X^{n_j} - 1
-$$
-
-takes only $D_j$ distinct values, since for $x = g^{r_j}\,\omega^i$ with $\omega$
-of order $n_j D_j$:
-
-$$
-x^{n_j} = g^{n_j r_j}\,\omega_S^i
-\qquad\text{where } \omega_S := \omega^{n_j} \text{ has order } D_j.
-$$
-
-So division by $Z_{H^{r_j}}$ on $gJ_j$ batch-inverts those $D_j$ values once and
-indexes them by $i \bmod D_j$ — only $D_j$ inversions, not $n_j D_j$.
-
-### Quotient commitment
-
-We commit to LDE evaluations of the $D_{\max}$ degree-$<N$ chunks
-$q_0,\dots,q_{D_{\max}-1}$ on $gK$.
-
-The decomposition: $gJ$ splits into $D_{\max}$ disjoint $H$-cosets,
-
-$$
-gJ = \bigsqcup_{t=0}^{D_{\max}-1} g\,\omega_J^t\,H,
-$$
-
-and $q_t$ is the unique degree-$<N$ polynomial agreeing with $Q$ on
-$g\,\omega_J^t\,H$.
-
-On coset $t$, $X^N$ is the constant $a_t = (g\,\omega_J^t)^N$.
-Split the ordinary quotient into consecutive blocks $B_j$ of $N$ coefficients.
-Then
-
-$$
-Q(X) = \sum_j X^{Nj} B_j(X), \qquad
-q_t(X) = \sum_j a_t^j B_j(X).
-$$
-
-A batched coset DFT across the blocks evaluates these sums for every $t$.
-The prover transposes the result into one column per chunk, flattens the
-extension elements into base-field columns, and evaluates the chunks on
-$gK$ with the same per-coset FFT used for trace commitments.
+The PCS opens the traces and chunks at the OOD point and its successor.
+A separate random polynomial masks the blinded DEEP composition before FRI.
+The prover verifies each blinded proof locally before returning it because
+sparse interpolation alone cannot establish divisibility by the vanishing
+polynomial. Public auxiliary claims remain visible.

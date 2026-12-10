@@ -93,6 +93,11 @@ pub trait LiftedAir<F: Field, EF>: Sync + BaseAir<F> {
     /// At each block boundary, substituting the block's own initial row for the
     /// following block's initial row must preserve all constraints and public
     /// auxiliary claims. The claim includes cyclic lookup accumulators.
+    ///
+    /// Blinded proving also trusts the AIR's degree contract. For a quotient with D
+    /// chunks, the numerator has at most D+1 factors when transition selectors have
+    /// weight zero, and D+2 when they have weight one. Check these bounds at AIR
+    /// compilation time. The prover performs no extra symbolic traversal.
     fn supports_trace_repetition(&self) -> bool {
         false
     }
@@ -350,9 +355,9 @@ where
     ///   [`Statement::new`](crate::air::Statement::new).
     /// - `aux_inputs`: the extra inputs from the [`Statement`](crate::air::Statement).
     /// - `aux_values`, `log_trace_heights`: parallel per-AIR slices in instance order.
-    ///   `aux_values[i]` and `log_trace_heights[i]` both describe `self.airs()[i]`. The protocol
-    ///   derives proof order by stable-sorting instance indices by `(log_trace_height,
-    ///   instance_index)`.
+    ///   `aux_values[i]` and `log_trace_heights[i]` both describe `self.airs()[i]`. Private
+    ///   commitments sort by encoded height and then instance index. Public tables use original
+    ///   heights.
     ///
     /// Default: refuses to be called with non-empty `aux_inputs`; otherwise
     /// emits no assertions.
