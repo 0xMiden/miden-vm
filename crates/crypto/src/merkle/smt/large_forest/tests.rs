@@ -1802,3 +1802,88 @@ fn entry_count_historical_bypasses_fallible_entries_iterator() -> Result<()> {
 
     Ok(())
 }
+
+fn check_reader_history<B: super::Backend>(backend: B) -> Result<()> {
+    let mut forest = LargeSmtForest::new(backend)?;
+    let lineages = [1, 2, 3].map(|id| LineageId::new([id; 32]));
+    let [key, deleted, inserted] = [1u32, 2, 3].map(|v| Word::from([v, 0, 0, 0]));
+    let mut expected = Vec::new();
+    for version in [2u32, 5, 9] {
+        for lineage in lineages {
+            let value = Word::from([version, 0, 0, 0]);
+            let update = SmtUpdateBatch::from([(key, value), (deleted, value)].into_iter());
+            let version = version.into();
+            let root = if version == 2 {
+                forest.add_lineage(lineage, version, update)?
+            } else {
+                forest.update_tree(lineage, version, update)?
+            };
+            let tree = TreeId::new(lineage, version);
+            let mut entries = forest.entries(tree)?.collect::<Result<Vec<_>>>()?;
+            entries.sort();
+            expected.push((
+                tree,
+                root.root(),
+                entries,
+                forest.open(tree, key)?,
+                forest.open(tree, inserted)?,
+            ));
+        }
+    }
+    let old = forest.reader()?;
+    forest.update_forest(10, SmtForestUpdateBatch::empty())?;
+    let mut batch = SmtForestUpdateBatch::empty();
+    for lineage in &lineages[..2] {
+        let ops = batch.operations(*lineage);
+        ops.add_insert(key, inserted);
+        ops.add_remove(deleted);
+        ops.add_insert(inserted, key);
+    }
+    forest.update_forest(14, batch)?;
+    forest.truncate(6);
+    let partial = forest.reader()?;
+    forest.truncate(14);
+    let latest = forest.reader()?;
+    for (tree, root, entries, member, absent) in expected {
+        let mut observed = old.entries(tree)?.collect::<Result<Vec<_>>>()?;
+        observed.sort();
+        assert_eq!(observed, entries);
+        assert_eq!(old.open(tree, key)?, member);
+        assert_eq!(old.open(tree, inserted)?, absent);
+        assert_eq!(member.compute_root(), root);
+        assert_eq!(absent.compute_root(), root);
+        if tree.version() == 5 {
+            assert_eq!(partial.open(TreeId::new(tree.lineage(), 6), key)?, member);
+        }
+        if tree.version() == 2 {
+            assert_eq!(partial.root_info(tree), RootInfo::Missing);
+        }
+        if tree.version() < 9 {
+            assert_eq!(latest.root_info(tree), RootInfo::Missing);
+            assert_eq!(forest.root_info(tree), RootInfo::Missing);
+        }
+    }
+    for lineage in &lineages[..2] {
+        let tree = TreeId::new(*lineage, 14);
+        assert_eq!(latest.get(tree, key)?, Some(inserted));
+        assert_eq!(latest.get(tree, deleted)?, None);
+        assert_eq!(latest.get(tree, inserted)?, Some(key));
+        assert_eq!(forest.open(tree, inserted)?, latest.open(tree, inserted)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn reader_retains_history_across_update_and_prune() -> Result<()> {
+    check_reader_history(ForestInMemoryBackend::new())
+}
+
+#[cfg(feature = "persistent-forest")]
+#[test]
+fn persistent_reader_retains_history_across_update_and_prune() -> Result<()> {
+    use crate::merkle::smt::{ForestPersistentBackend, PersistentBackendConfig};
+    let dir = tempfile::tempdir().unwrap();
+    let backend =
+        ForestPersistentBackend::load(PersistentBackendConfig::new(dir.path()).unwrap()).unwrap();
+    check_reader_history(backend)
+}
