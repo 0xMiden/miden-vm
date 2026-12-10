@@ -43,7 +43,7 @@ use crate::domain::LiftedDomain;
 /// polynomial's coefficients dominate the proof size.
 ///
 /// The LDE blowup factor is **not** stored here — it is a structural property of the codeword
-/// being tested and is read from the [`LiftedDomain`](crate::domain::LiftedDomain) passed to
+/// being tested and is read from the [`LiftedDomain`] passed to
 /// [`num_rounds`](Self::num_rounds), [`final_poly_degree`](Self::final_poly_degree),
 /// [`FriPolys::new`](prover::FriPolys::new), and
 /// [`FriOracle::new`](verifier::FriOracle::new).
@@ -69,12 +69,24 @@ pub(crate) struct FriParams {
 }
 
 impl FriParams {
+    /// Compute the number of folding rounds for a trace of height `2^log_rows`.
+    ///
+    /// Each round reduces the domain by `2^log_arity`. We fold until the domain
+    /// size is at most `2^(log_final_degree + log_blowup)`.
     /// The LDE blowup cancels when comparing the initial and terminal domain sizes.
     /// Keep the ordinary folding schedule even when the coefficient bound has slack.
     pub(super) fn rounds(&self, log_rows: u8) -> usize {
+        // `saturating_sub` covers the degenerate "LDE already at or below target" case.
+        // Round up even when the folding factor doesn't divide the number of steps
+        // evenly. The last round may overshoot, leaving the ordinary coefficient
+        // count strictly below the target.
         usize::from(log_rows.saturating_sub(self.log_final_degree).div_ceil(self.fold.log_arity()))
     }
 
+    /// Compute the number of folding rounds for an LDE codeword evaluated on `domain`.
+    ///
+    /// `PcsParams::new` rejects parameter sets whose target final domain is too small
+    /// to be reachable by fixed-arity folding for all valid domains.
     #[inline]
     pub fn num_rounds<F: TwoAdicField>(&self, domain: &LiftedDomain<F>) -> usize {
         self.rounds(domain.log_trace_height())
@@ -92,6 +104,15 @@ impl FriParams {
     }
 
     /// Number of terminal coefficients read or written on the wire.
+    ///
+    /// After `num_rounds` folding rounds, the LDE domain shrinks from
+    /// `2^domain.log_lde_height()` to `2^(log_lde_height − num_rounds × log_arity)`.
+    /// The ordinary coefficient count is then `final_domain_size / blowup`, with
+    /// a minimum of one coefficient.
+    ///
+    /// Due to `div_ceil` in the round count, this may be smaller than
+    /// `2^log_final_degree` when the folding doesn't divide evenly. Rate slack
+    /// applies to this actual count.
     #[inline]
     pub fn final_poly_degree<F: TwoAdicField>(&self, domain: &LiftedDomain<F>) -> usize {
         self.final_len(domain.log_trace_height())

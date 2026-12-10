@@ -33,6 +33,8 @@ use crate::{
 /// - reduces the opened row to `f_red(X)` using Horner with the same `α`,
 /// - reconstructs `Q(X)` and returns it to the FRI verifier.
 ///
+/// For blinded openings, it returns `M(X) + scale · Q(X)` using the mask in the final group.
+///
 /// Full-height groups live on the max domain. Shorter groups are interpreted by
 /// folding query indices to their committed depth.
 pub(in crate::pcs) struct DeepOracle<F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> {
@@ -153,6 +155,8 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> DeepOracle<F, EF, L
                 source: LmcsError::InvalidProof,
                 tree: group_idx,
             };
+            // Fold query indices to the group's committed depth. Queries that differ
+            // only in the discarded high bits share a single authenticated leaf.
             let leaves = tree_indices
                 .fold_to_depth(group.log_height)
                 .map_err(|source| DeepError::LmcsError { source, tree: group_idx })?;
@@ -161,11 +165,20 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> DeepOracle<F, EF, L
                 .open_batch_with_salt(&group.root, &widths, group.salt_width, &leaves, channel)
                 .map_err(|source| DeepError::LmcsError { source, tree: group_idx })?;
 
+            // Reduce opened rows via Horner: f_reduced(X) = Σᵢ αᵂ⁻¹⁻ⁱ · fᵢ(X).
+            //
+            // `horner_acc` continues the running accumulation across commitment groups:
+            // group 0's columns get the highest powers, group 1's continue from where
+            // group 0 left off. The coefficient ordering must match the prover's exactly;
+            // otherwise the reconstructed DEEP quotient diverges from the FRI-committed
+            // codeword, causing verification failure.
             for (&tree_idx, acc) in &mut reduced_rows {
+                // Look up the folded leaf but keep the original query index for Q(X).
                 let leaf = tree_idx & ((1usize << group.log_height) - 1);
                 let rows = opened_rows
                     .get(&leaf)
                     .ok_or(DeepError::InvalidOpening { tree: group_idx, tree_index: tree_idx })?;
+                // The query-only mask is excluded from the column reduction.
                 let source_len: usize = group.widths.iter().sum();
                 *acc = rows.as_slice()[..source_len]
                     .iter()
@@ -176,6 +189,9 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> DeepOracle<F, EF, L
                     continue;
                 }
 
+                // Reconstruct Q(X) at the queried domain point X = g·ω^{tree_idx}.
+                // Q(X) = Σⱼ βʲ · (f_reduced(zⱼ) - f_reduced(X)) / (zⱼ - X)
+                // Precondition: eval points lie outside the LDE domain.
                 let row_point = self.domain.lde_coset().point_at(tree_idx as u64);
                 let mut deep_eval = EF::ZERO;
                 for ((point, reduced_eval), coeff_point) in

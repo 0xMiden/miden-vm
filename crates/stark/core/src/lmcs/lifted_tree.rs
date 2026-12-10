@@ -81,9 +81,9 @@ const PRUNED_LAYERS: usize = 4;
 /// ## Transcript Hints
 ///
 /// `prove_batch` streams exact transcript hints in the format expected by
-/// [`Lmcs::open_batch`](crate::lmcs::Lmcs::open_batch):
+/// [`Lmcs::open_batch`] or [`Lmcs::open_batch_with_salt`]:
 /// - For each unique tree index **in sorted tree index order** (ascending, deduplicated): one row
-///   per committed matrix (in committed matrix order), then the configured field elements of salt.
+///   per committed matrix (in committed matrix order), then `salt_width` field elements of salt.
 /// - Each row is padded with explicit zeros to the LMCS alignment. This allows verifiers to absorb
 ///   fixed-size chunks without special-casing the final partial chunk; padding is not enforced to
 ///   be zero.
@@ -110,13 +110,15 @@ pub struct LiftedMerkleTree<F, D, M, const DIGEST_ELEMS: usize> {
 
     /// Stored hash layers (digest arrays) in top-down order: index 0 is the root (one hash).
     ///
-    /// This matches the top-down depth convention of [`NodeId`](crate::lmcs::node_id::NodeId):
+    /// This matches the top-down depth convention of [`NodeId`]:
     /// `digest_layers[d]` has `2^d` entries, so `digest_layers[node.depth()][node.position()]`
     /// gives direct access. The lowest `min(PRUNED_LAYERS, depth)` layers, leaf hashes included,
     /// are not stored; openings rebuild the parts they need from `leaves` and `salt`.
     digest_layers: Vec<Vec<[D; DIGEST_ELEMS]>>,
 
-    /// Independent random salt per leaf, in physical bit-reversed order.
+    /// Salt matrix for hiding commitments, in physical bit-reversed order.
+    /// Each row contains `salt_width` independent random field elements.
+    /// `None` for a non-hiding commitment.
     salt: Option<RowMajorMatrix<F>>,
     /// Column alignment used for transcript proofs.
     alignment: usize,
@@ -433,7 +435,10 @@ where
         self.alignment
     }
 
-    /// Borrow the salt at a natural leaf index.
+    /// Borrow the salt at a natural leaf index, or return `None` for an unsalted tree.
+    ///
+    /// Maps `index` to the physical salt row via `bitrev(index)`, matching
+    /// the row that was absorbed during tree construction. The index must be in range.
     pub fn salt(&self, index: usize) -> Option<&[F]> {
         let salt = self.salt.as_ref()?;
         let physical_index = reverse_bits_len(index, log2_strict_usize(salt.height()));

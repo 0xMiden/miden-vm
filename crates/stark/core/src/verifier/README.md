@@ -10,13 +10,14 @@ Protocol-level overview lives in `miden-stark/README.md`.
 
 | Item | Purpose |
 |------|---------|
-| `verify` | Verify a `Statement` |
+| `VerifierInstance::verify` | Verify a proof against a `Statement` |
 | `Statement` | A `MultiAir` plus the per-proof inputs (`air_inputs`, optional `aux_inputs`) |
 | `MultiAir` | Trusted statement definition: AIR instances, cross-AIR assertions, and a Fiat-Shamir `observe` hook |
-| `StarkProof` | Log trace heights + raw transcript data |
+| `StarkProofData` | Proof layout, log trace heights and raw transcript data |
 
 ```text
-verify(config, &statement, proof, challenger)
+let verifier = VerifierInstance::new(config, &statement, preprocessed_commitment)?;
+verifier.verify(&proof, challenger)
 ```
 
 The `statement` carries its `MultiAir` (the AIRs and the cross-AIR assertions
@@ -40,19 +41,19 @@ bundle extra data in the same transcript, you must manage boundaries yourself.
 
 ## Protocol flow
 
-0. Reconstruct `TraceOrder` from the proof's log trace heights and reorder caller AIRs into the proof's ascending-height ordering.
-1. Absorb statement-owned inputs via `Statement::observe`, then absorb the instance count and per-instance log trace heights into the challenger.
+0. Reconstruct `TraceOrder` from the original heights, AIRs and PCS parameters. Check the encoded height and private commitment order against the proof.
+1. Observe the trusted preprocessed commitment when present. Absorb statement-owned inputs via `Statement::observe`, then absorb the instance count and per-instance log trace heights into the challenger. Blinded proofs also bind the layout, encoded height and private commitment order.
 2. Receive main trace commitment.
 3. Sample aux randomness.
-4. Receive aux trace commitment.
+4. Receive aux trace commitment and per-AIR auxiliary values in proof order.
 5. Sample constraint folding challenge `alpha` and cross-trace accumulator `beta`.
 6. Receive quotient commitment.
 7. Sample OOD point `z` (rejection-sampled outside trace domain), derive `z_next`.
-8. Verify PCS openings at `[z, z_next]` for main, aux, and quotient.
-9. Reconstruct `Q(z)` from the opened quotient chunks.
-10. For each trace instance j, set `y_j = z^{r_j}` and evaluate folded constraints at `y_j`.
-11. Accumulate across traces with `beta`.
-12. Call `statement.eval_external(...)` once with the global view (challenges, all aux values in instance order, log heights in instance order) and check each returned EF value is zero.
+8. Verify PCS openings at `[z, z_next]` for the optional preprocessed tree, main, aux, and quotient. The DEEP mask in a blinded proof opens only at queries.
+9. For each trace instance j, set `y_j = z^{r_j}` and evaluate folded constraints at `y_j`.
+10. Accumulate across traces with `beta`.
+11. Call `statement.eval_external(...)` once with the global view (challenges, all aux values in instance order, log heights in instance order) and check each returned EF value is zero.
+12. Reconstruct `Q(z)` from the opened quotient chunks.
 13. Check quotient identity: `accumulated == Q(z) * (z^N - 1)`.
 14. Ensure transcript is fully consumed.
 
@@ -60,7 +61,16 @@ bundle extra data in the same transcript, you must manage boundaries yourself.
 
 This section assumes familiarity with STARK verifiers and explains how
 *lifting* lets us verify mixed-height traces using a single uniform
-opening point and a single quotient identity. All sizes are powers of two.
+opening point and a single quotient identity. The derivation below uses ordinary
+proofs, where all domain sizes are powers of two.
+
+In a blinded proof, `N` is the largest encoded height. For an AIR with original
+height `n_j` and encoded height `m_j`, public columns and selectors still use
+`z^(N/n_j)`. The private polynomial already includes repetition and masking,
+so the PCS opens it at `z^(N/m_j)` and its native successor. The [prover's
+derivation](../prover/README.md#mathematical-background) explains why both
+projections give the same vanishing factor and how the correlated chunk
+masks preserve the quotient identity.
 
 ### Domains and cosets
 
@@ -69,7 +79,7 @@ Let:
 - $N = 2^n$ be the **maximum** trace height across all traces.
 - $D = 2^d$ be the **constraint degree** (quotient-domain blowup).
 - $B = 2^b$ be the **PCS/FRI blowup**, with $D \le B$.
-- $g$ be the fixed multiplicative shift (`F::GENERATOR`).
+- $g$ be the canonical multiplicative shift for the largest LDE domain.
 
 Define subgroups:
 

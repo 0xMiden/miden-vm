@@ -212,8 +212,16 @@ where
         // ─────────────────────────────────────────────────────────────────────────
         // Extract final polynomial coefficients
         // ─────────────────────────────────────────────────────────────────────────
-        // Every power-of-two prefix in bit-reversed order is a subgroup. Interpolate
-        // on the smallest one that fits the permitted (possibly non-power-of-two) length.
+        // The polynomial has degree < `final_poly_degree`, so it is determined by that
+        // many evaluations. With rate slack this bound need not be a power of two.
+        // In bit-reversed order, every power-of-two prefix forms a subgroup (the
+        // "squaring prefix" property), so iDFT on it recovers the polynomial exactly.
+        //
+        // 1. Take the smallest power-of-two prefix that fits `final_poly_degree`.
+        // 2. Convert from bit-reversed to standard order.
+        // 3. Apply inverse DFT to get coefficients.
+        // 4. Check that the coefficients beyond the bound are zero and discard them.
+        // 5. Reverse to descending degree order for direct Horner evaluation.
         let interpolation_len = final_poly_degree.next_power_of_two();
         assert!(interpolation_len <= folded_evals.len());
         folded_evals.truncate(interpolation_len);

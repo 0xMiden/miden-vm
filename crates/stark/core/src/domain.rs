@@ -829,11 +829,13 @@ impl<F: TwoAdicField> EvaluationDomain<F> {
     /// Reconstruct `Q(z)` from `D` quotient chunk evaluations.
     ///
     /// The quotient `Q` is committed as `D = self.quotient_degree()` chunk
-    /// polynomials `qₜ` of degree `< N`, one per `H`-coset inside `J`: `qₜ`
+    /// polynomials `qₜ`, one per `H`-coset inside `J`. Each `qₜ`
     /// agrees with `Q` on the coset `g · ω_Jᵗ · H`. The verifier opens all
     /// `qₜ(z)` at the same OOD point `z` and recombines them into `Q(z)` here.
+    /// Ordinary chunks have degree `< N`. Blinded chunks can have higher degree,
+    /// with masks chosen so the same weighted sum recovers `Q(z)` at every opening point.
     ///
-    /// The map `x → xᴺ` collapses each coset `g · ω_Jᵗ · H` to a single
+    /// The map `x → (x/g)ᴺ` collapses each coset `g · ω_Jᵗ · H` to a single
     /// `D`-th root of unity. Let `ωₛ = ω_Jᴺ` (a `D`-th root of unity) and
     /// `u = (z / s)ᴺ` where `s = self.shift()`. Then `Q(z)` is the
     /// barycentric interpolation of the values `qₜ(z)` at the points `ωₛᵗ`:

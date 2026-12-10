@@ -326,6 +326,11 @@ fn main() {
     let core_height = 1 << 14;
     let chip_height = 1 << 16;
 
+    // Baseline: force both AIRs to report log_qd = 3 (global max). Chip loses the
+    // optimization and evaluates on chip_height*8 points directly.
     run_prove("common degree", 3, 3, core_height, chip_height);
+
+    // Optimized: Core at natural log_qd=3, Chip at natural log_qd=2. Chip evaluates
+    // on chip_height*4 points natively, then lifts the quotient in coefficient form.
     run_prove("per-AIR degrees", 3, 2, core_height, chip_height);
 }

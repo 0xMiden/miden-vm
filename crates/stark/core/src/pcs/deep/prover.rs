@@ -45,14 +45,22 @@ impl<EF> DeepPoly<EF> {
     /// Construct `Q(X)` by evaluating trace trees at the opening points.
     ///
     /// This computes the LDE coset points from `domain`, evaluates the committed
-    /// matrices at `eval_points`, and then calls [`Self::from_evals`].
+    /// source matrices at `eval_points`, and then calls `Self::from_evals`.
+    ///
+    /// All trees must share one alignment. The zero columns inserted by the LMCS when
+    /// hashing each matrix row also participate in the transcript and column reduction.
+    ///
+    /// With `tails = Some(...)`, the final matrix is a full-height extension-field mask
+    /// `M` opened only at queries. FRI then tests `M(X) + scale · Q(X)`. A nonempty slice
+    /// supplies high coefficients for the last OOD-opened matrices in commitment order.
+    /// With an empty slice, interpolation must recover the full polynomials from the LDE.
     ///
     /// Preconditions:
-    /// - `eval_points` must be distinct and lie outside the trace subgroup `H` and LDE evaluation
-    ///   coset `gK`. The outer protocol is expected to enforce this.
+    /// - `eval_points` must be nonzero, distinct and outside the trace subgroup `H` and LDE
+    ///   evaluation coset `gK`. The outer protocol is expected to enforce this.
     /// - Every trace tree height must be a power of two `≤ domain.lde_height()`. Shorter trees are
     ///   virtually lifted to the max domain during batched evaluation.
-    /// - At least one trace tree must have height `domain.lde_height()`.
+    /// - At least one OOD-opened matrix must have height `domain.lde_height()`.
     pub fn from_trees<L, M, const N: usize, Ch>(
         pcs: &PcsParams,
         domain: &LiftedDomain<L::F>,
@@ -68,18 +76,23 @@ impl<EF> DeepPoly<EF> {
         M: Matrix<L::F>,
         Ch: ProverChannel<F = L::F, Commitment = L::Commitment>,
     {
-        let blinded = tails.is_some();
-        let alignment = trace_trees[0].alignment();
-        let last_group = trace_trees.len() - 1;
-        let matrices: Vec<_> = trace_trees
-            .iter()
-            .enumerate()
-            .flat_map(|(i, tree)| {
-                assert_eq!(tree.alignment(), alignment);
-                let query_only = usize::from(i == last_group && blinded);
-                tree.leaves()[..tree.leaves().len() - query_only].iter()
-            })
-            .collect();
+        // The prover pads the opened rows of each matrix with zeros, so that the length
+        // of the row is a multiple of the alignment. The alignment is tied to the
+        // underlying cryptographic permutation's rate.
+        let alignment = trace_trees.first().expect("at least one trace tree required").alignment();
+        let height = domain.lde_height();
+        // Collect LDE matrices in commitment order. Each matrix is at its native
+        // height; shorter matrices are lifted when combined/opened.
+        let mut matrices: Vec<&M> = Vec::new();
+        for tree in trace_trees {
+            assert_eq!(tree.alignment(), alignment, "mixed trace tree alignments");
+            assert!(tree.height().is_power_of_two() && tree.height() <= height);
+            matrices.extend(tree.leaves());
+        }
+        // The final mask is opened only at queries. Exclude it from both OOD
+        // interpolation and column reduction, then add it to the DEEP polynomial.
+        let mask = tails.map(|_| matrices.pop().expect("missing DEEP mask"));
+        assert!(matrices.iter().any(|m| m.height() == height), "no full-height matrix");
         let coset_points = domain.lde_coset().bit_reversed_points();
         let quotient = PointQuotients::new(FieldArray::from(eval_points), &coset_points);
         // A generic PCS caller can supply only the LDE. In that case a positive
@@ -88,13 +101,11 @@ impl<EF> DeepPoly<EF> {
         let extra = u8::from(pcs.rate_slack().0 != 0 && high.is_empty());
         let evals =
             quotient.batch_eval_lifted(&matrices, &coset_points, domain.log_blowup() - extra, high);
-        let mut deep = Self::from_evals::<L, _, N, Ch>(
-            pcs.deep, alignment, &matrices, evals, &quotient, channel,
-        );
-        if blinded {
+        // DEEP assembly reads only the point quotients, not the domain points themselves.
+        drop(coset_points);
+        let mut deep = Self::from_evals(pcs.deep, alignment, &matrices, evals, &quotient, channel);
+        if let Some(mask) = mask {
             let scale: EF = channel.sample_algebra_element();
-            let leaves = trace_trees[last_group].leaves();
-            let mask = leaves.last().expect("the quotient group includes the DEEP mask");
             assert_eq!(mask.height(), domain.lde_height());
             assert_eq!(mask.width(), EF::DIMENSION);
             deep.deep_evals.par_iter_mut().enumerate().for_each(|(row, value)| {
@@ -122,20 +133,19 @@ impl<EF> DeepPoly<EF> {
     ///
     /// Implementation note: we fuse a sign change into the per-column coefficient stream
     /// so reduction and quotient assembly can share a single traversal over the domain.
-    fn from_evals<L, M, const N: usize, Ch>(
+    fn from_evals<F, M, const N: usize, Ch>(
         params: DeepParams,
         alignment: usize,
         matrices: &[&M],
         batched_evals: RowList<FieldArray<EF, N>>,
-        quotient: &PointQuotients<L::F, EF, N>,
+        quotient: &PointQuotients<F, EF, N>,
         channel: &mut Ch,
     ) -> Self
     where
-        L: Lmcs,
-        L::F: TwoAdicField,
-        EF: ExtensionField<L::F>,
-        M: Matrix<L::F>,
-        Ch: ProverChannel<F = L::F, Commitment = L::Commitment>,
+        F: TwoAdicField,
+        EF: ExtensionField<F>,
+        M: Matrix<F>,
+        Ch: ProverChannel<F = F>,
     {
         // 1. Bind the prover's OOD evaluation claims into the Fiat-Shamir transcript. The DEEP
         //    challenges (alpha, beta) are derived after this, so a cheating prover cannot adapt its
@@ -162,7 +172,7 @@ impl<EF> DeepPoly<EF> {
         let f_reduced_at_points: FieldArray<EF, N> =
             batched_evals.iter_aligned(alignment).rev().horner(challenge_columns);
 
-        let w = <L::F as Field>::Packing::WIDTH;
+        let w = F::Packing::WIDTH;
         let point_quotient = &quotient.point_quotient;
         let n = point_quotient.len();
 
@@ -296,6 +306,7 @@ fn accumulate_matrices<F: Field, EF: ExtensionField<F>, M: Matrix<F>>(
             coeffs.len()
         );
 
+        // Upsample: [a, b] → [a, a, b, b] when height doubles
         lift_rows(&mut acc, height);
 
         // SIMD path using horizontal packing.

@@ -98,7 +98,8 @@ pub struct LeafOpening<F> {
 impl<F> LeafOpening<F> {
     /// Read a single leaf opening (rows + salt) from a verifier channel.
     ///
-    /// Reads the padded matrix rows followed by the declared raw salt elements.
+    /// Reads `sum(widths)` field elements as a flat row, then `salt_width` raw salt elements.
+    /// When `salt_width == 0`, the salt read is a no-op.
     pub(crate) fn read_from_channel<Ch>(
         widths: Vec<usize>,
         salt_width: usize,
@@ -117,7 +118,7 @@ impl<F> LeafOpening<F> {
 
     /// Write this leaf opening (rows + salt) to a prover channel.
     ///
-    /// Writes each row slice, then any salt elements.
+    /// Writes each row slice, then salt elements (when `salt_width > 0`).
     /// Symmetric with `read_from_channel`.
     pub fn write_to_channel<Ch>(&self, channel: &mut Ch)
     where
@@ -132,7 +133,7 @@ impl<F> LeafOpening<F> {
 
     /// Compute the leaf hash from this opening's rows and salt.
     ///
-    /// Absorbs row slices in order, then any salt.
+    /// Absorbs row slices in order, then salt (when `salt_width > 0`).
     /// This is the canonical leaf hash used in Merkle tree construction.
     pub fn leaf_hash<L>(&self, lmcs: &L) -> L::Commitment
     where

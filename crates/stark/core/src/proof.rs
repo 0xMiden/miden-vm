@@ -37,8 +37,19 @@ use crate::{
 /// Commitment type alias for convenience.
 type Commitment<F, EF, SC> = <<SC as StarkConfig<F, EF>>::Lmcs as Lmcs>::Commitment;
 
-/// Public proof layout and raw STARK transcript. The layout tag is the first
-/// field on the wire, followed by the log₂ encoded height and commitment order.
+/// STARK proof: per-AIR log trace heights (instance order) plus the raw
+/// transcript data and the public proof layout.
+///
+/// The first field on the wire is the layout tag, followed by the log₂ encoded
+/// height and private commitment order. Both sides reconstruct the order with a
+/// stable sort by `(log_encoded_height, instance_index)`, where `instance_index`
+/// is the AIR's position in [`crate::air::Statement::airs`]. The derived
+/// order then drives commitment grouping, aux-value layout, quotient accumulation, and PCS
+/// opening widths. The verifier rejects a different capacity or permutation. The
+/// preprocessed tree retains its setup order even when private traces repeat.
+///
+/// [`Self::log_trace_heights`] exposes the proof-supplied heights. Verification validates their
+/// shape against the AIRs and binds them into the Fiat-Shamir transcript.
 // Bounds target `Commitment` directly; `SC` itself isn't `Serialize`/`Debug`.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(bound(serialize = "TranscriptData<F, Commitment<F, EF, SC>>: Serialize"))]
@@ -205,6 +216,9 @@ pub(crate) struct StarkHeader<EF, C> {
     pub(crate) points: [EF; 2],
 }
 
+/// Replay the common prefix for verification and structured parsing. Validate the
+/// proof-supplied heights before converting them into domain sizes. Both consumers
+/// must draw the same challenges, even when parsing only needs the transcript position.
 #[allow(clippy::type_complexity)]
 pub(crate) fn read_header<'p, F, EF, MA, SC>(
     instance: &VerifierInstance<'_, F, EF, MA, SC>,
@@ -233,6 +247,11 @@ where
         return Err(ShapeError::InvalidLayout(data.layout).into());
     }
     let blinded = data.is_blinded();
+    // `TraceOrder::from_log_heights` validates the (untrusted) proof heights
+    // against the AIRs: it bounds `log_h` within the host's `usize` width
+    // (later code dereferences `1usize << log_h` and would otherwise overflow on
+    // a malicious proof) and checks per-AIR periodic lengths and fixed preprocessing heights.
+    // Statement::new already enforced the input-side contracts before construction.
     let order =
         TraceOrder::from_log_heights::<F, EF, _>(statement.airs(), data.log_trace_heights.clone())?;
     let shape = crate::shape::ProofShape::new::<EF, _>(config, statement.airs(), order, blinded)
@@ -260,30 +279,57 @@ where
         .map(|&i| &statement.airs()[i as usize])
         .collect();
     let log_blowup = config.pcs().log_blowup();
+
+    // Observe the preprocessed commitment first (when present), mirroring the
+    // prover. It is a trusted statement input, not read from the proof.
     if let Some(root) = preprocessed {
         challenger.observe(root.clone());
     }
+
+    // `Statement::observe` absorbs statement-owned inputs. The protocol then
+    // binds the instance count and each log trace height in instance order.
     statement.observe(&mut challenger, order.log_heights());
     observe_shape::<F, _>(&order, data.layout, data.log_capacity, &mut challenger);
     let mut channel = VerifierTranscript::from_data(challenger, &data.transcript);
 
+    // 1. Receive main trace commitment
     let main = channel.receive_commitment()?.clone();
+
+    // 2. Sample randomness for aux traces. Even the structured parser must
+    // perform these draws because they advance the transcript.
     let max_randomness = airs.iter().map(|air| air.num_randomness()).max().unwrap_or(0);
     let randomness = (0..max_randomness).map(|_| channel.sample_algebra_element()).collect();
+
+    // 3. Receive aux trace commitment
     let aux = channel.receive_commitment()?.clone();
+
+    // 4. Receive aux values from the transcript (one EF element per aux value, per instance).
+    // When no AIR has aux columns, each entry is empty so nothing is received.
     let aux_values = airs
         .iter()
         .map(|air| (0..air.num_aux_values()).map(|_| channel.receive_algebra_element()).collect())
         .collect::<Result<_, _>>()?;
+
+    // 5. Sample constraint folding alpha and accumulation beta
     let alpha = channel.sample_algebra_element();
     let beta = channel.sample_algebra_element();
+
+    // 6. Receive quotient commitment
     let quotient = channel.receive_commitment()?.clone();
+
+    // 7. Sample OOD point (outside max trace domain H and max LDE coset gK)
     let z: EF = pcs.sample_ood_point(&mut channel);
     let points = [z, z * pcs.trace_subgroup().generator()];
 
+    // 8. Build commitment groups for PCS with original (unpadded) widths.
+    // The PCS aligned wrapper handles alignment and truncation internally.
+    // The preprocessed group (when present) is first, mirroring the prover. Its
+    // widths are in committed preprocessed trace order, while main/aux are in proof order.
     let mut groups = Vec::with_capacity(4);
     if let Some(root) = preprocessed {
         let slots = order.preprocessed_air_for_trace_index::<F, EF, _>(statement.airs());
+        // The preprocessed tree is committed at its own setup-fixed depth, determined by the
+        // tallest preprocessed trace. The PCS virtually lifts it to the max when shorter.
         let table_log = order.log_heights()[*slots.last().expect("setup AIR") as usize];
         groups.push(CommitmentGroup {
             root: root.clone(),
@@ -419,11 +465,17 @@ where
     {
         let config = instance.config();
         let (trace_order, pcs, _, header, mut channel) = read_header(instance, data, challenger)?;
+
+        // The structured parser consumes the transcript directly, so widths here are
+        // the aligned widths stored in LMCS committed matrices. Each group also carries its tree
+        // depth for virtually lifted preprocessed traces.
         let commitments: Vec<_> = header
             .groups
             .iter()
             .map(|group| group.aligned(config.lmcs().alignment()))
             .collect();
+
+        // 9. Parse PCS sub-proof
         let pcs_proof = PcsProof::read_from_channel::<_, 2>(
             config.pcs(),
             config.lmcs(),
@@ -432,6 +484,8 @@ where
             header.points,
             &mut channel,
         )?;
+
+        // 10. Finalize transcript and extract digest
         let digest = channel.finalize()?;
         let group = commitments.len() - 3;
         let main_commit = commitments[group].root.clone();

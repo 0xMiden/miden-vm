@@ -4,8 +4,9 @@
 //! The air crate's [`MultiAir`](crate::air::MultiAir) trait is order-agnostic — every list it
 //! exposes is in **instance order** (the position returned by
 //! [`MultiAir::airs`](crate::air::MultiAir::airs)). [`TraceOrder`] carries the permutation
-//! between statement order and private commitment order. It validates the original heights
-//! and supports a separate fixed setup order.
+//! between instance order and the proof's wire-format **proof order**, and validates the
+//! proof-supplied log heights against the AIRs at construction. The preprocessed tree
+//! retains its fixed setup order.
 
 extern crate alloc;
 
@@ -25,8 +26,11 @@ use crate::air::{LiftedAir, log2_strict_u8};
 /// [`MultiAir::airs`](crate::air::MultiAir::airs)) and **proof order**, the wire-format
 /// ordering used inside the prover/verifier.
 ///
-/// Ordinary commitments are sorted by original height. Blinded commitments are sorted
-/// by native coefficient capacity. AIR index breaks ties in both modes.
+/// Proof order is the stable sort of instance indices by `(log_encoded_height,
+/// instance_index)`. For ordinary commitments the encoded height is the original
+/// trace height. For blinded commitments it includes any private trace repetition.
+/// Use [`Self::reorder_to_proof_in_place`] and [`Self::to_instance_order`] to move
+/// data between the two views.
 #[derive(Clone, Debug)]
 pub(crate) struct TraceOrder {
     /// Log trace heights in instance order.
@@ -189,8 +193,8 @@ impl TraceOrder {
     /// Bind protocol-owned instance shape into Fiat-Shamir.
     ///
     /// The instance count is observed first, followed by log trace heights in
-    /// instance order. Proof order is derived deterministically from these
-    /// heights, so it is not observed separately.
+    /// instance order. This is the common prefix for both layouts. The blinded
+    /// layout also binds the private commitment order in `proof::observe_shape`.
     pub(crate) fn observe_shape<F, C>(&self, challenger: &mut C)
     where
         F: Field,
@@ -209,6 +213,8 @@ impl TraceOrder {
 
     /// The largest original log trace height.
     pub(crate) fn max_log_height(&self) -> u8 {
+        // `instance_indices` is non-empty (constructor rejects empty input).
+        // Repetition can put a shorter original trace last in proof order.
         self.log_heights.iter().copied().max().expect("TraceOrder is non-empty")
     }
 
@@ -228,8 +234,7 @@ impl TraceOrder {
     /// Permute `data` in place from instance order to proof order.
     ///
     /// After the call, `data[j] == data_original[instance_indices()[j]]`.
-    /// Avoids the clone in [`Self::to_proof_order`] for owned data like
-    /// `RowMajorMatrix`.
+    /// Swapping owned matrices avoids cloning their row buffers.
     pub(crate) fn reorder_to_proof_in_place<T>(&self, data: &mut [T]) {
         assert_eq!(data.len(), self.len());
         let n = self.len();

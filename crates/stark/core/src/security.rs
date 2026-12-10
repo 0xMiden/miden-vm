@@ -70,7 +70,10 @@ pub const CHALLENGE_FIELD_BITS: u64 = EXTENSION_DEGREE as u64 * fixed::floor_log
 /// the cardinality of the field in which the polynomials are defined instead.
 pub const EIDOS_CHALLENGE_SAMPLE_BITS: u64 = fixed::from_bits(63 * EXTENSION_DEGREE as u32);
 
-/// Computes conjectured security bounds for the ordinary, zero-slack PCS.
+/// Computes conjectured security bounds for the proof's hash and challenger configuration.
+///
+/// This entry point assumes an ordinary, zero-slack PCS. For blinded proofs use
+/// [`ProofSecurityParameters::conjectured_security_report`] after verification.
 ///
 /// Eidos root-counting bounds use its 126-bit sampling support. The FRI query rate still uses
 /// `instance.field_bits`, and the commitment cap uses `instance.collision_resistance`.
@@ -148,8 +151,10 @@ pub fn fri_degree_slack(params: &PcsParams, log_rows: u32) -> u64 {
     bound as u64 - (1u64 << log_rows)
 }
 
-/// Maps the ordinary PCS parameters onto the protocol parameters the round budget reads.
+/// Maps PCS parameters onto the protocol parameters the round budget reads.
 ///
+/// The transcript observes every field of [`PcsParams`], so computing a proof's security level
+/// under these parameters uses the parameters it was actually produced with.
 /// The additional coefficient count depends on the verified height and is recorded separately
 /// in [`ProofSecurityParameters::fri_degree_slack`].
 pub fn protocol_params(params: &PcsParams) -> ProtocolParams {
@@ -236,7 +241,8 @@ impl ProofSecurityParameters {
         self.conjectured_security_report().security_level()
     }
 
-    /// Computes proven round-by-round security bounds for the ordinary layout.
+    /// Computes proven round-by-round security bounds in both decoding regimes.
+    /// Returns `None` for blinded proofs or nonzero FRI degree slack.
     ///
     /// Plonky3 selects the list-decoding proximity parameter from the complete bound, including
     /// DEEP column batching, and the report keeps both regimes with their binding terms. Like the

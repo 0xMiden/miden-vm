@@ -246,6 +246,8 @@ where
         points: [z, z_next],
     } = header;
 
+    // Preprocessed trace↔AIR mappings (instance order), reconstructed from the
+    // heights — the same ones the prover used.
     let air_to_preprocessed_trace =
         trace_order.preprocessed_trace_index_for_air::<F, EF, _>(statement.airs());
     let air_inputs = statement.air_inputs();
@@ -258,10 +260,13 @@ where
         .map(|&log_h| row_domain.try_sub_domain(log_h))
         .collect::<Result<_, _>>()?;
 
+    // Group indices, in batch order `[preprocessed?, main, aux, quotient]`: the
+    // preprocessed group occupies index 0 only when present, shifting the rest
+    // up by one. The prover builds its `trees` vector in this same order.
     let s = commitments.len() - 3;
     let (preproc_g, main_g, aux_g, quot_g) = ((s == 1).then_some(0), s, s + 1, s + 2);
 
-    // 8. Verify PCS openings (returns per-matrix RowMajorMatrix<EF>, truncated to original widths)
+    // 9. Verify PCS openings (returns per-matrix RowMajorMatrix<EF>, truncated to original widths)
     let opened = verify_aligned::<F, EF, SC::Lmcs, _, 2>(
         config.pcs(),
         config.lmcs(),
@@ -271,13 +276,14 @@ where
         &mut channel,
     )?;
 
-    // 9. Per-AIR constraint evaluation and beta accumulation.
+    // 10. Per-AIR constraint evaluation and beta accumulation.
     //
     // opened[g] has one matrix per AIR (for main/aux) or one matrix total (quotient).
     // Each matrix has N=2 rows: row 0 = local (z), row 1 = next (z·h).
     //
-    // AIRs are in the proof's ordering (ascending height), so j indexes both
-    // AIR and trace position directly.
+    // Main and aux matrices are in proof order (ascending encoded height).
+    // `position.private` indexes both, `position.air` indexes the original AIRs
+    // and public inputs, and `position.setup` indexes the fixed preprocessed tree.
     debug_assert_eq!(opened[main_g].len(), statement.airs().len());
     debug_assert_eq!(opened[aux_g].len(), statement.airs().len());
     let mut accumulated = EF::ZERO;

@@ -47,6 +47,20 @@ pub struct EvalInputs<'a, B, E> {
 /// declared dimensions. Use [`crate::air::debug::check_builder_shape`] to check that a concrete
 /// builder has matching dimensions before evaluation.
 ///
+/// # Masked degree bound
+///
+/// Blinded proving trusts this bound for every AIR, even when its trace is never repeated.
+/// Let `D` be the number of quotient chunks derived from [`Self::constraint_degree`]. Each
+/// constraint must have symbolic degree at most `D + 1` when transition selectors have
+/// weight zero and at most `D + 2` when they have weight one. Check these bounds at AIR
+/// compilation time. The prover performs no extra symbolic traversal.
+///
+/// For a trace repeated from height `n` to `m` with `h` mask coefficients, each masked
+/// column has degree at most `W = m + h - 1` and each transition selector has degree
+/// `r = m/n`. Since `r ≤ W`, the two bounds limit the numerator degree to `(D + 1)W + r`.
+/// Dividing by `X^m - 1` leaves at most `(D + 1)(h - 1) + r + 1` coefficients beyond
+/// the ordinary `D * m` coefficients. The prover uses this count to size the extra coset.
+///
 /// # Type Parameters
 /// - `F`: Base field
 /// - `EF`: Extension field (for aux trace challenges and aux values)
@@ -93,11 +107,6 @@ pub trait LiftedAir<F: Field, EF>: Sync + BaseAir<F> {
     /// At each block boundary, substituting the block's own initial row for the
     /// following block's initial row must preserve all constraints and public
     /// auxiliary claims. The claim includes cyclic lookup accumulators.
-    ///
-    /// Blinded proving also trusts the AIR's degree contract. For a quotient with D
-    /// chunks, the numerator has at most D+1 factors when transition selectors have
-    /// weight zero, and D+2 when they have weight one. Check these bounds at AIR
-    /// compilation time. The prover performs no extra symbolic traversal.
     fn supports_trace_repetition(&self) -> bool {
         false
     }

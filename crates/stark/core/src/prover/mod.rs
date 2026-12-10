@@ -1,8 +1,73 @@
-//! Ordinary and blinded lifted STARK proving.
+//! Lifted STARK prover.
 //!
-//! Before calling either prover, bind the application domain, protocol parameters and AIR
-//! definitions to the challenger exactly as on the verifier. The prover absorbs the fixed
-//! setup root, statement and trace geometry before the first witness commitment.
+//! This module provides:
+//! - [`prove`]: Prove one or more AIR instances with traces of (possibly) different heights.
+//! - [`prove_zk`]: Prove the same statement with blinded traces and quotient chunks.
+//!
+//! Both functions write the proof into a [`crate::transcript::ProverChannel`]
+//! (commitments, grinding witnesses, and openings).
+//!
+//! # Fiat-Shamir / transcript binding (initial challenger state)
+//!
+//! This crate does **not** prescribe the *initial* transcript state. The caller
+//! must bind protocol and AIR configuration data before calling
+//! [`prove`] or [`prove_zk`]. Both prover and verifier must produce
+//! identical challenger states. Concretely, the caller **MUST** observe:
+//!
+//! 1. **Protocol parameters** — e.g. the STARK configuration, blowup factor, and any
+//!    application-level domain separator.
+//!
+//! 2. **AIR configurations** — The framework does not commit to the [`MultiAir::airs`] list. The
+//!    caller MUST bind every AIR configuration into the challenger before calling [`prove`] or
+//!    [`prove_zk`] and [`VerifierInstance::verify`](crate::VerifierInstance::verify). The ordinary
+//!    proof order is derived deterministically from the trace heights (stable sort on
+//!    `(log_trace_height, instance_index)`), so callers do not need to commit to it separately as
+//!    long as they commit to the AIR list and trace heights match. Blinded proofs sort private
+//!    traces by height after repetition, breaking ties by instance index.
+//!
+//! The protocol observes the trusted preprocessed commitment first, when present.
+//! The statement's `air_inputs` and `aux_inputs` are absorbed automatically by
+//! [`Statement::observe`](crate::air::Statement::observe), followed by protocol-level
+//! absorption of the instance count and each AIR's log trace height in instance
+//! order. Blinded proofs also bind the layout, capacity and private commitment
+//! order. Callers do not bind these themselves.
+//!
+//! ## Recommended pattern
+//!
+//! Pre-seed the challenger so statement data stays out of the proof. The Miden config
+//! factories bind the relation digest. On both sides, call
+//! [`observe_protocol_params`](crate::config::observe_protocol_params) on the resulting
+//! challenger to bind the PCS parameters.
+//!
+//! ```ignore
+//! // --- Bind protocol parameters + AIR configurations into Fiat-Shamir ---
+//! let mut ch = config.challenger();
+//! observe_protocol_params(config.pcs(), &mut ch);
+//!
+//! // --- Prove (for AIRs without preprocessed columns) ---
+//! let (output, statement) = prove(&config, prover_statement, None, ch)?;
+//!
+//! // --- Verify (identical binding + the same statement) ---
+//! let mut ch = config.challenger();
+//! observe_protocol_params(config.pcs(), &mut ch);
+//! let verifier_instance = VerifierInstance::new(&config, &statement, None)?;
+//! let verifier_digest = verifier_instance.verify(&output.proof, ch)?;
+//! assert_eq!(output.digest, verifier_digest);
+//! ```
+//!
+//! ## Multi-AIR binding example
+//!
+//! For a custom challenger, bind the AIR configurations explicitly if the domain separator
+//! does not already cover them. Here `air.commitment()` denotes an application-defined digest.
+//!
+//! ```text
+//! // Commit to AIRs in instance order — the proof's wire-format ordering is
+//! // derived from the heights, AIR degrees and PCS parameters, so binding the instance
+//! // order is enough.
+//! for air in statement.airs() {
+//!     challenger.observe(air.commitment());
+//! }
+//! ```
 
 pub(crate) mod blinding;
 pub(crate) mod commit;
@@ -40,7 +105,56 @@ use crate::{
     transcript::{Channel, ProverChannel, ProverTranscript},
 };
 
-/// Prove an ordinary statement with the caller's pre-seeded challenger.
+/// Consume the witness and return an ordinary proof, its digest and the public statement.
+///
+/// The caller's challenger must already be bound to protocol parameters and
+/// AIR configurations — see the [module-level docs](crate::prover). The statement's `air_inputs`
+/// and `aux_inputs` are absorbed internally via
+/// [`Statement::observe`](crate::air::Statement::observe); both prover and verifier
+/// must carry the same statement.
+///
+/// # Trust contract
+///
+/// `prove` validates ONLY untrusted runtime inputs and returns typed
+/// [`ProverError`] on failure. AIR structural correctness is the
+/// implementer's contract — call [`crate::debug::assert_prover_setup`]
+/// from your test harness to enforce it in debug builds.
+///
+/// ## Validated
+/// [`Statement::new`] and [`ProverStatement::new`] check the inputs and traces before proving.
+/// Both provers check the domains and preprocessed bundle before committing the witness.
+///
+/// - per AIR: `air.num_public_values() == statement.air_inputs()[i].len()`
+/// - `statement.aux_inputs().len() <= multi_air.max_aux_inputs()`
+/// - `witness.traces().len() == statement.airs().len()` and `<= u8::MAX + 1`
+/// - per AIR: `trace.width() == air.width()`
+/// - per AIR: `trace.height() >= 2` and `trace.height().is_power_of_two()`
+/// - per AIR: `trace.height() >= max periodic column length`
+/// - per AIR: `log_quotient_degree(air) <= config.pcs().log_blowup()`
+/// - LDE domain fits the field's two-adicity (via `LiftedDomain::try_canonical`)
+/// - Preprocessed bundle presence, shape, config-dependent LDE dimensions and LMCS alignment
+///
+/// ## Trusted (NOT validated)
+/// - AIR structural shape (positive `aux_width`, power-of-two periodic columns, window size 2)
+/// - [`LiftedAir::build_aux_trace_with_preprocessed`] output dimensions — a malformed output is
+///   caught by the LDE/commit (panic) or by verification, since the verifier re-derives these
+///   shapes.
+///
+/// # Arguments
+/// - `config`: the STARK configuration
+/// - `witness`: the validated prover statement (AIRs, per-AIR `air_inputs`, and per-AIR traces, all
+///   in instance order)
+/// - `preprocessed`: [`Preprocessed::build`] output for the same AIRs and configuration
+/// - `challenger`: Fiat-Shamir challenger pre-bound to protocol parameters and AIR configurations
+///
+/// `preprocessed` must be `Some` exactly when some AIR declares preprocessed
+/// columns. Otherwise this errors with [`PreprocessedValidationError::PresenceMismatch`].
+/// When both hold, the bundle's raw and committed shapes are validated against the AIRs
+/// and config.
+///
+/// # Returns
+/// `Ok((StarkOutput { digest, proof }, statement))`, or a [`ProverError`] if validation or
+/// an external assertion fails.
 pub fn prove<F, EF, MA, SC>(
     config: &SC,
     witness: ProverStatement<F, EF, MA>,
@@ -57,11 +171,16 @@ where
     prove_inner(config, witness, preprocessed, challenger, None)
 }
 
-/// Prove with private randomness freshly supplied for this proof.
+/// Prove with fresh private randomness for trace masks, quotient masks and leaf salts.
 ///
-/// AIR implementers must establish the masked degree envelope and the block extraction
-/// property described in [`LiftedAir::supports_trace_repetition`]. The relation's public
-/// auxiliary claims, including lookup sums, remain visible.
+/// The setup and challenger requirements are the same as for [`prove`]. Use a securely
+/// seeded RNG and never replay its state across proofs. The prover verifies the resulting
+/// proof locally and returns [`ProverError::SelfVerification`] if that check fails.
+///
+/// Every AIR must satisfy the [masked degree bound](LiftedAir#masked-degree-bound).
+/// AIRs whose original trace height is below the batch's maximum encoded trace height
+/// must also support block extraction as described in [`LiftedAir::supports_trace_repetition`].
+/// The relation's public auxiliary claims, including lookup sums, remain visible.
 pub fn prove_zk<F, EF, MA, SC>(
     config: &SC,
     witness: ProverStatement<F, EF, MA>,
@@ -121,14 +240,20 @@ where
     let domain = shape.reconstruction.lifted();
     let layout = if blinding.is_some() { 2 } else { 0 };
     let log_capacity = domain.log_trace_height();
+    // Local verification replays every observation, including the trusted setup root.
     let replay = blinding.as_ref().map(|_| challenger.clone());
+    // Observe the preprocessed commitment first (when present); it is part of
+    // the statement and binds Fiat-Shamir before any other instance data.
     if let Some(setup) = preprocessed {
         challenger.observe(setup.commitment());
     }
+    // `Statement::observe` absorbs statement-owned inputs. The protocol then
+    // binds the instance count and each log trace height in instance order.
     statement.observe(&mut challenger, shape.order.log_heights());
     observe_shape::<F, _>(&shape.order, layout, log_capacity, &mut challenger);
     let mut channel = ProverTranscript::new(challenger);
 
+    // 1. Commit all main traces (ascending native height).
     // Keep original rows for auxiliary generation. Only the private LDE is repeated.
     let ordered = shape
         .order
@@ -140,6 +265,7 @@ where
         .in_scope(|| commit_traces(config, &shape.airs, ordered, blinding.as_mut()))?;
     channel.send_commitment(main.committed.root());
 
+    // 2. Sample randomness, build aux traces, and commit them
     // The main commitment fixes the trace before the lookup challenges are sampled.
     let max_num_randomness = airs.iter().map(|air| air.num_randomness()).max().unwrap_or(0);
 
@@ -147,7 +273,9 @@ where
         .map(|_| channel.sample_algebra_element::<EF>())
         .collect();
 
-    // Build aux traces in instance order. The AIR supplies the declared output dimensions.
+    // Build aux traces in instance order. The output shapes are trusted (see
+    // trust contract above); a malformed output is caught downstream by the
+    // LDE/commit or by verification.
     let preprocessed_traces = preprocessed.map(Preprocessed::raw_traces);
     let aux_inputs = statement.aux_inputs();
     let (mut aux_traces_ef, mut all_aux_values): (Vec<_>, Vec<_>) =
@@ -182,7 +310,8 @@ where
                 .unzip()
         });
 
-    // External reductions use statement order, before permutation for commitment.
+    // Mirror the verifier's external assertion evaluation while aux values are
+    // still in instance order. This is cheap and catches malformed statements early.
     let aux_views: Vec<&[EF]> = all_aux_values.iter().map(Vec::as_slice).collect();
     let assertions = statement
         .eval_external(&randomness, &aux_views, shape.order.log_heights())
@@ -215,11 +344,23 @@ where
     let mut aux = trace_span!(target: "miden::vm::prove", "commit to aux traces")
         .in_scope(|| commit_traces(config, &shape.airs, aux_traces, blinding.as_mut()))?;
     channel.send_commitment(aux.committed.root());
+    // Observe aux values into the transcript (binds to Fiat-Shamir state).
+    // When no AIR has aux values, each entry is empty so nothing is sent.
     for &value in all_aux_values.iter().flatten() {
         channel.send_algebra_element(value);
     }
+
+    // 3. Sample constraint folding alpha and accumulation beta
     let alpha = channel.sample_algebra_element::<EF>();
     let beta = channel.sample_algebra_element::<EF>();
+
+    // 4. Evaluate constraints and accumulate quotient coefficients with beta folding.
+    //
+    // Per AIR (ascending native height):
+    //   1. Evaluate Q_j = (alpha-folded constraints) / Z_{H_j} on the native quotient domain
+    //      (divide fused into the eval write).
+    //   2. Interpolate Q_j, recovering any masked tail from extra evaluations.
+    //   3. Lift Q_j by substituting X^(L/m_j) and add it with its power of beta.
     let coefficients =
         trace_span!(target: "miden::vm::prove", "evaluate constraints").in_scope(|| {
             quotient::compute(
@@ -236,19 +377,27 @@ where
             )
         })?;
     drop((main.scratch, aux.scratch));
+
+    // 5. Commit quotient.
     let (quotient, tail) =
         trace_span!(target: "miden::vm::prove", "commit to quotient poly chunks").in_scope(
             || quotient::commit_quotient(config, coefficients, &shape, blinding.as_mut()),
         )?;
     channel.send_commitment(quotient.root());
 
+    // 6. Sample OOD point (outside H and gK)
     let z: EF = domain.sample_ood_point(&mut channel);
     let points = [z, z * domain.trace_subgroup().generator()];
+
+    // 7. Open via PCS. The prover and verifier use the same group order:
+    // `[preprocessed?, main, aux, quotient]`.
     let mut trees = Vec::with_capacity(4);
     if let Some(setup) = preprocessed {
         trees.push(setup.committed().tree());
     }
     trees.extend([main.committed.tree(), aux.committed.tree(), quotient.tree()]);
+    // PCS matches tails to the final matrices in opening order. The optional setup is
+    // first and needs no correction. The query-only DEEP mask has no OOD opening.
     let tails = blinding.as_ref().map(|_| {
         main.tails.append(&mut aux.tails);
         main.tails.push(tail);

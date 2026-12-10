@@ -8,8 +8,9 @@ use p3_field::PackedValue;
 use p3_matrix::dense::RowMajorMatrixView;
 use p3_util::{log2_strict_usize, reverse_bits_len};
 
-/// Gather one pair per lane. Samples are `stride` rows apart, while each successor
-/// stays `step` rows ahead of its own current row (modulo the matrix height).
+/// Two logical row blocks: rows `i_start` and `i_start + step` (mod height), packed like
+/// `Matrix::vertically_packed_row_pair` for `stride = 1`. Each lane advances both indices
+/// by `stride` so each successor stays `step` rows ahead of its own current row.
 pub(super) fn collect_vertically_packed_row_pair_bitrev_into<F: Copy, P: PackedValue<Value = F>>(
     matrix: &RowMajorMatrixView<'_, F>,
     i_start: usize,

@@ -157,7 +157,7 @@ pub type EidosLmcs = LmcsConfig<
 
 /// Creates the Eidos LMCS configuration used by Miden STARK proofs.
 pub(crate) const fn lmcs_config() -> EidosLmcs {
-    LmcsConfig::new(EidosLmcsHasher, EidosLmcsCompressor)
+    LmcsConfig::new_with_salt(EidosLmcsHasher, EidosLmcsCompressor, SALT_WIDTH)
 }
 
 #[cfg(test)]
@@ -204,7 +204,7 @@ mod tests {
 
     #[test]
     fn block_hashing_preserves_length_bound_salted_commitment() {
-        let lmcs = lmcs_config().with_salt_width(4);
+        let lmcs = lmcs_config();
         let mut rng = SmallRng::seed_from_u64(42);
         for with_prefix in [false, true] {
             let mut matrices = Vec::new();
@@ -215,7 +215,8 @@ mod tests {
                 (1..=2 * PACKED_LANES * 9).map(Felt::from_usize).collect(),
                 9,
             ));
-            let salt = RowMajorMatrix::rand(&mut rng, matrices.last().unwrap().height(), 4);
+            let salt =
+                RowMajorMatrix::rand(&mut rng, matrices.last().unwrap().height(), SALT_WIDTH);
             let expected =
                 lmcs.build_aligned_with_optional_salt(matrices.clone(), Some(salt.clone()));
             let expected_root = expected.root();

@@ -84,3 +84,34 @@ fn coset_fft<F: TwoAdicField>(values: &mut [F], roots: &[F], shift: F) {
         coset_fft(odd, smaller, odd_shift);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec::Vec;
+
+    use miden_core::Felt;
+    use p3_dft::{Radix2DitParallel, TwoAdicSubgroupDft};
+    use p3_field::PrimeCharacteristicRing;
+    use p3_matrix::{bitrev::BitReversibleMatrix, dense::RowMajorMatrix};
+
+    use super::coefficient_lde;
+    use crate::testing::canonical_domain;
+
+    #[test]
+    fn coset_fft_matches_backend_in_commitment_order() {
+        let dft = Radix2DitParallel::default();
+        // Include partial and full high blocks and a wide matrix for the parallel FFT.
+        for (log_m, width, tail) in [(1, 1, 0), (4, 3, 0), (4, 3, 5), (4, 3, 16), (10, 64, 1)] {
+            let domain = canonical_domain::<Felt>(log_m + 2, 2).try_sub_domain(log_m).unwrap();
+            let split = domain.trace_height() * width;
+            let mut data: Vec<_> = (0..split + width * tail).map(Felt::from_usize).collect();
+            let low = RowMajorMatrix::new(data[..split].to_vec(), width);
+            let actual = coefficient_lde(low, &data[split..], domain);
+            data.resize(domain.lde_height() * width, Felt::ZERO);
+            let expected = dft
+                .coset_dft_batch(RowMajorMatrix::new(data, width), domain.lde_shift())
+                .bit_reverse_rows();
+            assert_eq!(actual, expected);
+        }
+    }
+}

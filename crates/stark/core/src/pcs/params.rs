@@ -201,6 +201,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mask_budget_follows_query_count() {
+        for (queries, expected) in [(2, 10), (27, 60), (28, 62), (29, 64), (30, 66)] {
+            let params = PcsParams::new(3, 2, 2, 0, 0, queries, 0).unwrap();
+            assert_eq!(params.mask_coefficients(2), Some(expected));
+        }
+    }
+
+    #[test]
+    fn mask_budget_overflow_is_rejected() {
+        for queries in [usize::MAX, usize::MAX / 2, usize::MAX / 2 - 2] {
+            let params = PcsParams::new(3, 2, 2, 0, 0, queries, 0).unwrap();
+            assert_eq!(params.mask_coefficients(2), None);
+        }
+    }
+
+    #[test]
     fn coefficient_bound_rounds_at_the_terminal_polynomial() {
         let ordinary = PcsParams::new(3, 2, 7, 0, 0, 28, 0).unwrap();
         assert_eq!(ordinary.rate_slack(), (0, 1));

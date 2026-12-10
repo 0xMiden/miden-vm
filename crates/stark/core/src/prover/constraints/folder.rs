@@ -13,8 +13,19 @@ use crate::{
     selectors::Selectors,
 };
 
-/// Collect packed base and extension constraints separately. The quotient evaluator folds
-/// these vectors with alpha powers.
+/// Packed constraint folder for SIMD-optimized prover evaluation.
+///
+/// Uses packed types to evaluate constraints on multiple domain points simultaneously:
+/// - `F::Packing`: Packed base field (e.g., `PackedGoldilocks`)
+/// - `EF::ExtensionPacking`: Packed extension field over `F::Packing`
+///
+/// Collects constraints during `air.eval()` into separate base/ext vectors, then
+/// combines them in [`Self::finalize_constraints`] using decomposed alpha powers and
+/// `Algebra::batched_linear_combination` for efficient SIMD accumulation.
+///
+/// # Type Parameters
+/// - `F`: Base field scalar
+/// - `EF`: Extension field scalar
 pub(super) struct ProverConstraintFolder<'a, F: Field, EF: ExtensionField<F>> {
     /// Main trace two-row window (packed base field)
     pub main: RowWindow<'a, F::Packing>,
@@ -41,6 +52,9 @@ pub(super) struct ProverConstraintFolder<'a, F: Field, EF: ExtensionField<F>> {
 
 impl<'a, F: Field, EF: ExtensionField<F>> ProverConstraintFolder<'a, F, EF> {
     /// Combine all collected constraints with their pre-computed alpha powers.
+    ///
+    /// Both slices follow emission order within their respective constraint streams.
+    /// `base_alpha_powers[d][j]` = d-th basis coefficient of alpha power for j-th base constraint.
     ///
     /// Base constraints use `Algebra::batched_linear_combination` per basis dimension,
     /// decomposing the extension-field multiply into D base-field SIMD dot products.

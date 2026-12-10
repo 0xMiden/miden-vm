@@ -702,6 +702,10 @@ impl BaseAir<Felt> for CountedAir {
 impl LiftedAir<Felt, QuadFelt> for CountedAir {
     type EvalData<B: Algebra<Felt>, E: Algebra<B>> = CountedEvalData<E>;
 
+    fn supports_trace_repetition(&self) -> bool {
+        matches!(&self.inner, MixedAir::RowCounter(air) if air.supports_trace_repetition())
+    }
+
     fn log_preprocessed_height(&self) -> Option<u8> {
         self.inner.log_preprocessed_height()
     }
@@ -858,8 +862,9 @@ fn blinded_selected_cosets_use_projected_preprocessed_rows() {
             transition_power,
             ..RowCounterAir::new(trace.clone())
         };
+        let air = CountedAir::new(MixedAir::RowCounter(air));
         assert_eq!(crate::log_quotient_degree(&air), log_d);
-        let witness = prover_statement(vec![air], vec![trace]);
+        let witness = prover_statement(vec![air.clone()], vec![trace]);
         let mut config = test_config();
         config.pcs = config.pcs.with_rate_slack(1, 4).unwrap();
         config.lmcs = config.lmcs.with_salt_width(4);
@@ -873,6 +878,12 @@ fn blinded_selected_cosets_use_projected_preprocessed_rows() {
         )
         .unwrap();
         verify_and_reparse(&config, &statement, &output, &setup);
+
+        // This single AIR fills the proof domain. A shared preparation sees all
+        // native packs plus the additional packs used to recover the masked tail.
+        let native_rows = 1usize << (output.proof.log_capacity() + log_d);
+        let native_packs = native_rows.div_ceil(<Felt as Field>::Packing::WIDTH);
+        assert!(air.max_batch_evaluations.load(Ordering::Relaxed) > native_packs);
     }
 }
 
