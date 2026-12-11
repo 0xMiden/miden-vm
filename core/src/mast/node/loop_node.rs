@@ -1,9 +1,7 @@
 use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
 
-use super::{
-    MastForestContributor, MastNodeContext, MastNodeExt, fingerprint_with_child_fingerprints,
-};
+use super::{MastForestContributor, MastNodeContext, MastNodeExt};
 use crate::{
     Felt, Word,
     chiplets::hasher,
@@ -185,7 +183,7 @@ impl MastForestContributor for LoopNodeBuilder {
     fn fingerprint_for_node(
         &self,
         context: &impl MastNodeContext,
-        hash_by_node_id: &impl LookupByIdx<MastNodeId, Word>,
+        _hash_by_node_id: &impl LookupByIdx<MastNodeId, Word>,
     ) -> Result<Word, MastForestError> {
         let node_digest = if let Some(forced_digest) = self.digest {
             forced_digest
@@ -198,7 +196,7 @@ impl MastForestContributor for LoopNodeBuilder {
             hasher::merge_in_mast_domain(&[body_hash, Word::default()], LoopNode::DOMAIN)
         };
 
-        fingerprint_with_child_fingerprints(node_digest, &[self.body], context, hash_by_node_id)
+        Ok(node_digest)
     }
 
     fn remap_children(self, remapping: &impl LookupByIdx<MastNodeId, MastNodeId>) -> Self {

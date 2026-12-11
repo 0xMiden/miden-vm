@@ -295,7 +295,7 @@ impl<'a, C: MastForestRead + ?Sized, S: MastForestRead + ?Sized> ContentMatcher<
 type FullRootGroups = BTreeMap<Word, BTreeMap<usize, (MastNodeId, usize)>>;
 
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
-pub(crate) enum StoredContentKey<ChildId> {
+enum StoredContentKey<ChildId> {
     Opaque(Word),
     Block(Word, Vec<u8>),
     Join(Word, ChildId, ChildId),
@@ -307,7 +307,7 @@ pub(crate) enum StoredContentKey<ChildId> {
 }
 
 impl<ChildId> StoredContentKey<ChildId> {
-    pub(crate) fn from_node(
+    fn from_node(
         node: &MastNode,
         mut child_id: impl FnMut(MastNodeId) -> Option<ChildId>,
     ) -> Option<Self> {
