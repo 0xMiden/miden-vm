@@ -112,6 +112,13 @@ miden_crypto::eidos_domain_registry! {
                 description: "SHA-256 deferred precompile nodes.",
                 schema: "param0 = operation; param1 = preimage length in bytes; param2 = 0; ASSERT payload = exactly one block containing preimage digest || expected digest",
             }
+            pub FIPS202_PRECOMPILE: Fips202PrecompileDomain {
+                local_id: 0x000d,
+                version: DomainVersion::numbered(1),
+                encoding: Custom,
+                description: "FIPS 202 deferred hash claims.",
+                schema: "params = [1 (SHAKE256), input bytes, output bytes]; payload = input then output, each independently padded with zeros to at least one 32-byte chunk",
+            }
         }
     }
 }
@@ -123,7 +130,8 @@ pub const fn domain_tag<D: EidosDomain>(_: D) -> Felt {
 
 /// Returns whether `tag` is assigned to a deferred precompile in the VM registry.
 pub(crate) fn is_vm_precompile_domain(tag: DomainTag) -> bool {
-    tag == Keccak256PrecompileDomain::TAG
+    tag == Fips202PrecompileDomain::TAG
+        || tag == Keccak256PrecompileDomain::TAG
         || tag == Sha512PrecompileDomain::TAG
         || tag == Sha256PrecompileDomain::TAG
         || tag == Uint256PrecompileDomain::TAG

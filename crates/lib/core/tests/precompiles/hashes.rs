@@ -513,3 +513,84 @@ fn cycle_hash_mem_source(module: &str, proc: &str, input: &[u8]) -> String {
         proc = proc,
     )
 }
+
+#[test]
+fn shake256_wrapper_handles_empty_and_partial_segments() {
+    for (input_len, output_len) in [(0, 0), (0, 1), (31, 33), (32, 136), (137, 272)] {
+        let data: Vec<u8> = (0..input_len).map(|i| i as u8).collect();
+        let input = masm_store_felts(&bytes_to_packed_u32_elements(&data), IN_PTR);
+        let program = format!(
+            "begin {input} push.{output_len}.{input_len}.{IN_PTR}
+            exec.::miden::core::precompiles::hashes::fips202::shake256_with_root
+            exec.::miden::core::precompiles::log_deferred end"
+        );
+        let execution = run_precompile_program(&program).unwrap();
+        let out_ptr = IN_PTR + 8 * miden_precompiles::n_chunks(input_len).get();
+        let out_felts = 8 * miden_precompiles::n_chunks(output_len).get() as usize;
+        let digest = miden_precompiles::fips202::shake256(&data, output_len as usize);
+        let mut expected = bytes_to_packed_u32_elements(&digest);
+        expected.resize(out_felts, Felt::ZERO);
+        assert_eq!(read_memory_felts(&execution, out_ptr, out_felts), expected);
+        assert_precompile_witness_round_trips(&execution);
+    }
+}
+
+#[test]
+fn shake256_handler_rejects_invalid_buffers_before_writing_advice() {
+    use miden_precompiles::fips202::MAX_SEGMENT_BYTES;
+    for (ptr, input, output) in [
+        (1, 1, 1),
+        (u32::MAX - 3, 1, 1),
+        (0, MAX_SEGMENT_BYTES + 1, 0),
+        (0, 0, MAX_SEGMENT_BYTES + 1),
+        (0, 1, miden_processor::ExecutionOptions::DEFAULT_MAX_HASH_LEN_BYTES as u32),
+    ] {
+        let source = format!(
+            "begin push.{output}.{input}.{ptr}
+            exec.::miden::core::precompiles::hashes::fips202::shake256_with_root dropw end"
+        );
+        assert!(run_precompile_program(&source).is_err());
+    }
+}
+
+#[test]
+fn shake256_limits_charge_the_requested_output_before_padding() {
+    use miden_core::deferred::{
+        PrecompileError, PrecompileLimitError, PreparationError, WorkLimit,
+    };
+    use miden_precompiles::{HASH_WORK, default_verification_precompile_limits, registry};
+    use miden_processor::ExecutionOptions;
+
+    // The ML-DSA-44 sampler absorbs 32 bytes and requests two 136-byte rate blocks.
+    let source = "begin push.272.32.128
+        exec.::miden::core::precompiles::hashes::fips202::shake256_with_root
+        exec.::miden::core::precompiles::log_deferred end";
+    let (program, ..) = build_test!(source, &[]).compile().unwrap();
+    let run = |limit| {
+        let options = ExecutionOptions::default().with_max_hash_len_bytes(limit);
+        let mut host = DefaultHost::default().with_library(&CoreLibrary::default()).unwrap();
+        Processor::new(&program).with_options(options).execute().run_sync(&mut host)
+    };
+    let err = run(303).expect_err("input and output require 304 bytes");
+    assert!(
+        matches!(err.kind(), ProcessorError::Event { source, .. }
+        if source.to_string().contains("hash work limit")),
+        "{err:?}"
+    );
+    let witness = run(304).unwrap().precompile_witness.unwrap();
+    let limits = |max_size| {
+        let limit = WorkLimit {
+            max_count: 1,
+            max_total_size: 304,
+            max_size,
+        };
+        default_verification_precompile_limits().with_class(HASH_WORK, limit)
+    };
+    assert!(matches!(
+        witness.clone().prepare(Arc::new(registry()), &limits(303)),
+        Err(PreparationError::Precompile(PrecompileError::Limit(
+            PrecompileLimitError::ItemSize { actual: 304, max: 303, .. }
+        )))
+    ));
+    witness.prepare(Arc::new(registry()), &limits(304)).unwrap().evaluate().unwrap();
+}
