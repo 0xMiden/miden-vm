@@ -9,35 +9,85 @@ use miden_core::{
 use miden_core_lib::CoreLibrary;
 use miden_processor::{DefaultHost, ExecutionError, Processor};
 
-pub(super) enum Relation {
-    Vm,
-    Pvm,
+use super::MasmVerificationError;
+
+pub(super) fn vm() -> Result<&'static VerifierProgram, MasmVerificationError> {
+    static VM: LazyLock<Option<VerifierProgram>> = LazyLock::new(|| {
+        VerifierProgram::load(
+            include_bytes!(concat!(env!("OUT_DIR"), "/vm.masb")),
+            include_bytes!(concat!(env!("OUT_DIR"), "/vm.root")),
+            CoreLibrary::vm_recursive_verifier_root,
+        )
+    });
+    VM.as_ref().ok_or(MasmVerificationError::VerifierRootMismatch("VM"))
 }
 
-static VM_PROGRAM: LazyLock<Program> = LazyLock::new(|| {
-    Program::read_from_bytes(include_bytes!(concat!(env!("OUT_DIR"), "/vm.masb")))
-        .expect("build script produced a valid VM verifier program")
-});
-static PVM_PROGRAM: LazyLock<Program> = LazyLock::new(|| {
-    Program::read_from_bytes(include_bytes!(concat!(env!("OUT_DIR"), "/pvm.masb")))
-        .expect("build script produced a valid PVM verifier program")
-});
+pub(super) fn pvm() -> Result<&'static VerifierProgram, MasmVerificationError> {
+    static PVM: LazyLock<Option<VerifierProgram>> = LazyLock::new(|| {
+        VerifierProgram::load(
+            include_bytes!(concat!(env!("OUT_DIR"), "/pvm.masb")),
+            include_bytes!(concat!(env!("OUT_DIR"), "/pvm.root")),
+            CoreLibrary::pvm_recursive_verifier_root,
+        )
+    });
+    PVM.as_ref().ok_or(MasmVerificationError::VerifierRootMismatch("PVM"))
+}
 
-pub(super) fn run(
-    relation: Relation,
-    commitment: Word,
-    advice: AdviceInputs,
-) -> Result<StackOutputs, ExecutionError> {
-    let program = match relation {
-        Relation::Vm => &*VM_PROGRAM,
-        Relation::Pvm => &*PVM_PROGRAM,
-    };
-    let stack = StackInputs::new(commitment.as_elements()).expect("one word fits the input stack");
-    let mut host = DefaultHost::default().with_library(CoreLibrary::default().mast_forest())?;
-    Ok(Processor::new(program)
-        .with_stack_inputs(stack)
-        .with_advice(advice)
-        .execute()
-        .run_sync(&mut host)?
-        .stack)
+/// A verifier and the runtime library whose procedure root matches its assembled `procref`.
+pub(super) struct VerifierProgram {
+    program: Program,
+    root: Word,
+    library: CoreLibrary,
+}
+
+impl VerifierProgram {
+    fn load(
+        program: &[u8],
+        assembled_root: &[u8; Word::SERIALIZED_SIZE],
+        verifier_root: fn(&CoreLibrary) -> Word,
+    ) -> Option<Self> {
+        let library = CoreLibrary::default();
+        let root = verifier_root(&library);
+        if root.as_bytes() != *assembled_root {
+            return None;
+        }
+        let program = Program::read_from_bytes(program)
+            .expect("build script produced a valid verifier program");
+        Some(Self { program, root, library })
+    }
+
+    pub(super) fn root(&self) -> Word {
+        self.root
+    }
+
+    pub(super) fn run(
+        &self,
+        commitment: Word,
+        advice: AdviceInputs,
+    ) -> Result<StackOutputs, ExecutionError> {
+        let stack =
+            StackInputs::new(commitment.as_elements()).expect("one word fits the input stack");
+        let mut host = DefaultHost::default().with_library(self.library.mast_forest())?;
+        Ok(Processor::new(&self.program)
+            .with_stack_inputs(stack)
+            .with_advice(advice)
+            .execute()
+            .run_sync(&mut host)?
+            .stack)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_mismatched_runtime_verifier_root() {
+        let verifier = VerifierProgram::load(
+            include_bytes!(concat!(env!("OUT_DIR"), "/vm.masb")),
+            include_bytes!(concat!(env!("OUT_DIR"), "/vm.root")),
+            CoreLibrary::pvm_recursive_verifier_root,
+        );
+        assert!(verifier.is_none());
+    }
 }

@@ -3,7 +3,6 @@
 use alloc::boxed::Box;
 
 use miden_air::{precompiles::policy::precompile_pcs_params, vm::config::pcs_params};
-use miden_core::proof::{CURRENT_PVM_VERIFIER_ROOT, CURRENT_VM_VERIFIER_ROOT};
 use miden_precompiles_stark::recursive::{
     PvmRecursiveVerifierInputs, PvmRecursiveVerifierInputsError,
 };
@@ -24,9 +23,11 @@ pub(super) fn verify_vm(
     claim: &ExecutionClaim,
     proof: &ExecutionProof,
 ) -> Result<ProofSecurityParameters, MasmVerificationError> {
-    let package = RecursiveVerifierInputs::for_request(CURRENT_VM_VERIFIER_ROOT, proof, claim)?;
+    let verifier = runner::vm()?;
+    let package = RecursiveVerifierInputs::for_request(verifier.root(), proof, claim)?;
     let (advice, claim_commitment) = package.into_parts();
-    let output = runner::run(runner::Relation::Vm, claim_commitment, advice)
+    let output = verifier
+        .run(claim_commitment, advice)
         .map_err(|error| MasmVerificationError::VmExecution(Box::new(error)))?;
 
     // The MVM returns [security_descriptor(12), D(4)]. Bind the envelope's obligation to D
@@ -49,9 +50,11 @@ pub(super) fn verify_precompile(
 ) -> Result<ProofSecurityParameters, MasmVerificationError> {
     // The caller checked expected-root membership. The package commits to the ordered aggregate
     // of those same roots, including any additional executions covered by this proof.
-    let package = PvmRecursiveVerifierInputs::for_request(CURRENT_PVM_VERIFIER_ROOT, proof)?;
+    let verifier = runner::pvm()?;
+    let package = PvmRecursiveVerifierInputs::for_request(verifier.root(), proof)?;
     let (advice, aggregate_root) = package.into_parts();
-    let output = runner::run(runner::Relation::Pvm, aggregate_root, advice)
+    let output = verifier
+        .run(aggregate_root, advice)
         .map_err(|error| MasmVerificationError::PrecompileExecution(Box::new(error)))?;
 
     let params = precompile_pcs_params();
@@ -78,6 +81,8 @@ fn log_max_height(output: &StackOutputs, params: &PcsParams) -> Result<u32, Masm
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum MasmVerificationError {
+    #[error("runtime core library does not match the assembled {0} verifier root")]
+    VerifierRootMismatch(&'static str),
     #[error("could not prepare VM verifier advice: {0}")]
     VmAdvice(#[from] RecursiveVerifierInputsError),
     #[error("could not prepare precompile verifier advice: {0}")]
