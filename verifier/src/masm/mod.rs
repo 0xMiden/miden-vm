@@ -2,13 +2,17 @@
 
 use alloc::boxed::Box;
 
-use miden_air::{precompiles::policy::precompile_pcs_params, vm::config::pcs_params};
+use miden_air::{
+    precompiles::policy::{precompile_grinding, precompile_pcs_params},
+    vm::config,
+};
 use miden_precompiles_stark::recursive::{
     PvmRecursiveVerifierInputs, PvmRecursiveVerifierInputsError,
 };
 use miden_processor::ExecutionError;
 use miden_stark::{
-    pcs::PcsParams, recursive::advice::security_parameter_words, security::COMMITMENT_ALIGNMENT,
+    grinding::GrindingSchedule, pcs::PcsParams, recursive::advice::security_parameter_words,
+    security::COMMITMENT_ALIGNMENT,
 };
 use miden_vm_stark::recursive::{RecursiveVerifierInputs, RecursiveVerifierInputsError};
 
@@ -35,10 +39,12 @@ pub(super) fn verify_vm(
     if output.get_word(12) != Some(proof.vm().precompile_root) {
         return Err(MasmVerificationError::DeferredRootMismatch);
     }
-    let params = pcs_params();
+    let params = config::pcs_params();
+    let grinding = config::grinding();
     Ok(miden_vm_stark::security::proof_security_parameters(
         &params,
-        log_max_height(&output, &params)?,
+        &grinding,
+        log_max_height(&output, &params, &grinding)?,
         claim.kernel().proc_hashes().len() as u32,
         COMMITMENT_ALIGNMENT,
         HashFunction::Eidos,
@@ -58,9 +64,11 @@ pub(super) fn verify_precompile(
         .map_err(|error| MasmVerificationError::PrecompileExecution(Box::new(error)))?;
 
     let params = precompile_pcs_params();
+    let grinding = precompile_grinding();
     Ok(miden_precompiles_stark::setup::security::proof_security_parameters(
         &params,
-        log_max_height(&output, &params)?,
+        &grinding,
+        log_max_height(&output, &params, &grinding)?,
         COMMITMENT_ALIGNMENT,
         HashFunction::Eidos,
     ))
@@ -69,8 +77,14 @@ pub(super) fn verify_precompile(
 /// Both procedures return the maximum AIR log height followed by the four transcript-bound PCS
 /// parameters at stack offsets 7..12. The relation and the authenticated claim determine the
 /// remaining security geometry, including the quotient chunk count omitted from the descriptor.
-fn log_max_height(output: &StackOutputs, params: &PcsParams) -> Result<u32, MasmVerificationError> {
-    if output[8..12] != security_parameter_words(params) {
+fn log_max_height(
+    output: &StackOutputs,
+    params: &PcsParams,
+    grinding: &GrindingSchedule,
+) -> Result<u32, MasmVerificationError> {
+    let expected = security_parameter_words(params, grinding)
+        .map_err(|_| MasmVerificationError::InvalidSecurityDescriptor)?;
+    if output[8..12] != expected {
         return Err(MasmVerificationError::InvalidSecurityDescriptor);
     }
     u32::try_from(output[7].as_canonical_u64())

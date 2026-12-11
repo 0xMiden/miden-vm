@@ -45,7 +45,7 @@ pub type DebugSourceGraphLookupError = SourceGraphLookupError<MastNodeId, DebugS
 /// one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SourceGraphLookupError<Exec: Idx, Src: Idx> {
-    /// The requested parent source/debug occurrence is not present.
+    /// A referenced source/debug occurrence is not present.
     #[error("source/debug occurrence {source_node:?} is not present")]
     MissingSourceNode { source_node: Src },
     /// Multiple source/debug roots point at the same executable MAST node.
@@ -3439,12 +3439,19 @@ mod tests {
         );
 
         builder.add_root(other_root);
-        let package_debug = builder.build();
+        let mut package_debug = builder.build();
         assert_eq!(
             package_debug.unique_source_root_for_exec_node(root_exec),
             Err(DebugSourceGraphLookupError::AmbiguousRoot { exec_node: root_exec }),
         );
         assert_eq!(package_debug.child_source_node(root, 1).unwrap().unwrap().0, child_b);
+
+        let missing_root = DebugSourceNodeId::from(99);
+        package_debug.roots.push(missing_root);
+        assert_eq!(
+            package_debug.unique_source_root_for_exec_node(root_exec),
+            Err(DebugSourceGraphLookupError::MissingSourceNode { source_node: missing_root })
+        );
     }
 
     #[test]

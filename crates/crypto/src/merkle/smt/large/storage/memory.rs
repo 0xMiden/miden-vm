@@ -2,7 +2,8 @@ use alloc::{boxed::Box, vec::Vec};
 
 use super::{
     SmtStorage, SmtStorageReader, StorageError, StorageResult, StorageUpdateParts, StorageUpdates,
-    SubtreeUpdate,
+    SubtreeUpdate, check_leaf, check_leaf_index, subtree_root_for_inner_node,
+    updates::nonempty_leaf,
 };
 use crate::{
     EMPTY_WORD, Map, MapEntry, Word,
@@ -32,6 +33,19 @@ use crate::{
 pub struct MemoryStorage {
     pub leaves: Map<u64, SmtLeaf>,
     pub subtrees: Map<NodeIndex, Subtree>,
+    #[cfg(test)]
+    pub(in crate::merkle::smt::large) fail_on: Option<StorageOp>,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("injected {self:?} error")]
+pub(in crate::merkle::smt::large) enum StorageOp {
+    GetLeaf,
+    InsertValue,
+    SetLeaves,
+    SetSubtrees,
+    Apply,
 }
 
 impl MemoryStorage {
@@ -39,12 +53,25 @@ impl MemoryStorage {
     ///
     /// Initializes empty maps for leaves and subtrees.
     pub fn new() -> Self {
-        Self { leaves: Map::new(), subtrees: Map::new() }
+        Self {
+            leaves: Map::new(),
+            subtrees: Map::new(),
+            #[cfg(test)]
+            fail_on: None,
+        }
     }
 
     /// Converts this storage into a read-only snapshot.
     pub fn into_snapshot(self) -> MemoryStorageSnapshot {
         MemoryStorageSnapshot(self)
+    }
+
+    #[cfg(test)]
+    fn check_failure(&self, op: StorageOp) -> StorageResult<()> {
+        if self.fail_on == Some(op) {
+            return Err(StorageError::Backend(op.into()));
+        }
+        Ok(())
     }
 }
 
@@ -67,13 +94,18 @@ impl SmtStorageReader for MemoryStorage {
 
     /// Retrieves a single leaf node.
     fn get_leaf(&self, index: u64) -> StorageResult<Option<SmtLeaf>> {
-        Ok(self.leaves.get(&index).cloned())
+        #[cfg(test)]
+        self.check_failure(StorageOp::GetLeaf)?;
+        let Some(leaf) = self.leaves.get(&index) else {
+            return Ok(None);
+        };
+        check_leaf(index, leaf)?;
+        Ok(Some(leaf.clone()))
     }
 
-    /// Retrieves multiple leaf nodes. Returns Ok(None) for indices not found.
+    /// Returns one leaf per requested index, using `None` for an absent row.
     fn get_leaves(&self, indices: &[u64]) -> StorageResult<Vec<Option<SmtLeaf>>> {
-        let leaves = indices.iter().map(|idx| self.leaves.get(idx).cloned()).collect();
-        Ok(leaves)
+        indices.iter().map(|&index| self.get_leaf(index)).collect()
     }
 
     /// Returns true if the storage has any leaves.
@@ -95,22 +127,13 @@ impl SmtStorageReader for MemoryStorage {
         Ok(subtrees)
     }
 
-    /// Retrieves a single inner node from a Subtree.
-    ///
-    /// This function is intended for accessing nodes within a Subtree, meaning
-    /// `index.depth()` must be greater than or equal to `IN_MEMORY_DEPTH`.
+    /// Returns the stored inner node at `index`, or `None` if it is absent.
     ///
     /// # Errors
-    /// - `StorageError::Unsupported`: If `index.depth() < IN_MEMORY_DEPTH`.
-    ///
-    /// Returns `Ok(None)` if the subtree or the specific inner node within it is not found.
+    /// Returns [`Unsupported`](super::StorageError::Unsupported) for depths outside
+    /// `IN_MEMORY_DEPTH..SMT_DEPTH`.
     fn get_inner_node(&self, index: NodeIndex) -> StorageResult<Option<InnerNode>> {
-        if index.depth() < IN_MEMORY_DEPTH {
-            return Err(StorageError::Unsupported(
-                "Cannot get inner node from upper part of the tree".into(),
-            ));
-        }
-        let subtree_root_index = Subtree::find_subtree_root(index);
+        let subtree_root_index = subtree_root_for_inner_node(index)?;
         Ok(self
             .subtrees
             .get(&subtree_root_index)
@@ -123,7 +146,10 @@ impl SmtStorageReader for MemoryStorage {
     fn iter_leaves(
         &self,
     ) -> StorageResult<Box<dyn Iterator<Item = StorageResult<(u64, SmtLeaf)>> + '_>> {
-        Ok(Box::new(self.leaves.iter().map(|(&k, v)| Ok((k, v.clone())))))
+        Ok(Box::new(self.leaves.iter().map(|(&index, leaf)| {
+            check_leaf(index, leaf)?;
+            Ok((index, leaf.clone()))
+        })))
     }
 
     /// Returns an iterator over all Subtrees in the storage.
@@ -172,10 +198,16 @@ impl SmtStorage for MemoryStorage {
     /// # Panics
     /// Panics in debug builds if `value` is `EMPTY_WORD`.
     fn insert_value(&mut self, index: u64, key: Word, value: Word) -> StorageResult<Option<Word>> {
+        #[cfg(test)]
+        self.check_failure(StorageOp::InsertValue)?;
         debug_assert_ne!(value, EMPTY_WORD);
+        check_leaf_index(index, key.into())?;
 
         match self.leaves.get_mut(&index) {
-            Some(leaf) => Ok(leaf.insert(key, value)?),
+            Some(leaf) => {
+                check_leaf(index, leaf)?;
+                Ok(leaf.insert(key, value)?)
+            },
             None => {
                 self.leaves.insert(index, SmtLeaf::Single((key, value)));
                 Ok(None)
@@ -183,17 +215,17 @@ impl SmtStorage for MemoryStorage {
         }
     }
 
-    /// Removes a key-value pair from the leaf at the given `index`.
+    /// Removes `key` from the leaf at `index` and returns its previous value, or `None` if the
+    /// key is absent. Removing the last entry also removes the leaf.
     ///
-    /// - If the leaf at `index` exists and the `key` is found within that leaf, the key-value pair
-    ///   is removed, and the old `Word` value is returned in `Ok(Some(Word))`.
-    /// - If the leaf at `index` exists but the `key` is not found within that leaf, `Ok(None)` is
-    ///   returned (as `leaf.get_value(&key)` would be `None`).
-    /// - If the leaf at `index` does not exist, `Ok(None)` is returned, as no value could be
-    ///   removed.
+    /// # Errors
+    /// Returns an error if `key` maps to another index or if the stored leaf is invalid for this
+    /// index.
     fn remove_value(&mut self, index: u64, key: Word) -> StorageResult<Option<Word>> {
+        check_leaf_index(index, key.into())?;
         let old_value = match self.leaves.entry(index) {
             MapEntry::Occupied(mut entry) => {
+                check_leaf(index, entry.get())?;
                 let (old_value, is_empty) = entry.get_mut().remove(key);
                 if is_empty {
                     entry.remove();
@@ -210,13 +242,29 @@ impl SmtStorage for MemoryStorage {
     ///
     /// If a leaf at a given index already exists, it is overwritten.
     fn set_leaves(&mut self, leaves_map: Map<u64, SmtLeaf>) -> StorageResult<()> {
-        self.leaves.extend(leaves_map);
+        #[cfg(test)]
+        self.check_failure(StorageOp::SetLeaves)?;
+        for (&index, leaf) in &leaves_map {
+            check_leaf(index, leaf)?;
+        }
+        for (index, leaf) in leaves_map {
+            match nonempty_leaf(leaf) {
+                Some(leaf) => self.leaves.insert(index, leaf),
+                None => self.leaves.remove(&index),
+            };
+        }
         Ok(())
     }
 
     /// Removes a single leaf node.
     fn remove_leaf(&mut self, index: u64) -> StorageResult<Option<SmtLeaf>> {
-        Ok(self.leaves.remove(&index))
+        match self.leaves.entry(index) {
+            MapEntry::Occupied(entry) => {
+                check_leaf(index, entry.get())?;
+                Ok(Some(entry.remove()))
+            },
+            MapEntry::Vacant(_) => Ok(None),
+        }
     }
 
     /// Sets a single Subtree (representing deep nodes) by its root NodeIndex.
@@ -233,6 +281,8 @@ impl SmtStorage for MemoryStorage {
     /// If a subtree with a given root NodeIndex already exists, it is overwritten.
     /// Assumes `subtree.root_index().depth() >= IN_MEMORY_DEPTH` for all subtrees in the vector.
     fn set_subtrees(&mut self, subtrees_vec: Vec<Subtree>) -> StorageResult<()> {
+        #[cfg(test)]
+        self.check_failure(StorageOp::SetSubtrees)?;
         self.subtrees
             .extend(subtrees_vec.into_iter().map(|subtree| (subtree.root_index(), subtree)));
         Ok(())
@@ -244,27 +294,18 @@ impl SmtStorage for MemoryStorage {
         Ok(())
     }
 
-    /// Sets a single inner node within a Subtree.
-    ///
-    /// - `index.depth()` must be greater than or equal to `IN_MEMORY_DEPTH`.
-    /// - If the target Subtree does not exist, it is created.
-    /// - The `node` is then inserted into the Subtree.
-    ///
-    /// Returns the `InnerNode` that was previously at this `index`, if any.
+    /// Stores an inner node at `index` and returns the previous node, if any.
+    /// Creates the containing subtree if needed.
     ///
     /// # Errors
-    /// - `StorageError::Unsupported`: If `index.depth() < IN_MEMORY_DEPTH`.
+    /// Returns [`Unsupported`](super::StorageError::Unsupported) for depths outside
+    /// `IN_MEMORY_DEPTH..SMT_DEPTH`.
     fn set_inner_node(
         &mut self,
         index: NodeIndex,
         node: InnerNode,
     ) -> StorageResult<Option<InnerNode>> {
-        if index.depth() < IN_MEMORY_DEPTH {
-            return Err(StorageError::Unsupported(
-                "Cannot set inner node in upper part of the tree".into(),
-            ));
-        }
-        let subtree_root_index = Subtree::find_subtree_root(index);
+        let subtree_root_index = subtree_root_for_inner_node(index)?;
         let mut subtree = self
             .subtrees
             .remove(&subtree_root_index)
@@ -274,23 +315,14 @@ impl SmtStorage for MemoryStorage {
         Ok(old_node)
     }
 
-    /// Removes a single inner node from a Subtree.
-    ///
-    /// - `index.depth()` must be greater than or equal to `IN_MEMORY_DEPTH`.
-    /// - If the Subtree becomes empty after removing the node, the Subtree itself is removed from
-    ///   storage.
-    ///
-    /// Returns the `InnerNode` that was removed, if any.
+    /// Removes the inner node at `index` and returns it if present.
+    /// Removes the containing subtree if it becomes empty.
     ///
     /// # Errors
-    /// - `StorageError::Unsupported`: If `index.depth() < IN_MEMORY_DEPTH`.
+    /// Returns [`Unsupported`](super::StorageError::Unsupported) for depths outside
+    /// `IN_MEMORY_DEPTH..SMT_DEPTH`.
     fn remove_inner_node(&mut self, index: NodeIndex) -> StorageResult<Option<InnerNode>> {
-        if index.depth() < IN_MEMORY_DEPTH {
-            return Err(StorageError::Unsupported(
-                "Cannot remove inner node from upper part of the tree".into(),
-            ));
-        }
-        let subtree_root_index = Subtree::find_subtree_root(index);
+        let subtree_root_index = subtree_root_for_inner_node(index)?;
 
         let inner_node: Option<InnerNode> =
             self.subtrees.remove(&subtree_root_index).and_then(|mut subtree| {
@@ -303,18 +335,38 @@ impl SmtStorage for MemoryStorage {
         Ok(inner_node)
     }
 
-    /// Applies a set of updates atomically to the storage.
+    /// Applies the leaf and subtree updates atomically.
     ///
-    /// This method handles updates to:
-    /// - Leaves: Inserts new or updated leaves, removes specified leaves.
-    /// - Subtrees: Inserts new or updated subtrees, removes specified subtrees.
+    /// # Errors
+    /// Returns [`StorageError::Unsupported`] if a leaf or subtree belongs to another index, or
+    /// [`StorageError::Leaf`] if a multiple-entry leaf is invalid.
     fn apply(&mut self, updates: StorageUpdates) -> StorageResult<()> {
+        #[cfg(test)]
+        self.check_failure(StorageOp::Apply)?;
+
         let StorageUpdateParts {
             leaf_updates,
             subtree_updates,
             leaf_count_delta: _,
             entry_count_delta: _,
         } = updates.into_parts();
+
+        // Check all addresses before writing to either map.
+        for (&index, leaf) in &leaf_updates {
+            if let Some(leaf) = leaf {
+                check_leaf(index, leaf)?;
+            }
+        }
+        for update in &subtree_updates {
+            if let SubtreeUpdate::Store { index, subtree } = update
+                && subtree.root_index() != *index
+            {
+                return Err(StorageError::Unsupported(format!(
+                    "subtree rooted at {:?} cannot be stored at {index:?}",
+                    subtree.root_index()
+                )));
+            }
+        }
 
         for (index, leaf_opt) in leaf_updates {
             if let Some(leaf) = leaf_opt {

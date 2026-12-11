@@ -162,8 +162,8 @@
 //! };
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
-//! // Note: `with_entries` expects an EMPTY storage and performs an all-at-once build.
-//! // Prefer `insert_batch` for large bulk loads.
+//! // `with_entries` requires empty storage and collects the input in memory. For large inputs,
+//! // call `insert_batch` with smaller batches.
 //! let path = "/path/to/new-db";
 //! if std::path::Path::new(path).exists() {
 //!     std::fs::remove_dir_all(path)?;
@@ -243,10 +243,7 @@ use super::{
     EmptySubtreeRoots, InnerNode, InnerNodeInfo, LeafIndex, MerkleError, NodeIndex, NodeMutation,
     SMT_DEPTH, SmtLeaf, SmtProof, SparseMerkleTree, SparseMerkleTreeReader, Word,
 };
-use crate::{
-    EMPTY_WORD,
-    merkle::smt::{Map, full::concurrent::MutatedSubtreeLeaves},
-};
+use crate::EMPTY_WORD;
 
 mod error;
 pub use error::{LargeSmtError, LargeSmtResult};
@@ -291,29 +288,6 @@ pub(super) const ROOT_MEMORY_INDEX: usize = 1;
 
 /// Number of subtree levels below in-memory depth (16-64 in steps of 8).
 const NUM_SUBTREE_LEVELS: usize = 6;
-
-/// How many subtrees we buffer before flushing them to storage **during the
-/// SMT construction phase**.
-///
-/// * This constant is **only** used while building a fresh tree; incremental updates use their own
-///   per-batch sizing.
-/// * Construction is all-or-nothing: if the write fails we abort and rebuild from scratch, so we
-///   allow larger batches that maximise I/O throughput instead of fine-grained rollback safety.
-const CONSTRUCTION_SUBTREE_BATCH_SIZE: usize = 10_000;
-
-// TYPES
-// ================================================================================================
-
-/// Result of loading leaves from storage: (leaf indices, map of leaf index to leaf).
-type LoadedLeaves = (Vec<u64>, Map<u64, Option<SmtLeaf>>);
-
-/// Result of processing key-value pairs into mutated leaves for subtree building:
-/// - `MutatedSubtreeLeaves`: Leaves organized for parallel subtree building
-/// - `Map<u64, SmtLeaf>`: Map of leaf index to mutated leaf node (for storage updates)
-/// - `Map<Word, Word>`: Changed key-value pairs
-/// - `isize`: Leaf count delta
-/// - `isize`: Entry count delta
-type MutatedLeaves = (MutatedSubtreeLeaves, Map<u64, SmtLeaf>, Map<Word, Word>, isize, isize);
 
 // LargeSmt
 // ================================================================================================
@@ -363,10 +337,6 @@ impl<S: SmtStorageReader> LargeSmt<S> {
     /// The root of an empty tree.
     pub const EMPTY_ROOT: Word = *EmptySubtreeRoots::entry(SMT_DEPTH, 0);
 
-    /// Subtree depths for the subtrees stored in storage.
-    #[cfg(feature = "rocksdb")]
-    pub(crate) const SUBTREE_DEPTHS: [u8; 6] = [56, 48, 40, 32, 24, 16];
-
     // PUBLIC ACCESSORS
     // --------------------------------------------------------------------------------------------
 
@@ -396,18 +366,27 @@ impl<S: SmtStorageReader> LargeSmt<S> {
         self.entry_count
     }
 
-    /// Returns the leaf to which `key` maps
+    /// Returns the leaf to which `key` maps.
+    ///
+    /// # Panics
+    /// Panics if storage fails to read the leaf.
     pub fn get_leaf(&self, key: &Word) -> SmtLeaf {
         <Self as SparseMerkleTreeReader<SMT_DEPTH>>::get_leaf(self, key)
     }
 
-    /// Returns the value associated with `key`
+    /// Returns the value associated with `key`, or [`EMPTY_WORD`] if the key is absent.
+    ///
+    /// # Panics
+    /// Panics if storage fails to read the leaf.
     pub fn get_value(&self, key: &Word) -> Word {
         <Self as SparseMerkleTreeReader<SMT_DEPTH>>::get_value(self, key)
     }
 
     /// Returns an opening of the leaf associated with `key`. Conceptually, an opening is a Merkle
     /// path to the leaf, as well as the leaf itself.
+    ///
+    /// # Panics
+    /// Panics if storage fails to read the leaf or its subtrees.
     pub fn open(&self, key: &Word) -> SmtProof {
         <Self as SparseMerkleTreeReader<SMT_DEPTH>>::open(self, key)
     }
@@ -470,11 +449,8 @@ impl<S: SmtStorageReader> LargeSmt<S> {
 
     /// Returns an iterator over the inner nodes of this [`LargeSmt`].
     ///
-    /// The returned iterator is fallible: each item is a [`LargeSmtResult`] so storage errors
-    /// from the underlying inner node iterator are propagated while flattening leaf entries.
-    ///
-    /// # Errors
-    /// Returns an error if the storage backend fails during iteration setup.
+    /// The iterator visits the in-memory nodes first. It yields a storage error if it cannot
+    /// open the subtree iterator or read a stored subtree.
     pub fn inner_nodes(
         &self,
     ) -> LargeSmtResult<impl Iterator<Item = LargeSmtResult<InnerNodeInfo>> + '_> {
@@ -486,8 +462,8 @@ impl<S: SmtStorageReader> LargeSmt<S> {
 
     /// Returns the inner node at the given index.
     ///
-    /// For in-memory depths (< 24), reads from the flat in-memory array.
-    /// For deeper nodes, reads from storage.
+    /// Reads from the in-memory array when `index.depth() < IN_MEMORY_DEPTH` and from storage
+    /// otherwise.
     pub(crate) fn get_inner_node(&self, index: NodeIndex) -> InnerNode {
         <Self as SparseMerkleTreeReader<SMT_DEPTH>>::get_inner_node(self, index)
     }
@@ -550,8 +526,9 @@ impl<S: SmtStorage> LargeSmt<S> {
     /// updating the root itself.
     ///
     /// # Errors
-    /// Returns an error if inserting the key-value pair would exceed
-    /// [`MAX_LEAF_ENTRIES`](super::MAX_LEAF_ENTRIES) (1024 entries) in the leaf.
+    /// Returns [`MerkleError::TooManyLeafEntries`] if the leaf would exceed
+    /// [`MAX_LEAF_ENTRIES`](super::MAX_LEAF_ENTRIES), or [`MerkleError::InternalError`] if
+    /// storage fails to read or write the update. The tree is unchanged on error.
     pub fn insert(&mut self, key: Word, value: Word) -> Result<Word, MerkleError> {
         <Self as SparseMerkleTree<SMT_DEPTH>>::insert(self, key, value)
     }

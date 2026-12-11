@@ -450,7 +450,7 @@ fn rejects_log_blowup_mismatch() {
         Preprocessed::build(ps.statement(), &build_config).expect("has preprocessed");
 
     let mut proving_config = test_config();
-    proving_config.pcs = PcsParams::new(2, 2, 2, 0, 0, 2, 0).expect("valid PCS params");
+    proving_config.pcs = PcsParams::new(2, 2, 2, 2).expect("valid PCS params");
     let result = ProverInstance::new(&proving_config, ps, Some(&preprocessed));
     assert!(
         matches!(

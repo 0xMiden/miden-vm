@@ -136,11 +136,8 @@ where
         "num_queries must be between 2 and the LDE domain size"
     );
 
-    let params = FriParams {
-        fold: FRI_FOLD_ARITY_4,
-        log_final_degree,
-        folding_pow_bits: 0,
-    };
+    let params = FriParams { fold: FRI_FOLD_ARITY_4, log_final_degree };
+    let folding = crate::grinding::FoldingGrinding::uniform(0);
     let mut rng = SmallRng::seed_from_u64(seed);
 
     // Evaluations of a random polynomial on the LDE domain, in bit-reversed order.
@@ -165,8 +162,9 @@ where
 
     // Run the FRI commit and query phases, writing the proof to the transcript.
     let mut channel = ProverTranscript::new(challenger.clone());
-    let fri_polys = FriPolys::<F, EF, _>::new(&params, lmcs, &domain, evals.clone(), &mut channel);
-    fri_polys.prove_queries(&params, lmcs, tree_indices.clone(), &mut channel);
+    let fri_polys =
+        FriPolys::<F, EF, _>::new(params, &folding, lmcs, &domain, evals.clone(), &mut channel);
+    fri_polys.prove_queries(params, lmcs, tree_indices.clone(), &mut channel);
     let (_digest, transcript) = channel.finalize();
 
     // Verify the proof before exporting it as test vectors. The verifier consumes a fresh view of
@@ -179,10 +177,10 @@ where
         })
         .collect();
     let mut verify_channel = VerifierTranscript::from_data(challenger.clone(), &transcript);
-    let oracle = FriOracle::<F, EF, L>::new(&params, &domain, &mut verify_channel)
+    let oracle = FriOracle::<F, EF, L>::new(params, &folding, &domain, &mut verify_channel)
         .expect("FRI verifier should read the commit phase");
     oracle
-        .test_low_degree(lmcs, &params, initial_evals, tree_indices.clone(), &mut verify_channel)
+        .test_low_degree(lmcs, params, initial_evals, tree_indices.clone(), &mut verify_channel)
         .expect("generated FRI proof should verify");
     verify_channel
         .finalize()
@@ -190,7 +188,7 @@ where
 
     // Re-parse the transcript: commit-phase data first, then the per-round batch openings.
     let mut channel = VerifierTranscript::from_data(challenger.clone(), &transcript);
-    let proof = FriProof::<F, EF, _>::read_from_channel(&params, &domain, &mut channel)
+    let proof = FriProof::<F, EF, _>::read_from_channel(params, &folding, &domain, &mut channel)
         .expect("commit phase should re-parse");
 
     let mut round_openings = Vec::new();

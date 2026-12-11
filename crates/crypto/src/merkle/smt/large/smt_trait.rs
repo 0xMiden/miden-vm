@@ -44,25 +44,15 @@ impl<S: SmtStorageReader> SparseMerkleTreeReader<SMT_DEPTH> for LargeSmt<S> {
     }
 
     fn get_value(&self, key: &Self::Key) -> Self::Value {
-        let leaf_pos = LeafIndex::<SMT_DEPTH>::from(*key);
-        match self.storage.get_leaf(leaf_pos.position()) {
-            Ok(Some(leaf)) => leaf.get_value(key).unwrap_or_default(),
-            Ok(None) => EMPTY_WORD,
-            Err(_) => {
-                panic!("Storage error during get_leaf in get_value");
-            },
-        }
+        self.get_leaf(key).get_value(key).unwrap_or_default()
     }
 
     fn get_leaf(&self, key: &Word) -> Self::Leaf {
-        let leaf_pos = LeafIndex::<SMT_DEPTH>::from(*key).position();
-        match self.storage.get_leaf(leaf_pos) {
-            Ok(Some(leaf)) => leaf,
-            Ok(None) => SmtLeaf::new_empty((*key).into()),
-            Err(_) => {
-                panic!("Storage error during get_leaf in get_leaf");
-            },
-        }
+        let index = Self::key_to_leaf_index(key);
+        self.storage
+            .get_leaf(index.position())
+            .expect("failed to read SMT leaf")
+            .unwrap_or_else(|| SmtLeaf::new_empty(index))
     }
 
     fn hash_leaf(leaf: &Self::Leaf) -> Word {
@@ -209,15 +199,12 @@ impl<S: SmtStorage> SparseMerkleTree<SMT_DEPTH> for LargeSmt<S> {
     }
 
     fn insert(&mut self, key: Self::Key, value: Self::Value) -> Result<Self::Value, MerkleError> {
-        let old_value = self.get_value(&key);
-        // if the old value and new value are the same, there is nothing to update
-        if value == old_value {
-            return Ok(value);
+        let index = Self::key_to_leaf_index(&key).position();
+        let leaf = self.storage.get_leaf(index).map_err(LargeSmtError::from)?;
+        let old_value = leaf.as_ref().and_then(|leaf| leaf.get_value(&key)).unwrap_or(EMPTY_WORD);
+        if value != old_value {
+            self.insert_batch_with_leaves(vec![(key, value)], Map::from([(index, leaf)]))?;
         }
-
-        let mutations = self.compute_mutations([(key, value)])?;
-        self.apply_mutations(mutations).expect("Failed to apply mutations in insert");
-
         Ok(old_value)
     }
 
@@ -234,9 +221,7 @@ impl<S: SmtStorage> SparseMerkleTree<SMT_DEPTH> for LargeSmt<S> {
                 Err(StorageError::Leaf(SmtLeafError::TooManyLeafEntries { actual })) => {
                     Err(MerkleError::TooManyLeafEntries { actual })
                 },
-                Err(_) => {
-                    panic!("Storage error during insert_value");
-                },
+                Err(err) => Err(LargeSmtError::from(err).into()),
             }
         } else {
             Ok(self.storage.remove_value(index, key).map_err(LargeSmtError::from)?)

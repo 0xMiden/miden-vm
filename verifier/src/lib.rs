@@ -829,7 +829,8 @@ mod tests {
 
     #[test]
     fn eidos_preprocessed_commitment_matches_fixed_table() {
-        let config = eidos_config(config::pcs_params(), config::RELATION_DIGEST);
+        let config =
+            eidos_config(config::pcs_params(), config::grinding(), config::RELATION_DIGEST);
         let statement = Statement::<Felt, QuadFelt, MidenMultiAir>::new(
             MidenMultiAir::new(),
             vec![(0, vec![Felt::ZERO; miden_air::vm::NUM_PUBLIC_VALUES])],

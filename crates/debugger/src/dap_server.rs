@@ -55,7 +55,7 @@ fn run_on_listener(config: Box<DebuggerConfig>, listener: TcpListener) -> Result
         })?;
     }
 
-    let executor = DapExecutor::new(inputs.inputs, inputs.advice_inputs, inputs.options);
+    let executor = DapExecutor::new(inputs.inputs, inputs.advice_inputs, inputs.options)?;
     executor
         .execute_on_listener(program, &mut host, listener)
         .map(|_| ())
@@ -76,7 +76,7 @@ impl StandaloneDapHost {
     fn load_library(
         &mut self,
         lib: impl Into<HostLibrary>,
-    ) -> Result<(), miden_processor::ExecutionError> {
+    ) -> Result<(), miden_processor::HostError> {
         self.inner.load_library(lib)
     }
 

@@ -67,7 +67,7 @@ mod tests {
         )
         .unwrap();
         let params = air_config::pcs_params();
-        let config = eidos_config(params, air_config::RELATION_DIGEST);
+        let config = eidos_config(params, air_config::grinding(), air_config::RELATION_DIGEST);
         let cached = std::thread::scope(|scope| {
             let handles = core::array::from_fn::<_, 4, _>(|_| {
                 scope.spawn(|| cached_preprocessed_setup(&statement, &config).unwrap())
@@ -85,13 +85,11 @@ mod tests {
             params.log_blowup() + 1,
             params.log_folding_arity(),
             params.log_final_degree(),
-            params.folding_pow_bits(),
-            params.deep_pow_bits(),
             params.num_queries(),
-            params.query_pow_bits(),
         )
         .unwrap();
-        let larger_config = eidos_config(larger_params, air_config::RELATION_DIGEST);
+        let larger_config =
+            eidos_config(larger_params, air_config::grinding(), air_config::RELATION_DIGEST);
         let larger = cached_preprocessed_setup(&statement, &larger_config).unwrap();
         assert!(!Arc::ptr_eq(&cached, &larger));
         assert_ne!(cached.commitment(), larger.commitment());

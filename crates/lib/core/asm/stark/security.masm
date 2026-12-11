@@ -74,8 +74,9 @@ end
 #!   level = min(query, lookup, deep).
 #!
 #! The native report also includes constraint composition, out-of-domain evaluation, FRI folding,
-#! and the field/hash cap. The bounds checked here keep those four terms above lookup. Lifted STARK
-#! applies grinding before DEEP, FRI folding, and query sampling. Lookup grinding must be zero.
+#! and the field/hash cap. The bounds checked here keep those four terms above lookup. The
+#! recursive verifiers accept grinding before DEEP, FRI folding, and query sampling. They require
+#! zero difficulty before the auxiliary, constraint-composition, and OOD challenges.
 #!
 #! # Query term
 #!
@@ -170,7 +171,7 @@ end
 pub proc compute_conjectured_security_level(descriptor: types::StackSecurityDescriptor) -> u32
     # Check the estimator envelope for the u32 fields supplied by a successful MVM or PVM
     # verifier. These comparisons do not establish the u32 ranges themselves.
-    # Lifted STARK has no grinding step before lookup-challenge sampling.
+    # The recursive verifiers require zero difficulty before the auxiliary (lookup) challenges.
     assertz.err="lookup grinding must be zero"
     dup eq.0 assertz.err="num_composed_constraints must be positive"
     u32lte.MAX_COMPOSED_CONSTRAINTS assert.err="num_composed_constraints exceeds the estimator envelope"

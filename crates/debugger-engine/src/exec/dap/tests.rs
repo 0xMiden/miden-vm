@@ -6,7 +6,7 @@ use miden_core::{
     events::{EventId, EventName},
 };
 use miden_debug_types::{ByteIndex, Location, SourceManagerExt, Uri};
-use miden_processor::{Processor, event::EventHandler};
+use miden_processor::{Processor, ProcessorError, event::EventHandler};
 
 use super::*;
 use crate::exec::{DebuggerHost, EventMutationRecorder};
@@ -47,10 +47,10 @@ fn dap_wrapper_preserves_forest_lookup_errors() {
     let mut host = LoaderHost;
     let mut wrapper = DapHostWrapper::new(&mut host, None, Some(forests.clone()));
     let error = poll_immediately(Processor::new(&program).execute().run(&mut wrapper)).unwrap_err();
-    let ExecutionError::MastForestError { error, .. } = error else {
+    let ProcessorError::MastForestLoad { source, .. } = error.kind() else {
         panic!("expected the store error");
     };
-    assert!(error.downcast_ref::<std::io::Error>().is_some());
+    assert!(source.downcast_ref::<std::io::Error>().is_some());
     assert!(forests.snapshot().is_empty());
 }
 
@@ -76,11 +76,11 @@ fn trace_handler_errors_preserve_the_registered_name_through_dap() {
     let error =
         poll_immediately(Processor::new(&package.unwrap_program()).execute().run(&mut wrapper))
             .expect_err("the trace handler must reject execution");
-    let ExecutionError::EventError { event_id, event_name, error, .. } = error else {
+    let ProcessorError::Event { event_id, event_name, source: error } = error.kind() else {
         panic!("unexpected execution error: {error:?}");
     };
-    assert_eq!(event_id, name.to_event_id());
-    assert_eq!(event_name, Some(name));
+    assert_eq!(*event_id, name.to_event_id());
+    assert_eq!(event_name.as_ref(), Some(&name));
     assert_eq!(error.to_string(), "trace rejected");
 }
 
@@ -275,7 +275,8 @@ fn dap_config_recorder_is_shared_with_the_executor() {
         StackInputs::new(&[]).unwrap(),
         AdviceInputs::default(),
         ExecutionOptions::default(),
-    );
+    )
+    .unwrap();
     executor.record_event_mutations().record(vec![]);
 
     assert_eq!(
@@ -283,6 +284,21 @@ fn dap_config_recorder_is_shared_with_the_executor() {
         1,
         "recording through the executor must be visible through the config handle"
     );
+}
+
+#[test]
+fn dap_rejects_invalid_advice_before_attach() {
+    let result = DapExecutor::new(
+        StackInputs::default(),
+        AdviceInputs::default(),
+        ExecutionOptions::default().with_max_advice_size_bytes(0),
+    );
+    assert!(matches!(
+        result.map_err(ExecutionError::into_kind),
+        Err(ProcessorError::Advice(
+            miden_processor::advice::AdviceError::SizeBudgetExceeded { .. }
+        ))
+    ));
 }
 
 #[test]

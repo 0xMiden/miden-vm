@@ -30,6 +30,7 @@ fn random_quotient_evals(n: usize, d: usize, seed: u64) -> Vec<gl::QuadFelt> {
 fn bench_quotient_commit(c: &mut Criterion) {
     let config = GenericStarkConfig::new(
         QC_PCS_PARAMS,
+        miden_stark::grinding::GrindingSchedule::NONE,
         gl::test_lmcs(),
         Radix2DitParallel::default(),
         gl::test_challenger(),

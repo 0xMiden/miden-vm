@@ -18,8 +18,8 @@ const MAX_AUX_INPUTS = 0
 const NUM_AUX_INPUTS = 0
 const NUM_CHIPLETS = 12
 
-# The shape stream ends on an Eidos block boundary, so no shape value remains buffered.
-const BUFFERED_SHAPE_VALUE_COUNT = 0
+# The 20-felt statement-and-shape stream leaves four values in the eight-felt Eidos buffer.
+const BUFFERED_SHAPE_VALUE_COUNT = 4
 
 #! Stores the deferred root as the PVM's four base-field public values.
 #!
@@ -45,19 +45,19 @@ end
 #!    `max_aux_inputs` and `aux_inputs.len()`;
 #! 2. instance shape `[12, h0, ..., h11]` in `ChipletAir::all()` order.
 #!
-#! The trusted preprocessed commitment is already buffered by `random_coin::init_seed`; with this
-#! 20-felt statement-and-shape stream, the combined 24 felts perform three Eidos compressions and
-#! leave no felts buffered. The generic verifier appends the main commitment and flushes before
-#! sampling, exactly matching the Rust challenger.
+#! `random_coin::init_seed` absorbs the protocol parameters and trusted preprocessed commitment,
+#! leaving an empty input buffer. This 20-felt stream performs two Eidos compressions and leaves
+#! four felts buffered. The generic verifier appends the main commitment and flushes before
+#! sampling, matching the Rust challenger.
 #!
-#! Precondition: random-coin input_len is four after protocol parameters and the trusted setup.
-#! Postcondition: random-coin input_len is zero; output_len is zero.
+#! Precondition: random-coin input_len is zero after protocol parameters and the trusted setup.
+#! Postcondition: random-coin input_len is four; output_len is zero.
 #!
 #! Inputs:  [...]
 #! Outputs: [...]
 pub proc process_public_inputs()
     mem_load.RANDOM_COIN_INPUT_LENGTH_PTR
-    push.4 assert_eq.err="PVM process_public_inputs: preprocessed commitment is not buffered"
+    assertz.err="PVM process_public_inputs: input buffer is not empty"
 
     # Observe consecutive words of the statement-and-shape stream through the streaming API.
     mem_load.PUBLIC_INPUT_2_C0_PTR

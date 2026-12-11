@@ -41,10 +41,11 @@ pub use miden_processor as processor;
 pub use miden_processor::{
     BaseHost, DefaultHost, Execute, ExecutionError, ExecutionOptions, ExecutionOutput,
     ExecutionPlan, ExecutionSession, ExecutionWitness, FutureMaybeSend, HaltedExecution, Host,
-    Memory, PackageSourceDebugContext, Processor, RecordWitness, StepStatus, SyncHost,
-    WitnessOutput, advice, crypto, field, serde, trace, utils,
+    HostError, Memory, PackageSourceDebugContext, Processor, ProcessorError, ProgramExecutor,
+    RecordWitness, StepStatus, SyncHost, TraceGenerationError, WitnessOutput, advice, crypto,
+    field, serde, trace, utils,
 };
-pub use miden_prover::{PrecompileProvingError, Prover, ProverError};
+pub use miden_prover::{PrecompileProvingError, Prover, ProverError, VmProvingError};
 #[cfg(feature = "masm")]
 pub use miden_verifier::MasmVerificationError;
 pub use miden_verifier::{

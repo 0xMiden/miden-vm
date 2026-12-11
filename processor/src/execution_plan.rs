@@ -10,10 +10,10 @@ use miden_core::mast::MastForest;
 use self::private::ExecutionMode;
 use crate::{
     AdviceInputs, AdviceProvider, ExecutionClaim, ExecutionError, ExecutionOptions,
-    ExecutionOutput, ExecutionWitness, FastProcessor, Host, KernelDescriptor,
-    PackageSourceDebugContext, ProcessorState, Program, ProgramInfo, ResumeContext, StackInputs,
-    StackOutputs, SyncHost, Word,
-    errors::MapExecErrNoCtx,
+    ExecutionOutput, ExecutionWitness, FastProcessor, FutureMaybeSend, Host, KernelDescriptor,
+    PackageSourceDebugContext, ProcessorError, ProcessorState, Program, ProgramInfo, ResumeContext,
+    SessionUnavailableReason, StackInputs, StackOutputs, SyncHost, Word,
+    advice::AdviceError,
     fast::{NoopTracer, ResumeOutcome},
     trace::execution_tracer::ExecutionTracer,
     tracer::Tracer,
@@ -23,16 +23,15 @@ use crate::{
 ///
 /// Configuration setters retain raw inputs. Advice is validated against the final execution
 /// options when execution is prepared, run, or started, independently of setter order.
+/// A custom [`ProgramExecutor`] can consume the same configuration directly.
+#[non_exhaustive]
 pub struct Processor<'p> {
-    program: &'p Program,
-    inputs: ExecutionInputs,
-    source_context: Option<PackageSourceDebugContext<'p>>,
-}
-
-struct ExecutionInputs {
-    stack_inputs: StackInputs,
-    advice_inputs: AdviceInputs,
-    options: ExecutionOptions,
+    pub program: &'p Program,
+    pub stack_inputs: StackInputs,
+    pub advice_inputs: AdviceInputs,
+    pub options: ExecutionOptions,
+    /// Package debug information and the optional exact entrypoint occurrence.
+    pub source_context: Option<PackageSourceDebugContext<'p>>,
 }
 
 impl<'p> Processor<'p> {
@@ -40,27 +39,25 @@ impl<'p> Processor<'p> {
     pub fn new(program: &'p Program) -> Self {
         Self {
             program,
-            inputs: ExecutionInputs {
-                stack_inputs: StackInputs::default(),
-                advice_inputs: AdviceInputs::default(),
-                options: ExecutionOptions::default(),
-            },
+            stack_inputs: StackInputs::default(),
+            advice_inputs: AdviceInputs::default(),
+            options: ExecutionOptions::default(),
             source_context: None,
         }
     }
 
     pub fn with_stack_inputs(mut self, inputs: StackInputs) -> Self {
-        self.inputs.stack_inputs = inputs;
+        self.stack_inputs = inputs;
         self
     }
 
     pub fn with_advice(mut self, advice: AdviceInputs) -> Self {
-        self.inputs.advice_inputs = advice;
+        self.advice_inputs = advice;
         self
     }
 
     pub fn with_options(mut self, options: ExecutionOptions) -> Self {
-        self.inputs.options = options;
+        self.options = options;
         self
     }
 
@@ -73,11 +70,7 @@ impl<'p> Processor<'p> {
     where
         'p: 's,
     {
-        Processor {
-            program: self.program,
-            inputs: self.inputs,
-            source_context,
-        }
+        Processor { source_context, ..self }
     }
 
     /// Selects ordinary execution without replay recording. The plan produces an
@@ -94,7 +87,11 @@ impl<'p> Processor<'p> {
 
     fn with_mode<M: ExecutionMode>(self, mode: M) -> ExecutionPlan<'p, M> {
         ExecutionPlan {
-            processor: ProcessorSource::Inputs(self.inputs),
+            processor: ProcessorSource::Inputs {
+                stack_inputs: self.stack_inputs,
+                advice_inputs: self.advice_inputs,
+                options: self.options,
+            },
             program: self.program,
             source_context: self.source_context,
             mode,
@@ -102,22 +99,70 @@ impl<'p> Processor<'p> {
     }
 }
 
+/// An engine for ordinary program execution, such as a debugger or coverage collector.
+///
+/// Use [`FastProcessor`] for the default engine. Witness recording is selected separately via
+/// [`Processor::record_witness`].
+///
+/// ```
+/// use miden_processor::{ExecutionError, ExecutionOutput, Host, Processor, ProgramExecutor};
+///
+/// async fn execute<E: ProgramExecutor>(
+///     processor: Processor<'_>,
+///     host: &mut (impl Host + Send),
+/// ) -> Result<ExecutionOutput, ExecutionError> {
+///     let prepared = E::prepare(processor)?;
+///     E::run(prepared, host).await
+/// }
+/// ```
+pub trait ProgramExecutor {
+    /// Engine state that may borrow the program and its source context.
+    type Prepared<'p>;
+
+    /// Initializes the engine without invoking the host. Report initialization failures,
+    /// including invalid initial advice, here so callers can distinguish them from run errors.
+    fn prepare(processor: Processor<'_>) -> Result<Self::Prepared<'_>, ExecutionError>;
+
+    /// Runs the prepared program to completion. Respect the requested source occurrence and
+    /// propagate [`ExecutionError`] intact, including its typed cause and source diagnostics.
+    fn run<H: Host + Send>(
+        prepared: Self::Prepared<'_>,
+        host: &mut H,
+    ) -> impl FutureMaybeSend<Result<ExecutionOutput, ExecutionError>>;
+}
+
+impl ProgramExecutor for FastProcessor {
+    type Prepared<'p> = ExecutionPlan<'p, Execute>;
+
+    fn prepare(processor: Processor<'_>) -> Result<Self::Prepared<'_>, ExecutionError> {
+        processor.execute().prepare()
+    }
+
+    fn run<H: Host + Send>(
+        prepared: Self::Prepared<'_>,
+        host: &mut H,
+    ) -> impl FutureMaybeSend<Result<ExecutionOutput, ExecutionError>> {
+        prepared.run(host)
+    }
+}
+
 // Keep an initialized machine inline so entering the shared pipeline adds no heap allocation.
 #[allow(clippy::large_enum_variant)]
 enum ProcessorSource {
-    Inputs(ExecutionInputs),
+    Inputs {
+        stack_inputs: StackInputs,
+        advice_inputs: AdviceInputs,
+        options: ExecutionOptions,
+    },
     Initialized(FastProcessor),
 }
 
 impl ProcessorSource {
-    fn into_processor(self) -> Result<FastProcessor, ExecutionError> {
+    fn into_processor(self) -> Result<FastProcessor, AdviceError> {
         match self {
-            Self::Inputs(inputs) => FastProcessor::new_with_options(
-                inputs.stack_inputs,
-                inputs.advice_inputs,
-                inputs.options,
-            )
-            .map_exec_err_no_ctx(),
+            Self::Inputs { stack_inputs, advice_inputs, options } => {
+                FastProcessor::new_with_options(stack_inputs, advice_inputs, options)
+            },
             Self::Initialized(processor) => Ok(processor),
         }
     }
@@ -143,7 +188,9 @@ impl<'p, M: ExecutionMode> ExecutionPlan<'p, M> {
         mode: M,
     ) -> Result<Self, ExecutionError> {
         if u32::from(processor.state().clock()) != 0 {
-            return Err(ExecutionError::Internal("an execution plan requires a fresh processor"));
+            return Err(
+                ProcessorError::Internal("an execution plan requires a fresh processor").into()
+            );
         }
         Ok(Self {
             processor: ProcessorSource::Initialized(processor),
@@ -254,18 +301,19 @@ impl StepStatus {
 
 enum SessionState {
     Ready(ResumeContext),
-    Busy,
+    Unavailable(SessionUnavailableReason),
     Finished {
         stack: StackOutputs,
         kernel: KernelDescriptor,
     },
-    Failed,
 }
 
 /// A resumable execution retaining its continuation context and recorder.
 ///
 /// The session owns the VM context prepared at startup. Dropping an in-flight async step or drive
-/// leaves the session busy and prevents further execution. The VM state remains inspectable.
+/// prevents further execution. The VM state remains inspectable. A subsequent step or drive
+/// reports [`SessionUnavailableReason::Interrupted`]. If execution returned an error, subsequent
+/// attempts report [`SessionUnavailableReason::PreviouslyFailed`].
 ///
 /// Only a [`HaltedExecution`] can export the selected artifact with `finish`.
 ///
@@ -311,17 +359,18 @@ impl<M: ExecutionMode> ExecutionSession<M> {
     }
 
     fn before_step(&mut self) -> Result<Option<ResumeContext>, ExecutionError> {
-        match core::mem::replace(&mut self.state, SessionState::Busy) {
+        match core::mem::replace(
+            &mut self.state,
+            SessionState::Unavailable(SessionUnavailableReason::Interrupted),
+        ) {
             SessionState::Ready(context) => Ok(Some(context)),
             finished @ SessionState::Finished { .. } => {
                 self.state = finished;
                 Ok(None)
             },
-            SessionState::Busy | SessionState::Failed => {
-                self.state = SessionState::Failed;
-                Err(ExecutionError::Internal(
-                    "execution session failed or a previous step was cancelled",
-                ))
+            SessionState::Unavailable(reason) => {
+                self.state = SessionState::Unavailable(reason);
+                Err(ProcessorError::SessionUnavailable(reason).into())
             },
         }
     }
@@ -340,7 +389,7 @@ impl<M: ExecutionMode> ExecutionSession<M> {
                 Ok(StepStatus::Finished)
             },
             Err(error) => {
-                self.state = SessionState::Failed;
+                self.state = SessionState::Unavailable(SessionUnavailableReason::PreviouslyFailed);
                 Err(error)
             },
         }

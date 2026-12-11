@@ -21,6 +21,7 @@ use thiserror::Error;
 
 use crate::{
     domain::LiftedDomain,
+    grinding::PcsGrinding,
     lmcs::{Lmcs, tree_indices::TreeIndices},
     pcs::{
         deep::{
@@ -70,7 +71,8 @@ pub(crate) struct CommitmentGroup<C> {
 /// `opened[group][matrix]` as a `RowMajorMatrix<EF>` with `N` rows
 /// (one per evaluation point), using the same widths that were passed in.
 pub(crate) fn verify<F, EF, L, Ch, const N: usize>(
-    params: &PcsParams,
+    params: PcsParams,
+    grinding: &PcsGrinding,
     lmcs: &L,
     commitments: &[CommitmentGroup<L::Commitment>],
     domain: &LiftedDomain<F>,
@@ -93,7 +95,7 @@ where
 
     // Construct verifier's DEEP oracle (observes evals, checks PoW, samples α/β)
     let (deep_oracle, evals) = DeepOracle::<F, EF, L>::new(
-        params.deep,
+        grinding.deep(),
         &eval_points,
         commitments.to_vec(),
         domain,
@@ -101,10 +103,10 @@ where
     )?;
 
     // Create FRI oracle (observes commitments + final poly, checks per-round PoW)
-    let fri_oracle = FriOracle::new(&params.fri, domain, channel)?;
+    let fri_oracle = FriOracle::new(params.fri, grinding.folding(), domain, channel)?;
 
     // Check query PoW witness and sample query indices
-    channel.grind(params.query_pow_bits())?;
+    channel.grind(grinding.query())?;
 
     // Sample query indices (domain indices). The LMCS tree is indexed by domain order.
     let sampled_indices_iter =
@@ -116,7 +118,7 @@ where
     let deep_evals = deep_oracle.open_batch(lmcs, &tree_indices, channel)?;
 
     // Test low-degree proximity for all queries at once
-    fri_oracle.test_low_degree(lmcs, &params.fri, deep_evals, tree_indices, channel)?;
+    fri_oracle.test_low_degree(lmcs, params.fri, deep_evals, tree_indices, channel)?;
 
     Ok(evals)
 }
@@ -128,7 +130,8 @@ where
 /// 2. Calls [`verify`] with aligned widths
 /// 3. Truncates returned evals back to original widths
 pub(crate) fn verify_aligned<F, EF, L, Ch, const N: usize>(
-    params: &PcsParams,
+    params: PcsParams,
+    grinding: &PcsGrinding,
     lmcs: &L,
     commitments: &[CommitmentGroup<L::Commitment>],
     domain: &LiftedDomain<F>,
@@ -151,7 +154,7 @@ where
         })
         .collect();
 
-    let evals = verify(params, lmcs, &aligned_commitments, domain, eval_points, channel)?;
+    let evals = verify(params, grinding, lmcs, &aligned_commitments, domain, eval_points, channel)?;
 
     // Truncate each matrix back to original widths, removing alignment padding.
     let truncated = evals

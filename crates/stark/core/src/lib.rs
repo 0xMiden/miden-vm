@@ -73,6 +73,7 @@ pub mod air;
 pub mod config;
 pub mod debug;
 pub(crate) mod domain;
+pub mod grinding;
 pub mod lmcs;
 pub mod lookup;
 pub mod memory;

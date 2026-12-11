@@ -53,6 +53,14 @@ impl FriFold {
         self.log_arity
     }
 
+    /// Number of full folds needed to reach the final coefficient bound, or `None` if the
+    /// last fold would have fewer coefficients available than its arity.
+    pub(crate) fn num_rounds(self, log_degree: u32, log_final_degree: u32) -> Option<usize> {
+        let log_arity = u32::from(self.log_arity);
+        let rounds = log_degree.saturating_sub(log_final_degree).div_ceil(log_arity);
+        (rounds <= log_degree / log_arity).then_some(rounds as usize)
+    }
+
     /// Fold evaluations from a slice of extension field elements.
     ///
     /// The slice must have exactly `arity()` elements.

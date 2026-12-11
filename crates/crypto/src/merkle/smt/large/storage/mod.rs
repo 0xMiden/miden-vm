@@ -4,11 +4,12 @@ use core::{
     ops::{Deref, DerefMut},
 };
 
+use super::{IN_MEMORY_DEPTH, SMT_DEPTH};
 use crate::{
     Word,
     merkle::{
         NodeIndex,
-        smt::{InnerNode, Map, SmtLeaf, large::subtree::Subtree},
+        smt::{InnerNode, LeafIndex, Map, SmtLeaf, large::subtree::Subtree},
     },
 };
 
@@ -24,6 +25,8 @@ pub use rocksdb::{
 };
 
 mod memory;
+#[cfg(test)]
+pub(super) use memory::StorageOp;
 pub use memory::{MemoryStorage, MemoryStorageSnapshot};
 
 mod updates;
@@ -45,6 +48,9 @@ pub type BoxedFallibleLeafIterator<'a> =
 ///
 /// All methods are expected to handle potential storage errors by returning a
 /// `Result<_, StorageError>`.
+///
+/// A leaf's index must match its storage row, and every key in the leaf must map to that index.
+/// Leaf reads, including snapshot reads and iteration, return an error on a mismatch.
 ///
 /// Implementations used as [`SmtStorage::Reader`] must be point-in-time snapshots. This is required
 /// because `LargeSmt::reader()` copies the in-memory portion of the tree and pairs it with the
@@ -73,7 +79,10 @@ pub trait SmtStorageReader: 'static + fmt::Debug + Send + Sync {
     /// will be `Some(SmtLeaf)` if found, or `None` if not found.
     fn get_leaves(&self, indices: &[u64]) -> StorageResult<Vec<Option<SmtLeaf>>>;
 
-    /// Returns true if the storage has any leaves.
+    /// Returns true if storage contains at least one leaf.
+    ///
+    /// Tree initialization uses this result to check the leaf count. Backends that cache the
+    /// count must check for stored leaves independently.
     ///
     /// # Errors
     /// Returns `StorageError` if the storage read operation fails.
@@ -101,7 +110,7 @@ pub trait SmtStorageReader: 'static + fmt::Debug + Send + Sync {
     ///
     /// # Errors
     ///
-    /// - [`StorageError::Backend`] if the backing storage cannot be accessed during the query.
+    /// Returns an error if the leaf or any requested subtree cannot be read at its index.
     fn get_leaf_and_subtrees(
         &self,
         leaf_index: u64,
@@ -121,8 +130,9 @@ pub trait SmtStorageReader: 'static + fmt::Debug + Send + Sync {
 
     /// Retrieves a single inner node from within a Subtree.
     ///
-    /// This method is intended for accessing nodes at depths greater than the in-memory horizon.
-    /// Returns `Ok(None)` if the containing Subtree or the specific inner node is not found.
+    /// The supported depths run from the first level below the in-memory portion of the tree
+    /// through the level directly above the leaves. Returns `Ok(None)` if the subtree or node
+    /// is absent.
     fn get_inner_node(&self, index: NodeIndex) -> StorageResult<Option<InnerNode>>;
 
     /// Returns an iterator over all `(logical_index, SmtLeaf)` pairs currently in storage.
@@ -229,7 +239,8 @@ impl<T: SmtStorageReader + ?Sized> SmtStorageReader for Box<T> {
 /// Sparse Merkle Tree storage backend with full read and write capabilities.
 ///
 /// This trait extends [`SmtStorageReader`] with the mutation operations required to persist changes
-/// to the SMT.
+/// to the SMT. When a write supplies a key or leaf along with its storage index, the backend must
+/// reject a mismatched index before changing any rows or counts.
 ///
 /// All methods are expected to handle potential storage errors by returning a
 /// `Result<_, StorageError>`.
@@ -260,15 +271,15 @@ pub trait SmtStorage: SmtStorageReader {
     ///
     /// # Errors
     /// Returns `StorageError` if the storage operation fails (e.g., backend database error,
-    /// insufficient space, serialization failures).
+    /// insufficient space, serialization failures). Adding a new key to a full leaf returns
+    /// [`StorageError::Leaf`].
     fn insert_value(&mut self, index: u64, key: Word, value: Word) -> StorageResult<Option<Word>>;
 
     /// Removes a key-value pair from the SMT leaf at the specified logical `index`.
     ///
     /// - If the `key` is found in the leaf at `index`, it is removed, and the old `Word` value is
     ///   returned.
-    /// - If the leaf at `index` does not exist, or if the `key` is not found within it, `Ok(None)`
-    ///   is returned.
+    /// - If `key` maps to `index` but the leaf or key is absent, returns `Ok(None)`.
     /// - If removing the entry causes the leaf to become empty, the behavior regarding the leaf
     ///   node itself (e.g., whether it's removed from storage) is implementation-dependent, but
     ///   counts should be updated.
@@ -287,7 +298,8 @@ pub trait SmtStorage: SmtStorageReader {
     ///
     /// For each entry in the `leaves` map, if a leaf at the given index already exists,
     /// it should be overwritten with the new `SmtLeaf` data.
-    /// If it does not exist, a new leaf is stored.
+    /// If it does not exist, a new leaf is stored. A leaf with no entries removes the leaf at its
+    /// index instead, so that storage keeps no empty leaves.
     ///
     /// Note: This only updates the leaves. Callers are responsible for recomputing and
     /// persisting the corresponding inner nodes.
@@ -410,4 +422,29 @@ impl<T: SmtStorage + ?Sized> SmtStorage for Box<T> {
     fn apply(&mut self, updates: StorageUpdates) -> StorageResult<()> {
         self.deref_mut().apply(updates)
     }
+}
+
+fn check_leaf(index: u64, leaf: &SmtLeaf) -> StorageResult<()> {
+    check_leaf_index(index, leaf.checked_index()?)
+}
+
+fn check_leaf_index(index: u64, leaf_index: LeafIndex<SMT_DEPTH>) -> StorageResult<()> {
+    if index != leaf_index.position() {
+        return Err(StorageError::Unsupported(format!(
+            "leaf index {} does not match storage index {index}",
+            leaf_index.position()
+        )));
+    }
+    Ok(())
+}
+
+/// Returns the root of the stored subtree containing the given inner node.
+fn subtree_root_for_inner_node(index: NodeIndex) -> StorageResult<NodeIndex> {
+    let depth = index.depth();
+    if !(IN_MEMORY_DEPTH..SMT_DEPTH).contains(&depth) {
+        return Err(StorageError::Unsupported(format!(
+            "inner node depth {depth} is outside the storage range {IN_MEMORY_DEPTH}..{SMT_DEPTH}"
+        )));
+    }
+    Ok(Subtree::find_subtree_root(index))
 }

@@ -1,10 +1,37 @@
 # Changelog
 
-## v1.0.0-rc.2 (Unreleased)
+## v1.0.0-rc.3 (Unreleased)
 
 #### Features
 
 - Added `Verifier::verify_masm` and `Verifier::verify_precompile_masm` to verify Eidos proofs in the processor with the `masm` feature.
+- Added `RocksDbStorage::recompute_counts` to repair stored leaf and entry counts ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
+- Restored `ProgramExecutor` for custom execution engines. Implement `prepare` to consume a configured `Processor` and `run` to execute it with a host. `FastProcessor` provides the default implementation ([#4316](https://github.com/0xMiden/miden-vm/pull/4316)).
+
+#### Changes
+
+- [BREAKING] Added native grinding before LogUp, constraint composition, and OOD sampling, plus per-fold FRI grinding. The MVM and PVM verifier roots changed ([#4278](https://github.com/0xMiden/miden-vm/pull/4278)).
+- [BREAKING] Pass a `GrindingSchedule` when constructing STARK configs or deriving proof security parameters. Custom configs implement `StarkConfig::grinding()`. Replace `observe_protocol_params` with `protocol_challenger(&config)` to initialize Miden transcripts. Miden's `security::ProtocolParams` now holds `log_final_degree`, moved from `ProofSecurityParameters`, adds `composition_pow_bits`, and replaces `folding_pow_bits` with `folding_grinding` ([#4278](https://github.com/0xMiden/miden-vm/pull/4278)).
+- [BREAKING] `miden-vm prove` now writes a deferred proof when the program uses precompiles. Its raw witness can disclose inputs from private advice. Use `prove-complete` to generate a fully STARK-backed proof. `verify` accepts either proof type, `verify-complete` requires a complete proof, and `verify-partial` requires a deferred proof and validates its witness. See [Complete and deferred proofs](docs/src/usage.md#complete-and-deferred-proofs) ([#4272](https://github.com/0xMiden/miden-vm/pull/4272)).
+- [BREAKING] Configure `miden-vm` with `miden-vm.toml`, `--config PATH` and repeatable `--set KEY=VALUE`. Execution and proving limits, display settings and bundle release mode replace their dedicated flags. The CLI now uses Eidos for proving by default. Set `proving.hasher = "blake3-256"` to keep the former hash selection. See the [migration table](docs/src/usage.md#migrating-command-lines) ([#4272](https://github.com/0xMiden/miden-vm/pull/4272)).
+- [BREAKING] `DapExecutor::new` now returns `Result<Self, ExecutionError>` and initializes the VM before a debugger client attaches ([#4316](https://github.com/0xMiden/miden-vm/pull/4316)).
+
+#### Fixes
+
+- [BREAKING] At some trace heights, the last full FRI fold enforced a weaker degree bound than the trace required. Proving, verification, and proof parsing now reject those heights with `FoldingExceedsDegree`, replacing the constructor's `FinalDegreeUnreachable` check. Both deployed presets satisfy `PcsParams::supports_every_trace_height` ([#4278](https://github.com/0xMiden/miden-vm/pull/4278)).
+- Fixed `Forest::with_height` panicking with a misleading size message for heights its docs called valid. The bound now matches `Forest::MAX_LEAVES`: heights above 31 on 64-bit targets (30 on 32-bit) panic with a message naming the height bound ([#4262](https://github.com/0xMiden/miden-vm/pull/4262)).
+- Fixed RocksDB leaf and entry counts for partial bulk writes, leaf removals, single-key edits involving stored zero values, and incremental batches. Storage writes treat a leaf with no entries as a removal. `RocksDbStorage::apply` rejects count underflow and overflow before writing ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
+- Fixed `RocksDbStorage::insert_value` to return `StorageError::Leaf` when a new key would exceed the leaf's capacity ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
+- Fixed `RocksDbStorage::apply` to reject a batch that stores a subtree at an index other than its root ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
+- Fixed RocksDB inner-node operations at leaf depth and subtree operations at unsupported root depths to return `StorageError::Unsupported` ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
+- Fixed RocksDB subtree writes to remove the cached root hash when a top-level subtree loses its root node ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
+- [BREAKING] Added `LargeSmtError::InconsistentStorage`. `LargeSmt::new` rejects nonzero counts in storage with no leaves. `load` and `load_with_root` check the stored counts against leaf presence and capacity, and require top-level subtree roots when leaves are present ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
+- Fixed `MemoryStorage` and `RocksDbStorage` to reject keys and leaves written at the wrong index and report misplaced leaves on reads ([#4294](https://github.com/0xMiden/miden-vm/pull/4294)).
+
+## v1.0.0-rc.2 (2026-12-04)
+
+#### Features
+
 - Added `seal_and_commit` and `seal_preprocessed_and_commit` to encrypt with EcGFp5/Eidos and return the envelope commitment. Added `commit_envelope` to compute the same commitment from an envelope in memory. Rust callers use `Envelope::to_commitment` ([#4245](https://github.com/0xMiden/miden-vm/pull/4245)).
 - [BREAKING] Added sparse MAST extraction from local procedure roots with a predicate for known procedures. Dense conversion deduplicates local procedures by digest, represents unresolved digests as externals, and returns the source-to-dense node ID mapping. Exhaustive matches on `MastForestError` must handle the new `ExternalProcedureRoot` variant ([#4251](https://github.com/0xMiden/miden-vm/pull/4251)).
 - Added `Processor` for synchronous, asynchronous, and resumable VM execution. Record a witness for local or remote proving ([#4232](https://github.com/0xMiden/miden-vm/pull/4232)).
@@ -19,7 +46,7 @@
 - [BREAKING] `TraceLenSummary::new` requires power-of-two padded heights. `padded_heights()` returns the array by value ([#4254](https://github.com/0xMiden/miden-vm/pull/4254)).
 - Applied the routine-logging changes from [#4238](https://github.com/0xMiden/miden-vm/pull/4238) to the current VM and STARK crates. Successful proving is silent at `INFO`; profiling remains available at `TRACE`.
 
-- [BREAKING] Changed `Host::get_mast_forest` and `SyncHost::get_mast_forest` to return `Result<Option<LoadedMastForest>, MastForestLoadError>`. Retrieval failures preserve their source in `ExecutionError::MastForestError`, while `Ok(None)` still reports a missing procedure ([#4237](https://github.com/0xMiden/miden-vm/pull/4237)).
+- [BREAKING] Changed `Host::get_mast_forest` and `SyncHost::get_mast_forest` to return `Result<Option<LoadedMastForest>, MastForestLoadError>`. Retrieval failures preserve their source in `ProcessorError::MastForestLoad`, while `Ok(None)` still reports a missing procedure ([#4237](https://github.com/0xMiden/miden-vm/pull/4237)).
 
 - Updated development and coverage to Rust 1.100 with Cargo dependency checks enforced in CI. Reduced dependencies in builds with fewer features while keeping MSRV at 1.96.1 ([#4234](https://github.com/0xMiden/miden-vm/pull/4234)).
 - [BREAKING] Restricted the visibility of public items that no workspace consumer or upstream user needs. Items used only within their defining crate are now `pub(crate)` or private, unused public re-exports were narrowed, and public helpers that only forwarded to another public entry point were removed. `DebugVarTracker` no longer replays recorded event maps: it tracks debug variables through the observed invocation only. The external API surface is smaller; downstream users must rely on the remaining public items ([#4236](https://github.com/0xMiden/miden-vm/pull/4236)).
@@ -28,10 +55,13 @@
 - [BREAKING] Replaced `FastProcessor::execute_by_step*` and `execute_mut*` with owned execution sessions. Sessions can step one cycle at a time or run to halt by mutable borrow. They retain inspectable state after halt, failure, or cancellation, and completed sessions expose their state until `finish()` exports outputs and the deferred precompile witness ([#4232](https://github.com/0xMiden/miden-vm/pull/4232)).
 - Increased in-memory SMT insert benchmark batches to 4,096 and 16,384 entries and fixed the SMT CodSpeed job at eight Rayon threads ([#4220](https://github.com/0xMiden/miden-vm/pull/4220)).
 - Added workspace test coverage collection with `make coverage` and CI reports on `next`/`main` pushes and manual runs ([#4218](https://github.com/0xMiden/miden-vm/pull/4218)).
+- [BREAKING] Inspect execution failures with `ExecutionError::kind()` or `into_kind()` to obtain the underlying `ProcessorError`. Invalid source occurrences return `ProcessorError::SourceContext`, retaining the debug graph lookup error or the mismatched entrypoint IDs. Host registration and library loading return `HostError` ([#4223](https://github.com/0xMiden/miden-vm/pull/4223)).
+- Driving a failed or interrupted session again returns `ProcessorError::SessionUnavailable` through `ExecutionError`, with a reason distinguishing the two cases ([#4223](https://github.com/0xMiden/miden-vm/pull/4223)).
+- [BREAKING] `VmWitness::build_trace` returns `TraceGenerationError`. `ProverError` preserves the underlying trace, VM proof, or precompile proof error. Replay stops at the first failing clock hook in a fragment ([#4223](https://github.com/0xMiden/miden-vm/pull/4223)).
 
 #### Fixes
 
-- Fixed `miden-format` writing signature commas into a preceding item's trailing comment, which produced MASM that no longer parsed. A trailing comma before `)` no longer makes signature wrapping flip between runs ([#4116](https://github.com/0xMiden/miden-vm/issues/4116)).
+- Fixed `miden-format` writing signature commas into a preceding item's trailing comment, which produced MASM that no longer parsed. A trailing comma before `)` no longer makes signature wrapping flip between runs ([#4125](https://github.com/0xMiden/miden-vm/pull/4125)).
 - Fixed `PartialMmr::untrack` panicking in debug builds on a leaf position invalid for the forest. The position is now validated against the forest before `InOrderIndex::from_leaf_pos` runs, so invalid positions return the documented empty vec ([#4257](https://github.com/0xMiden/miden-vm/pull/4257)).
 - Fixed `Forest::trees_larger_than(u32::MAX)` panicking in debug builds and returning the input forest unchanged in release builds. It now returns the empty forest, since no tree has an index larger than `u32::MAX` ([#4259](https://github.com/0xMiden/miden-vm/pull/4259)).
 - [BREAKING] Rejected unused opcode 47, required zero padding in LOOP, CALL and SYSCALL hash inputs, and required short operation batches to be final in the VM decoder AIR. The VM proof relation and recursive VM verifier root change ([#4239](https://github.com/0xMiden/miden-vm/pull/4239)).
@@ -42,13 +72,28 @@
 - [BREAKING] Fixed `mul.0` and `exp.0` leaving an extra element on the operand stack when executed at the minimum stack depth. MAST roots of procedures that use `mul.0` or `exp.0` change ([#4256](https://github.com/0xMiden/miden-vm/pull/4256)).
 - [BREAKING] Serializing a `MutationSet` now requires `K: Ord`. `Smt`, `MerkleStore`, and `MutationSet` write entries in a deterministic order. Existing payloads still decode ([#4268](https://github.com/0xMiden/miden-vm/pull/4268)).
 - Fixed `SourceContent` ordering to distinguish entries with the same URI and text in different languages ([#4265](https://github.com/0xMiden/miden-vm/pull/4265)).
-- Fixed `MerkleStore::add_merkle_path` to return the opening node as the root of an empty path. Updating at the root index with `MerkleStore::set_node` returns the replacement value as the new root ([#4144](https://github.com/0xMiden/miden-vm/issues/4144)).
-- Fixed `ExecutionOptions::new` to return `ExpectedCyclesTooBig` when rounding `expected_cycles` up to a power of two overflows ([#4151](https://github.com/0xMiden/miden-vm/issues/4151)).
-- Fixed `PartialMerkleTree::update_leaf` to leave an empty tree unchanged when the update fails ([#4221](https://github.com/0xMiden/miden-vm/issues/4221)).
+- Fixed `MerkleStore::add_merkle_path` to return the opening node as the root of an empty path. Updating at the root index with `MerkleStore::set_node` returns the replacement value as the new root ([#4265](https://github.com/0xMiden/miden-vm/pull/4265)).
+- Fixed `ExecutionOptions::new` to return `ExpectedCyclesTooBig` when rounding `expected_cycles` up to a power of two overflows ([#4265](https://github.com/0xMiden/miden-vm/pull/4265)).
+- Fixed `PartialMerkleTree::update_leaf` to leave an empty tree unchanged when the update fails ([#4265](https://github.com/0xMiden/miden-vm/pull/4265)).
 - Fixed `Alignable::prev_power_of_two` to round down inputs above the largest representable power of two ([#4265](https://github.com/0xMiden/miden-vm/pull/4265)).
 - Fixed `Smt::apply_mutations` and `Smt::apply_mutations_with_reversion` to handle a mutation set that replaces one key with another in a full leaf ([#4265](https://github.com/0xMiden/miden-vm/pull/4265)).
 - Fixed `Smt::compute_mutations` and `LargeSmt` batch updates to handle replacements in a full leaf. `Smt` leaves the tree unchanged if applying a mutation set returns an error ([#4266](https://github.com/0xMiden/miden-vm/pull/4266)).
 - [BREAKING] Removed `SourceManager::source` and `SourceManager::source_slice` because an update could invalidate the returned slices. Borrow text from the `Arc<SourceFile>` returned by `SourceManager::get` ([#4267](https://github.com/0xMiden/miden-vm/pull/4267)).
+- Fixed `LargeSmt::with_entries` to return `LargeSmtError::StorageNotEmpty` when storage already contains leaves ([#4286](https://github.com/0xMiden/miden-vm/pull/4286)).
+- Fixed `PartialMerkleTree::print` to visit only stored nodes, including in trees of depth 64 ([#4286](https://github.com/0xMiden/miden-vm/pull/4286)).
+- Fixed `MemoryStorage` to return `StorageError::Unsupported` when reading, writing, or removing an inner node at leaf depth ([#4286](https://github.com/0xMiden/miden-vm/pull/4286)).
+- Fixed `MemoryStorage::apply` to reject a batch if a subtree's storage index differs from its root index ([#4286](https://github.com/0xMiden/miden-vm/pull/4286)).
+- Fixed the persistent backend of `LargeSmtForest` to accept replacements in a full leaf and return `MerkleError::TooManyLeafEntries` when the final entry count exceeds its capacity ([#4286](https://github.com/0xMiden/miden-vm/pull/4286)).
+- Fixed `LargeSmt` to leave the tree unchanged if writing a batch or mutation set to storage fails ([#4286](https://github.com/0xMiden/miden-vm/pull/4286)).
+- Fixed `LargeSmt` to return `TooManyLeafEntries` when an insertion, batch, or mutation set would exceed a leaf's capacity ([#4286](https://github.com/0xMiden/miden-vm/pull/4286)).
+- Fixed `Subtree` lookups and mutations that could use the wrong node for an index outside the subtree. These calls now panic in all builds ([#4290](https://github.com/0xMiden/miden-vm/pull/4290)).
+- Fixed `LargeSmt::insert` and `LargeSmt::with_entries` to return errors from storage reads and writes ([#4292](https://github.com/0xMiden/miden-vm/pull/4292)).
+
+## v0.36.7 (2026-12-03)
+
+#### Fixes
+
+- Enabled source path trimming in the embedded core library by correcting its manifest key ([#4295](https://github.com/0xMiden/miden-vm/pull/4295)).
 
 ## v0.36.6 (2026-11-29)
 

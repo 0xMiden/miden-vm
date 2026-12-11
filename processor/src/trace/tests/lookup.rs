@@ -841,7 +841,7 @@ pub(super) fn assert_trace_constraints_reject(
     )
     .expect("valid trace shapes");
 
-    let config = eidos_config(config::pcs_params(), config::RELATION_DIGEST);
+    let config = eidos_config(config::pcs_params(), config::grinding(), config::RELATION_DIGEST);
     let _guard = PANIC_HOOK_LOCK.lock().expect("panic hook lock poisoned");
     let panic_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));

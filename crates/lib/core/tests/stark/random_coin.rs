@@ -11,9 +11,8 @@ use miden_core::{
 use miden_crypto::hash::eidos::EidosChallenger;
 use miden_processor::ExecutionOutput;
 use miden_stark::{
-    StarkConfig,
     testing::{
-        Coset, canonical_domain, fri_final_poly_degree, fri_num_rounds, sample_ood_point_and_next,
+        Coset, canonical_domain, fri_final_poly_len, fri_num_rounds, sample_ood_point_and_next,
     },
     transcript::Channel,
 };
@@ -601,6 +600,8 @@ fn init_seed_source(
     extra: &str,
 ) -> String {
     let params = config::pcs_params();
+    let grinding = config::grinding();
+    let pcs = grinding.pcs();
     format!(
         "
         use miden::core::stark::random_coin
@@ -622,9 +623,9 @@ fn init_seed_source(
         end
         ",
         num_queries = params.num_queries(),
-        query_pow_bits = params.query_pow_bits(),
-        deep_pow_bits = params.deep_pow_bits(),
-        folding_pow_bits = params.folding_pow_bits(),
+        query_pow_bits = pcs.query(),
+        deep_pow_bits = pcs.deep(),
+        folding_pow_bits = pcs.folding().uniform_bits().expect("uniform FRI grinding"),
         digest = masm_push_word(&Word::from(*relation_digest)),
     )
 }
@@ -642,8 +643,8 @@ fn init_seed_matches_the_rust_transcript_seeding() {
     let (output, _) =
         build_test!(&source, &[]).execute_for_output().expect("init_seed must execute");
 
-    let mut challenger = eidos_config(config::pcs_params(), relation_digest).challenger();
-    miden_stark::config::observe_protocol_params(&config::pcs_params(), &mut challenger);
+    let config = eidos_config(config::pcs_params(), config::grinding(), relation_digest);
+    let mut challenger = miden_stark::config::protocol_challenger(&config);
     for _ in 0..4 {
         challenger.observe(Felt::ZERO);
     }
@@ -684,7 +685,7 @@ fn domain_and_fri_parameters_match_rust_at_every_supported_height() {
             ("NUM_FRI_LAYERS_PTR", Felt::from_usize(fri_num_rounds(&params, &domain))),
             (
                 "REMAINDER_POLY_SIZE_PTR",
-                Felt::from_usize(fri_final_poly_degree(&params, &domain)),
+                Felt::from_usize(fri_final_poly_len(&params, &domain)),
             ),
         ];
         for (name, expected) in expected {

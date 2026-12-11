@@ -1,12 +1,16 @@
 use alloc::{collections::BTreeSet, vec::Vec};
 
+use assert_matches::assert_matches;
 use rand::{RngExt, prelude::IteratorRandom, rng};
 
-use super::{IN_MEMORY_DEPTH, MemoryStorage, SmtStorage, SmtStorageReader};
+use super::{
+    IN_MEMORY_DEPTH, LargeSmtError, MemoryStorage, SmtStorage, SmtStorageReader, StorageError,
+    storage::StorageOp,
+};
 use crate::{
     EMPTY_WORD, Felt, Map, ONE, Word,
     merkle::{
-        InnerNodeInfo,
+        InnerNodeInfo, MerkleError,
         smt::{
             LargeSmt, LeafIndex, MAX_LEAF_ENTRIES, SMT_DEPTH, SmtLeaf,
             full::{Smt, concurrent::COLS_PER_SUBTREE},
@@ -222,6 +226,198 @@ fn test_apply_mutations_replaces_entry_in_full_leaf() {
     assert_eq!(tree.get_leaf(&removed), old_leaf);
     assert_eq!(tree.num_entries(), MAX_LEAF_ENTRIES);
     assert_eq!(tree.num_leaves(), 1);
+}
+
+#[test]
+fn test_compute_mutations_and_insert_batch_reject_leaf_overflow() {
+    let (mut tree, batch) = tree_with_nearly_full_leaf();
+    let root = tree.root();
+    let proof = tree.open(&batch[0].0);
+
+    assert_leaf_overflow(tree.compute_mutations(batch).unwrap_err());
+    assert_leaf_overflow(tree.insert_batch(batch).unwrap_err());
+    assert_eq!(tree.root(), root);
+    assert_eq!(tree.open(&batch[0].0), proof);
+    assert_eq!(tree.num_entries(), MAX_LEAF_ENTRIES - 1);
+    assert_eq!(tree.num_leaves(), 1);
+}
+
+#[test]
+fn test_apply_mutations_leaves_tree_unchanged_on_leaf_overflow() {
+    let (mut tree, [first, second]) = tree_with_nearly_full_leaf();
+    let root = tree.root();
+    let proof = tree.open(&first.0);
+
+    // Fill the last slot with a valid mutation set, then add one more entry to that same leaf.
+    let mut overflowing = tree.compute_mutations([first]).unwrap();
+    overflowing.new_pairs.insert(second.0, second.1);
+
+    let assert_unchanged = |tree: &LargeSmt<MemoryStorage>| {
+        assert_eq!(tree.root(), root);
+        assert_eq!(tree.open(&first.0), proof);
+        assert_eq!(tree.num_entries(), MAX_LEAF_ENTRIES - 1);
+        assert_eq!(tree.num_leaves(), 1);
+    };
+
+    assert_leaf_overflow(tree.apply_mutations(overflowing.clone()).unwrap_err());
+    assert_unchanged(&tree);
+    assert_leaf_overflow(tree.apply_mutations_with_reversion(overflowing).unwrap_err());
+    assert_unchanged(&tree);
+}
+
+fn tree_with_nearly_full_leaf() -> (LargeSmt<MemoryStorage>, [(Word, Word); 2]) {
+    let key = |i: usize| Word::new([ONE, ONE, Felt::new_unchecked(i as u64), ONE]);
+    let value = Word::new([ONE; Word::NUM_ELEMENTS]);
+    let entries = (2..=MAX_LEAF_ENTRIES).map(|i| (key(i), value));
+    let tree = LargeSmt::with_entries(MemoryStorage::new(), entries).unwrap();
+    (tree, [(key(0), value), (key(1), value)])
+}
+
+fn assert_leaf_overflow(error: LargeSmtError) {
+    assert_matches!(
+        error,
+        LargeSmtError::Merkle(MerkleError::TooManyLeafEntries { actual })
+            if actual == MAX_LEAF_ENTRIES + 1
+    );
+}
+
+#[test]
+fn test_with_entries_rejects_non_empty_storage() {
+    let key = Word::new([ONE; Word::NUM_ELEMENTS]);
+    let tree = LargeSmt::with_entries(MemoryStorage::new(), [(key, key)]).unwrap();
+
+    let err = LargeSmt::with_entries(tree.storage, []).unwrap_err();
+    assert_matches!(err, LargeSmtError::StorageNotEmpty);
+}
+
+#[test]
+fn with_entries_returns_storage_write_errors() {
+    // One key per bottom-level subtree. With more subtrees than the batch and channel can hold,
+    // the producer still has work when the writer rejects the first full batch.
+    let more_than_two_batches = 2 * super::construction::SUBTREE_BATCH_SIZE + 1;
+    for (op, count) in [
+        (StorageOp::SetLeaves, 1),
+        (StorageOp::SetSubtrees, 1),
+        (StorageOp::SetSubtrees, more_than_two_batches),
+    ] {
+        let entries = (0..count).map(|i| {
+            let key = Word::new([ONE, ONE, ONE, Felt::new_unchecked(i as u64 * COLS_PER_SUBTREE)]);
+            (key, key)
+        });
+        let storage = MemoryStorage {
+            fail_on: Some(op),
+            ..MemoryStorage::new()
+        };
+        assert_matches!(
+            LargeSmt::with_entries(storage, entries),
+            Err(LargeSmtError::Storage(StorageError::Backend(err)))
+                if err.downcast_ref::<StorageOp>() == Some(&op)
+        );
+    }
+}
+
+#[test]
+fn single_key_updates_return_storage_errors() {
+    use crate::merkle::smt::SparseMerkleTree;
+
+    let mut tree = LargeSmt::new(MemoryStorage::new()).unwrap();
+    let key = Word::new([ONE; Word::NUM_ELEMENTS]);
+    tree.storage.fail_on = Some(StorageOp::GetLeaf);
+    assert_matches!(tree.insert(key, EMPTY_WORD), Err(MerkleError::InternalError(_)));
+
+    tree.storage.fail_on = Some(StorageOp::InsertValue);
+    assert_matches!(tree.insert_value(key, key), Err(MerkleError::InternalError(_)));
+    assert!(tree.storage.leaves.is_empty());
+}
+
+#[test]
+fn failed_storage_write_leaves_tree_unchanged() {
+    let key = |position| Word::new([ONE, ONE, ONE, Felt::new_unchecked(position)]);
+    // Keep a sibling of the removed leaf and insert into two other branches of the cached tree.
+    let [removed, retained, first, second] = [0, 1, 1 << 56, 1 << 60].map(key);
+    let entries = [(removed, removed), (retained, retained)];
+    let updates = [(removed, EMPTY_WORD), (first, first), (second, second)];
+    let mut tree = LargeSmt::with_entries(MemoryStorage::new(), entries).unwrap();
+    let original = tree.reader().unwrap();
+    let mutations = tree.compute_mutations(updates).unwrap();
+
+    let assert_unchanged = |tree: &LargeSmt<MemoryStorage>| {
+        assert_eq!(tree.root(), original.root());
+        assert_eq!(tree.num_leaves(), original.num_leaves());
+        assert_eq!(tree.num_entries(), original.num_entries());
+        for key in [removed, retained, first, second] {
+            assert_eq!(tree.open(&key), original.open(&key));
+        }
+    };
+
+    tree.storage.fail_on = Some(StorageOp::Apply);
+    assert_eq!(tree.insert(retained, retained).unwrap(), retained);
+    assert_matches!(tree.insert(removed, EMPTY_WORD), Err(MerkleError::InternalError(_)));
+    assert_unchanged(&tree);
+    assert_matches!(tree.insert_batch(updates), Err(LargeSmtError::Storage(_)));
+    assert_unchanged(&tree);
+    assert_matches!(tree.apply_mutations(mutations.clone()), Err(LargeSmtError::Storage(_)));
+    assert_unchanged(&tree);
+    assert_matches!(
+        tree.apply_mutations_with_reversion(mutations.clone()),
+        Err(LargeSmtError::Storage(_))
+    );
+    assert_unchanged(&tree);
+
+    tree.storage.fail_on = None;
+    let reverse = tree.apply_mutations_with_reversion(mutations).unwrap();
+    let expected =
+        Smt::with_entries([(retained, retained), (first, first), (second, second)]).unwrap();
+    assert_eq!(tree.root(), expected.root());
+    assert_eq!(tree.num_leaves(), 3);
+    assert_eq!(tree.num_entries(), 3);
+    tree.apply_mutations(reverse).unwrap();
+    assert_unchanged(&tree);
+}
+
+#[test]
+fn memory_storage_rejects_mismatched_subtree_without_writing() {
+    use super::{StorageError, StorageUpdates, Subtree, SubtreeUpdate};
+    use crate::merkle::{NodeIndex, smt::InnerNode};
+
+    let mut storage = MemoryStorage::new();
+    let root = NodeIndex::new(IN_MEMORY_DEPTH, 0).unwrap();
+    let key = Word::new([ONE; Word::NUM_ELEMENTS]);
+    let node = InnerNode { left: key, right: key };
+    let mut subtree = Subtree::new(root);
+    subtree.insert_inner_node(root, node.clone());
+    storage.set_subtree(&subtree).unwrap();
+
+    let leaf = SmtLeaf::new_single(key, key);
+    let leaves = Map::from_iter([(leaf.index().position(), Some(leaf))]);
+    let subtrees = [
+        SubtreeUpdate::Delete { index: root },
+        SubtreeUpdate::Store { index: root.sibling(), subtree },
+    ];
+    let updates = StorageUpdates::from_parts(leaves, subtrees, 1, 1);
+
+    assert_matches!(storage.apply(updates), Err(StorageError::Unsupported(_)));
+    assert!(storage.leaves.is_empty());
+    assert_eq!(storage.get_inner_node(root).unwrap(), Some(node));
+    assert!(!storage.subtrees.contains_key(&root.sibling()));
+}
+
+#[test]
+fn memory_storage_rejects_invalid_inner_node_depths() {
+    use super::StorageError;
+    use crate::merkle::{NodeIndex, smt::InnerNode};
+
+    let mut storage = MemoryStorage::new();
+    for depth in [IN_MEMORY_DEPTH - 1, SMT_DEPTH] {
+        let index = NodeIndex::new(depth, 0).unwrap();
+        assert_matches!(storage.get_inner_node(index), Err(StorageError::Unsupported(_)));
+        assert_matches!(
+            storage.set_inner_node(index, InnerNode::default()),
+            Err(StorageError::Unsupported(_))
+        );
+        assert!(storage.subtrees.is_empty());
+        assert_matches!(storage.remove_inner_node(index), Err(StorageError::Unsupported(_)));
+    }
 }
 
 #[test]
@@ -581,6 +777,8 @@ fn test_insert_batch_empty_tree() {
     let new_root = smt.insert_batch(entries.clone()).unwrap();
     use crate::merkle::EmptySubtreeRoots;
     assert_ne!(new_root, *EmptySubtreeRoots::entry(SMT_DEPTH, 0));
+    assert_eq!(smt.num_leaves(), 1);
+    assert_eq!(smt.num_entries(), 2);
 
     // Verify values were inserted
     for (key, value) in entries {
@@ -796,6 +994,37 @@ fn test_flat_layout_children_relationship() {
             );
         }
     }
+}
+
+#[test]
+fn memory_storage_removes_leaves_written_empty() {
+    use super::StorageUpdates;
+
+    let mut storage = MemoryStorage::new();
+    let word = Word::new([ONE; 4]);
+    let leaf = SmtLeaf::new_single(word, word);
+    let position = leaf.index().position();
+    let empty = SmtLeaf::new_empty(leaf.index());
+
+    storage.set_leaves([(position, leaf.clone())].into()).unwrap();
+    storage.set_leaves([(position, empty.clone())].into()).unwrap();
+    assert!(!storage.has_leaves().unwrap());
+
+    storage.set_leaves([(position, leaf)].into()).unwrap();
+    storage
+        .apply(StorageUpdates::from_parts([(position, Some(empty))].into(), [], -1, -1))
+        .unwrap();
+    assert!(!storage.has_leaves().unwrap());
+}
+
+#[test]
+fn load_rejects_leaves_without_top_subtree_roots() {
+    let mut storage = MemoryStorage::new();
+    let word = Word::new([ONE; 4]);
+    let leaf = SmtLeaf::new_single(word, word);
+    storage.set_leaves([(leaf.index().position(), leaf)].into()).unwrap();
+
+    assert!(matches!(LargeSmt::load(storage), Err(LargeSmtError::InconsistentStorage(_))));
 }
 
 /// Verifies that a snapshot produced by `MemoryStorage::reader()` returns correct top subtree

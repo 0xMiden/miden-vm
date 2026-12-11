@@ -2,7 +2,8 @@ use alloc::{collections::BTreeMap, vec::Vec};
 
 use super::{
     super::{
-        MerkleError, MerkleTree, NodeIndex, PartialMerkleTree, int_to_node, store::MerkleStore,
+        MerkleError, MerklePath, MerkleTree, NodeIndex, PartialMerkleTree, int_to_node,
+        store::MerkleStore,
     },
     Deserializable, DeserializationError, InnerNodeInfo, MerkleProof, Serializable, Word,
 };
@@ -685,4 +686,22 @@ fn add_path_conflict_preserves_mixed_depth_tree() {
     ])
     .unwrap();
     assert_eq!(pmt.root(), updated_tree.root());
+}
+
+#[test]
+fn print_lists_the_nodes_of_a_deep_tree() {
+    let depth = PartialMerkleTree::MAX_DEPTH;
+    let path = MerklePath::new(vec![int_to_node(2); depth as usize]);
+    let pmt = PartialMerkleTree::with_paths([(u64::MAX, int_to_node(1), path)]).unwrap();
+
+    let text = pmt.print().unwrap();
+
+    // One opening contributes two nodes per level below the root.
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(lines.len(), 1 + 2 * usize::from(depth));
+    assert!(lines[0].starts_with("root: "));
+    assert!(lines[1].starts_with("  (1, 0): "));
+    assert!(lines[2].starts_with("  (1, 1): "));
+    let last = lines.last().unwrap().trim_start();
+    assert!(last.starts_with(&format!("({depth}, {}): ", u64::MAX)));
 }

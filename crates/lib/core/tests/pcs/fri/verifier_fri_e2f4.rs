@@ -64,7 +64,8 @@ pub(super) fn fri_prove_verify_fold4_ext2(log_poly_degree: u8, log_blowup: u8) -
         domain_generator,
     } = {
         // Use the production Eidos components so Merkle nodes match the VM's native hash.
-        let stark_config = eidos_config(config::pcs_params(), config::RELATION_DIGEST);
+        let stark_config =
+            eidos_config(config::pcs_params(), config::grinding(), config::RELATION_DIGEST);
         fold4_ext2_test_vectors::<Felt, QuadFelt, _, _, _>(
             stark_config.lmcs(),
             &stark_config.challenger(),

@@ -92,14 +92,14 @@ pub const FOLDING_COEFFICIENT: u64 = fixed::ceil_log2(2 * ((1 << config::LOG_FOL
 
 /// Grinding applied before the out-of-domain point is sampled.
 ///
-/// Lifted STARK samples the point directly after the quotient commitment; its DEEP grinding runs
-/// only after the out-of-domain evaluations are bound.
+/// The deployed preset does not grind before the OOD point, and the recursive verifier accepts only
+/// zero difficulty there.
 pub const OOD_POW_BITS: u32 = 0;
 
 /// Lookup grinding applied before the lookup challenges are sampled.
 ///
-/// Lifted STARK samples them directly after the main-trace commitment and exposes no
-/// lookup-grinding parameter.
+/// The deployed preset does not grind before the auxiliary challenges, which include the lookup
+/// challenges, and the recursive verifier accepts only zero difficulty there.
 pub const LOOKUP_POW_BITS: u32 = 0;
 
 /// The Eidos challenge-support bound less the lookup round's coefficient, in fixed point.

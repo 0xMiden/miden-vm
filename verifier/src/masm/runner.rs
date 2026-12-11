@@ -67,7 +67,9 @@ impl VerifierProgram {
     ) -> Result<StackOutputs, ExecutionError> {
         let stack =
             StackInputs::new(commitment.as_elements()).expect("one word fits the input stack");
-        let mut host = DefaultHost::default().with_library(self.library.mast_forest())?;
+        let mut host = DefaultHost::default()
+            .with_library(self.library.mast_forest())
+            .expect("a MAST forest has no event handlers to register");
         Ok(Processor::new(&self.program)
             .with_stack_inputs(stack)
             .with_advice(advice)

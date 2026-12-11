@@ -105,8 +105,8 @@ fn compute_artifacts() -> io::Result<ComputedArtifacts> {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "FRI workspace exceeds u32 memory"));
     }
     let fri_parameters = render_fri_parameters(
-        &config::pcs_params(),
-        &miden_air::precompiles::policy::precompile_pcs_params(),
+        config::pcs_params(),
+        miden_air::precompiles::policy::precompile_pcs_params(),
         fri_capacity,
     )?;
     let captured = AIRS
@@ -192,8 +192,8 @@ fn compute_artifacts() -> io::Result<ComputedArtifacts> {
 /// Both relations use the same fold-4 MASM implementation and remainder specializations.
 /// Blowup is excluded: it determines evaluation domains, not the coefficient counts.
 fn render_fri_parameters(
-    vm: &PcsParams,
-    pvm: &PcsParams,
+    vm: PcsParams,
+    pvm: PcsParams,
     forward_capacity: u64,
 ) -> io::Result<String> {
     if vm.log_folding_arity() != 2 || pvm.log_folding_arity() != 2 {
@@ -1051,31 +1051,30 @@ mod tests {
 
     #[test]
     fn fri_parameters_check_arity_alignment_and_capacity() {
-        let params =
-            |blowup, fold, degree| PcsParams::new(blowup, fold, degree, 4, 12, 27, 17).unwrap();
+        let params = |blowup, fold, degree| PcsParams::new(blowup, fold, degree, 27).unwrap();
         let vm = params(3, 2, 7);
-        let expected = render_fri_parameters(&vm, &vm, 512).unwrap();
+        let expected = render_fri_parameters(vm, vm, 512).unwrap();
         for log_blowup in [4, 5] {
             let same_fri = params(log_blowup, 2, 7);
             assert_eq!(
-                render_fri_parameters(&vm, &same_fri, 512).unwrap(),
+                render_fri_parameters(vm, same_fri, 512).unwrap(),
                 expected,
                 "blowup must not affect FRI coefficient parameters"
             );
         }
-        assert!(render_fri_parameters(&vm, &vm, 511).is_err());
+        assert!(render_fri_parameters(vm, vm, 511).is_err());
         for unsupported_fold in [1, 3] {
             let other = params(3, unsupported_fold, 7);
-            assert!(render_fri_parameters(&vm, &other, 512).is_err());
-            assert!(render_fri_parameters(&other, &vm, 512).is_err());
+            assert!(render_fri_parameters(vm, other, 512).is_err());
+            assert!(render_fri_parameters(other, vm, 512).is_err());
         }
         let smaller = params(3, 2, 6);
-        assert!(render_fri_parameters(&vm, &smaller, 512).is_err());
-        assert!(render_fri_parameters(&smaller, &smaller, 384).is_ok());
-        assert!(render_fri_parameters(&smaller, &smaller, 383).is_err());
+        assert!(render_fri_parameters(vm, smaller, 512).is_err());
+        assert!(render_fri_parameters(smaller, smaller, 384).is_ok());
+        assert!(render_fri_parameters(smaller, smaller, 383).is_err());
         for unsupported_degree in [2, 8, 32] {
             let other = params(3, 2, unsupported_degree);
-            assert!(render_fri_parameters(&other, &other, 512).is_err());
+            assert!(render_fri_parameters(other, other, 512).is_err());
         }
     }
 

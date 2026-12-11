@@ -34,7 +34,7 @@ struct AirMemoryCost {
     has_preprocessed: bool,
 }
 
-fn air_memory_cost<F, EF, A>(air: &A, params: &PcsParams) -> Option<AirMemoryCost>
+fn air_memory_cost<F, EF, A>(air: &A, params: PcsParams) -> Option<AirMemoryCost>
 where
     F: Field,
     EF: ExtensionField<F>,
@@ -58,7 +58,7 @@ where
 }
 
 /// Shared proof and preprocessing costs, independent of the supplied heights.
-fn shared_memory_costs<F, EF, MA>(multi_air: &MA, params: &PcsParams) -> Option<(u64, u64)>
+fn shared_memory_costs<F, EF, MA>(multi_air: &MA, params: PcsParams) -> Option<(u64, u64)>
 where
     F: Field,
     EF: ExtensionField<F>,
@@ -143,10 +143,10 @@ where
         return None;
     }
     let (proof_bytes_per_max_row, setup_bytes_per_preprocessed_row) =
-        shared_memory_costs::<F, EF, _>(multi_air, params)?;
+        shared_memory_costs::<F, EF, _>(multi_air, *params)?;
     peak_bytes(
         airs.iter()
-            .map(|air| air_memory_cost::<F, EF, _>(air, params))
+            .map(|air| air_memory_cost::<F, EF, _>(air, *params))
             .zip(heights.iter().copied()),
         proof_bytes_per_max_row,
         setup_bytes_per_preprocessed_row,
@@ -159,7 +159,7 @@ where
 pub(crate) fn max_any_height_for_budget<F, EF, MA>(
     multi_air: &MA,
     budget_bytes: u64,
-    params: &PcsParams,
+    params: PcsParams,
 ) -> usize
 where
     F: Field,
@@ -257,10 +257,10 @@ impl<const N: usize> ProverMemoryModel<N> {
             return None;
         }
         let (proof_bytes_per_max_row, setup_bytes_per_preprocessed_row) =
-            shared_memory_costs::<F, EF, _>(multi_air, params)?;
+            shared_memory_costs::<F, EF, _>(multi_air, *params)?;
         let mut costs = [AirMemoryCost::default(); N];
         for (cost, air) in costs.iter_mut().zip(airs) {
-            *cost = air_memory_cost::<F, EF, _>(air, params)?;
+            *cost = air_memory_cost::<F, EF, _>(air, *params)?;
         }
         Some(Self {
             costs,
@@ -417,7 +417,7 @@ mod tests {
     }
 
     fn params(log_blowup: u8) -> PcsParams {
-        PcsParams::new(log_blowup, 1, 3, 0, 0, 1, 0).expect("valid PCS params")
+        PcsParams::new(log_blowup, 1, 3, 1).expect("valid PCS params")
     }
 
     fn model<const N: usize>(trace_costs: [u64; N], proof_cost: u64) -> ProverMemoryModel<N> {
@@ -431,10 +431,10 @@ mod tests {
         }
     }
 
-    fn estimate(multi_air: &TestMultiAir, heights: [usize; 2], params: &PcsParams) -> Option<u64> {
-        let direct = prover_peak_bytes::<Felt, QuadFelt, _>(multi_air, &heights, params);
+    fn estimate(multi_air: &TestMultiAir, heights: [usize; 2], params: PcsParams) -> Option<u64> {
+        let direct = prover_peak_bytes::<Felt, QuadFelt, _>(multi_air, &heights, &params);
         let supplied =
-            ProverMemoryModel::<2>::from_multi_air::<Felt, QuadFelt, _>(multi_air, params)
+            ProverMemoryModel::<2>::from_multi_air::<Felt, QuadFelt, _>(multi_air, &params)
                 .and_then(|model| model.prover_peak_bytes(&heights));
         assert_eq!(supplied, direct);
         direct
@@ -443,18 +443,18 @@ mod tests {
     #[test]
     fn zero_heights_and_overflow() {
         let mut multi_air = multi_air();
-        assert_eq!(estimate(&multi_air, [0; 2], &params(3)), Some(0));
-        assert_eq!(estimate(&multi_air, [1; 2], &params(64)), None);
+        assert_eq!(estimate(&multi_air, [0; 2], params(3)), Some(0));
+        assert_eq!(estimate(&multi_air, [1; 2], params(64)), None);
         assert_eq!(prover_peak_bytes::<Felt, QuadFelt, _>(&multi_air, &[1], &params(3)), None);
         // Overflow the byte calculation on both 32-bit and 64-bit hosts.
         multi_air.airs[0].width = usize::MAX;
         let overflowing_params = params(32);
-        assert_eq!(estimate(&multi_air, [usize::MAX; 2], &overflowing_params), None);
+        assert_eq!(estimate(&multi_air, [usize::MAX; 2], overflowing_params), None);
         assert_eq!(
             max_any_height_for_budget::<Felt, QuadFelt, _>(
                 &multi_air,
                 u64::MAX,
-                &overflowing_params
+                overflowing_params
             ),
             0
         );
@@ -491,47 +491,47 @@ mod tests {
                 multi_air.airs.each_ref().map(log_quotient_degree::<Felt, QuadFelt, _>),
                 log_quotient_degrees
             );
-            assert_eq!(estimate(&multi_air, [16, 8], &params(3)), Some(expected));
+            assert_eq!(estimate(&multi_air, [16, 8], params(3)), Some(expected));
         }
 
         multi_air.airs[0].constraint_degree = 2;
         multi_air.airs[1].constraint_degree = 5;
         // The inactive higher-degree AIR still determines the shared proof coefficient:
         // (360 trace bytes + 3_392 proof bytes) * 5/4 = 4_690, with no setup-height charge.
-        assert_eq!(estimate(&multi_air, [1, 0], &params(3)), Some(4_690));
+        assert_eq!(estimate(&multi_air, [1, 0], params(3)), Some(4_690));
         // Swap heights: traces cost 12_096; proof trees/scratch still cost 46_080;
         // setup tree/scratch now cost 29_696; quotient costs 8_192. Total * 5/4 = 120_080.
-        assert_eq!(estimate(&multi_air, [8, 16], &params(3)), Some(120_080));
+        assert_eq!(estimate(&multi_air, [8, 16], params(3)), Some(120_080));
         // At blowup 2, [16, 8] costs 3_456 in traces, 11_520 in proof trees/scratch,
         // 3_712 in setup tree/scratch, and 2_048 in quotient: total * 5/4 = 25_920.
-        assert_eq!(estimate(&multi_air, [16, 8], &params(1)), Some(25_920));
+        assert_eq!(estimate(&multi_air, [16, 8], params(1)), Some(25_920));
     }
 
     #[test]
     fn preprocessed_dimensions_are_charged_without_allocating_traces() {
         let mut multi_air = multi_air();
-        assert_eq!(estimate(&multi_air, [16, 8], &params(3)), Some(99_360));
+        assert_eq!(estimate(&multi_air, [16, 8], params(3)), Some(99_360));
         multi_air.airs[1].preprocessed_width += 1;
         // One more preprocessed column costs 8 rows * 9 * 8 bytes * 5/4 = 720 bytes.
-        assert_eq!(estimate(&multi_air, [16, 8], &params(3)), Some(100_080));
+        assert_eq!(estimate(&multi_air, [16, 8], params(3)), Some(100_080));
         multi_air.airs[1].preprocessed_width = 0;
         // Removing setup drops 1_728 trace bytes plus 14_848 tree/scratch bytes, before 5/4.
-        assert_eq!(estimate(&multi_air, [16, 8], &params(3)), Some(78_640));
+        assert_eq!(estimate(&multi_air, [16, 8], params(3)), Some(78_640));
     }
 
     #[test]
     fn increasing_heights_and_blowup_never_decreases_the_estimate() {
         let mut multi_air = multi_air();
         for heights in [[0, 0], [1, 3], [16, 65_536], [1 << 20, 8]] {
-            let base = estimate(&multi_air, heights, &params(3)).unwrap();
-            assert!(estimate(&multi_air, heights, &params(4)).unwrap() >= base);
+            let base = estimate(&multi_air, heights, params(3)).unwrap();
+            assert!(estimate(&multi_air, heights, params(4)).unwrap() >= base);
             for i in 0..heights.len() {
                 let mut bumped = heights;
                 bumped[i] += 1;
-                assert!(estimate(&multi_air, bumped, &params(3)).unwrap() >= base);
+                assert!(estimate(&multi_air, bumped, params(3)).unwrap() >= base);
             }
             multi_air.airs.reverse();
-            assert_eq!(estimate(&multi_air, [heights[1], heights[0]], &params(3)), Some(base));
+            assert_eq!(estimate(&multi_air, [heights[1], heights[0]], params(3)), Some(base));
             multi_air.airs.reverse();
         }
     }
@@ -541,19 +541,19 @@ mod tests {
         let mut multi_air = multi_air();
         let params = params(3);
         for heights in [[0, 0], [1, 3], [16, 65_536], [1 << 20, 8]] {
-            let budget = estimate(&multi_air, heights, &params).unwrap();
-            let cap = max_any_height_for_budget::<Felt, QuadFelt, _>(&multi_air, budget, &params);
+            let budget = estimate(&multi_air, heights, params).unwrap();
+            let cap = max_any_height_for_budget::<Felt, QuadFelt, _>(&multi_air, budget, params);
             assert!(heights.into_iter().all(|height| height <= cap));
         }
         for budget in [0, 1, 1 << 20, u64::MAX] {
-            let cap = max_any_height_for_budget::<Felt, QuadFelt, _>(&multi_air, budget, &params);
+            let cap = max_any_height_for_budget::<Felt, QuadFelt, _>(&multi_air, budget, params);
             let model =
                 ProverMemoryModel::<2>::from_multi_air::<Felt, QuadFelt, _>(&multi_air, &params)
                     .unwrap();
             assert_eq!(model.max_any_height_for_budget(budget), cap);
             let fits = |height| {
                 [[height, 0], [0, height]].into_iter().any(|heights| {
-                    estimate(&multi_air, heights, &params).is_some_and(|bytes| bytes <= budget)
+                    estimate(&multi_air, heights, params).is_some_and(|bytes| bytes <= budget)
                 })
             };
             assert!(fits(cap));
@@ -562,7 +562,7 @@ mod tests {
             }
             multi_air.airs.reverse();
             assert_eq!(
-                max_any_height_for_budget::<Felt, QuadFelt, _>(&multi_air, budget, &params),
+                max_any_height_for_budget::<Felt, QuadFelt, _>(&multi_air, budget, params),
                 cap
             );
             assert_eq!(
@@ -622,7 +622,7 @@ mod tests {
         let empty = TestMultiAir { airs: [] };
         let params = params(64);
         assert_eq!(prover_peak_bytes::<Felt, QuadFelt, _>(&empty, &[], &params), Some(0));
-        assert_eq!(max_any_height_for_budget::<Felt, QuadFelt, _>(&empty, 0, &params), 0);
+        assert_eq!(max_any_height_for_budget::<Felt, QuadFelt, _>(&empty, 0, params), 0);
         let empty =
             ProverMemoryModel::<0>::from_multi_air::<Felt, QuadFelt, _>(&empty, &params).unwrap();
         assert_eq!(empty.prover_peak_bytes(&[]), Some(0));
