@@ -10,6 +10,9 @@ const SHARDS: usize = 1024;
 
 type Shard<V> = Option<Arc<Map<LineageId, V>>>;
 
+/// Stores lineage records in copy-on-write shards. Cloning the map copies the shard directory
+/// and shares each populated shard with the original. Each generation can then update a shard
+/// independently while readers retain the records they saw at publication.
 #[derive(Clone, Debug)]
 pub(super) struct LineageMap<V> {
     shards: Box<[Shard<V>]>,
@@ -54,6 +57,8 @@ impl<V> LineageMap<V> {
 }
 
 impl<V: Clone> LineageMap<V> {
+    /// Returns a mutable reference to the record for `id`, copying its shard if another
+    /// generation shares it. A missing lineage returns `None` and leaves the shard shared.
     pub(super) fn get_mut(&mut self, id: &LineageId) -> Option<&mut V> {
         let shard = self.shards[shard_index(id)].as_mut()?;
         if Arc::strong_count(shard) > 1 && !shard.contains_key(id) {
@@ -62,6 +67,8 @@ impl<V: Clone> LineageMap<V> {
         Arc::make_mut(shard).get_mut(id)
     }
 
+    /// Inserts or replaces a lineage record. The first write to a shared shard copies its
+    /// records. Subsequent writes to the same shard reuse that copy until it is shared again.
     pub(super) fn insert(&mut self, id: LineageId, value: V) {
         let shard = self.shards[shard_index(&id)].get_or_insert_with(Arc::default);
         if Arc::make_mut(shard).insert(id, value).is_none() {

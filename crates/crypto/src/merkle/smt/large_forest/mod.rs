@@ -557,6 +557,8 @@ impl<B: BackendReader> LargeSmtForest<B> {
         let mut removed = 0;
         self.non_empty_histories.retain(|lineage| {
             let data = self.lineage_data.get(lineage).expect("tracked lineage must exist");
+            // Decide how much to remove before borrowing the shard mutably. A repeated cutoff
+            // can leave the entire history in place, even while a reader shares this shard.
             let count = data.removable_versions(version);
             let remaining = data.history.num_versions() - count;
             if count > 0 {

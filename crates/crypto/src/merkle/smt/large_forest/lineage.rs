@@ -35,7 +35,14 @@ impl LineageData {
         once(self.latest_root).chain(self.history.roots())
     }
 
-    /// Includes the final delta only when the latest tree can serve the cutoff itself.
+    /// Returns the number of historical versions that can be removed while retaining the latest
+    /// tree and the history needed to serve queries from `cutoff` onward.
+    ///
+    /// The latest tree is stored separately from its reversion deltas. If its version is at or
+    /// before the cutoff, all deltas can be removed and the lineage still has its latest root.
+    /// If the cutoff falls between the newest delta and the latest tree, queries at the cutoff
+    /// still need that delta. In that case, as with a gap between historical versions, we keep
+    /// the newest delta at or before the cutoff.
     pub(super) fn removable_versions(&self, cutoff: VersionId) -> usize {
         if cutoff >= self.latest_version {
             self.history.num_versions()
