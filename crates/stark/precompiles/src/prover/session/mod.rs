@@ -36,7 +36,11 @@ use alloc::{vec, vec::Vec};
 
 #[cfg(debug_assertions)]
 use miden_core::utils::Matrix;
-use miden_core::{Felt, utils::RowMajorMatrix};
+use miden_core::{
+    Felt,
+    deferred::{DataChunk, PrecompileError},
+    utils::RowMajorMatrix,
+};
 
 pub use crate::prover::transcript::eval::trace::{EcNode, Truthy, UintNode};
 use crate::prover::{
@@ -52,12 +56,15 @@ use crate::prover::{
     },
     hash::{
         chunk::trace::ChunkRequires,
-        chunk_node_sponge::trace::generate_trace as chunk_node_sponge_trace,
+        chunk_node_sponge::{
+            shake::Shake256,
+            trace::{generate_trace as chunk_node_sponge_trace, required_periods},
+        },
         keccak::{
             digest::KeccakDigest,
             node::trace::KeccakNodeRequires,
             round::{RoundRequires, generate_trace as round_trace},
-            sponge::trace::SpongeRequires,
+            sponge::{SPONGE_PERIOD, trace::SpongeRequires},
         },
         sha256::{
             compression::Sha256CompressionRequires, io::Sha256IoRequires,
@@ -110,6 +117,7 @@ pub struct Session {
     bpl: BytePairLutRequires,
     sponge: SpongeRequires,
     node: KeccakNodeRequires,
+    shake: Vec<Shake256>,
     sha512_compression: Sha512CompressionRequires,
     sha512_io: Sha512IoRequires,
     sha256_compression: Sha256CompressionRequires,
@@ -129,6 +137,7 @@ impl Session {
             bpl: BytePairLutRequires::new(),
             sponge: SpongeRequires::new(),
             node: KeccakNodeRequires::new(),
+            shake: Vec::new(),
             sha512_compression: Sha512CompressionRequires::new(),
             sha512_io: Sha512IoRequires::new(),
             sha256_compression: Sha256CompressionRequires::new(),
@@ -159,17 +168,22 @@ impl Session {
     /// Predict the exact padded main-trace heights without allocating or consuming the session.
     /// Returns `None` if any height calculation exceeds the host `usize` range.
     pub fn trace_heights(&self) -> Option<[usize; NUM_CHIPLETS]> {
-        let chunk_node_sponge = self
-            .chunk
-            .trace_height()?
-            .max(self.node.trace_height()?)
-            .max(self.sponge.trace_height()?);
+        let shake_perms =
+            self.shake.iter().try_fold(0usize, |n, op| n.checked_add(op.permutations()))?;
+        let chunk_count =
+            self.shake.iter().try_fold(self.chunk.total_chunks() as usize, |n, op| {
+                n.checked_add(op.chunk_count())
+            })?;
+        let keccak_periods = self.sponge.total_active_rows() as usize / SPONGE_PERIOD;
+        let hash_rows = required_periods(keccak_periods.checked_add(shake_perms)?, chunk_count)
+            .checked_mul(SPONGE_PERIOD)?;
+        let chunk_node_sponge = hash_rows.checked_next_power_of_two()?.max(SPONGE_PERIOD);
         let uint = self.uint.store.trace_height()?.max(self.uint.mul.trace_height()?);
 
         Some([
             chunk_node_sponge,
             self.eidos.trace_height()?,
-            self.round.trace_height()?,
+            self.round.trace_height_with_additional_perms(shake_perms)?,
             crate::prover::primitives::byte_pair_lut::TRACE_HEIGHT,
             self.eval.trace_height()?,
             uint,
@@ -180,6 +194,19 @@ impl Session {
             self.sha512_compression.trace_height()?,
             self.sha256_compression.trace_height()?,
         ])
+    }
+
+    /// Checks the claimed output and records the same chunks on the Eidos and Keccak traces.
+    pub(crate) fn record_shake256(
+        &mut self,
+        input_len: u32,
+        output_len: u32,
+        chunks: &[DataChunk],
+    ) -> Result<Truthy, PrecompileError> {
+        let invocation = Shake256::from_claim(input_len, output_len, chunks, &mut self.eidos)?;
+        let claim = self.eval.issue_shake(invocation.digest, self.shake.len());
+        self.shake.push(invocation);
+        Ok(claim)
     }
 
     /// Record a Keccak-256 of `input`. Returns its digest and a [`Truthy`]
@@ -540,6 +567,23 @@ impl Session {
         for (row, consumers) in self.eval.additional_keccak_uses() {
             self.node.add_consumers(row, consumers);
         }
+        for (index, consumers) in self.eval.shake_uses() {
+            self.shake[index].consumers = consumers;
+        }
+        // Keccak-256 nodes occupy the first chunk and sponge rows. Allocate SHAKE256 spans
+        // after them regardless of the order in which the witness supplied the claims.
+        let shake_rows: Vec<_> = self
+            .shake
+            .into_iter()
+            .map(|invocation| {
+                invocation.allocate(
+                    &mut self.chunk,
+                    &mut self.sponge,
+                    &mut self.round,
+                    &mut self.bpl,
+                )
+            })
+            .collect();
         for (invocation, consumers) in self.eval.additional_sha512_uses() {
             self.sha512_io.add_consumers(invocation, consumers);
         }
@@ -550,7 +594,7 @@ impl Session {
         let eval = trace_span!("eval", eval_trace(self.eval, root));
         let chunk_node_sponge = trace_span!(
             "chunk_node_sponge",
-            chunk_node_sponge_trace(self.chunk, self.node, self.sponge)
+            chunk_node_sponge_trace(self.chunk, self.node, self.sponge, &shake_rows)
         );
         let eidos_compression =
             trace_span!("eidos_compression", eidos_compression_trace(self.eidos, &mut self.bpl));

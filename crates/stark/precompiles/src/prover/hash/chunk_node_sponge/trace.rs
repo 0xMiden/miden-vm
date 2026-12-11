@@ -2,12 +2,15 @@
 
 use alloc::vec::Vec;
 
-use miden_air_definitions::precompiles::hash::chunk_node as layout;
+use miden_air_definitions::precompiles::hash::{
+    chunk_node as layout, chunk_node_sponge::shake as shake_layout,
+};
 use miden_core::{
     Felt,
     utils::{Matrix, RowMajorMatrix},
 };
 
+use super::shake::ShakeRow;
 use crate::prover::hash::{
     chunk::trace::{ChunkRequires, generate_trace_padded_to as chunk_trace},
     chunk_node_sponge::NUM_MAIN_COLS,
@@ -16,6 +19,7 @@ use crate::prover::hash::{
             self,
             trace::{KeccakNodeRequires, generate_trace as node_trace},
         },
+        output,
         sponge::{
             self,
             trace::{SpongeRequires, generate_trace_padded_to as sponge_trace},
@@ -23,20 +27,25 @@ use crate::prover::hash::{
     },
 };
 
-/// Serialize one node and seven chunks into each 32-row sponge period.
-///
-/// Session allocation provides at least one sponge period per node. For input length `n`,
-/// `max(1, ceil(n / 32)) <= 5 * (floor(n / 136) + 1)`, so seven chunk slots per period
-/// suffice without increasing the sponge height. Independent accumulators must satisfy these
-/// capacities too; inconsistent counts panic before the composite trace is allocated.
-pub fn generate_trace(
+/// Each 32-row period has room for seven chunks. A padded SHAKE256 absorption block can
+/// also produce output, so its input and output chunks together can require another period.
+pub(crate) fn required_periods(sponge_periods: usize, chunk_count: usize) -> usize {
+    sponge_periods.max(chunk_count.div_ceil(layout::CHUNK_ROWS.len()))
+}
+
+pub(crate) fn generate_trace(
     chunk: ChunkRequires,
     node: KeccakNodeRequires,
-    sponge: SpongeRequires,
+    mut sponge: SpongeRequires,
+    shake_rows: &[ShakeRow],
 ) -> RowMajorMatrix<Felt> {
     let node_count = node.total_rows() as usize;
     let chunk_count = chunk.total_chunks() as usize;
-    let sponge_main = sponge_trace(sponge, 0);
+    let sponge_periods = sponge.total_active_rows() as usize / sponge::SPONGE_PERIOD;
+    let required = required_periods(sponge_periods, chunk_count);
+    let output_invocations = core::mem::take(&mut sponge.outputs);
+    let sponge_main = sponge_trace(sponge, required * sponge::SPONGE_PERIOD);
+    let mut shake_rows = shake_rows.iter().peekable();
     let height = sponge_main.height();
     let periods = height / sponge::SPONGE_PERIOD;
     assert!(node_count <= periods, "one node slot is available per sponge period");
@@ -133,10 +142,19 @@ pub fn generate_trace(
             Felt::new(chunk_seq as u64).expect("chunk sequence fits the field");
         output[layout::COL_CHUNK_ID] = chunk_id;
         output[layout::COL_CHUNK_ACT] = chunk_act;
+        if shake_rows.peek().is_some_and(|entry| entry.index == row) {
+            let next = shake_rows.next().unwrap();
+            debug_assert_eq!(chunk_head, Felt::from(next.chunk_head));
+            output[shake_layout::EIDOS_HEAD_OFFSET] = Felt::from(next.eidos_head);
+            output[shake_layout::COL_OFFSET..].copy_from_slice(&next.cells);
+            chunk_head += Felt::from(next.chunk_count);
+        }
         values.extend(output);
         if is_chunk {
             chunk_seq += 1;
         }
     }
-    RowMajorMatrix::new(values, NUM_MAIN_COLS)
+    let mut trace = RowMajorMatrix::new(values, NUM_MAIN_COLS);
+    output::trace::write_trace(output_invocations, &mut trace, shake_layout::OUTPUT_OFFSET);
+    trace
 }

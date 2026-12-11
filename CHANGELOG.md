@@ -5,6 +5,7 @@
 #### Features
 
 - Added ML-DSA signing and verification for message words ([#4330](https://github.com/0xMiden/miden-vm/pull/4330)).
+- [BREAKING] Added SHAKE256 settlement to the precompile prover. The PVM verifier root changed ([#4335](https://github.com/0xMiden/miden-vm/pull/4335)).
 - Added `RocksDbStorage::recompute_counts` to repair stored leaf and entry counts ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
 - Restored `ProgramExecutor` for custom execution engines. Implement `prepare` to consume a configured `Processor` and `run` to execute it with a host. `FastProcessor` provides the default implementation ([#4316](https://github.com/0xMiden/miden-vm/pull/4316)).
 

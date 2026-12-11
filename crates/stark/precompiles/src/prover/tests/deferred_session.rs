@@ -108,6 +108,41 @@ fn deferred_session_rejects_false_sha256_assertion() {
 }
 
 #[test]
+fn deferred_session_rejects_false_and_malformed_shake256_claims() {
+    use miden_precompiles::fips202::{shake256, shake256_frame};
+
+    // An empty input and a one-byte output each occupy a full chunk.
+    let input = [Felt::ZERO; 8];
+    let mut output = [Felt::ZERO; 8];
+    let byte = shake256(&[], 1)[0];
+    output[0] = Felt::from(byte);
+    let mut wrong_byte = output;
+    wrong_byte[0] = Felt::from(byte ^ 1);
+    let mut nonzero_padding = output;
+    nonzero_padding[1] = Felt::ONE;
+
+    for (output, expected_reason) in [
+        (wrong_byte, "false SHAKE256 assertion"),
+        (nonzero_padding, "malformed SHAKE256 assertion"),
+    ] {
+        let mut state = state();
+        let claim = Node::try_data(shake256_frame(0, 1), [input, output]).unwrap();
+        let root = state.register(claim).unwrap();
+        state.log_statement(root).unwrap();
+        let error = session_from_witnesses(vec![state.witness()]).err().unwrap();
+        assert!(
+            matches!(
+                &error,
+                crate::prover::PrecompileProvingError::Input(
+                    crate::prover::SessionInputError::Invalid { reason, .. }
+                ) if *reason == expected_reason
+            ),
+            "expected {expected_reason}: {error}"
+        );
+    }
+}
+
+#[test]
 fn deferred_session_lowers_shared_uint_dag_from_wire() {
     let mut state = state();
     let zero = state

@@ -465,6 +465,10 @@ where
                     sponge_seq_id: local[COL_SPONGE_SEQ_ID_HEAD].into(),
                     chunk_ptr: chunk_ptr_head,
                     len_bytes: len_bytes.clone(),
+                    is_shake: LB::Expr::ZERO,
+                    output_chunk_ptr: LB::Expr::ZERO,
+                    output_len: LB::Expr::ZERO,
+                    output_end: LB::Expr::ZERO,
                 },
                 interaction_deg
             ),

@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use miden_core::{
     Felt, Word,
-    deferred::{EidosFrame, Node, PrecompileWitnessEntry, TRUE_DIGEST, fold_deferred_root},
+    deferred::{Node, PrecompileWitnessEntry, TRUE_DIGEST, fold_deferred_root},
     mast::error_code_from_msg,
     program::domain::Fips202PrecompileDomain,
 };
@@ -11,7 +11,7 @@ use miden_crypto::{
     dsa::ml_dsa::{MlDsa44, MlDsa65, MlDsa87, MlDsaParams, PublicKey, Signature, SigningKey},
     hash::eidos::EidosDomain,
 };
-use miden_precompiles::fips202::shake256;
+use miden_precompiles::fips202::{decode_shake256, shake256, shake256_frame};
 use miden_processor::{ExecutionError, ExecutionOutput, ProcessorError, operation::OperationError};
 use rand_chacha::{ChaCha20Rng, rand_core::SeedableRng};
 
@@ -42,7 +42,7 @@ fn run(
 }
 
 #[test]
-fn ml_dsa_rust_signatures_verify_in_masm() {
+fn ml_dsa_rust_signatures_settle_end_to_end() {
     check_rust_signer::<MlDsa44>(ParameterSet::MlDsa44, "ml_dsa_44");
     check_rust_signer::<MlDsa65>(ParameterSet::MlDsa65, "ml_dsa_65");
     check_rust_signer::<MlDsa87>(ParameterSet::MlDsa87, "ml_dsa_87");
@@ -65,18 +65,43 @@ fn check_rust_signer<P: MlDsaParams>(set: ParameterSet, module: &str) {
 
     let prepared = PreparedPublicKey::new(set, &public_key_bytes).unwrap();
     let advice = prepared.encode_signature(message, &signature_bytes).unwrap();
-    let output = run(module, "verify", prepared.to_commitment(), message, &advice).unwrap();
-    assert_precompile_witness_round_trips(&output);
-    output
-        .precompile_witness
-        .unwrap()
-        .prepare(
-            Arc::new(miden_precompiles::registry()),
-            &miden_precompiles::default_verification_precompile_limits(),
-        )
-        .unwrap()
-        .evaluate()
+    assert_signature_settles(module, prepared.to_commitment(), message, &advice);
+}
+
+fn assert_signature_settles(module: &str, key: Word, message: Word, advice: &[Felt]) {
+    use miden_core::proof::{HashFunction, PrecompileStatus};
+    use miden_core_lib::CoreLibrary;
+    use miden_processor::{DefaultHost, Processor};
+    use miden_prover::Prover;
+    use miden_verifier::{ExecutionProof, Verifier};
+
+    let inputs: Vec<_> = key.iter().chain(message.iter()).map(Felt::as_canonical_u64).collect();
+    let source = format!("begin exec.::miden::core::crypto::dsa::{module}::verify end");
+    let stack: Vec<_> = advice.iter().map(Felt::as_canonical_u64).collect();
+    let test = build_test!(&source, &inputs, &stack);
+    let (program, ..) = test.compile().unwrap();
+    let mut host = DefaultHost::default().with_library(&CoreLibrary::default()).unwrap();
+    let output = Processor::new(&program)
+        .with_stack_inputs(test.stack_inputs)
+        .with_advice(test.advice_inputs)
+        .record_witness()
+        .run_sync(&mut host)
         .unwrap();
+    let prover = Prover::new().with_hash_fn(HashFunction::Eidos);
+    let bytes = prover.prove(output.witness).unwrap().to_bytes();
+    let deferred = ExecutionProof::read_from_bytes(&bytes).unwrap();
+    let verifier = Verifier::new();
+    let outcome = verifier.verify(&output.claim, &deferred).unwrap();
+    let root = outcome
+        .outstanding_precompile_root()
+        .expect("ML-DSA must defer its SHAKE256 calls");
+    let PrecompileStatus::Deferred(witness) = deferred.precompile() else {
+        panic!("expected the signature's SHAKE256 witness");
+    };
+    let settlement = prover.prove_precompiles(vec![witness.clone()]).unwrap();
+    assert_eq!(settlement.roots, [root]);
+    let complete = deferred.complete(settlement).unwrap();
+    assert!(verifier.verify(&output.claim, &complete).unwrap().is_complete());
 }
 
 #[test]
@@ -122,8 +147,7 @@ fn ml_dsa_word_verifiers_export_only_three_shake256_claims() {
         )
         .unwrap();
         let witness = assert_exported_manual_root(&manual, 0);
-        let returned_root =
-            Word::new(core::array::from_fn(|i| manual.stack.get_element(i).unwrap()));
+        let returned_root = manual.stack.get_word(0).unwrap();
         assert_eq!(logged.precompile_root(), fold_deferred_root(TRUE_DIGEST, returned_root));
         let mut hashes = BTreeMap::new();
         for entry in witness.entries() {
@@ -132,17 +156,9 @@ fn ml_dsa_word_verifiers_export_only_three_shake256_claims() {
                     assert_eq!(frame.domain(), Fips202PrecompileDomain::TAG);
                     let [op, input, output] = frame.params();
                     assert_eq!(op, 1);
-                    let in_chunks = miden_precompiles::n_chunks(input).get() as usize;
-                    let (message, digest) = chunks.split_at(in_chunks);
-                    let decode = |segment: &[_], len| {
-                        miden_precompiles::chunks_to_bytes_exact(segment, segment.len(), len)
-                            .unwrap()
-                    };
+                    let (message, digest) = decode_shake256(input, output, chunks).unwrap();
                     let leaf = Node::try_data(*frame, chunks.as_slice()).unwrap().digest();
-                    let previous = hashes.insert(
-                        input as usize,
-                        (decode(message, input as usize), decode(digest, output as usize), leaf),
-                    );
+                    let previous = hashes.insert(input as usize, (message, digest, leaf));
                     assert!(previous.is_none());
                 },
                 PrecompileWitnessEntry::Join { .. } => (),
@@ -169,9 +185,10 @@ fn ml_dsa_word_verifiers_export_only_three_shake256_claims() {
         if set == ParameterSet::MlDsa44 {
             assert_appends_to_previous_root(key.to_commitment(), &advice, expected_root);
             use miden_precompiles_stark::prover::{HashFunction, prove_precompiles};
-            let result = prove_precompiles(vec![witness.clone()], HashFunction::Eidos);
-            let err = result.expect_err("the stock PVM has no SHAKE256 AIR");
-            assert!(err.to_string().contains("not supported by the precompile STARK"), "{err}");
+            let settlement = prove_precompiles(vec![witness.clone()], HashFunction::Eidos).unwrap();
+            assert_eq!(settlement.roots, [expected_root]);
+            miden_precompiles_stark::verifier::verify_deferred(&settlement.proof, expected_root)
+                .unwrap();
         }
         for graph in [witness, logged.precompile_witness.unwrap()] {
             graph
@@ -189,7 +206,7 @@ fn ml_dsa_word_verifiers_export_only_three_shake256_claims() {
 fn assert_appends_to_previous_root(key: Word, advice: &[Felt], expected_root: Word) {
     // Log an empty SHAKE256 call before the signature. Its input and output each
     // occupy one zero-padded chunk, and its obligation survives the signature call.
-    let frame = EidosFrame::new(Fips202PrecompileDomain::TAG, [1, 0, 0]);
+    let frame = shake256_frame(0, 0);
     let prefix = Node::try_data(frame, [[Felt::ZERO; 8]; 2]).unwrap().digest();
     let source = format!(
         "begin push.0.0.128 exec.::miden::core::precompiles::hashes::fips202::shake256_with_root
@@ -332,42 +349,4 @@ fn ml_dsa_sampler_accepts_the_last_byte_of_its_second_block() {
             }
         }
     }
-}
-
-#[test]
-#[ignore = "generates a full MVM proof"]
-fn ml_dsa_deferred_mvm_proof_verifies_with_its_hash_witness() {
-    use miden_core_lib::CoreLibrary;
-    use miden_processor::{DefaultHost, Processor};
-    use miden_prover::Prover;
-    use miden_verifier::{ExecutionProof, Verifier};
-
-    let (pk, sig) = include_bytes!("ml_dsa/ml_dsa_44.bin").split_at(1312);
-    let key = PreparedPublicKey::new(ParameterSet::MlDsa44, pk).unwrap();
-    let inputs: Vec<_> = key
-        .to_commitment()
-        .iter()
-        .chain(signed_word().iter())
-        .map(Felt::as_canonical_u64)
-        .collect();
-    let source = "begin exec.::miden::core::crypto::dsa::ml_dsa_44::verify end";
-    let stack: Vec<_> = key
-        .encode_signature(signed_word(), sig)
-        .unwrap()
-        .iter()
-        .map(Felt::as_canonical_u64)
-        .collect();
-    let test = build_test!(source, &inputs, &stack);
-    let (program, ..) = test.compile().unwrap();
-    let mut host = DefaultHost::default().with_library(&CoreLibrary::default()).unwrap();
-    let output = Processor::new(&program)
-        .with_stack_inputs(test.stack_inputs)
-        .with_advice(test.advice_inputs)
-        .record_witness()
-        .run_sync(&mut host)
-        .unwrap();
-    let bytes = Prover::new().prove(output.witness).unwrap().to_bytes();
-    let proof = ExecutionProof::read_from_bytes(&bytes).unwrap();
-    let outcome = Verifier::new().verify(&output.claim, &proof).unwrap();
-    assert_eq!(outcome.outstanding_precompile_root(), Some(proof.vm().precompile_root));
 }

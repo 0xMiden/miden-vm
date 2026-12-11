@@ -150,7 +150,12 @@ impl RoundRequires {
     }
 
     pub(crate) fn trace_height(&self) -> Option<usize> {
-        let perms_per_lane = (self.total_perms() as usize).max(1).div_ceil(NUM_LANES);
+        self.trace_height_with_additional_perms(0)
+    }
+
+    pub(crate) fn trace_height_with_additional_perms(&self, additional: usize) -> Option<usize> {
+        let count = (self.total_perms() as usize).checked_add(additional)?;
+        let perms_per_lane = count.max(1).div_ceil(NUM_LANES);
         perms_per_lane
             .checked_mul(PERM_CYCLE)?
             .checked_next_power_of_two()
