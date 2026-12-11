@@ -1,49 +1,14 @@
-use alloc::vec::Vec;
-
 use miden_utils_core_derive::MastForestContributor;
 
 use super::{
     BasicBlockNodeBuilder, CallNodeBuilder, DynNodeBuilder, ExternalNodeBuilder, JoinNodeBuilder,
-    LoopNodeBuilder, MastNodeExt, SplitNodeBuilder,
+    LoopNodeBuilder, SplitNodeBuilder,
 };
 use crate::{
-    Felt, Word,
-    chiplets::hasher,
+    Word,
     mast::{MastForest, MastForestError, MastNode, MastNodeId},
     utils::LookupByIdx,
 };
-
-const CHILD_FINGERPRINT_DOMAIN: Felt = Felt::new_unchecked(0x2473_0002);
-
-pub(crate) fn fingerprint_with_child_fingerprints(
-    node_digest: Word,
-    child_ids: &[MastNodeId],
-    context: &impl MastNodeContext,
-    fingerprint_by_node_id: &impl LookupByIdx<MastNodeId, Word>,
-) -> Result<Word, MastForestError> {
-    let mut has_non_digest_child = false;
-    let mut elements = Vec::with_capacity(1 + 4 + child_ids.len() * 4);
-    elements.push(CHILD_FINGERPRINT_DOMAIN);
-    elements.extend_from_slice(node_digest.as_elements());
-
-    for &child_id in child_ids {
-        let child = context
-            .get_node_by_id(child_id)
-            .ok_or_else(|| MastForestError::NodeIdOverflow(child_id, context.node_count()))?;
-        let child_digest = child.digest();
-        let child_fingerprint = *fingerprint_by_node_id
-            .get(child_id)
-            .ok_or_else(|| MastForestError::NodeIdOverflow(child_id, context.node_count()))?;
-        has_non_digest_child |= child_fingerprint != child_digest;
-        elements.extend_from_slice(child_fingerprint.as_elements());
-    }
-
-    if has_non_digest_child {
-        Ok(hasher::hash_elements(&elements))
-    } else {
-        Ok(node_digest)
-    }
-}
 
 /// Read-only node lookup used while building MAST nodes.
 pub trait MastNodeContext {
@@ -161,12 +126,12 @@ impl proptest::prelude::Arbitrary for MastNodeBuilder {
 mod fingerprint_invariant_tests {
     use crate::{
         Felt,
-        mast::{BasicBlockNodeBuilder, MastForest, MastForestContributor},
+        mast::{BasicBlockNodeBuilder, MastForest, MastForestContributor, MastNodeExt},
         operations::Operation,
     };
 
     #[test]
-    fn basic_block_fingerprint_preserves_error_code_bearing_operations() {
+    fn basic_block_fingerprint_matches_digest_regardless_of_error_codes() {
         let forest = MastForest::new();
         let empty_map = alloc::collections::BTreeMap::new();
 
@@ -176,17 +141,18 @@ mod fingerprint_invariant_tests {
             Operation::MpVerify as fn(Felt) -> Operation,
         ] {
             let builder_1 = BasicBlockNodeBuilder::new(vec![make_op(Felt::new_unchecked(1))]);
-            let builder_1_dup = BasicBlockNodeBuilder::new(vec![make_op(Felt::new_unchecked(1))]);
             let builder_2 = BasicBlockNodeBuilder::new(vec![make_op(Felt::new_unchecked(2))]);
 
             let fp_1 = builder_1.fingerprint_for_node(&forest, &empty_map).unwrap();
-            let fp_1_dup = builder_1_dup.fingerprint_for_node(&forest, &empty_map).unwrap();
             let fp_2 = builder_2.fingerprint_for_node(&forest, &empty_map).unwrap();
+            let digest_1 = builder_1.build().unwrap().digest();
+            let digest_2 = builder_2.build().unwrap().digest();
 
-            assert_eq!(fp_1, fp_1_dup);
-            assert_ne!(
+            assert_eq!(digest_1, digest_2);
+            assert_eq!(fp_1, digest_1);
+            assert_eq!(
                 fp_1, fp_2,
-                "runtime error codes must affect dedup fingerprints without changing MAST digest"
+                "runtime error codes must not affect MAST deduplication fingerprints"
             );
         }
     }
