@@ -234,6 +234,42 @@ pub fn write_math_masm(asm_dir: impl AsRef<Path>) -> Result<(), String> {
     Ok(())
 }
 
+/// Writes the FIPS 204 parameter sets and their public verification modules.
+pub fn write_ml_dsa_masm(dsa_dir: &Path) -> Result<(), String> {
+    // Table 1 gives the matrix dimensions, challenge weight, response bound parameter,
+    // secret coefficient bound, number of high parts, hint limit and challenge seed length.
+    for (set, k, l, tau, gamma1, eta, high_parts, omega, seed_bytes) in [
+        (44, 4, 4, 39, 1 << 17, 2, 44, 80, 32),
+        (65, 6, 5, 49, 1 << 19, 4, 16, 55, 48),
+        (87, 8, 7, 60, 1 << 19, 2, 16, 75, 64),
+    ] {
+        let bits = if high_parts == 44 { 6 } else { 4 };
+        let public = render_template(
+            include_str!("templates/ml_dsa.masm.tpl"),
+            &[("SET", set.to_string())],
+        )?;
+        let steps = render_template(
+            include_str!("templates/ml_dsa_set.masm.tpl"),
+            &[
+                ("SET", set.to_string()),
+                ("ROWS", k.to_string()),
+                ("COLUMNS", l.to_string()),
+                ("TAU", tau.to_string()),
+                ("GAMMA1", gamma1.to_string()),
+                ("ETA", eta.to_string()),
+                ("HIGH_PARTS", high_parts.to_string()),
+                ("OMEGA", omega.to_string()),
+                ("SEED_BYTES", seed_bytes.to_string()),
+                ("HIGH_PART_BITS", bits.to_string()),
+                ("HIGH_PART_RADIX", (1u32 << bits).to_string()),
+            ],
+        )?;
+        write_file_if_changed(&dsa_dir.join(format!("ml_dsa_{set}.masm")), &public)?;
+        write_file_if_changed(&dsa_dir.join(format!("ml_dsa/set_{set}.masm")), &steps)?;
+    }
+    Ok(())
+}
+
 /// Renders the generated U256 MASM module source.
 pub fn render_u256_masm() -> Result<String, String> {
     render_uint(&UintMasmConfig::new(UintDomain::U256))
@@ -245,7 +281,7 @@ pub fn write_to_dir(out_dir: impl AsRef<Path>) -> Result<(), String> {
     for file in generated_files()? {
         write_file_if_changed(&out_dir.join(file.path), &file.contents)?;
     }
-    Ok(())
+    write_ml_dsa_masm(&out_dir.join("asm/crypto/dsa"))
 }
 
 fn ensure_no_template_placeholders(rendered: &str) -> Result<(), String> {

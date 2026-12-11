@@ -143,6 +143,27 @@ crate::eidos_domain_registry! {
                 description: "EcGFp5-Eidos envelope commitment.",
                 schema: "param0 = 8 + 2 * plaintext length; param1 = 0; param2 = 0; payload = ephemeral point R(5), tag(2), plaintext length, ciphertext u32 limbs(2 * plaintext length)",
             }
+            pub ML_DSA_PREPARED_KEY: MlDsaPreparedKeyDomain {
+                local_id: 0x0018,
+                version: DomainVersion::numbered(1),
+                encoding: FeltSequence,
+                description: "ML-DSA prepared public-key digest.",
+                schema: "param0 = 256 k (l + 1); param1 = 0; param2 = 0; payload = for each of the k rows, the l polynomials of the row of A as 256 coefficients in 0..q-1 of their inverse NTT, then the 256 coefficients of 2^13 t1",
+            }
+            pub ML_DSA_PUBLIC_KEY: MlDsaPublicKeyDomain {
+                local_id: 0x0019,
+                version: DomainVersion::numbered(1),
+                encoding: FeltSequence,
+                description: "ML-DSA public-key commitment of a key prepared with the hashes of FIPS 204.",
+                schema: "param0 = 20; param1 = 0; param2 = 0; payload = tr as sixteen little-endian u32 limbs, ML_DSA_PREPARED_KEY digest(4)",
+            }
+            pub ML_DSA_ROW_CHALLENGE: MlDsaRowChallengeDomain {
+                local_id: 0x001a,
+                version: DomainVersion::numbered(1),
+                encoding: FeltSequence,
+                description: "ML-DSA verification row-identity challenge; the point is folded from the first three output Felts.",
+                schema: "param0 = 512 l + 256 + 1024 k + 4; param1 = 0; param2 = 0; payload = for each of the l response polynomials z + G(256) and G - z(256), then the challenge c(256) with its coefficients 0, 1 and -1 as field elements, then for each of the k rows m ((w + gamma2) mod q)(256), its complement to m (q - 1)(256), the biased quotient(256) and the cyclic quotient(256), then the ML_DSA_PREPARED_KEY digest(4)",
+            }
         }
     }
 }
