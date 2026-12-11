@@ -1,0 +1,47 @@
+use miden::core::crypto::hashes::eidos
+use miden::core::precompiles
+
+# Fips202PrecompileDomain, version 1.
+const DOMAIN_TAG = 0x01000d01
+const SHAKE256_OP = 1
+const SHAKE256_EVENT = event("miden::precompiles::hashes::fips202::shake256")
+const CHUNK_BYTES = 32
+const CHUNK_LIMBS = 8
+const CHUNK_ROUND_UP = CHUNK_BYTES - 1
+
+#! Writes a SHAKE256 prefix and returns the assertion root.
+#!
+#! The word-aligned buffer starts with max(1, ceil(input_len / 32)) chunks of eight
+#! little-endian u32 limbs. The caller must supply zero padding to the end of those
+#! chunks. The output starts at the next chunk and uses the same encoding, including
+#! one zero chunk for an empty output. The execution and native verification limits charge the sum
+#! of the input and requested output lengths in bytes, before padding.
+#! The caller must log or compose the returned root to require settlement of the output.
+@locals(4)
+pub proc shake256_with_root(ptr: ptr<u32>, input_len: u32, output_len: u32) -> precompiles::Digest
+    dup.1 u32assert drop
+    dup.2 u32assert drop
+    emit.SHAKE256_EVENT
+    loc_store.0 loc_store.1 loc_store.2
+
+    loc_load.1 add.CHUNK_ROUND_UP u32div.CHUNK_BYTES dup eq.0 add
+    loc_load.2 add.CHUNK_ROUND_UP u32div.CHUNK_BYTES dup eq.0 add
+    # => [output_chunks, input_chunks, ...]
+    dup.1 add loc_store.3
+    mul.CHUNK_LIMBS loc_load.0 add
+    loc_load.3 mul.CHUNK_LIMBS loc_load.0 add
+    swap
+    padw padw padw
+    # => [OUTPUT_LO, OUTPUT_HI, SCRATCH, output_ptr, end_ptr, ...]
+    push.1
+    while.true
+        adv_pipe
+        dup.13 dup.13 neq
+    end
+    dropw dropw dropw drop drop
+
+    loc_load.3 loc_load.0
+    loc_load.2 loc_load.1 push.SHAKE256_OP.DOMAIN_TAG
+    exec.eidos::init_chaining_word_with_params
+    exec.precompiles::register_mem
+end

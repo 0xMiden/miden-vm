@@ -28,6 +28,7 @@ std = ["miden-core/std", "miden-crypto/std", "ruint/std"]
 miden-core.workspace = true
 miden-crypto.workspace = true
 ruint.workspace = true
+shake.workspace = true
 
 [lints]
 workspace = true

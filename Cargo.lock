@@ -3268,6 +3268,7 @@ dependencies = [
  "miden-core",
  "miden-crypto",
  "ruint",
+ "shake",
 ]
 
 [[package]]
