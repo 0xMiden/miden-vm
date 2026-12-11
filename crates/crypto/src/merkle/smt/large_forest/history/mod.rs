@@ -85,8 +85,8 @@ pub struct History {
     /// # Implementation Note
     ///
     /// We use a [`VecDeque`] instead of a [`Vec`] so that we can both have efficient access to any
-    /// delta, while also making removals from the end efficient. As [`Self::truncate`] only ever
-    /// removes some oldest `n` entries, this is the exact behavior we want.
+    /// delta, while also making removals from the end efficient. As [`Self::remove_prefix`] only
+    /// ever removes some oldest `n` entries, this is the exact behavior we want.
     deltas: Option<Arc<VecDeque<Delta>>>,
 }
 
@@ -317,27 +317,20 @@ impl History {
         HistoryView::new_of(version_id, self)
     }
 
-    /// Removes all versions in the history that are older than the version denoted by the provided
-    /// `version_id`.
-    ///
-    /// If `version_id` is not a version known by the history, it will keep the newest version that
-    /// is capable of serving as that version in queries.
-    ///
-    /// # Complexity
-    ///
-    /// The computational complexity of this method is linear in the number of versions stored in
-    /// the history prior to any removals.
-    pub fn truncate(&mut self, version_id: VersionId) -> usize {
-        // We start by getting the index to truncate to, though it is not an error to remove
-        // something too old.
-        let truncate_ix = self.find_latest_corresponding_version(version_id).unwrap_or(0);
+    pub(super) fn removable_prefix(&self, cutoff: VersionId) -> usize {
+        self.find_latest_corresponding_version(cutoff).unwrap_or(0)
+    }
 
-        if truncate_ix > 0 {
-            let deltas = self.deltas.as_mut().expect("a nonempty prefix requires history");
-            Arc::make_mut(deltas).drain(..truncate_ix);
+    pub(super) fn remove_prefix(&mut self, count: usize) {
+        if count == 0 {
+            return;
         }
-
-        truncate_ix
+        if count == self.num_versions() {
+            self.clear();
+        } else {
+            let deltas = self.deltas.as_mut().expect("a nonempty prefix requires history");
+            Arc::make_mut(deltas).drain(..count);
+        }
     }
 
     /// Removes all versions from the history.
