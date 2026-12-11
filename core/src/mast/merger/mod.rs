@@ -7,26 +7,44 @@ pub(crate) use mixed::MixedMastForestMerger;
 use crate::{
     Word,
     mast::{
-        DenseMastForestBuilder, MastForest, MastForestContributor, MastForestError, MastNode,
-        MastNodeBuilder, MastNodeId, MultiMastForestIteratorItem, MultiMastForestNodeIter,
+        DenseMastForestBuilder, MastForest, MastForestError, MastNode, MastNodeBuilder,
+        MastNodeExt, MastNodeId, MultiMastForestIteratorItem, MultiMastForestNodeIter,
     },
-    utils::{DenseIdMap, IndexVec},
+    utils::DenseIdMap,
 };
 
 #[cfg(test)]
 mod tests;
+
+/// Deduplication key for merged MAST nodes.
+///
+/// Merges key strictly on MAST digest while keeping `External` nodes distinct from full nodes.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum MergeNodeKey {
+    Full(Word),
+    External(Word),
+}
+
+impl MergeNodeKey {
+    pub(super) fn from_node(node: &MastNode) -> Self {
+        if node.is_external() {
+            Self::External(node.digest())
+        } else {
+            Self::Full(node.digest())
+        }
+    }
+}
 
 /// A type that allows merging [`MastForest`]s.
 ///
 /// This functionality is exposed via [`MastForest::merge`]. See its documentation for more details.
 pub(crate) struct MastForestMerger {
     mast_forest: DenseMastForestBuilder,
-    // Internal indices needed for efficient duplicate checking.
+    // Internal index needed for efficient duplicate checking.
     //
-    // These are always in-sync with the nodes in `mast_forest`, i.e. all nodes added to the
-    // `mast_forest` are also added to the indices.
-    node_id_by_hash: BTreeMap<Word, MastNodeId>,
-    hash_by_node_id: IndexVec<MastNodeId, Word>,
+    // This is always in-sync with the nodes in `mast_forest`, i.e. all nodes added to the
+    // `mast_forest` are also added to the index.
+    node_id_by_key: BTreeMap<MergeNodeKey, MastNodeId>,
     /// Mappings from previous `MastNodeId`s to their new ids.
     ///
     /// Any `MastNodeId` in `mast_forest` is present as the target of some mapping in this map.
@@ -57,8 +75,7 @@ impl MastForestMerger {
             forests.iter().map(|f| DenseIdMap::with_len(f.nodes().len())).collect();
 
         let mut merger = Self {
-            node_id_by_hash: BTreeMap::new(),
-            hash_by_node_id: IndexVec::new(),
+            node_id_by_key: BTreeMap::new(),
             mast_forest: DenseMastForestBuilder::new(),
             node_id_mappings,
         };
@@ -160,44 +177,31 @@ impl MastForestMerger {
         node: MastNode,
         original_forests: &[&MastForest],
     ) -> Result<(), MastForestError> {
-        // We need to remap the node prior to computing the node fingerprint since child IDs may
-        // have changed in the merged forest.
-        //
-        // Remapping at this point is guaranteed to be "complete", meaning all IDs of children
-        // will be present in the node id mapping since the DFS iteration guarantees
-        // that all children of this `node` have been processed before this node and
-        // their indices have been added to the mappings.
-        let remapped_builder = self.build_with_remapped_children(
-            merging_id,
-            node,
-            original_forests[forest_idx],
-            &self.node_id_mappings[forest_idx],
-        );
+        let merge_key = MergeNodeKey::from_node(&node);
 
-        let node_fingerprint =
-            remapped_builder.fingerprint_for_node(&self.mast_forest, &self.hash_by_node_id)?;
-
-        match self.lookup_node_by_fingerprint(&node_fingerprint) {
+        match self.lookup_node_by_key(&merge_key) {
             Some(matching_node_id) => {
-                // If a node with a matching fingerprint exists, then the merging node is a
-                // duplicate and we remap it to the existing node.
+                // If a node with a matching MAST digest already exists, then the merging node is a
+                // duplicate and we remap it to the first node seen in input order.
                 self.node_id_mappings[forest_idx].insert(merging_id, matching_node_id);
             },
             None => {
-                // If no node with a matching fingerprint exists, then the merging node is
-                // unique and we can add it to the merged forest using builders.
+                // Remapping at this point is guaranteed to be "complete", meaning all IDs of
+                // children will be present in the node id mapping since the DFS iteration
+                // guarantees that all children of this `node` have been processed before this node
+                // and their indices have been added to the mappings.
+                let remapped_builder = self.build_with_remapped_children(
+                    merging_id,
+                    node,
+                    original_forests[forest_idx],
+                    &self.node_id_mappings[forest_idx],
+                );
+
+                // If no node with a matching MAST digest exists, then the merging node is unique
+                // and we can add it to the merged forest using builders.
                 let new_node_id = self.mast_forest.push_node(remapped_builder)?;
                 self.node_id_mappings[forest_idx].insert(merging_id, new_node_id);
-
-                self.node_id_by_hash.insert(node_fingerprint, new_node_id);
-                let returned_id = self
-                    .hash_by_node_id
-                    .push(node_fingerprint)
-                    .map_err(|_| MastForestError::TooManyNodes)?;
-                debug_assert_eq!(
-                    returned_id, new_node_id,
-                    "hash_by_node_id push() should return the same node IDs as node_id_by_hash"
-                );
+                self.node_id_by_key.insert(merge_key, new_node_id);
             },
         }
 
@@ -221,9 +225,9 @@ impl MastForestMerger {
     // ================================================================================================
 
     /// Returns the ID of the node in the merged forest that matches the given
-    /// fingerprint, if any.
-    fn lookup_node_by_fingerprint(&self, fingerprint: &Word) -> Option<MastNodeId> {
-        self.node_id_by_hash.get(fingerprint).copied()
+    /// merge key, if any.
+    fn lookup_node_by_key(&self, key: &MergeNodeKey) -> Option<MastNodeId> {
+        self.node_id_by_key.get(key).copied()
     }
 
     /// Builds a new node with remapped children using the provided mappings.

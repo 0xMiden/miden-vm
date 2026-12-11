@@ -9,8 +9,7 @@ use crate::{
     mast::{MastForest, MastForestError, MastNodeId},
     operations::Operation,
     prettier::PrettyPrint,
-    serde::Serializable,
-    utils::{LookupByIdx, bytes_to_packed_u32_elements},
+    utils::LookupByIdx,
 };
 
 mod op_batch;
@@ -35,8 +34,6 @@ pub const GROUP_SIZE: usize = 9;
 /// Maximum number of groups per batch.
 pub const BATCH_SIZE: usize = 8;
 const _: [(); 1] = [(); ((BATCH_SIZE & (BATCH_SIZE - 1)) == 0) as usize];
-
-const ERROR_CODE_FINGERPRINT_DOMAIN: Felt = Felt::new_unchecked(0x2473_0001);
 
 // BASIC BLOCK NODE
 // ================================================================================================
@@ -686,35 +683,6 @@ pub(crate) fn hash_op_batches(batches: &[OpBatch]) -> Word {
     hasher::hash_elements(&op_groups)
 }
 
-fn fingerprint_basic_block_error_codes(block_digest: Word, op_batches: &[OpBatch]) -> Word {
-    let error_code_data = serialize_basic_block_error_codes(op_batches);
-    if error_code_data.is_empty() {
-        return block_digest;
-    }
-
-    let data_len = error_code_data.len() as u64;
-    let mut elements = Vec::with_capacity(7 + error_code_data.len().div_ceil(4));
-    elements.push(ERROR_CODE_FINGERPRINT_DOMAIN);
-    elements.extend_from_slice(block_digest.as_elements());
-    elements.push(Felt::from_u32(data_len as u32));
-    elements.push(Felt::from_u32((data_len >> 32) as u32));
-    elements.extend(bytes_to_packed_u32_elements(&error_code_data));
-    hasher::hash_elements(&elements)
-}
-
-fn serialize_basic_block_error_codes(op_batches: &[OpBatch]) -> Vec<u8> {
-    let mut data = Vec::new();
-
-    for (raw_op_idx, op) in op_batches.iter().flat_map(OpBatch::raw_ops).enumerate() {
-        if matches!(op, Operation::Assert(_) | Operation::U32assert2(_) | Operation::MpVerify(_)) {
-            data.extend_from_slice(&(raw_op_idx as u64).to_le_bytes());
-            op.write_into(&mut data);
-        }
-    }
-
-    data
-}
-
 /// Groups the provided operations into batches as described in the docs for this module (i.e., up
 /// to 9 operations per group, and 8 groups per batch).
 fn batch_ops(ops: &[Operation]) -> Vec<OpBatch> {
@@ -841,19 +809,22 @@ impl MastForestContributor for BasicBlockNodeBuilder {
         _context: &impl MastNodeContext,
         _hash_by_node_id: &impl LookupByIdx<MastNodeId, Word>,
     ) -> Result<Word, MastForestError> {
-        let (op_batches, digest) = match &self.operation_data {
+        let digest = match &self.operation_data {
             OperationData::Raw { operations } => {
                 // Compute digest - use forced digest if available, otherwise compute normally
-                let (op_batches, computed_digest) = batch_and_hash_ops(operations);
-                (op_batches, self.digest.unwrap_or(computed_digest))
+                if let Some(forced_digest) = self.digest {
+                    forced_digest
+                } else {
+                    let (_, computed_digest) = batch_and_hash_ops(operations);
+                    computed_digest
+                }
             },
-            OperationData::Batched { op_batches } => {
-                let digest = self.digest.expect("digest must be set for batched operations");
-                (op_batches.clone(), digest)
+            OperationData::Batched { .. } => {
+                self.digest.expect("digest must be set for batched operations")
             },
         };
 
-        Ok(fingerprint_basic_block_error_codes(digest, &op_batches))
+        Ok(digest)
     }
 
     fn remap_children(self, _remapping: &impl LookupByIdx<MastNodeId, MastNodeId>) -> Self {
