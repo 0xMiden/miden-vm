@@ -23,9 +23,9 @@ The module exposes the following procedures:
 ## ML-DSA
 
 The modules `ml_dsa_44`, `ml_dsa_65` and `ml_dsa_87` verify FIPS 204 signatures over a
-message word with empty context. The signed message is the concatenation of the four field
-elements in word order, each encoded as eight little-endian bytes. The standard specifies
-the signature encoding and verification algorithm. <https://csrc.nist.gov/pubs/fips/204/final>
+message word with empty context. Encode each of the four field elements as eight little-endian
+bytes, then concatenate them in word order to form the message. The signature encoding and
+verification algorithm follow [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final).
 
 Rust wallets with access to system randomness can generate a key with
 `miden_crypto::dsa::ml_dsa::SigningKey::<MlDsa44>::new()` and sign a word with `sign(message)`.
