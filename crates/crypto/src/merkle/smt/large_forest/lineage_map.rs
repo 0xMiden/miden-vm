@@ -5,7 +5,8 @@ use alloc::{boxed::Box, sync::Arc, vec};
 use super::LineageId;
 use crate::Map;
 
-const SHARDS: usize = 256;
+// Tuned for sparse writes with pinned readers.
+const SHARDS: usize = 1024;
 
 type Shard<V> = Option<Arc<Map<LineageId, V>>>;
 
