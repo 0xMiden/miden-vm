@@ -204,8 +204,7 @@ fn reexport_target_docs(
 // PRE-PROCESSING
 // ================================================================================================
 
-/// Assemble the core and precompiles sources as separate packages and serialize both into the
-/// `assets` folder.
+/// Generates the core library's MASM sources and writes the assembled package to `assets`.
 fn main() -> Result<(), Report> {
     // re-build the `[OUT_DIR]/assets/core.masp` file iff core-library MASM sources,
     // generated core-library MASM, or the builder changed:
@@ -219,13 +218,15 @@ fn main() -> Result<(), Report> {
     // Enable debug tracing to stderr via the MIDEN_LOG environment variable, if present
     env_logger::Builder::from_env("MIDEN_LOG").format_timestamp(None).init();
 
-    // Build the precompiles package first so that the core package can resolve its dynamic
-    // dependency against the exact embedded artifact.
     let manifest_dir = env!("CARGO_MANIFEST_DIR");
     let asm_dir = Path::new(manifest_dir).join(ASM_DIR_PATH);
     let precompiles_asm_dir = asm_dir.join("precompiles");
     let build_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+
+    // Generate the MASM sources used by the core library.
     miden_core_lib_codegen::masm::write_math_masm(&precompiles_asm_dir).map_err(Report::msg)?;
+    miden_core_lib_codegen::masm::write_ml_dsa_masm(&asm_dir.join("crypto/dsa"))
+        .map_err(Report::msg)?;
 
     let mut registry = miden_package_registry::InMemoryPackageRegistry::default();
     let assembler = Assembler::default();

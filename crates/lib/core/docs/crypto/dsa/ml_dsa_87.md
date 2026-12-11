@@ -1,0 +1,8 @@
+Verifies an ML-DSA-87 signature over a message word with empty context (FIPS 204).<br /><br />The issuer expands the public key into coefficient rows and commits to those rows and<br />tr = SHAKE256(pk, 64). The verifier authenticates the rows supplied through advice against<br />this commitment. It assumes the issuer derived them from the intended public key.<br /><br />Three deferred SHAKE256 claims bind the host's hash outputs. Recipients of the settlement<br />witness can read tr and the signed word.<br />
+
+
+## miden::core::crypto::dsa::ml_dsa_87
+| Procedure | Description |
+| ----------- | ------------- |
+| verify | Verifies a signature over the 32 little-endian bytes of the message word and logs the<br />root of its three SHAKE256 claims. The transaction must settle this root to authenticate<br />the host-supplied hashes.<br /><br />Pass the issuer's prepared public-key commitment on the operand stack. Supply the public-key<br />hash, challenge seed, row-check point, bounded response, prepared rows, row witnesses and<br />hints on the advice stack in the order produced by `PreparedPublicKey::encode_signature`.<br />A signature whose sampler exhausts its 272-byte SHAKE256 prefix is rejected.<br /><br />Input:  [public_key(4), message(4), ...]<br />Output: [...]<br /> |
+| verify_with_root | Verifies as `verify`, but returns the root of the hash claims instead of logging it.<br /><br />Input:  [public_key(4), message(4), ...]<br />Output: [ROOT(4), ...]<br /><br />ROOT joins the three SHAKE256 claims in call order. The caller must log or compose ROOT.<br />Until ROOT is settled, the signature is verified only for the hashes that the host<br />supplied.<br /><br />Invocation: exec<br /> |
