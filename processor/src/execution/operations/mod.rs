@@ -1,6 +1,7 @@
+use miden_core::{Felt, operations::Operation};
+
 use crate::{
-    Felt, ProcessorError,
-    operation::Operation,
+    ProcessorError,
     processor::{Processor, StackInterface},
     tracer::{OperationHelperRegisters, Tracer},
 };

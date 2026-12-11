@@ -2,7 +2,14 @@ use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 use core::fmt;
 
 use miden_air_definitions::vm::trace::chiplets::hasher::MAX_MERKLE_DEPTH;
-use miden_core::{deferred::PrecompileError, mast::MastNodeId, program::MIN_STACK_DEPTH};
+use miden_core::{
+    Felt, Word,
+    deferred::PrecompileError,
+    events::{EventId, EventName},
+    mast::MastNodeId,
+    program::MIN_STACK_DEPTH,
+    utils::to_hex,
+};
 use miden_debug_types::{Location, SourceFile, SourceSpan};
 use miden_mast_package::{
     PackageDebugInfoError,
@@ -10,12 +17,7 @@ use miden_mast_package::{
 };
 use miden_utils_diagnostics::{Diagnostic, DiagnosticDetails, Label};
 
-use crate::{
-    BaseHost, ContextId, Felt, Word,
-    advice::AdviceError,
-    event::{EventError, EventId, EventName},
-    utils::to_hex,
-};
+use crate::{BaseHost, ContextId, advice::AdviceError, event::EventError};
 
 // EXECUTION ERROR
 // ================================================================================================

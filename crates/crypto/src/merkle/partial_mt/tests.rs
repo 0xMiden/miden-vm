@@ -2,10 +2,14 @@ use alloc::{collections::BTreeMap, vec::Vec};
 
 use super::{
     super::{
-        MerkleError, MerklePath, MerkleTree, NodeIndex, PartialMerkleTree, int_to_node,
-        store::MerkleStore,
+        MerkleError, MerkleTree, NodeIndex, PartialMerkleTree, int_to_node, store::MerkleStore,
     },
-    Deserializable, DeserializationError, InnerNodeInfo, MerkleProof, Serializable, Word,
+    InnerNodeInfo, MerkleProof,
+};
+use crate::{
+    Word,
+    merkle::MerklePath,
+    utils::{Deserializable, DeserializationError, Serializable},
 };
 
 // TEST DATA

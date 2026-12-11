@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    PackageSourceDebugContext, Stopper,
-    continuation_stack::{Continuation, ContinuationStack},
+    Continuation, PackageSourceDebugContext, Stopper,
+    continuation_stack::ContinuationStack,
     execution::{InternalBreakReason, execute_impl},
     tracer::{OperationHelperRegisters, Tracer},
 };

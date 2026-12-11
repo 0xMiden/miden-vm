@@ -10,9 +10,8 @@ use miden_core::{
 use miden_mast_package::debug_info::{DebugSourceNodeId, PackageDebugInfo};
 
 use crate::{
-    BaseHost, ExecutionError, FastProcessor, ProcessorError, SourceInlineCallContext, Stopper,
-    continuation_stack::{Continuation, ContinuationStack},
-    errors::PackageSourceDebugContext,
+    BaseHost, Continuation, ExecutionError, FastProcessor, PackageSourceDebugContext,
+    ProcessorError, SourceInlineCallContext, Stopper, continuation_stack::ContinuationStack,
 };
 
 // RESUME CONTEXT

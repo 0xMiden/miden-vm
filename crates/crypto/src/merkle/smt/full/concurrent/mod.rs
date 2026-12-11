@@ -2,14 +2,17 @@ use alloc::vec::Vec;
 use core::mem;
 
 use num::Integer;
-use p3_maybe_rayon::prelude::*;
 
 use super::{
     EmptySubtreeRoots, InnerNode, InnerNodes, Leaves, MerkleError, MutationSet, NodeIndex,
-    SMT_DEPTH, Smt, SmtLeaf, SparseMerkleTreeReader, Word,
+    SMT_DEPTH, Smt, SmtLeaf, SparseMerkleTreeReader,
 };
-use crate::merkle::smt::{
-    Map, NodeMutation, NodeMutations, SmtLeafError, leaf_insert_error, sort_removals_first,
+use crate::{
+    Word,
+    merkle::smt::{
+        Map, NodeMutation, NodeMutations, SmtLeafError, leaf_insert_error, sort_removals_first,
+    },
+    parallel::*,
 };
 
 #[cfg(test)]

@@ -1,8 +1,8 @@
 use alloc::{string::ToString, vec::Vec};
 
 use super::{
-    EMPTY_WORD, EmptySubtreeRoots, InnerNode, InnerNodeInfo, InnerNodes, LeafIndex, MerkleError,
-    MutationSet, NodeIndex, SparseMerklePath, SparseMerkleTree, SparseMerkleTreeReader, Word,
+    EmptySubtreeRoots, InnerNode, InnerNodeInfo, InnerNodes, LeafIndex, MerkleError, MutationSet,
+    NodeIndex, SparseMerklePath, SparseMerkleTree, SparseMerkleTreeReader,
 };
 
 mod error;
@@ -15,7 +15,7 @@ mod proof;
 pub use proof::SmtProof;
 
 use crate::{
-    map_entries_in_key_order,
+    EMPTY_WORD, Word, map_entries_in_key_order,
     utils::{ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable},
 };
 
@@ -700,7 +700,8 @@ mod arbitrary {
 
     use proptest::prelude::*;
 
-    use super::{LeafIndex, SMT_DEPTH, Smt, SmtLeaf, SmtProof, Word};
+    use super::{LeafIndex, SMT_DEPTH, Smt, SmtLeaf, SmtProof};
+    use crate::Word;
 
     // Deduped key/value pairs -> a full Smt built by construction (distinct keys guaranteed).
     pub(super) fn smt_from_pairs(pairs: Vec<(Word, Word)>) -> Smt {

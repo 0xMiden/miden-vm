@@ -16,7 +16,8 @@ use miden_core::{
 };
 
 use crate::{
-    AdviceProvider, MemoryError, ProcessorError, advice::AdviceError, fast::FastProcessor,
+    FastProcessor, MemoryError, ProcessorError,
+    advice::{AdviceError, AdviceProvider},
 };
 
 // STACK LAYOUT — `DeferredRegister`

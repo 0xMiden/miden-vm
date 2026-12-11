@@ -1,8 +1,6 @@
 use alloc::vec::Vec;
 
-use miden_core::deferred::PrecompileError;
-
-use crate::{Felt, Word, crypto::merkle::MerkleError};
+use miden_core::{Felt, Word, crypto::merkle::MerkleError, deferred::PrecompileError};
 
 #[derive(Debug, thiserror::Error)]
 pub enum AdviceError {

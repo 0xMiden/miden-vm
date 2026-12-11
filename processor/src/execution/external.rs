@@ -1,14 +1,14 @@
 use alloc::{sync::Arc, vec::Vec};
 use core::ops::ControlFlow;
 
+use miden_core::mast::{ExecutableMastForest, MastNodeExt, MastNodeId};
 use miden_mast_package::debug_info::{DebugSourceNodeId, PackageDebugInfo};
 
 use crate::{
-    BaseHost, BreakReason, ProcessorError,
-    continuation_stack::{Continuation, ContinuationStack, SourceInlineCallContext},
-    errors::PackageSourceDebugContext,
+    BaseHost, BreakReason, Continuation, PackageSourceDebugContext, ProcessorError,
+    SourceInlineCallContext,
+    continuation_stack::ContinuationStack,
     execution::{InternalBreakReason, ResolvedMastForest},
-    mast::{ExecutableMastForest, MastNodeExt, MastNodeId},
     operation::OperationError,
     option_map_break_reason,
     tracer::Tracer,

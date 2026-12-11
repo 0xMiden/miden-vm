@@ -2,10 +2,10 @@ use std::{path::PathBuf, time::Instant};
 
 use clap::Parser;
 use miden_assembly::diagnostics::{IntoDiagnostic, Report, WrapErr};
+use miden_core::program::ExecutionClaim;
 use miden_core_lib::CoreLibrary;
 use miden_processor::{
-    DefaultHost, ExecutionClaim, ExecutionOptions, ExecutionPlan, PackageSourceDebugContext,
-    RecordWitness,
+    DefaultHost, ExecutionOptions, ExecutionPlan, PackageSourceDebugContext, RecordWitness,
     trace::{MIN_TRACE_LEN, TraceLenSummary},
 };
 use miden_vm::{Processor, internal::InputFile};
