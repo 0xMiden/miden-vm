@@ -55,7 +55,7 @@ fn load_empty() -> Result<()> {
     let backend = PersistentBackend::load(config)?;
 
     // This means that it should have no lineages, and no trees.
-    assert!(backend.lineages.is_empty());
+    assert_eq!(backend.lineages.len(), 0);
     assert_eq!(backend.trees()?.count(), 0);
 
     Ok(())
@@ -964,18 +964,26 @@ fn apply_mutations_rejects_stale_prepared_update() -> Result<()> {
     intervening_updates.add_insert(key_3, value_3);
     backend.update_tree(lineage, 2, intervening_updates)?;
 
+    let pinned = backend.reader()?;
+    let committed = pinned.trees()?.collect::<Vec<_>>();
     assert!(
         backend.apply_mutations(stale_prepared).is_err(),
         "stale prepared mutations must not apply after the lineage root changes"
     );
 
+    assert_eq!(backend.trees()?.collect::<Vec<_>>(), committed);
+    assert_eq!(pinned.trees()?.collect::<Vec<_>>(), committed);
+    assert_eq!(backend.entry_count(lineage)?, 2);
+    assert_eq!(pinned.entry_count(lineage)?, 2);
+    assert_eq!(backend.get(lineage, key_2)?, None);
+    assert_eq!(pinned.get(lineage, key_2)?, None);
     Ok(())
 }
 
 #[test]
 fn reader_snapshot_isolation() -> Result<()> {
     // Writes committed to the backend after the reader is created must be invisible to the reader.
-    let (_dir, mut backend) = default_backend()?;
+    let (dir, mut backend) = default_backend()?;
     let mut rng = ChaCha20Rng::from_seed([0xc7; 32]);
     let version: VersionId = rng.random();
 
@@ -987,7 +995,10 @@ fn reader_snapshot_isolation() -> Result<()> {
     ops.add_insert(k1, v1);
     backend.add_lineage(lineage_1, version, ops)?;
 
+    let initial = backend.trees()?.collect::<Vec<_>>();
     let reader = backend.reader()?;
+    let (_, empty) = backend.compute_mutations(version, SmtForestUpdateBatch::empty())?;
+    backend.apply_mutations(empty)?;
 
     // Now add lineage_2 after the reader was created.
     let lineage_2: LineageId = rng.random();
@@ -1016,6 +1027,22 @@ fn reader_snapshot_isolation() -> Result<()> {
     assert!(reader.get(lineage_1, k3)?.is_none());
     assert_eq!(reader.get(lineage_1, k1)?, Some(v1));
 
+    assert_eq!(reader.trees()?.collect::<Vec<_>>(), initial);
+    let next = backend.reader()?;
+    let current: crate::Map<_, _> = next.trees()?.map(|t| (t.lineage(), t)).collect();
+    assert_eq!(current.len(), 2);
+    assert_eq!(current[&lineage_1].version(), version + 1);
+    assert_eq!(current[&lineage_2].version(), version);
+    assert_eq!(current[&lineage_1].root(), next.open(lineage_1, k3)?.compute_root());
+    assert_eq!(current[&lineage_2].root(), next.open(lineage_2, k2)?.compute_root());
+    assert_eq!(next.entry_count(lineage_1)?, 2);
+    assert_eq!(next.entry_count(lineage_2)?, 1);
+
+    drop((next, reader, backend));
+    let reopened = PersistentBackend::load(Config::new(dir.path())?)?;
+    assert_eq!(current, reopened.trees()?.map(|t| (t.lineage(), t)).collect());
+    assert_eq!(reopened.entry_count(lineage_1)?, 2);
+    assert_eq!(reopened.entry_count(lineage_2)?, 1);
     Ok(())
 }
 

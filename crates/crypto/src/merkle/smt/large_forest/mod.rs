@@ -304,6 +304,8 @@ mod error;
 mod history;
 mod iterator;
 mod lineage;
+#[cfg(any(feature = "persistent-forest", test))]
+mod lineage_map;
 mod operation;
 mod property_tests;
 mod root;

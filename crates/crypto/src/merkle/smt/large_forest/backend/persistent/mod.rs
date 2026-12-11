@@ -69,6 +69,7 @@ use crate::{
                     keys::{LeafKey, SubtreeKey},
                     tree_metadata::TreeMetadata,
                 },
+                lineage_map::LineageMap,
                 utils::{
                     AppliedLineageMutation, LineageMutation, LineageMutationKind, MutationSet,
                 },
@@ -344,7 +345,7 @@ impl Backend for PersistentBackend {
         Ok(PersistentBackendReader::new(
             Arc::clone(&self.db),
             snapshot,
-            Arc::clone(&self.lineages),
+            self.lineages.clone(),
         ))
     }
 
@@ -499,7 +500,9 @@ impl Backend for PersistentBackend {
         self.write(final_batch)?;
 
         // If it hasn't errored, we can now safely update the in-memory metadata cache.
-        self.lineages_mut().extend(metadata_updates);
+        for (lineage, metadata) in metadata_updates {
+            self.lineages.insert(lineage, metadata);
+        }
 
         Ok(applied_entries)
     }
@@ -673,12 +676,11 @@ pub struct PersistentBackend {
     /// An in-memory cache of the tree metadata enabling the more rapid servicing of certain kinds
     /// of queries.
     ///
-    /// Wrapped in an `Arc` for copy-on-write sharing with reader snapshots. Readers clone the
-    /// `Arc` cheaply; mutations use `Arc::make_mut` to fork a private copy only when needed.
+    /// Readers share metadata shards until a write changes an entry in that shard.
     ///
     /// Care must be taken that this is _always_ kept in sync with the on-disk copy in the
     /// [`METADATA_CF`] column.
-    lineages: Arc<HashMap<LineageId, TreeMetadata>>,
+    lineages: LineageMap<TreeMetadata>,
 
     /// Whether writes should be synchronously flushed to disk.
     ///
@@ -703,15 +705,10 @@ impl PersistentBackend {
     pub fn load(config: Config) -> Result<Self> {
         let db = Arc::new(Self::build_db_with_options(&config)?);
         ensure_hash_scheme(&db).map_err(BackendError::internal_from)?;
-        let lineages = Arc::new(Self::read_all_metadata(&db)?);
+        let lineages = Self::read_all_metadata(&db)?;
         let sync_writes = config.sync_writes;
 
         Ok(Self { db, lineages, sync_writes })
-    }
-
-    // Triggers copy-on-write: clones the shared lineages map only if other references exist.
-    fn lineages_mut(&mut self) -> &mut HashMap<LineageId, TreeMetadata> {
-        Arc::make_mut(&mut self.lineages)
     }
 
     // INTERNAL / UTILITY
@@ -1549,7 +1546,7 @@ impl PersistentBackend {
     ///
     /// - [`BackendError::CorruptedData`] if data corruption is discovered.
     /// - [`BackendError::Internal`] if the metadata cannot be read from disk.
-    fn read_all_metadata(db: &Arc<DB>) -> Result<HashMap<LineageId, TreeMetadata>> {
+    fn read_all_metadata(db: &Arc<DB>) -> Result<LineageMap<TreeMetadata>> {
         let cf = db.cf_handle(METADATA_CF).ok_or_else(|| {
             BackendError::CorruptedData(format!("{METADATA_CF} column not found"))
         })?;
