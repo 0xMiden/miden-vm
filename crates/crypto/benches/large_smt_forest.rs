@@ -414,7 +414,7 @@ benchmark_batch! {
     |size| Some(criterion::Throughput::Elements(size as u64))
 }
 
-// Update eight of 64 lineages per version, with the previous reader alive at every write.
+// Keep a common 24-byte prefix across the publication fixture.
 fn publication_lineage(id: usize) -> LineageId {
     let mut bytes = [0; 32];
     bytes[24..].copy_from_slice(&(id as u64).to_be_bytes());
@@ -437,6 +437,16 @@ fn publication_rss() -> Option<(usize, usize)> {
 
 fn persistent_history_publication(c: &mut Criterion) {
     use std::time::{Duration, Instant};
+
+    // Fixed-step runs report their own phase means. Use one fresh process per exact case so
+    // the process high-water mark belongs to that fixture alone.
+    let fixed = std::env::var("MIDEN_FOREST_BENCH_STEPS").ok().map(|value| {
+        assert!(
+            std::env::args().any(|arg| arg == "--test"),
+            "MIDEN_FOREST_BENCH_STEPS requires Criterion --test mode"
+        );
+        value.parse::<core::num::NonZeroU64>().expect("positive step count").get()
+    });
 
     for (count, updates) in [(64, 8), (131072, 0), (131072, 16), (131072, 128), (131072, 4096)] {
         for pins in [0, 4] {
@@ -516,12 +526,7 @@ fn persistent_history_publication(c: &mut Criterion) {
                         retired - start,
                     ]
                 };
-                // Fixed-step mode gives each revision the same measured versions and reports
-                // phase means for external, interleaved comparisons in fresh processes.
-                let fixed = std::env::var("MIDEN_FOREST_BENCH_STEPS")
-                    .ok()
-                    .map(|s| s.parse::<u64>().expect("positive step count"));
-                if fixed.is_some() || !warmed {
+                if !warmed {
                     for _ in 0..50 {
                         step();
                     }
@@ -529,7 +534,6 @@ fn persistent_history_publication(c: &mut Criterion) {
                 }
                 b.iter_custom(|iters| {
                     let n = fixed.unwrap_or(iters);
-                    assert!(n > 0);
                     let mut sums = [Duration::ZERO; 6];
                     for _ in 0..n {
                         for (sum, time) in sums.iter_mut().zip(step()) {
