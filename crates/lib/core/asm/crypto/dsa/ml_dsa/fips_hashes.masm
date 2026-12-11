@@ -1,0 +1,53 @@
+#! SHAKE256 claims for ML-DSA. Each call appends its input and requested output to the
+#! deferred computation. The caller logs the combined root or includes it in a larger claim.
+#! SHAKE256 inputs can include the signing credential's hash and the message word.
+
+use miden::core::precompiles
+use miden::core::precompiles::hashes::fips202
+use {HASH_LAYER_STATE} from miden::core::crypto::dsa::ml_dsa::common
+
+# The bytes of one block of SHAKE256.
+const SHAKE256_RATE = 136
+# All three parameter sets use two full blocks for bounded SampleInBall (FIPS 204, Appendix C).
+pub const STREAM_BYTES = 2 * SHAKE256_RATE
+pub const STREAM_LIMBS = STREAM_BYTES // 4
+# Public-key tag in MidenCryptoDomainRegistry.
+pub const ML_DSA_PUBLIC_KEY = 0x00001901
+
+#! Computes the first hash, the first `output_bytes` bytes of H on the `input_bytes` bytes at
+#! `input_ptr`, and stores the root of the claim in HASH_LAYER_STATE.
+#!
+#! Input:  [input_ptr, input_bytes, output_bytes, ...]
+#! Output: [...]
+pub proc h_begin(input_ptr: ptr<u32>, input_bytes: u32, output_bytes: u32)
+    exec.fips202::shake256_with_root
+    # => [ROOT(4), ...]
+    mem_storew_le.HASH_LAYER_STATE dropw
+end
+
+#! Computes a further hash, the first `output_bytes` bytes of H on the `input_bytes` bytes at
+#! `input_ptr`, and joins the claim to the root in HASH_LAYER_STATE.
+#!
+#! Input:  [input_ptr, input_bytes, output_bytes, ...]
+#! Output: [...]
+pub proc h(input_ptr: ptr<u32>, input_bytes: u32, output_bytes: u32)
+    exec.fips202::shake256_with_root
+    # => [ROOT(4), ...]
+    push.HASH_LAYER_STATE exec.precompiles::append_root_ptr
+end
+
+#! Loads the joined root of the claims over the word on top of the stack.
+#!
+#! Input:  [x(4), ...]
+#! Output: [ROOT(4), ...]
+pub proc load_root(x: word) -> precompiles::Digest
+    mem_loadw_le.HASH_LAYER_STATE
+end
+
+#! Logs the joined root of the claims for settlement.
+#!
+#! Input:  [ROOT(4), ...]
+#! Output: [...]
+pub proc log_claims(root: precompiles::Digest)
+    exec.precompiles::log_deferred
+end

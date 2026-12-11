@@ -1,0 +1,993 @@
+#! Procedures of ML-DSA signature verification on a prepared public key (FIPS 204, Algorithm 8).
+#!
+#! A verification takes a public key and a message word, and reads a signature (c~, z, h) from
+#! advice. It computes the message representative mu = H(tr || M'), samples the challenge c
+#! from the seed c~, and computes w_i = sum_j A_ij z_j - c T_i in Z_q[X]/(X^N + 1) for each of
+#! the k rows of the key, with T_i = 2^13 t1_i. It applies the hints h to the w_i, which gives
+#! their high parts w1. The signature is valid if every coefficient of the response z is within
+#! its bound and c~ = H(mu || w1Encode(w1)).
+#!
+#! The procedures compute this as follows.
+#!
+#! - The key is prepared. The issuer expands pk into the polynomials A_ij and T_i as
+#!   coefficients, and commits to them and to tr = H(pk) in the public key. The procedures read
+#!   both from advice and assert that the public key commits to them (PUBLIC KEY). They assume
+#!   the issuer prepared the key correctly, with the hashes of the hash layer.
+#! - The products of a row are not computed. The advice holds a witness of each w_i, and the
+#!   procedures check the row identity that the witness states at one point alpha of the
+#!   quadratic extension field (ROW CHECK COEFFICIENTS). The point is derived from the hash of
+#!   a transcript that holds the response, the challenge c, the witness of every row and the
+#!   digest of the prepared key (`check_point`).
+#! - The procedures compute no hash of FIPS 204. They write the input of each call of H in
+#!   memory, in the buffer layout of the FIPS 202 precompile, and a hash layer writes the
+#!   output behind it: mu, the stream H(c~) from which the challenge is sampled, and
+#!   H(mu || w1Encode(w1)). The sampler reads a bounded prefix of the challenge stream.
+#! - The procedures assert a u32 where they compute with a limb that a hash layer wrote: the
+#!   sampler on every limb of the stream that it reads. The last hash is compared with c~,
+#!   whose limbs are asserted to be u32s. The procedures do not read mu, which passes from the
+#!   first hash into the input of the last.
+#!
+#! The modules `set_44`, `set_65` and `set_87` state the parameters of one parameter set each
+#! and compose the procedures of this module into the steps of a verification. The public
+#! modules run the steps of a parameter set with a hash layer: `ml_dsa_65` with `fips_hashes`,
+#! for example. A procedure of this module handles one polynomial, one row or one window, and
+#! the parameter set repeats it over its dimensions and passes its parameters on the stack.
+#! The lengths that differ between the parameter sets are theirs to state: the dimensions and
+#! the bytes of the seed. w1Encode is the one place where the parameter sets differ in kind:
+#! the high parts have six bits for ML-DSA-44 and four for ML-DSA-65 and ML-DSA-87, and each
+#! width has its packing procedure.
+#!
+#! The sections below follow the order of a verification: message representative, challenge,
+#! polynomials at the point, response, coefficients of the row check, row check, public key,
+#! hints, high parts, commitment hash.
+#!
+#! Procedures that a parameter set repeats keep their position on the stack as a cursor: each
+#! one takes the cursor and leaves it at the next value or polynomial. The procedures that a
+#! run-time loop repeats read whole blocks with `adv_pipe` or `mem_stream`, whose pointer lies
+#! at position 12 of the stack, and the parameter set ends the loop when that pointer reaches
+#! the end of its region.
+#!
+#! The procedures use the fixed addresses below, and several rely on memory that starts at
+#! zero, so a public module runs them inside a `call`.
+
+use miden::core::crypto::hashes::eidos
+
+# TYPES
+# =================================================================================================
+
+#! The stack frame of a polynomial that is read at the point (see POLYNOMIALS AT THE POINT).
+pub type PolynomialFrame = struct {
+    state: eidos::State,
+    ptr: ptr<felt>,
+    alpha_ptr: ptr<felt>,
+    acc: [felt; 2],
+}
+
+#! The stack frame of the response (see RESPONSE).
+pub type ResponseFrame = struct {
+    polynomial: PolynomialFrame,
+    value_ptr: ptr<felt>,
+}
+
+#! The stack frame of the row check (see ROW CHECK).
+pub type RowCheckFrame = struct {
+    polynomial: PolynomialFrame,
+    coef_ptr: ptr<felt>,
+    sum: [felt; 2],
+}
+
+#! The stack frame of the packing of the high parts (see HIGH PARTS).
+pub type HighPartFrame = struct {
+    block: [felt; 8],
+    limb_ptr: ptr<u32>,
+    q: u32,
+    zeros: [felt; 2],
+    y_ptr: ptr<felt>,
+    point_ptr: ptr<felt>,
+    acc: [felt; 2],
+}
+
+# PARAMETERS
+# =================================================================================================
+
+pub const N = 256
+pub const Q = 8380417
+const LOG_N = 8
+# The Eidos blocks of one polynomial, eight coefficients each.
+const POLY_BLOCKS = N // 8
+# The low part of a coefficient of w is positive when the remainder of Y by q, plus the high
+# part, exceeds (q - 1) / 2 (see HINTS).
+const HALF_Q = (Q - 1) // 2
+const DOUBLE_Q = 2 * Q
+# The quotient v of a row identity by q has coefficients of either sign. The advice holds
+# v + B with the bias B = 2^31, which is a u32 for the quotient of a valid signature.
+pub const QUOTIENT_BIAS = 2147483648
+
+# MEMORY LAYOUT
+# =================================================================================================
+
+# The challenge c sits at address 0, so a coefficient's index is its address. Its coefficients
+# start as the zeros of fresh memory, and the sampler writes the others.
+const CHALLENGE = 0
+
+# The buffers of the hashes have the layout of the FIPS 202 precompile: an input in u32 limbs
+# with zeros to the end of its last chunk of eight limbs, and the output from the next chunk
+# on. The 64-byte message digest occupies two chunks. The 272-byte sampler prefix uses
+# 68 u32 limbs padded to nine chunks.
+#
+# The input of the first hash: the 64 bytes of tr, then M' = 0 || 0 || message, with zeros to
+# the end of the fourth chunk. Its output mu follows in two chunks, and is the head of the
+# input of the last hash, mu || w1Encode(w1), whose output follows the limbs of w1.
+const TR = 640
+const TR_BYTES = 64
+const MESSAGE_LIMBS = TR + TR_BYTES // 4
+const MESSAGE_INPUT_BYTES = TR_BYTES + 2 + 32
+pub const MU = TR + 32
+pub const MU_BYTES = 64
+pub const W1 = MU + MU_BYTES // 4
+
+# The challenge stream starts with eight bytes of signs, then candidate indices packed
+# four per limb.
+# The challenge seed c~, the input of this hash, lies in the one or two chunks before
+# STREAM, and its address and length belong to the parameter set. Where the seed does not
+# fill its last chunk, the rest of the chunk is the zeros of fresh memory.
+pub const STREAM = 1040
+const SIGNS = STREAM
+const SIGNS_HI = STREAM + 1
+const STREAM_CANDIDATES = STREAM + 2
+
+# Each extension-field value V occupies V (low coordinate) and V_HI. The point alpha is the
+# word [alpha_0, alpha_1, 0, 0] that `horner_eval_base` reads.
+const ALPHA = 1152
+const ALPHA_HI = ALPHA + 1
+const ALPHA_N = 1156
+const ALPHA_N_HI = ALPHA_N + 1
+# S = 1 + alpha + ... + alpha^(N-1), the value at the point of the polynomial of ones, and
+# its multiple by the response bound G.
+const SUM = 1160
+const SUM_HI = SUM + 1
+const BOUND_SUM = 1162
+const BOUND_SUM_HI = BOUND_SUM + 1
+# The value that the complement of the response polynomial being read must take.
+const COMPLEMENT_VALUE = 1164
+const COMPLEMENT_VALUE_HI = COMPLEMENT_VALUE + 1
+# The constant term of the row check (see ROW CHECK COEFFICIENTS).
+const CONSTANT_TERM = 1166
+const CONSTANT_TERM_HI = CONSTANT_TERM + 1
+# The value R_j of z_j at the point sits at R_VALUES + 2 j, and R_l, the value of -c, after
+# them, for up to eight values. `key_coefficient` replaces each one by the coefficient of key
+# polynomial j in the row check, and `end_coefficients` stores the coefficients of the four
+# witness polynomials behind them.
+const R_VALUES = 1176
+# The chaining value of each hash while the other one runs. KEY_HASH holds the digest of the
+# prepared key once every row is absorbed.
+const KEY_HASH = 1208
+const TRANSCRIPT_HASH = 1212
+# The pipe pointer over the row blocks while a polynomial Y_i is read, and the one over the
+# polynomials Y_i otherwise.
+const ROW_CURSOR = 1216
+const Y_CURSOR = 1217
+# A word that the core leaves to the hash layer, for state that lasts from one hash call to
+# the next. No procedure of the core reads or writes it.
+pub const HASH_LAYER_STATE = 1220
+# The point of the Horner step that packs eight high parts, as a word.
+const HIGH_PART_POINT = 1224
+
+# The response as read from advice: for each z_j the polynomials z_j + G and G - z_j.
+pub const RESPONSE = 2048
+# The polynomials Y_i as read from advice, one behind the other, so that coefficient n of
+# row i has the address Y_BLOCKS + N i + n. `use_hints` changes them in place.
+pub const Y_BLOCKS = 8192
+# The other polynomials of the rows as read from advice: row block i holds the key
+# polynomials A_i0, ..., A_i(l-1), T_i and then the witness polynomials Y'_i, v_i + B and u_i
+# (see ROW CHECK COEFFICIENTS).
+pub const ROW_BLOCKS = 16384
+
+# EIDOS DOMAINS
+# =================================================================================================
+
+# The tags of two Eidos hashes: local IDs 0x0018 and 0x001a, version 1, in the namespace of
+# `miden-crypto`. Each hash is that of a sequence of field elements whose length the chaining
+# word binds.
+
+# KEY_DIGEST is the hash of the prepared key: for each row the polynomials of the row of A,
+# then 2^13 t1, as coefficients.
+const ML_DSA_PREPARED_KEY = 0x00001801
+# The public key is the hash of [tr(16), KEY_DIGEST(4)], in a domain that the public module
+# supplies for the prepared FIPS 204 key.
+const PUBLIC_KEY_LENGTH = 20
+# The point alpha is folded from the first three elements of the hash of the transcript: the
+# two polynomials of every z_j, the challenge c, the four witness polynomials of every row,
+# and KEY_DIGEST.
+const ML_DSA_ROW_CHALLENGE = 0x00001a01
+# 2^63. Every element of an Eidos digest is below it.
+const DIGEST_ELEMENT_RADIX = 9223372036854775808
+
+# ENCODING CONSTANTS
+# =================================================================================================
+
+# 2^8: one byte position in a u32 limb.
+const BYTE_RADIX = 256
+# 2^16: half of a u32 limb.
+const HALF_LIMB_RADIX = 65536
+# 2^32: the position of the second of two u32 limbs.
+const LIMB_RADIX = 4294967296
+# 2^31: the highest bit of a u32 limb.
+const LIMB_TOP_BIT = 2147483648
+
+# A polynomial holds N / 16 groups of sixteen six-bit high parts, or N / 8 groups of eight
+# four-bit ones.
+const SIX_BIT_GROUPS = N // 16
+const FOUR_BIT_GROUPS = N // 8
+# A Horner step at the point 1 / R multiplies the accumulator by 1 / R^8 and adds D / R^7,
+# where D is the value of its eight parts in the radix R (see HIGH PARTS). For R = 64 a step
+# from zero leaves D / 2^42, and for R = 16 it leaves D / 2^28.
+const SIX_BIT_SCALE = 4398046511104
+const FOUR_BIT_SCALE = 268435456
+# The second step of sixteen six-bit parts starts from carry / 2^10, with the constant
+# 1 / 2^10 mod p, and leaves carry / 2^58 + D / 2^42 = (carry + 2^16 D) / 2^58.
+const SIX_BIT_CARRY_SCALE = 18428729670909296641
+const SIX_BIT_PAIR_SCALE = 288230376151711744
+
+# ERRORS
+# =================================================================================================
+
+const ERR_NOT_U32 = "ML-DSA value is not a u32"
+const ERR_RESPONSE = "ML-DSA response is out of bounds"
+const ERR_ROW_IDENTITY = "ML-DSA row identity does not hold"
+const ERR_POINT = "ML-DSA point is not the transcript's"
+const ERR_PUBLIC_KEY = "ML-DSA prepared key does not match the public key"
+const ERR_HINT = "ML-DSA hints are not valid"
+const ERR_SEED = "ML-DSA challenge seed is not the hash of the commitment"
+
+# MESSAGE REPRESENTATIVE
+# =================================================================================================
+
+#! Writes tr || M', the input of the first hash, and returns the arguments of that hash,
+#! mu = H(tr || M', 64): the address and the bytes of the input, and the bytes of the output,
+#! which a hash layer writes at MU.
+#!
+#! tr = H(pk) comes from advice, and M' is the format of the message word.
+#!
+#! Input:  [message(4), ...]
+#! Output: [input_ptr, input_bytes, output_bytes, ...]
+pub proc message_input(message: word) -> (ptr<u32>, u32, u32)
+    exec.read_key_hash
+    exec.format_message
+    push.MU_BYTES push.MESSAGE_INPUT_BYTES push.TR
+end
+
+#! Reads tr = H(pk), sixteen limbs, from advice to TR.
+#!
+#! Asserts that every limb is a u32, as the buffer of a hash input must hold.
+#! `check_public_key` asserts that the public key commits to these limbs.
+#!
+#! Input:  [...]
+#! Output: [...]
+proc read_key_hash()
+    push.TR padw padw padw
+    # => [block(8), pad(4), ptr, ...]
+    repeat.2
+        adv_pipe exec.assert_block_u32
+    end
+    dropw dropw dropw drop
+end
+
+#! Writes M' = 0 || 0 || message behind tr: the pure message format with an empty context
+#! (FIPS 204, Algorithm 3), for the 32 bytes of the message word.
+#!
+#! The bytes of the word are those of its elements, eight little-endian bytes each. The two
+#! leading zero bytes shift them by half a limb, so each limb of M' takes the high half of
+#! one limb of the message and the low half of the next.
+#!
+#! Input:  [message(4), ...]
+#! Output: [...]
+proc format_message(message: word)
+    push.MESSAGE_LIMBS push.0
+    # => [carry, ptr, message(4), ...]
+    repeat.4
+        movup.2 u32split
+        # => [low, high, carry, ptr, message(3 or fewer), ...]
+        swap movdn.3 exec.append_half_limbs
+        movup.2 exec.append_half_limbs
+    end
+    # The last two bytes; the limbs after them are zero in fresh memory.
+    swap mem_store
+end
+
+#! Writes the limb that holds `carry` in its low half and the low half of `limb` in its high
+#! half, and returns the high half of `limb` as the next carry.
+#!
+#! Input:  [limb, carry, ptr, ...], with `limb` a u32
+#! Output: [carry', ptr + 1, ...]
+proc append_half_limbs(limb: u32, carry: u32, ptr: ptr<u32>) -> (u32, ptr<u32>)
+    u32divmod.HALF_LIMB_RADIX
+    # => [low, high, carry, ptr, ...]
+    mul.HALF_LIMB_RADIX movup.2 add dup.2 mem_store
+    swap add.1 swap
+end
+
+# CHALLENGE
+# =================================================================================================
+
+#! Reads one word of the challenge seed c~ from advice, four limbs, and asserts that each is
+#! a u32.
+#!
+#! Input:  [seed_ptr, ...]
+#! Output: [seed_ptr + 4, ...]
+pub proc read_seed_word(seed_ptr: ptr<u32>) -> ptr<u32>
+    padw adv_loadw u32assertw.err=ERR_NOT_U32
+    dup.4 mem_storew_le dropw
+    add.4
+end
+
+# SampleInBall (FIPS 204, Algorithm 29) reads H(c~) as a stream: eight bytes of signs, then
+# candidate indices of one byte each. For each position i from N - tau through N - 1 it takes
+# the next candidate j <= i, sets c_i = c_j, and sets c_j to 1 or -1 by the next sign bit.
+#
+# The sign bits are kept as one integer: the first limb of the signs and the low 31 bits of
+# the second, 63 bits in all, of which a challenge takes tau. A position takes the lowest
+# bit, and the others move down by one.
+
+#! Starts the challenge c = SampleInBall(c~) on the first window of the stream, the `limbs`
+#! limbs at STREAM, and returns whether positions remain when the window runs out.
+#!
+#! Writes c to CHALLENGE as coefficients 0, 1 and -1, as far as the candidates of the window
+#! reach. `first` is N - tau, and tau must be at most 63. The window must hold the two limbs
+#! of the signs and at least one limb of candidates. Asserts that every limb that it reads
+#! is a u32.
+#!
+#! Input:  [limbs, first, ...]
+#! Output: [more, ...]
+pub proc begin_challenge(limbs: u32, first: u32) -> i1
+    add.STREAM push.STREAM_CANDIDATES
+    # => [limb_ptr, limb_end, first, ...]
+    mem_load.SIGNS_HI u32assert.err=ERR_NOT_U32 u32mod.LIMB_TOP_BIT mul.LIMB_RADIX
+    mem_load.SIGNS u32assert.err=ERR_NOT_U32 add
+    # => [signs, limb_ptr, limb_end, first, ...]
+    movup.3
+    exec.sample_window
+end
+
+#! Samples positions from `i` on with the candidates in the limbs from `limb_ptr` up to
+#! `limb_end`, until the limbs or the positions run out, and returns whether positions remain.
+#!
+#! Requires limb_ptr < limb_end. Asserts that every limb that it reads is a u32. The limbs
+#! behind the one that completes the challenge are not read.
+#!
+#! Input:  [i, signs, limb_ptr, limb_end, ...]
+#! Output: [more, ...]
+proc sample_window(i: u32, signs: felt, limb_ptr: ptr<u32>, limb_end: ptr<u32>) -> i1
+    do
+        dup.2 mem_load u32assert.err=ERR_NOT_U32
+        u32divmod.BYTE_RADIX swap u32divmod.BYTE_RADIX swap u32divmod.BYTE_RADIX
+        # => [b2, b3, b1, b0, i, signs, limb_ptr, limb_end, ...]
+        movdn.5 movdn.5 movdn.3 movdn.2
+        # => [i, signs, b0, b1, b2, b3, limb_ptr, limb_end, ...]
+        repeat.4
+            exec.sample_candidate
+        end
+        # => [i, signs, limb_ptr, limb_end, ...]
+        movup.2 add.1 movdn.2
+    while
+        # Limbs remain in the window, and positions remain.
+        dup.2 dup.4 neq dup.1 neq.N and
+    end
+    swap drop
+    # => [i, limb_ptr, limb_end, ...]
+    movdn.2 drop drop neq.N
+end
+
+#! Offers the candidate index j to position i. If j <= i, sets c_i = c_j and c_j to 1 or -1
+#! by the lowest sign bit, and moves to position i + 1 and to the next sign bit. A candidate
+#! above i is rejected, and one that comes behind the last position is not used: both leave
+#! the state as it is.
+#!
+#! Input:  [i, signs, j, ...], with j a byte
+#! Output: [i', signs', ...]
+proc sample_candidate(i: u32, signs: felt, j: u32) -> (u32, felt)
+    dup.2 dup.1 u32lte dup.1 neq.N and
+    if.true
+        # c_i = c_j, read before c_j is set: the two positions may be the same.
+        dup.2 mem_load dup.1 mem_store
+        swap u32split u32divmod.2
+        # => [bit, floor(lo / 2), hi, i, j, ...], for signs = lo + 2^32 hi
+        # c_j = 1 - 2 bit.
+        mul.2 neg add.1 movup.4 mem_store
+        # => [floor(lo / 2), hi, i, ...]
+        swap mul.LIMB_TOP_BIT add
+        swap add.1
+    else
+        movup.2 drop
+    end
+end
+
+# POLYNOMIALS AT THE POINT
+# =================================================================================================
+
+# A polynomial enters through the frame [block(8), cv(4), ptr, alpha_ptr, acc(2)]: `adv_pipe`
+# reads a block of eight coefficients from advice to `ptr`, `horner_eval_base` adds it to the
+# accumulator at the point, and `compress` absorbs it into the hash whose chaining value is
+# `cv`. The value that the accumulator takes over one polynomial f from zero is rev(f)(alpha):
+# rev reverses the N coefficients, so the first one takes the highest power. The response and
+# the row check keep their cursors below these sixteen elements.
+
+#! Reads the point alpha from advice, as the word [alpha_0, alpha_1, 0, 0].
+#!
+#! `check_point` asserts that alpha is the transcript's point.
+#!
+#! Input:  [...]
+#! Output: [...]
+pub proc read_point()
+    padw adv_loadw mem_storew_le.ALPHA dropw
+end
+
+#! Stores alpha^N, S = 1 + alpha + ... + alpha^(N-1), and G S for the response bound G.
+#!
+#! S is the product of 1 + alpha^(2^t) over t < LOG_N, which the squarings that lead to
+#! alpha^N give on the way. The quotient (alpha^N - 1) / (alpha - 1) would not be defined at
+#! alpha = 1.
+#!
+#! Input:  [G, ...]
+#! Output: [...]
+pub proc expand_point(bound: u32)
+    push.0.1 mem_load.ALPHA_HI mem_load.ALPHA
+    # => [x(2), product(2), G, ...], with x = alpha^(2^t) before pass t
+    repeat.LOG_N
+        dup.1 dup.1 add.1 movup.5 movup.5 ext2mul
+        movdn.3 movdn.3
+        dup.1 dup.1 ext2mul
+    end
+    mem_store.ALPHA_N mem_store.ALPHA_N_HI
+    dup.1 dup.1 mem_store.SUM mem_store.SUM_HI
+    # => [S(2), G, ...]
+    movup.2 dup movdn.3 mul swap movup.2 mul swap
+    mem_store.BOUND_SUM mem_store.BOUND_SUM_HI
+end
+
+#! Reads one polynomial from advice to `ptr`, absorbs it into the hash, and adds its value at
+#! the point to the accumulator.
+#!
+#! Input:  [block(8), cv(4), ptr, alpha_ptr, acc(2), ...]
+#! Output: [block(8), cv'(4), ptr + N, alpha_ptr, acc'(2), ...]
+proc read_polynomial(frame: PolynomialFrame) -> PolynomialFrame
+    repeat.POLY_BLOCKS
+        adv_pipe horner_eval_base compress
+    end
+end
+
+#! As `read_polynomial`, and asserts that every coefficient is a u32.
+#!
+#! Input:  [block(8), cv(4), ptr, alpha_ptr, acc(2), ...]
+#! Output: [block(8), cv'(4), ptr + N, alpha_ptr, acc'(2), ...]
+proc read_u32_polynomial(frame: PolynomialFrame) -> PolynomialFrame
+    repeat.POLY_BLOCKS
+        adv_pipe horner_eval_base compress exec.assert_block_u32
+    end
+end
+
+#! Asserts that the eight elements on top of the stack are u32s, leaving them permuted.
+#!
+#! Input:  [x(8), ...]
+#! Output: [x'(8), ...], a permutation of x
+proc assert_block_u32(block: [felt; 8]) -> [u32; 8]
+    u32assert2.err=ERR_NOT_U32 swapw u32assert2.err=ERR_NOT_U32 movdn.7 movdn.7
+    u32assert2.err=ERR_NOT_U32 swapw u32assert2.err=ERR_NOT_U32
+end
+
+# RESPONSE
+# =================================================================================================
+
+# The frame of the response is [block(8), cv(4), ptr, alpha_ptr, acc(2), value_ptr], with the
+# transcript as the hash. `value_ptr` is the cursor over the values R_j. The transcript starts
+# with the response, and the challenge follows it in the same frame.
+
+#! Starts the transcript and opens the cursor over the values R_j.
+#!
+#! `length` counts the elements of the transcript: two polynomials for every z_j, the
+#! challenge, four polynomials for every row, and the key digest. It differs for each
+#! parameter set.
+#!
+#! Input:  [length, ...]
+#! Output: [block(8), cv(4), ptr, alpha_ptr, acc(2), value_ptr, ...]
+pub proc begin_response(length: u32) -> ResponseFrame
+    push.R_VALUES push.0.0 push.ALPHA push.RESPONSE
+    # => [ptr, alpha_ptr, 0, 0, value_ptr, length, ...]
+    movup.5 push.ML_DSA_ROW_CHALLENGE exec.eidos::init_in_domain
+end
+
+#! Reads one polynomial z_j of the response as z_j + G and its complement G - z_j, absorbs
+#! both into the transcript, and stores R_j = rev(z_j)(alpha).
+#!
+#! Asserts that every coefficient of both polynomials is a u32, and that their sum is the
+#! polynomial with every coefficient 2 G, as an identity at the point. Then every coefficient
+#! of z_j lies in -G..G, which for G = gamma1 - beta - 1 is the bound that the verification
+#! asks of z. The value of z_j + G is R_j + G S, so the value of the complement must be
+#! G S - R_j.
+#!
+#! Input:  [block(8), cv(4), ptr, alpha_ptr, 0, 0, value_ptr, ...]
+#! Output: [block(8), cv'(4), ptr + 2 N, alpha_ptr, 0, 0, value_ptr + 2, ...]
+pub proc absorb_response_polynomial(frame: ResponseFrame) -> ResponseFrame
+    exec.read_u32_polynomial
+    # One element of the spent block makes room. The other seven and one element of the hash
+    # state go below, so that the accumulator and the cursor are near the top.
+    drop swapdw movup.7
+    # => [value_ptr, cv_1, cv_2, cv_3, ptr, alpha_ptr, acc(2), block(7), cv_0, ...]
+    # Each coordinate of R_j goes to the cursor, and that of G S - R_j to COMPLEMENT_VALUE.
+    movup.6 mem_load.BOUND_SUM sub dup dup.2 mem_store
+    neg mem_load.BOUND_SUM add mem_store.COMPLEMENT_VALUE
+    movup.6 mem_load.BOUND_SUM_HI sub dup dup.2 add.1 mem_store
+    neg mem_load.BOUND_SUM_HI add mem_store.COMPLEMENT_VALUE_HI
+    # => [value_ptr, cv_1, cv_2, cv_3, ptr, alpha_ptr, block(7), cv_0, ...]
+    # The complement starts from a zero accumulator.
+    add.2 movdn.5 push.0 movdn.5 push.0 movdn.5
+    # => [cv_1, cv_2, cv_3, ptr, alpha_ptr, 0, 0, value_ptr + 2, block(7), cv_0, ...]
+    swapdw push.0
+    exec.read_u32_polynomial
+    swapw.3 movup.3 movup.3
+    # => [acc(2), ptr, alpha_ptr, block(4), cv(4), block(4), value_ptr + 2, ...]
+    mem_load.COMPLEMENT_VALUE assert_eq.err=ERR_RESPONSE
+    mem_load.COMPLEMENT_VALUE_HI assert_eq.err=ERR_RESPONSE
+    push.0.0 movdn.3 movdn.3 swapw.3
+end
+
+#! Absorbs the challenge c at CHALLENGE into the transcript, stores R_l = -rev(c)(alpha), and
+#! closes the frame of the response.
+#!
+#! The transcript holds the N coefficients of c, each 0, 1 or -1 in the field, behind the
+#! response. The row check multiplies T_i by this polynomial, so the transcript binds every
+#! polynomial of the row identity before the point is derived, however the sampler read the
+#! stream. The chaining value of the transcript goes to TRANSCRIPT_HASH.
+#!
+#! Input:  [block(8), cv(4), ptr, alpha_ptr, 0, 0, value_ptr, ...]
+#! Output: [...]
+pub proc absorb_challenge(frame: ResponseFrame)
+    # The cursor moves from the end of the response to the challenge.
+    swapw.3 drop push.CHALLENGE swapw.3
+    repeat.POLY_BLOCKS
+        mem_stream horner_eval_base compress
+    end
+    dropw dropw mem_storew_le.TRANSCRIPT_HASH dropw drop drop
+    # => [acc(2), value_ptr, ...]
+    ext2neg dup.2 mem_store swap add.1 mem_store
+end
+
+# ROW CHECK COEFFICIENTS
+# =================================================================================================
+
+# Row i of the verification is w_i = sum_j A_ij z_j - c T_i in Z_q[X]/(X^N + 1). The witness
+# states it over the integers,
+#
+#   sum_j A_ij z_j - c T_i = (Y_i / m - gamma2) + q v_i + (X^N + 1) u_i,
+#
+# where m = (q - 1) / (2 gamma2) is the number of values of a high part,
+# Y_i = m ((w_i + gamma2) mod q), v_i is the quotient by q and u_i the quotient by X^N + 1.
+# The witness bounds Y_i by its complement Y'_i = m (q - 1) - Y_i, and holds the quotient by
+# q as v_i + B, which is a u32.
+#
+# Both statements are checked at the point as one sum,
+#
+#   E_i = constant + sum_f coef(f) rev(f)(alpha) = 0,
+#
+# over the polynomials f = A_i0, ..., A_i(l-1), T_i, Y_i, Y'_i, v_i + B, u_i in the order
+# they are read, with
+#
+#   coef(A_ij) = alpha R_j,  coef(T_i) = alpha R_l,
+#   coef(Y_i) = alpha^(2N) - alpha^N / m,  coef(Y'_i) = alpha^(2N),
+#   coef(v_i + B) = -alpha^N q,  coef(u_i) = -(alpha^N + 1),
+#   constant = alpha^N S (gamma2 + q B - m (q - 1) alpha^N).
+#
+# The terms with alpha^(2N) are the identity Y_i + Y'_i = m (q - 1). The other terms have
+# degree below 2 N in alpha, so E_i vanishes as a polynomial in alpha only if both statements
+# hold. Its degree is below 3 N.
+#
+# Reducing the row identity by X^N + 1 gives m (W + gamma2) = Y + m q v modulo the VM
+# field prime p for each coefficient W of the integer row product. For a correctly prepared
+# key, |W| <= l N (q - 1) G + tau (q - 1), since |z_j| <= G and c has tau signed units.
+# In all three sets the left side has magnitude below 2^57. On the right Y is a u32 and
+# |v| <= 2^31, giving magnitude below 2^60. Both lie strictly between -p/2 and p/2, so
+# equality holds over the integers and Y / m is the required representative in 0..q-1.
+#
+# The coefficients are stored in the order of the polynomials, and the row check adds each
+# term to a sum that starts at the constant term. No divisor depends on the point or on the
+# signature, so E_i is computed at every point.
+
+#! Stores the constant term of the row check and opens the cursor over the values R_j.
+#!
+#! `offset` is gamma2 + q B and `complement_sum` is m (q - 1).
+#!
+#! Input:  [offset, complement_sum, ...]
+#! Output: [value_ptr, ...]
+pub proc begin_coefficients(offset: felt, complement_sum: u32) -> ptr<felt>
+    swap neg dup mem_load.ALPHA_N_HI mul swap mem_load.ALPHA_N mul
+    movup.2 add
+    # => [(offset - complement_sum alpha^N)(2), ...]
+    mem_load.SUM_HI mem_load.SUM ext2mul
+    mem_load.ALPHA_N_HI mem_load.ALPHA_N ext2mul
+    mem_store.CONSTANT_TERM mem_store.CONSTANT_TERM_HI
+    push.R_VALUES
+end
+
+#! Replaces R_j by the coefficient of key polynomial j, alpha R_j, for j <= l.
+#!
+#! Input:  [value_ptr, ...], with R_j at `value_ptr`
+#! Output: [value_ptr + 2, ...]
+pub proc key_coefficient(value_ptr: ptr<felt>) -> ptr<felt>
+    dup add.1 mem_load dup.1 mem_load
+    mem_load.ALPHA_HI mem_load.ALPHA ext2mul
+    # => [coefficient(2), value_ptr, ...]
+    dup.2 mem_store dup.1 add.1 mem_store
+    add.2
+end
+
+#! Stores the coefficients of Y_i, Y'_i, v_i + B and u_i behind those of the key polynomials
+#! and closes the cursor. m is the number of values of a high part.
+#!
+#! Input:  [m, value_ptr, ...]
+#! Output: [...]
+pub proc end_coefficients(high_parts: u32, value_ptr: ptr<felt>)
+    inv
+    mem_load.ALPHA_N_HI mem_load.ALPHA_N
+    dup.1 dup.1 dup.1 dup.1 ext2mul
+    # => [a(2), b(2), 1 / m, value_ptr, ...], with a = alpha^(2N) and b = alpha^N
+    # coef(Y_i) = a - b / m.
+    dup.2 dup.5 mul dup.1 swap sub dup.6 mem_store
+    dup.3 movup.5 mul dup.2 swap sub dup.5 add.1 mem_store
+    # => [a(2), b(2), value_ptr, ...]
+    # coef(Y'_i) = a.
+    dup.4 add.2 mem_store dup.3 add.3 mem_store
+    # => [b(2), value_ptr, ...]
+    # coef(v_i + B) = -q b.
+    dup mul.Q neg dup.3 add.4 mem_store
+    dup.1 mul.Q neg dup.3 add.5 mem_store
+    # coef(u_i) = -(b + 1).
+    add.1 neg dup.2 add.6 mem_store
+    neg swap add.7 mem_store
+end
+
+# ROW CHECK
+# =================================================================================================
+
+# The key polynomials A_i0, ..., T_i are absorbed into the hash of the prepared key, whose
+# digest is left at KEY_HASH. The witness polynomials Y_i, Y'_i, v_i + B, u_i are absorbed
+# into the transcript, which ends with the key digest. Between rows `cv` is the chaining value
+# of the key hash, and that of the transcript is stored at TRANSCRIPT_HASH. Every polynomial
+# is read to the row blocks, except Y_i, which is read to its place among the polynomials Y.
+#
+# The frame is [block(8), cv(4), ptr, alpha_ptr, acc(2), coef_ptr, sum(2)]. The accumulator
+# starts every polynomial at zero. `coef_ptr` points to the coefficient of the next
+# polynomial, and `sum` holds the constant term and the terms so far.
+
+#! Starts the hash of the prepared key and builds the frame of the row check.
+#!
+#! `key_len` counts the coefficients of the prepared key.
+#!
+#! Input:  [key_len, ...]
+#! Output: [block(8), cv(4), ptr, alpha_ptr, 0, 0, coef_ptr, sum(2), ...]
+pub proc begin_rows(key_len: u32) -> RowCheckFrame
+    push.Y_BLOCKS mem_store.Y_CURSOR
+    mem_load.CONSTANT_TERM_HI mem_load.CONSTANT_TERM
+    push.R_VALUES push.0.0 push.ALPHA push.ROW_BLOCKS
+    # => [ptr, alpha_ptr, 0, 0, coef_ptr, sum(2), key_len, ...]
+    movup.7 push.ML_DSA_PREPARED_KEY exec.eidos::init_in_domain
+end
+
+#! Reads one key polynomial, absorbs it into the key hash, and adds its term to the sum.
+#!
+#! Input:  [block(8), cv(4), ptr, alpha_ptr, 0, 0, coef_ptr, sum(2), ...]
+#! Output: [block(8), cv'(4), ptr + N, alpha_ptr, 0, 0, coef_ptr + 2, sum'(2), ...]
+pub proc absorb_key_polynomial(frame: RowCheckFrame) -> RowCheckFrame
+    exec.read_polynomial
+    exec.add_term
+end
+
+#! Reads the witness polynomials Y_i, Y'_i, v_i + B and u_i of one row, absorbs them into
+#! the transcript, adds their terms to the sum, and asserts that the sum is zero: the row
+#! identity at the point.
+#!
+#! Asserts that every coefficient of Y_i, Y'_i and v_i + B is a u32. For the next row, the
+#! procedure leaves the sum at the constant term and the coefficient pointer at the
+#! coefficient of the first key polynomial.
+#!
+#! Input:  [block(8), cv(4), ptr, alpha_ptr, 0, 0, coef_ptr, sum(2), ...]
+#! Output: [block(8), cv(4), ptr + 3 N, alpha_ptr, 0, 0, R_VALUES, constant(2), ...]
+pub proc absorb_witness(frame: RowCheckFrame) -> RowCheckFrame
+    # The key hash goes to KEY_HASH, and the transcript takes its place.
+    swapw.2 mem_storew_le.KEY_HASH mem_loadw_le.TRANSCRIPT_HASH swapw.2
+    # Y_i goes to its place among the polynomials Y.
+    swapw.3 mem_store.ROW_CURSOR mem_load.Y_CURSOR swapw.3
+    exec.read_u32_polynomial
+    swapw.3 mem_store.Y_CURSOR mem_load.ROW_CURSOR swapw.3
+    exec.add_term
+    exec.read_u32_polynomial
+    exec.add_term
+    exec.read_u32_polynomial
+    exec.add_term
+    exec.read_polynomial
+    exec.add_term
+    # The sum is E_i. The constant term and the pointer to the first coefficient take its
+    # place and that of the coefficient pointer, for the next row.
+    drop drop drop swapdw
+    # => [cv_3, ptr, alpha_ptr, 0, 0, coef_ptr, sum(2), block(5), cv_0, cv_1, cv_2, ...]
+    movup.5 drop
+    movup.5 assertz.err=ERR_ROW_IDENTITY movup.5 assertz.err=ERR_ROW_IDENTITY
+    mem_load.CONSTANT_TERM_HI movdn.5 mem_load.CONSTANT_TERM movdn.5 push.R_VALUES movdn.5
+    # => [cv_3, ptr, alpha_ptr, 0, 0, R_VALUES, constant(2), block(5), cv_0, cv_1, cv_2, ...]
+    swapdw push.0.0.0
+    # The transcript goes to TRANSCRIPT_HASH, and the key hash takes its place.
+    swapw.2 mem_storew_le.TRANSCRIPT_HASH mem_loadw_le.KEY_HASH swapw.2
+end
+
+#! Adds the value in the accumulator, times the coefficient at `coef_ptr`, to the sum, and
+#! clears the accumulator for the next polynomial.
+#!
+#! Input:  [block(8), cv(4), ptr, alpha_ptr, acc(2), coef_ptr, sum(2), ...]
+#! Output: [block(8), cv(4), ptr, alpha_ptr, 0, 0, coef_ptr + 2, sum'(2), ...]
+proc add_term(frame: RowCheckFrame) -> RowCheckFrame
+    # Three elements of the spent block make room. The other five and three elements of the
+    # hash state go below, so that the accumulator, the coefficient pointer and the sum are
+    # near the top.
+    drop drop drop swapdw
+    # => [cv_3, ptr, alpha_ptr, acc(2), coef_ptr, sum(2), block(5), cv_0, cv_1, cv_2, ...]
+    dup.5 add.1 mem_load dup.6 mem_load
+    movup.6 movup.6 ext2mul
+    # => [term(2), cv_3, ptr, alpha_ptr, coef_ptr, sum(2), block(5), cv_0, cv_1, cv_2, ...]
+    movup.7 movup.2 add movup.6 movup.2 add
+    # => [sum'(2), cv_3, ptr, alpha_ptr, coef_ptr, block(5), cv_0, cv_1, cv_2, ...]
+    movup.5 add.2 push.0.0
+    movup.7 movup.7 movup.7
+    # => [cv_3, ptr, alpha_ptr, 0, 0, coef_ptr + 2, sum'(2), block(5), cv_0, cv_1, cv_2, ...]
+    swapdw push.0.0.0
+end
+
+#! Closes the frame of the row check.
+#!
+#! Requires every row to be absorbed, so that KEY_HASH holds the digest of the prepared key
+#! and TRANSCRIPT_HASH the chaining value of the transcript.
+#!
+#! Input:  [block(8), cv(4), ptr, alpha_ptr, 0, 0, coef_ptr, sum(2), ...]
+#! Output: [...]
+pub proc end_rows(frame: RowCheckFrame)
+    dropw dropw dropw dropw drop drop drop
+end
+
+#! Ends the transcript with the digest of the prepared key, in a last block that zeros fill,
+#! and asserts that alpha is the point that the transcript's digest gives.
+#!
+#! A run therefore passes only if every identity holds at the transcript's point, as when
+#! the point is derived before the checks.
+#!
+#! Input:  [...]
+#! Output: [...]
+pub proc check_point()
+    padw mem_loadw_le.TRANSCRIPT_HASH padw padw mem_loadw_le.KEY_HASH
+    # => [KEY_DIGEST(4), 0(4), cv(4), ...]
+    compress
+    exec.eidos::digest
+    # => [d_0, d_1, d_2, d_3, ...]
+    exec.fold_point
+    # => [alpha_0, alpha_1, d_3, ...]
+    mem_load.ALPHA assert_eq.err=ERR_POINT mem_load.ALPHA_HI assert_eq.err=ERR_POINT
+    drop
+end
+
+#! Folds three elements of an Eidos digest into the two coordinates of the point:
+#! alpha_0 = d_0 + 2^63 floor(d_2 / 2^32) and alpha_1 = d_1 + 2^63 (d_2 mod 2^32) in the
+#! field.
+#!
+#! A digest element is below 2^63, so a coordinate that is one element takes at most 2^63
+#! values. The 31 high bits and the 32 low bits of d_2 extend the coordinates to integers
+#! below 2^94 and 2^95. At most 2^30 + 1 of the first and 2^31 + 1 of the second reduce to one
+#! field element. For uniform digest elements, no point therefore has probability above
+#! (2^30 + 1) (2^31 + 1) / 2^189 < 2^-127.99, and an identity of degree below 3 N that does
+#! not hold passes at the point with probability below 3 N 2^-127.99 < 2^-118.4.
+#!
+#! Input:  [d_0, d_1, d_2, ...]
+#! Output: [alpha_0, alpha_1, ...]
+proc fold_point(d_0: felt, d_1: felt, d_2: felt) -> [felt; 2]
+    movup.2 u32split
+    # => [d_2 mod 2^32, floor(d_2 / 2^32), d_0, d_1, ...]
+    mul.DIGEST_ELEMENT_RADIX movup.3 add movdn.2
+    # => [floor(d_2 / 2^32), d_0, alpha_1, ...]
+    mul.DIGEST_ELEMENT_RADIX add
+end
+
+# PUBLIC KEY
+# =================================================================================================
+
+#! Asserts that `public_key` is the hash, in the domain `domain`, of tr at TR followed by the
+#! digest of the prepared key at KEY_HASH.
+#!
+#! `domain` is the Eidos domain for ML-DSA public-key commitments.
+#!
+#! Input:  [domain, public_key(4), ...]
+#! Output: [...]
+pub proc check_public_key(domain: u32, public_key: eidos::Digest)
+    push.TR push.PUBLIC_KEY_LENGTH movup.2 exec.eidos::init_in_domain
+    # => [block(8), cv(4), ptr, public_key(4), ...]
+    mem_stream compress mem_stream compress
+    # The last block is [KEY_DIGEST, 0, 0, 0, 0].
+    dropw mem_loadw_le.KEY_HASH padw swapw compress
+    exec.eidos::digest movup.4 drop
+    # => [digest(4), public_key(4), ...]
+    assert_eqw.err=ERR_PUBLIC_KEY
+end
+
+# HINTS
+# =================================================================================================
+
+# After the row check, Y = m x for x = (w + gamma2) mod q, for every coefficient w of every
+# w_i. The high part of w is r1 = floor(Y / q), and its low part is positive when
+# (Y mod q) + r1 > (q - 1) / 2 (FIPS 204, Algorithm 36). UseHint moves the high part of a
+# hinted coefficient by one modulo m, up when the low part is positive and down otherwise
+# (Algorithm 40). Adding q to Y moves floor(Y / q) up by one, and Y lies in 0..mq-1, so a hint
+# replaces Y by (Y + q) mod m q or by (Y - q) mod m q.
+
+#! Reads the hints from advice and applies each one to its coefficient of Y.
+#!
+#! The position of coefficient n of row i is N i + n, and `positions` is their number. The
+#! advice holds the number of hints, which must be at most `omega`, and then one number for
+#! each hint, from the highest position down: how many positions lie between the hint and
+#! the one before it, or the end for the first. A number is accepted only if that many
+#! positions and one for the hint remain, so every hint lies at a position of its own before
+#! it is applied. One set of hints has one such list, as it has one encoding in a signature
+#! (Algorithm 21).
+#!
+#! `mq` is m q for the number m of values of a high part.
+#!
+#! Input:  [omega, mq, positions, ...]
+#! Output: [...]
+pub proc use_hints(omega: u32, mq: u32, positions: u32)
+    adv_push u32assert.err=ERR_HINT
+    dup movdn.2 sub u32assert.err=ERR_HINT drop
+    movup.2 swap
+    # => [count, bound, mq, ...]: the next hint lies below `bound`
+    dup neq.0
+    while.true
+        sub.1 swap
+        # => [bound, count, mq, ...]
+        # The position is bound - 1 - skipped, which is a u32 only if it is not negative.
+        # Each assertion also covers the element below, which is a u32 already.
+        adv_push u32assert2.err=ERR_HINT sub sub.1 u32assert2.err=ERR_HINT
+        # => [position, count, mq, ...]
+        dup.2 dup.1 exec.use_hint
+        swap dup neq.0
+    end
+    drop drop drop
+end
+
+#! Applies UseHint to the coefficient at `position`.
+#!
+#! Input:  [position, mq, ...]
+#! Output: [...]
+proc use_hint(position: u32, mq: u32)
+    add.Y_BLOCKS dup mem_load
+    # => [Y, address, mq, ...]
+    dup u32divmod.Q add push.HALF_Q u32gt
+    # => [up, Y, address, mq, ...]
+    # Y + q (2 up - 1) + m q, which is positive and reduces to the new Y.
+    mul.DOUBLE_Q add dup.2 add sub.Q
+    movup.2 u32mod
+    # => [Y', address, ...]
+    swap mem_store
+end
+
+# HIGH PARTS
+# =================================================================================================
+
+# w1Encode packs the high parts (FIPS 204, Algorithm 28): six bits each for m = 44, where
+# sixteen of them fill three u32 limbs, and four bits each for m = 16, where eight fill one.
+#
+# The frame is [block(8), limb_ptr, q, 0, 0, y_ptr, point_ptr, acc(2)]. `mem_stream` reads
+# eight coefficients of Y, each is divided by q, and `horner_eval_base` at the point 1 / R, for
+# the radix R = 64 or 16 of a high part, takes the eight high parts r_0, ..., r_7: it
+# multiplies the accumulator by 1 / R^8 and adds r_0 / R^7 + ... + r_7 = D / R^7, where
+# D = r_0 + R r_1 + ... is their value. The point and the high parts are base-field elements,
+# so the high coordinate of the accumulator stays zero.
+
+#! Stores the point 1 / R for the radix R of a high part, and opens the frame over the
+#! polynomials Y and the limbs of w1.
+#!
+#! Input:  [R, ...]
+#! Output: [block(8), limb_ptr, q, 0, 0, y_ptr, point_ptr, acc(2), ...]
+pub proc begin_high_parts(radix: u32) -> HighPartFrame
+    inv push.0.0.0 movup.3 mem_storew_le.HIGH_PART_POINT dropw
+    push.0.0 push.HIGH_PART_POINT push.Y_BLOCKS push.0.0 push.Q push.W1 padw padw
+end
+
+#! Writes the limbs of the six-bit high parts of one polynomial Y_i.
+#!
+#! Input:  [block(8), limb_ptr, q, 0, 0, y_ptr, point_ptr, 0, 0, ...]
+#! Output: [block(8), limb_ptr + 3 N / 16, q, 0, 0, y_ptr + N, point_ptr, 0, 0, ...]
+pub proc pack_high_parts_6(frame: HighPartFrame) -> HighPartFrame
+    repeat.SIX_BIT_GROUPS
+        exec.pack_sixteen_6
+    end
+end
+
+#! Writes the limbs of the four-bit high parts of one polynomial Y_i.
+#!
+#! Input:  [block(8), limb_ptr, q, 0, 0, y_ptr, point_ptr, 0, 0, ...]
+#! Output: [block(8), limb_ptr + N / 8, q, 0, 0, y_ptr + N, point_ptr, 0, 0, ...]
+pub proc pack_high_parts_4(frame: HighPartFrame) -> HighPartFrame
+    repeat.FOUR_BIT_GROUPS
+        exec.pack_eight_4
+    end
+end
+
+#! Closes the frame of the high parts.
+#!
+#! Input:  [block(8), limb_ptr, q, 0, 0, y_ptr, point_ptr, acc(2), ...]
+#! Output: [...]
+pub proc end_high_parts(frame: HighPartFrame)
+    dropw dropw dropw dropw
+end
+
+#! Writes the three limbs of sixteen high parts of six bits.
+#!
+#! With D_a and D_b the 48-bit values of the first and the last eight parts, the limbs are
+#! the low 32 bits of D_a, and the two halves of L = carry + 2^16 D_b for
+#! carry = floor(D_a / 2^32). The second Horner step starts from carry / 2^10 and divides it
+#! by 2^48, so it leaves L / 2^58. L is below the field's order because every high part is
+#! below 44.
+#!
+#! Input:  [block(8), limb_ptr, q, 0, 0, y_ptr, point_ptr, 0, 0, ...]
+#! Output: [block(8), limb_ptr + 3, q, 0, 0, y_ptr + 16, point_ptr, 0, 0, ...]
+proc pack_sixteen_6(frame: HighPartFrame) -> HighPartFrame
+    exec.divide_block
+    swapw.3 movup.2 mul.SIX_BIT_SCALE u32split
+    # => [limb_0, carry, y_ptr, point_ptr, 0, r(4), limb_ptr, q, 0, 0, r(4), ...]
+    dup.9 mem_store
+    mul.SIX_BIT_CARRY_SCALE movdn.2 swapw.3
+    # => [r(8), limb_ptr, q, 0, 0, y_ptr, point_ptr, carry / 2^10, 0, ...]
+    exec.divide_block
+    swapw.3 movup.2 mul.SIX_BIT_PAIR_SCALE u32split
+    # => [limb_1, limb_2, y_ptr, point_ptr, 0, r(4), limb_ptr, q, 0, 0, r(4), ...]
+    dup.9 add.1 mem_store
+    movup.8 add.2 dup movdn.2 mem_store add.1 movdn.7
+    # => [y_ptr, point_ptr, 0, r(4), limb_ptr + 3, q, 0, 0, r(4), ...]
+    push.0 movdn.2 swapw.3
+end
+
+#! Writes the limb of eight high parts of four bits: their 32-bit value.
+#!
+#! Input:  [block(8), limb_ptr, q, 0, 0, y_ptr, point_ptr, 0, 0, ...]
+#! Output: [block(8), limb_ptr + 1, q, 0, 0, y_ptr + 8, point_ptr, 0, 0, ...]
+proc pack_eight_4(frame: HighPartFrame) -> HighPartFrame
+    exec.divide_block
+    swapw.3 movup.2 mul.FOUR_BIT_SCALE
+    # => [limb, y_ptr, point_ptr, 0, r(4), limb_ptr, q, 0, 0, r(4), ...]
+    movup.8 dup movdn.2 mem_store add.1 movdn.7
+    # => [y_ptr, point_ptr, 0, r(4), limb_ptr + 1, q, 0, 0, r(4), ...]
+    push.0 movdn.2 swapw.3
+end
+
+#! Divides eight coefficients of Y by q and adds their high parts to the accumulator.
+#!
+#! Requires the coefficients to be u32s, as `absorb_witness` asserts and `use_hint` keeps.
+#!
+#! Input:  [block(8), limb_ptr, q, 0, 0, y_ptr, point_ptr, acc(2), ...]
+#! Output: [r(8), limb_ptr, q, 0, 0, y_ptr + 8, point_ptr, acc'(2), ...]
+proc divide_block(frame: HighPartFrame) -> HighPartFrame
+    mem_stream
+    repeat.8
+        dup.9 u32div movdn.7
+    end
+    horner_eval_base
+end
+
+# COMMITMENT HASH
+# =================================================================================================
+
+# The last hash is H(mu || w1Encode(w1)), of the length of the challenge seed. Its input
+# starts at MU, and a hash layer writes it at the first chunk of eight limbs behind the limbs
+# of w1.
+
+#! Asserts that one word of the last hash is that word of the challenge seed c~.
+#!
+#! Input:  [hash_ptr, seed_ptr, ...]
+#! Output: [hash_ptr + 4, seed_ptr + 4, ...]
+pub proc compare_seed_word(hash_ptr: ptr<u32>, seed_ptr: ptr<u32>) -> (ptr<u32>, ptr<u32>)
+    padw dup.4 mem_loadw_le padw dup.9 mem_loadw_le assert_eqw.err=ERR_SEED
+    add.4 swap add.4 swap
+end
