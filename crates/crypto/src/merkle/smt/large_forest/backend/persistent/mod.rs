@@ -676,7 +676,9 @@ pub struct PersistentBackend {
     /// An in-memory cache of the tree metadata enabling the more rapid servicing of certain kinds
     /// of queries.
     ///
-    /// Readers share metadata shards until a write changes an entry in that shard.
+    /// A reader captures the metadata shard directory alongside its RocksDB snapshot. After a
+    /// successful database write, updating a shared shard makes a private copy for the writer.
+    /// Existing readers continue to see the metadata that corresponds to their snapshot.
     ///
     /// Care must be taken that this is _always_ kept in sync with the on-disk copy in the
     /// [`METADATA_CF`] column.

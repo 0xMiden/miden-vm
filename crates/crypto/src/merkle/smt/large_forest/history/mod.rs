@@ -317,10 +317,41 @@ impl History {
         HistoryView::new_of(version_id, self)
     }
 
+    /// Returns how many oldest deltas can be removed while retaining the historical version
+    /// needed to serve queries at `cutoff`.
+    ///
+    /// The prefix ends immediately before the newest recorded version at or before the cutoff.
+    /// For example, with versions 5, 10, and 15 and a cutoff of 12, the prefix has length one
+    /// because queries at 12 still need version 10. An empty history or a cutoff at or before the
+    /// oldest version yields zero. A cutoff beyond the newest historical version leaves the
+    /// newest version outside the prefix. The caller can remove all deltas when the current tree
+    /// itself can serve the cutoff.
+    ///
+    /// Pass the count to [`Self::remove_prefix`] on the same history before changing its versions.
+    /// Computing the count with a shared borrow lets the caller skip taking a mutable borrow of
+    /// the lineage when nothing can be removed.
+    ///
+    /// # Complexity
+    ///
+    /// Finding the predecessor takes time linear in the number of stored versions in the worst
+    /// case.
     pub(super) fn removable_prefix(&self, cutoff: VersionId) -> usize {
         self.find_latest_corresponding_version(cutoff).unwrap_or(0)
     }
 
+    /// Removes the `count` oldest deltas, leaving the remaining versions in order.
+    ///
+    /// Use the count from [`Self::removable_prefix`] to retain the version that serves a cutoff,
+    /// or use [`Self::num_versions`] when the current tree can serve the cutoff on its own.
+    ///
+    /// A count of zero leaves the deque untouched. Removing all versions releases this history's
+    /// reference to the deque without cloning it. A partial removal drains the prefix in place
+    /// when the deque is uniquely owned and clones the deque and its deltas when they are shared.
+    /// Readers that already hold the original deque can still query their captured versions.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `count` exceeds the number of stored versions.
     pub(super) fn remove_prefix(&mut self, count: usize) {
         if count == 0 {
             return;
