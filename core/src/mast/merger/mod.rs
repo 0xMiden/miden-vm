@@ -182,7 +182,7 @@ impl MastForestMerger {
         match self.lookup_node_by_key(&merge_key) {
             Some(matching_node_id) => {
                 // If a node with a matching MAST digest already exists, then the merging node is a
-                // duplicate and we remap it to the first node seen in input order.
+                // duplicate and we remap it to the first node traversed with that digest.
                 self.node_id_mappings[forest_idx].insert(merging_id, matching_node_id);
             },
             None => {

@@ -934,6 +934,53 @@ mod tests {
         }
     }
 
+    /// When an unmerged forest carries two full procedures with the same digest, dense conversion
+    /// retains both bodies and resolves external and digest-only references to the lower-ID body.
+    #[test]
+    fn dense_conversion_retains_duplicate_full_roots_and_aliases_opaques_to_lowest_id() {
+        let mut source = MastForest::new();
+        let first_block = BasicBlockNodeBuilder::new(vec![Operation::Assert(Felt::from_u32(1))])
+            .add_to_forest(&mut source)
+            .unwrap();
+        let second_block = BasicBlockNodeBuilder::new(vec![Operation::Assert(Felt::from_u32(2))])
+            .add_to_forest(&mut source)
+            .unwrap();
+        let first = LoopNodeBuilder::new(first_block).add_to_forest(&mut source).unwrap();
+        let second = LoopNodeBuilder::new(second_block).add_to_forest(&mut source).unwrap();
+        let digest = source[first].digest();
+        assert_eq!(source[second].digest(), digest);
+        assert_ne!(source[first_block], source[second_block]);
+
+        let external = ExternalNodeBuilder::new(digest).add_to_forest(&mut source).unwrap();
+        let opaque_target = ExternalNodeBuilder::new(digest).add_to_forest(&mut source).unwrap();
+        let ext_caller = CallNodeBuilder::new(external).add_to_forest(&mut source).unwrap();
+        let digest_caller = CallNodeBuilder::new(opaque_target).add_to_forest(&mut source).unwrap();
+        for id in [second, first, ext_caller, digest_caller] {
+            source.make_root(id);
+        }
+
+        let mut builder = SparseMastForestBuilder::new(Arc::new(source.clone()));
+        for id in [first_block, second_block, first, second, external, ext_caller, digest_caller] {
+            builder.record_visit(id, VisitKind::FullVisit);
+        }
+        builder.record_visit(opaque_target, VisitKind::DigestOnly);
+        let sparse = builder.finalize();
+
+        let (dense, ids) = sparse.to_mast_forest_with_externals().unwrap();
+        assert_ne!(ids[&first], ids[&second]);
+        assert_ne!(ids[&first_block], ids[&second_block]);
+        assert_eq!(dense[ids[&first]].unwrap_loop().body(), ids[&first_block]);
+        assert_eq!(dense[ids[&second]].unwrap_loop().body(), ids[&second_block]);
+        assert_eq!(dense[ids[&first_block]], source[first_block]);
+        assert_eq!(dense[ids[&second_block]], source[second_block]);
+
+        // Both the External node and the digest-only entry resolve to the lower-ID full procedure.
+        assert_eq!(ids[&external], ids[&first]);
+        assert_eq!(ids[&opaque_target], ids[&first]);
+        assert_eq!(dense[ids[&ext_caller]].unwrap_call().callee(), ids[&first]);
+        assert_eq!(dense[ids[&digest_caller]].unwrap_call().callee(), ids[&first]);
+    }
+
     /// A replayed call needs at least its target's digest for dense conversion. A separately
     /// recorded node survives even when the call cannot reach it.
     #[test]
