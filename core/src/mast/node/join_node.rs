@@ -200,33 +200,6 @@ impl JoinNodeBuilder {
 }
 
 impl MastForestContributor for JoinNodeBuilder {
-    fn fingerprint_for_node(
-        &self,
-        context: &impl MastNodeContext,
-        _hash_by_node_id: &impl LookupByIdx<MastNodeId, Word>,
-    ) -> Result<Word, MastForestError> {
-        let node_digest = if let Some(forced_digest) = self.digest {
-            forced_digest
-        } else {
-            let left_child_hash = context
-                .get_node_by_id(self.children[0])
-                .ok_or_else(|| {
-                    MastForestError::NodeIdOverflow(self.children[0], context.node_count())
-                })?
-                .digest();
-            let right_child_hash = context
-                .get_node_by_id(self.children[1])
-                .ok_or_else(|| {
-                    MastForestError::NodeIdOverflow(self.children[1], context.node_count())
-                })?
-                .digest();
-
-            hasher::merge_in_mast_domain(&[left_child_hash, right_child_hash], JoinNode::DOMAIN)
-        };
-
-        Ok(node_digest)
-    }
-
     fn remap_children(self, remapping: &impl LookupByIdx<MastNodeId, MastNodeId>) -> Self {
         JoinNodeBuilder {
             children: [

@@ -17,7 +17,7 @@ pub use op_batch::OpBatch;
 use op_batch::OpBatchAccumulator;
 pub(crate) use op_batch::collect_immediate_placements;
 
-use super::{MastForestContributor, MastNodeContext, MastNodeExt};
+use super::{MastForestContributor, MastNodeExt};
 
 #[cfg(any(test, feature = "arbitrary"))]
 pub mod arbitrary;
@@ -804,29 +804,6 @@ impl BasicBlockNodeBuilder {
 }
 
 impl MastForestContributor for BasicBlockNodeBuilder {
-    fn fingerprint_for_node(
-        &self,
-        _context: &impl MastNodeContext,
-        _hash_by_node_id: &impl LookupByIdx<MastNodeId, Word>,
-    ) -> Result<Word, MastForestError> {
-        let digest = match &self.operation_data {
-            OperationData::Raw { operations } => {
-                // Compute digest - use forced digest if available, otherwise compute normally
-                if let Some(forced_digest) = self.digest {
-                    forced_digest
-                } else {
-                    let (_, computed_digest) = batch_and_hash_ops(operations);
-                    computed_digest
-                }
-            },
-            OperationData::Batched { .. } => {
-                self.digest.expect("digest must be set for batched operations")
-            },
-        };
-
-        Ok(digest)
-    }
-
     fn remap_children(self, _remapping: &impl LookupByIdx<MastNodeId, MastNodeId>) -> Self {
         // BasicBlockNode has no children to remap
         self
