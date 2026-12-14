@@ -35,14 +35,19 @@ fn and8_preprocessed_commitment() -> [Felt; WORD_SIZE] {
 }
 
 /// Step-I transcript parity: the MASM Fiat-Shamir schedule (relation digest + PCS params via
-/// `init_seed`, preprocessed commitment, `[CLAIM_HASH | D]`, AIR shape as five single felts,
+/// `init_seed`, preprocessed commitment, `[CLAIM_HASH | D]`, layout-dependent AIR shape,
 /// main-trace commitment) squeezes the same word as the Rust Eidos challenger fed the identical
 /// observation stream.
-#[test]
-fn public_input_transcript_matches_rust_challenger() {
+#[rstest]
+#[case::ordinary([10, 11, 12], None)]
+#[case::blinded_and8_tallest([10, 11, 12], Some([1, 2, 0, 3]))]
+#[case::blinded_chiplets_tallest([10, 18, 12], Some([2, 0, 3, 1]))]
+fn public_input_transcript_matches_rust_challenger(
+    #[case] log_heights: [u64; MIDEN_AIR_COUNT - 1],
+    #[case] commitment_order: Option<[u64; MIDEN_AIR_COUNT]>,
+) {
     const SQUEEZED_WORD_PTR: u32 = 1000;
 
-    let log_heights = [10_u64, 11, 12];
     let seed = [1_u8; 32];
     let mut rng = ChaCha20Rng::from_seed(seed);
 
@@ -50,15 +55,25 @@ fn public_input_transcript_matches_rust_challenger() {
     // staged for `stage_boundary_inputs`/`load_public_inputs` to read.
     let claim: [u64; NUM_CLAIM_ELEMENTS] = array::from_fn(|_| rng.next_u32() as u64);
     let claim_hash: [u64; WORD_SIZE] = array::from_fn(|_| rng.next_u32() as u64);
-    let deferred_root: [u64; WORD_SIZE] = array::from_fn(|_| rng.next_u32() as u64);
+    let deferred_root = if commitment_order.is_some() {
+        [0; WORD_SIZE]
+    } else {
+        array::from_fn(|_| rng.next_u32() as u64)
+    };
     let main_trace_commitment: [u64; WORD_SIZE] = array::from_fn(|_| rng.next_u32() as u64);
 
-    let mut advice_stack = log_heights.to_vec();
+    let mut advice_stack = vec![if commitment_order.is_some() { 2 } else { 0 }];
+    advice_stack.extend(log_heights);
+    let params = if let Some(order) = commitment_order {
+        advice_stack.extend(order);
+        config::zk_pcs_params()
+    } else {
+        config::pcs_params()
+    };
     advice_stack.extend_from_slice(&claim);
     advice_stack.extend_from_slice(&deferred_root);
     advice_stack.extend_from_slice(&main_trace_commitment);
 
-    let params = config::pcs_params();
     let grinding = config::grinding();
     let source = format!(
         "
@@ -78,6 +93,7 @@ fn public_input_transcript_matches_rust_challenger() {
             push.{query_pow_bits} mem_store.QUERY_POW_BITS_PTR
             push.{deep_pow_bits} mem_store.DEEP_POW_BITS_PTR
             push.{folding_pow_bits} mem_store.FOLDING_POW_BITS_PTR
+            exec.vm::load_proof_layout
             exec.vm::load_air_context
 
             # Stage the claim region and commitment the way `vm::verify_proof` leaves them.
@@ -89,11 +105,12 @@ fn public_input_transcript_matches_rust_challenger() {
             exec.random_coin::init_seed
             exec.public_inputs::process_public_inputs
 
-            # Main-trace commitment, then squeeze (the squeeze flushes the buffered stream).
+            # The blinded prefix leaves seven buffered felts, so this word spans two blocks.
             padw adv_loadw
             mem_storew_le.MAIN_TRACE_COM_PTR
-            exec.random_coin::observe_word
-            exec.random_coin::eidos_squeeze_word
+            exec.random_coin::observe_word_and_flush_buffer
+            repeat.4 exec.random_coin::sample_felt end
+            reversew
             push.{SQUEEZED_WORD_PTR} mem_storew_le
             dropw
         end
@@ -121,10 +138,22 @@ fn public_input_transcript_matches_rust_challenger() {
         challenger.observe(Felt::new_unchecked(element));
     }
     challenger.observe(Felt::new_unchecked(MIDEN_AIR_COUNT as u64));
-    for log_height in
-        [log_heights[0], log_heights[1], log_heights[2], AND8_LOOKUP_LOG_HEIGHT as u64]
-    {
+    let all_heights = [
+        log_heights[0],
+        log_heights[1],
+        log_heights[2],
+        u64::from(AND8_LOOKUP_LOG_HEIGHT),
+    ];
+    for log_height in all_heights {
         challenger.observe(Felt::new_unchecked(log_height));
+    }
+    if let Some(order) = commitment_order {
+        let log_capacity = all_heights.into_iter().max().unwrap();
+        challenger.observe(Felt::new_unchecked(2));
+        challenger.observe(Felt::new_unchecked(log_capacity));
+        for id in order {
+            challenger.observe(Felt::new_unchecked(id));
+        }
     }
     for &element in &main_trace_commitment {
         challenger.observe(Felt::new_unchecked(element));

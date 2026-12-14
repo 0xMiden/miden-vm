@@ -46,7 +46,7 @@ pub type ProofParameters = struct {
     folding_pow_bits: u8,
 }
 
-#! Security metadata returned by a successfully verified recursive proof.
+#! Security metadata committed by a successful recursive verification.
 pub type SecurityDescriptor = struct {
     lookup_pow_bits: u8,
     num_composed_constraints: u16,
@@ -57,6 +57,7 @@ pub type SecurityDescriptor = struct {
     lookup_fractions_per_row: u32,
     log_max_height: u8,
     proof: ProofParameters,
+    layout: u8,
 }
 
 #! The Fast-convention representation of ProofParameters, with one felt per field.
@@ -73,9 +74,8 @@ pub type StackProofParameters = struct {
     folding_pow_bits_padding: [u8; 3],
 }
 
-#! The twelve-felt Fast-convention representation of SecurityDescriptor.
-#! Use this for exec signatures to keep each narrow field in its own felt, including the
-#! nested proof parameters. The unpadded record is appropriate for component-model flattening.
+#! The twelve estimator fields passed alongside the layout tag to the descriptor codec.
+#! The Fast convention keeps each narrow field in its own felt, including the proof parameters.
 pub type StackSecurityDescriptor = struct {
     lookup_pow_bits: u8,
     lookup_pow_bits_padding: [u8; 3],

@@ -476,6 +476,7 @@ fn ood_rejection_matches_rust_and_preserves_the_transcript(#[case] log_height: u
             stark_constant("RANDOM_COIN_OUTPUT_WORD_PTR") + 4 - cached_len as u32,
         );
         let source = init_seed_source(
+            config::pcs_params(),
             &[Felt::ZERO; 4],
             log_height,
             "use {RANDOM_COIN_CV_PTR, RANDOM_COIN_COUNTER_PTR, RANDOM_COIN_OUTPUT_LENGTH_PTR}
@@ -488,7 +489,7 @@ fn ood_rejection_matches_rust_and_preserves_the_transcript(#[case] log_height: u
                 {lookahead}",
             ),
         );
-        let test = build_test!(&source, &caller);
+        let test = build_test!(&source, &caller, &[0]);
         let (output, _) = test.execute_for_output().unwrap_or_else(|err| {
             panic!("{case} at height 2^{log_height}: OOD sampling failed: {err}")
         });
@@ -594,16 +595,17 @@ fn ood_point_matches_the_rust_sampler_at_every_supported_height() {
 // ================================================================================================
 
 fn init_seed_source(
+    params: miden_stark::pcs::PcsParams,
     relation_digest: &[Felt; 4],
     log_height: u8,
     imports: &str,
     extra: &str,
 ) -> String {
-    let params = config::pcs_params();
     let grinding = config::grinding();
     let pcs = grinding.pcs();
     format!(
         "
+        use miden::core::sys::vm
         use miden::core::stark::random_coin
         {imports}
         use {{
@@ -611,6 +613,7 @@ fn init_seed_source(
             QUERY_POW_BITS_PTR, RELATION_DIGEST_PTR, PREPROCESSED_TRACE_COM_PTR
         }} from miden::core::stark::constants
         begin
+            exec.vm::load_proof_layout
             push.{num_queries} mem_store.NUM_QUERIES_PTR
             push.{query_pow_bits} mem_store.QUERY_POW_BITS_PTR
             push.{deep_pow_bits} mem_store.DEEP_POW_BITS_PTR
@@ -631,19 +634,25 @@ fn init_seed_source(
 }
 
 /// The first sampled word binds the relation, PCS parameters, and preprocessed commitment.
-#[test]
-fn init_seed_matches_the_rust_transcript_seeding() {
+#[rstest]
+#[case::ordinary(0, config::pcs_params())]
+#[case::blinded(2, config::zk_pcs_params())]
+fn init_seed_matches_the_rust_transcript_seeding(
+    #[case] layout: u64,
+    #[case] params: miden_stark::pcs::PcsParams,
+) {
     let mut rng = ChaCha20Rng::seed_from_u64(2355);
     let relation_digest = random_word(&mut rng);
     let draws = (0..4)
         .map(|i| format!("exec.random_coin::sample_felt mem_store.{}", SAMPLES_PTR + i))
         .collect::<Vec<_>>()
         .join("\n");
-    let source = init_seed_source(&relation_digest, 10, "", &draws);
-    let (output, _) =
-        build_test!(&source, &[]).execute_for_output().expect("init_seed must execute");
+    let source = init_seed_source(params, &relation_digest, 10, "", &draws);
+    let (output, _) = build_test!(&source, &[], &[layout])
+        .execute_for_output()
+        .expect("init_seed must execute");
 
-    let config = eidos_config(config::pcs_params(), config::grinding(), relation_digest);
+    let config = eidos_config(params, config::grinding(), relation_digest);
     let mut challenger = miden_stark::config::protocol_challenger(&config);
     for _ in 0..4 {
         challenger.observe(Felt::ZERO);
@@ -657,20 +666,26 @@ fn init_seed_matches_the_rust_transcript_seeding() {
     }
 }
 
-#[test]
-fn domain_and_fri_parameters_match_rust_at_every_supported_height() {
-    let params = config::pcs_params();
+#[rstest]
+#[case::ordinary(0, config::pcs_params())]
+#[case::blinded(2, config::zk_pcs_params())]
+fn domain_and_fri_parameters_match_rust_at_every_supported_height(
+    #[case] layout: u64,
+    #[case] params: miden_stark::pcs::PcsParams,
+) {
     let relation_digest = [Felt::ZERO; 4];
     for log_height in supported_log_heights() {
         let source = init_seed_source(
+            params,
             &relation_digest,
             log_height,
             "use miden::core::pcs::fri::helper",
             "exec.helper::generate_fri_parameters",
         );
-        let (output, _) = build_test!(&source, &[]).execute_for_output().unwrap_or_else(|err| {
-            panic!("height 2^{log_height}: parameter derivation failed: {err}")
-        });
+        let (output, _) =
+            build_test!(&source, &[], &[layout]).execute_for_output().unwrap_or_else(|err| {
+                panic!("height 2^{log_height}: parameter derivation failed: {err}")
+            });
         let read = |name: &str| read_memory_felt(&output, stark_constant(name));
 
         let domain = canonical_domain::<Felt>(log_height, params.log_blowup());

@@ -275,6 +275,7 @@ fn compute() -> Result<GeneratedArtifacts, String> {
         deep_queries_masm: render_masm_deep_queries(
             "make regenerate-pvm-constants",
             "miden::core::sys::pvm::parameters",
+            false,
         ),
     })
 }
@@ -363,6 +364,7 @@ fn render_pvm_constraints_eval(
     render_masm_constraints_eval(&MasmConstraintsEvalConfig {
         generated_by: GENERATED_BY,
         layout_module: "miden::core::sys::pvm::layout",
+        separate_selector_order: false,
         num_inputs: shape.num_inputs,
         num_eval_gates: shape.num_eval_gates,
         stream_len: shape.stream_len,

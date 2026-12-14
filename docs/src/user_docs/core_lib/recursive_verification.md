@@ -7,16 +7,17 @@ sidebar_position: 9
 
 ## Verifier contracts
 
-`C` is the commitment to the execution-claim (program, kernel, input stack, output stack), and `D` is its
-deferred root.
+`C` is the commitment to the execution claim (program, kernel, input stack, output stack),
+`D` is its deferred root, and `S` is the commitment to the verified security descriptor.
+Each commitment and root occupies one word.
 
 | Procedure | Input stack | Output stack |
 | --- | --- | --- |
-| `sys::vm::verify_proof` | `[C, ...]` | `[security_descriptor(12), D, ...]` |
+| `sys::vm::verify_proof` | `[C, ...]` | `[S, D, ...]` |
 | `sys::pvm::request_proof` | `[D, ...]` | `[D, ...]` |
-| `sys::pvm::verify_proof` | `[D, ...]` | `[security_descriptor(12), ...]` |
-| `stark::security::compute_conjectured_security_level` | `[security_descriptor(12), ...]` | `[level, ...]` |
-| `stark::security::compute_proven_security_level` | `[security_descriptor(12), ...]` | `[level, ...]` |
+| `sys::pvm::verify_proof` | `[D, ...]` | `[S, ...]` |
+| `stark::security::compute_conjectured_security_level` | `[S, ...]` | `[level, ...]` |
+| `stark::security::compute_proven_security_level` | `[S, ...]` | `[level, ...]` |
 
 Both verifiers consume their proof data from the advice stack.
 
@@ -26,17 +27,21 @@ Otherwise, to fully close verification we need to settle `D` or explicitly propa
 
 ## Checking proof security
 
-Both verifiers return the same twelve-field descriptor, in this stack order:
+Both verifiers publish the verified descriptor in the advice map under its versioned Eidos
+commitment `S`. The version 1 preimage contains 13 felts in the following order.
 
 ```text
 [lookup_pow_bits, num_composed_constraints, max_constraint_degree, num_deep_terms,
  max_message_width, num_lookup_boundary_terms, lookup_fractions_per_row,
- log_max_height, num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits]
+ log_max_height, num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits, layout]
 ```
 
-Pass the descriptor unchanged to `compute_conjectured_security_level` or
-`compute_proven_security_level` and check the returned bit count against your required minimum
-security target for each MVM and PVM proof. The proven estimator selects the stronger complete
+Pass the returned `S` to the estimator. It opens the map entry and checks its digest before
+grading the proof. Layout 0 supports both estimators. For blinded MVM proofs (layout 2), use
+`compute_conjectured_security_level`, which accounts for the larger FRI remainder and the
+extra DEEP batching term. Calling the proven estimator on this layout fails.
+Check the returned bit count against your required minimum security target for each proof.
+For ordinary proofs, the proven estimator selects the stronger complete
 unique- or list-decoding bound, rounded conservatively to whole bits. It retains the hash and
 Fiat-Shamir assumptions, including Eidos pseudorandomness. Because the descriptor omits the
 quotient-chunk count, the MASM estimate conservatively uses the verifier's maximum of eight
@@ -89,7 +94,7 @@ begin
     procref.vm::verify_proof exec.sys::build_proof_request_key
     adv.push_mapval dropw
     exec.vm::verify_proof
-    # => [security_descriptor(12), D, ...]
+    # => [S, D, ...]
 
     exec.security::compute_conjectured_security_level
     # => [level, D, ...]
@@ -99,7 +104,7 @@ begin
     # Request a proof for the root returned by the MVM verifier.
     exec.pvm::request_proof
     exec.pvm::verify_proof
-    # => [security_descriptor(12), ...]
+    # => [S, ...]
 
     exec.security::compute_conjectured_security_level
     u32lt.MIN_SECURITY_BITS assertz.err="PVM proof security is below the required minimum"

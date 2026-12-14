@@ -9,8 +9,9 @@
 //! Before calling `vm::verify_proof`, the consumer places this proof stream on top of the advice
 //! stack:
 //!
-//!   security params (nq, query_pow, deep_pow, folding_pow) ->
-//!   authenticated precompile root -> Miden AIR heights -> main commit -> aux commit ->
+//!   security params (nq, query_pow, deep_pow, folding_pow) -> layout tag ->
+//!   authenticated precompile root -> Miden AIR heights -> [blinded AIR IDs in commitment order] ->
+//!   main commit -> aux commit ->
 //!   aux finals -> quotient commit -> deep alpha -> OOD evals ->
 //!   DEEP PoW witness -> FRI rounds -> FRI remainder -> query PoW witness
 //!
@@ -60,7 +61,7 @@ type RecursiveLmcs = <RecursiveConfig as StarkConfig<Felt, Challenge>>::Lmcs;
 type RecursiveProofData = StarkProofData<Felt, Challenge, RecursiveConfig>;
 
 /// The And8 lookup trace is the verifier-fixed full byte-pair table.
-const AND8_LOOKUP_LOG_HEIGHT: usize = 16;
+const AND8_LOOKUP_LOG_HEIGHT: u8 = 16;
 
 /// Request-packaged inputs for MASM recursive verification.
 ///
@@ -160,8 +161,6 @@ pub enum RecursiveVerifierInputsError {
     Preprocessed(#[from] PreprocessedValidationError),
     #[error("recursive verification supports only Eidos proofs, got {0:?}")]
     UnsupportedHashFunction(HashFunction),
-    #[error("recursive verification does not support blinded inner proofs")]
-    UnsupportedZkProof,
     #[error("transcript error: {0}")]
     Transcript(#[from] CryptoVerifierError),
 }
@@ -172,11 +171,6 @@ impl From<AdviceError> for RecursiveVerifierInputsError {
     }
 }
 
-/// The per-AIR log trace heights in the fixed instance order streamed to the verifier.
-struct MidenTraceHeights {
-    instance_log_heights: [usize; MIDEN_AIR_COUNT],
-}
-
 // ADVICE CONSTRUCTION
 // ================================================================================================
 
@@ -185,17 +179,19 @@ fn build_from_proof_bytes(
     pub_inputs: &PublicInputs,
     claim_commitment: Word,
 ) -> Result<RecursiveVerifierInputs, RecursiveVerifierInputsError> {
-    let config = eidos_config(config::pcs_params(), config::grinding(), config::RELATION_DIGEST);
-
     let proof = deserialize_proof(proof_bytes)?;
-    if proof.is_blinded() {
-        return Err(RecursiveVerifierInputsError::UnsupportedZkProof);
-    }
-    if Some(proof.log_capacity()) != proof.log_trace_heights().iter().max().copied() {
-        return Err(RecursiveVerifierInputsError::InvalidProofShape(
-            "recursive VM requires canonical capacity",
-        ));
-    }
+    // Deserialization accepts only the ordinary and rate-slack layout tags.
+    let (layout, params) = if proof.is_blinded() {
+        if pub_inputs.deferred_root() != miden_core::deferred::TRUE_DIGEST {
+            return Err(RecursiveVerifierInputsError::InvalidProofShape(
+                "blinded proofs require an empty deferred root",
+            ));
+        }
+        (2, config::zk_pcs_params())
+    } else {
+        (0, config::pcs_params())
+    };
+    let config = eidos_config(params, config::grinding(), config::RELATION_DIGEST);
 
     let (public_values, aux_inputs) = pub_inputs.to_air_inputs();
     let challenger = protocol_challenger(&config);
@@ -211,9 +207,7 @@ fn build_from_proof_bytes(
 
     let (stark, _digest) = StarkProof::from_data(&verifier_instance, &proof, challenger)?;
 
-    let heights = miden_trace_heights(&stark)?;
-
-    build_advice(&config, &stark, heights, pub_inputs, claim_commitment)
+    build_advice(&config, &stark, layout, pub_inputs, claim_commitment)
 }
 
 /// Deserializes a wincode-encoded Eidos STARK proof, enforcing the total byte limit,
@@ -234,25 +228,11 @@ fn deserialize_proof(
         .map_err(|e| RecursiveVerifierInputsError::ProofDeserialization(e.to_string()))
 }
 
-fn miden_trace_heights(
-    stark: &StarkProof<Challenge, RecursiveLmcs>,
-) -> Result<MidenTraceHeights, RecursiveVerifierInputsError> {
-    let log_heights = stark.log_trace_heights();
-    let Ok(log_heights): Result<[u8; MIDEN_AIR_COUNT], _> = log_heights.try_into() else {
-        return Err(RecursiveVerifierInputsError::InvalidProofShape(
-            "unexpected number of AIR log heights",
-        ));
-    };
-    Ok(MidenTraceHeights {
-        instance_log_heights: log_heights.map(usize::from),
-    })
-}
-
 /// Packs the parsed STARK transcript into the advice-stack stream, Merkle store, and advice map.
 fn build_advice(
     config: &RecursiveConfig,
     stark: &StarkProof<Challenge, RecursiveLmcs>,
-    heights: MidenTraceHeights,
+    layout: u8,
     pub_inputs: &PublicInputs,
     claim_commitment: Word,
 ) -> Result<RecursiveVerifierInputs, RecursiveVerifierInputsError> {
@@ -270,19 +250,26 @@ fn build_advice(
     // pinned against the MASM verifier by the stark e2e differential tests.
 
     let mut advice_stack = security_parameter_words(config.pcs(), config.grinding())?.to_vec();
+    advice_stack.push(Felt::from_u8(layout));
 
     // Final deferred root, loaded by `public_inputs::stage_boundary_inputs`.
     advice_stack.extend_from_slice(pub_inputs.deferred_root().as_ref());
 
-    if heights.instance_log_heights[3] != AND8_LOOKUP_LOG_HEIGHT {
+    let &[core, chiplets, eidos, and8] = stark.log_trace_heights() else {
+        return Err(RecursiveVerifierInputsError::InvalidProofShape(
+            "unexpected number of AIR log heights",
+        ));
+    };
+    if and8 != AND8_LOOKUP_LOG_HEIGHT {
         return Err(RecursiveVerifierInputsError::InvalidProofShape(
             "unexpected And8Lookup log height",
         ));
     }
-    // The MASM wrapper hardcodes the trusted And8 table height and consumes only the three
-    // execution-dependent heights from advice.
-    for &height in &heights.instance_log_heights[..3] {
-        advice_stack.push(Felt::new_unchecked(height as u64));
+    // MASM fixes And8's height. Only blinded proofs can commit the AIRs in an order
+    // that differs from the order derived from the original heights.
+    advice_stack.extend([core, chiplets, eidos].map(Felt::from_u8));
+    if layout == 2 {
+        advice_stack.extend(stark.air_order().into_iter().map(Felt::from_u8));
     }
 
     append_proof_payload(&mut advice_stack, stark)?;
@@ -487,8 +474,8 @@ mod tests {
         assert_eq!(
             digest,
             [
-                60, 109, 91, 55, 108, 67, 144, 1, 137, 237, 54, 229, 27, 137, 225, 61, 182, 126,
-                26, 14, 239, 184, 104, 250, 185, 224, 236, 47, 108, 23, 126, 246
+                244, 126, 99, 111, 21, 32, 161, 160, 245, 179, 60, 106, 73, 65, 50, 239, 64, 181,
+                54, 105, 247, 187, 94, 75, 225, 169, 150, 146, 76, 96, 29, 55
             ],
         );
     }

@@ -32,10 +32,10 @@ const SELECTOR_STRIDE = 6
 #!
 #! `heights_ptr` addresses the relation's `num_airs` consecutive per-AIR log-height
 #! cells; AIR k's selectors are derived from the height at `heights_ptr + k`.
-#! `proof_order_ids_ptr` addresses a permutation of those AIR indices sorted by increasing height.
+#! `selector_order_ids_ptr` addresses a permutation of those AIR indices sorted by increasing height.
 #! The relation must compute this map from its validated heights before calling this procedure.
-#! Heights and `max_cycle_len_log` must not exceed the maximum height stored at
-#! `LOG_TRACE_LENGTH_PTR`. Reverse proof order lets the lifted OOD point and inverse domain
+#! Heights and `max_cycle_len_log` must not exceed the log capacity stored at
+#! `LOG_TRACE_LENGTH_PTR`. Descending height order lets the lifted OOD point and inverse domain
 #! generator advance by squaring, while selectors are stored in canonical order.
 #!
 #! `stark_vars_ptr` is the relation's stark-vars base. The ACE READ section is one dense
@@ -48,7 +48,7 @@ const SELECTOR_STRIDE = 6
 #! quot_first_weight = 1 / (D * s0^(D-1)). D and the LDE blowup are separate protocol parameters.
 #!
 #! Input:  [max_cycle_len_log, num_airs, heights_ptr, stark_vars_ptr, quot_first_weight,
-#!          quot_first_shift, quot_shift_ratio, proof_order_ids_ptr, ...]
+#!          quot_first_shift, quot_shift_ratio, selector_order_ids_ptr, ...]
 #! Output: [...]
 pub proc set_up_auxiliary_inputs_ace(
     max_cycle_len_log: u8,
@@ -58,7 +58,7 @@ pub proc set_up_auxiliary_inputs_ace(
     quot_first_weight: felt,
     quot_first_shift: felt,
     quot_shift_ratio: felt,
-    proof_order_ids_ptr: types::Address,
+    selector_order_ids_ptr: types::Address,
 )
     # Retain the block base below the setup inputs and selector-loop state.
     movup.3 movdn.6

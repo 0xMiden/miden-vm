@@ -32,7 +32,7 @@ pub enum AdviceError {
     MissingOpening,
     MissingMerklePath,
     MissingSalt,
-    HidingSalt,
+    InvalidSaltWidth,
     MissingLeafHash,
     InvalidMerklePaths,
 }
@@ -49,7 +49,7 @@ impl AdviceError {
             Self::MissingOpening => "missing opening for query index",
             Self::MissingMerklePath => "missing Merkle path for query index",
             Self::MissingSalt => "missing LMCS salt for query index",
-            Self::HidingSalt => "hiding LMCS openings are unsupported by the MASM adapter",
+            Self::InvalidSaltWidth => "LMCS salt must be empty or exactly one word",
             Self::MissingLeafHash => "missing leaf hash for query index",
             Self::InvalidMerklePaths => "invalid merkle paths",
         }
@@ -216,8 +216,13 @@ where
     for index in batch_proof.indices() {
         let rows = batch_proof.opening(index).ok_or(AdviceError::MissingOpening)?;
         let siblings = batch_proof.path(index).ok_or(AdviceError::MissingMerklePath)?;
-        validate_non_hiding_lmcs_salt(batch_proof.salt(index))?;
-        let leaf_data = rows.as_slice().to_vec();
+        let salt = batch_proof.salt(index).ok_or(AdviceError::MissingSalt)?;
+        if !matches!(salt.len(), 0 | 4) {
+            return Err(AdviceError::InvalidSaltWidth);
+        }
+        // The opening already includes the padded mask row when present. MASM supplies
+        // the zero padding for the separate salt block, so only its raw word travels here.
+        let leaf_data = [rows.as_slice(), salt].concat();
         let leaf_hash = *batch_proof.leaf_hash(index).ok_or(AdviceError::MissingLeafHash)?;
         let leaf_word = Word::new(commitment_felts(leaf_hash));
         let merkle_path =
@@ -227,15 +232,6 @@ where
     }
     let tree = PartialMerkleTree::with_paths(paths).map_err(|_| AdviceError::InvalidMerklePaths)?;
     Ok((tree, advice_entries))
-}
-
-/// Rejects absent or hiding salts, which the MASM advice ABI cannot represent.
-fn validate_non_hiding_lmcs_salt(salt: Option<&[Felt]>) -> Result<(), AdviceError> {
-    let salt = salt.ok_or(AdviceError::MissingSalt)?;
-    if !salt.is_empty() {
-        return Err(AdviceError::HidingSalt);
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -315,16 +311,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn non_hiding_advice_requires_a_present_empty_salt() {
-        assert_eq!(validate_non_hiding_lmcs_salt(None), Err(AdviceError::MissingSalt));
-        assert_eq!(
-            validate_non_hiding_lmcs_salt(Some(&[Felt::new_unchecked(1)])),
-            Err(AdviceError::HidingSalt),
-        );
-        assert_eq!(validate_non_hiding_lmcs_salt(Some(&[])), Ok(()));
-    }
-
     /// An incomplete view exercises defensive checks without constructing a STARK or bypassing
     /// the invariants enforced by the concrete LMCS proof constructors.
     #[derive(Default)]
@@ -380,7 +366,7 @@ mod tests {
         batch.salt = Some(vec![Felt::new_unchecked(1)]);
         assert_eq!(
             batch_proof_to_merkle::<[u64; 4], _>(&batch).unwrap_err(),
-            AdviceError::HidingSalt,
+            AdviceError::InvalidSaltWidth,
         );
 
         batch.salt = Some(Vec::new());
@@ -388,6 +374,28 @@ mod tests {
             batch_proof_to_merkle::<[u64; 4], _>(&batch).unwrap_err(),
             AdviceError::MissingLeafHash,
         );
+    }
+
+    #[test]
+    fn leaf_advice_preserves_padded_rows_and_appends_only_the_raw_salt() {
+        let source = [1, 2, 3, 4, 5, 6, 7, 8].map(Felt::new_unchecked);
+        let mask = [9, 10, 0, 0, 0, 0, 0, 0].map(Felt::new_unchecked);
+        let salt = [11, 12, 13, 14].map(Felt::new_unchecked);
+        let mut batch = TestBatch {
+            opening: Some(RowList::from_rows([source])),
+            path: Some(vec![[2; 4]]),
+            salt: Some(Vec::new()),
+            leaf_hash: Some([1; 4]),
+        };
+        let data = |batch: &TestBatch| {
+            let (_, mut entries) = batch_proof_to_merkle::<[u64; 4], _>(batch).unwrap();
+            entries.pop().unwrap().1
+        };
+        assert_eq!(data(&batch), source);
+        batch.salt = Some(salt.to_vec());
+        assert_eq!(data(&batch), [source.as_slice(), &salt].concat());
+        batch.opening = Some(RowList::from_rows([source, mask]));
+        assert_eq!(data(&batch), [source.as_slice(), &mask, &salt].concat());
     }
 
     #[test]

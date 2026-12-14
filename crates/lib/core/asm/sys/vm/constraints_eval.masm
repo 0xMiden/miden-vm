@@ -4,6 +4,7 @@ use {
     CONSTRAINT_COMPOSITION_COEFS_PTR,
     LOG_AIR_TRACE_LENGTHS_PTR,
     PROOF_ORDER_IDS_PTR,
+    SELECTOR_ORDER_IDS_PTR,
 } from miden::core::stark::constants
 use miden::core::stark::constraints_eval_inputs
 use {
@@ -62,14 +63,14 @@ const ERR_CIRCUIT_DIGEST_MISMATCH = "ACE circuit stream does not match the compi
 #! Prepares selector and fold-coefficient inputs, authenticates the ACE circuit, and
 #! checks that the circuit evaluates to zero.
 #!
-#! Requires bounded AIR heights, a complete height-sorted proof-order map, and the
+#! Requires bounded AIR heights, height-sorted selector IDs and commitment-order IDs, and the
 #! relation's public, lookup-boundary, and OOD values in ACE READ order. The transcript
 #! must have stored the OOD point and constraint-composition challenges.
 #!
 #! Inputs:  [...]
 #! Outputs: [...]
 pub proc execute_constraint_evaluation_check()
-    push.PROOF_ORDER_IDS_PTR
+    push.SELECTOR_ORDER_IDS_PTR
     push.QUOTIENT_SHIFT_RATIO
     push.QUOTIENT_FIRST_SHIFT
     push.QUOTIENT_FIRST_WEIGHT
@@ -115,7 +116,7 @@ end
 
 #! Stages AIR k's multi-AIR fold coefficient `beta^(NUM_AIRS - 1 - pos_k)` in its READ slot.
 #!
-#! The native verifier folds the per-AIR constraint evaluations in height-sorted proof
+#! The native verifier folds the per-AIR constraint evaluations in commitment
 #! order, so the AIR opened last carries `beta^0` and the one opened first
 #! `beta^(NUM_AIRS - 1)`. Walking `id_by_pos` from the last proof position to the first
 #! produces every power with one multiplication between consecutive positions; each is written

@@ -3,6 +3,16 @@
 //! Behavioral boundary tests pin these values to the MASM validators. Estimator tests consume the
 //! same constants, so changing the verifier envelope requires one explicit review of both sides.
 
+use miden_core::{Felt, Word, chiplets::hasher, program::domain::SECURITY_DESCRIPTOR};
+
+/// Commits the v1 descriptor in canonical memory order independently of the MASM encoder.
+pub(crate) fn descriptor_commitment(fields: [u64; 12], layout: u64) -> Word {
+    let mut preimage = [Felt::ZERO; 13];
+    preimage[..12].copy_from_slice(&fields.map(Felt::new_unchecked));
+    preimage[12] = Felt::new_unchecked(layout);
+    hasher::hash_elements_in_domain(&preimage, SECURITY_DESCRIPTOR)
+}
+
 pub(crate) const NUM_QUERIES_MIN: u64 = 7;
 pub(crate) const NUM_QUERIES_MAX: u64 = 150;
 pub(crate) const POW_BITS_MAX: u64 = 31;

@@ -26,6 +26,8 @@ pub struct MasmConstraintsEvalConfig<'a> {
     pub max_cycle_len_log: u32,
     /// Number of AIR instances in the relation.
     pub num_airs: usize,
+    /// Use a separate height-sorted AIR permutation when commitments may be in another order.
+    pub separate_selector_order: bool,
     /// Felt offset of AIR 0's fold coefficient from `AUXILIARY_ACE_INPUTS_PTR`.
     /// AIR k's slot is `2k` felts further, in canonical AIR order.
     pub fold_coefficient_offset: usize,
@@ -43,7 +45,8 @@ pub struct MasmConstraintsEvalConfig<'a> {
 /// `id_by_pos` from the last proof position to the first produces every power with one
 /// multiplication between consecutive positions, each written to the slot of the AIR at that
 /// position.
-fn render_fold_coefficient_staging(coefficient_offset: usize, num_airs: usize) -> String {
+fn render_fold_coefficient_staging(config: &MasmConstraintsEvalConfig<'_>) -> String {
+    let num_airs = config.num_airs;
     let mut steps = Vec::with_capacity(num_airs);
     for position in (0..num_airs).rev() {
         let load = if position == 0 {
@@ -64,7 +67,7 @@ fn render_fold_coefficient_staging(coefficient_offset: usize, num_airs: usize) -
     format!(
         "#! Stages AIR k's multi-AIR fold coefficient `beta^(NUM_AIRS - 1 - pos_k)` in its READ slot.\n\
          #!\n\
-         #! The native verifier folds the per-AIR constraint evaluations in height-sorted proof\n\
+         #! The native verifier folds the per-AIR constraint evaluations in {order}\n\
          #! order, so the AIR opened last carries `beta^0` and the one opened first\n\
          #! `beta^(NUM_AIRS - 1)`. Walking `id_by_pos` from the last proof position to the first\n\
          #! produces every power with one multiplication between consecutive positions; each is written\n\
@@ -82,7 +85,12 @@ fn render_fold_coefficient_staging(coefficient_offset: usize, num_airs: usize) -
          {steps}\n    \
          drop drop drop drop drop drop\n\
          end\n",
-        offset = coefficient_offset,
+        order = if config.separate_selector_order {
+            "commitment"
+        } else {
+            "height-sorted proof"
+        },
+        offset = config.fold_coefficient_offset,
         steps = steps.join("\n"),
     )
 }
@@ -109,8 +117,15 @@ pub fn render_masm_constraints_eval(
     let stream_init_cv = Eidos::init_chaining_word(GENERIC_FELT_SEQUENCE, stream_felts);
     let circuit_digest = config.circuit_digest;
     let quotient = config.quotient_inputs;
-    let fold_coefficient_proc =
-        render_fold_coefficient_staging(config.fold_coefficient_offset, config.num_airs);
+    let (selector_import, selector_ids, order_requirement) = if config.separate_selector_order {
+        (
+            "    SELECTOR_ORDER_IDS_PTR,\n",
+            "SELECTOR_ORDER_IDS_PTR",
+            "height-sorted selector IDs and commitment-order IDs",
+        )
+    } else {
+        ("", "PROOF_ORDER_IDS_PTR", "a complete height-sorted proof-order map")
+    };
 
     Ok(format!(
         concat!(
@@ -120,6 +135,7 @@ pub fn render_masm_constraints_eval(
             "    CONSTRAINT_COMPOSITION_COEFS_PTR,\n",
             "    LOG_AIR_TRACE_LENGTHS_PTR,\n",
             "    PROOF_ORDER_IDS_PTR,\n",
+            "{selector_import}",
             "}} from miden::core::stark::constants\n",
             "use miden::core::stark::constraints_eval_inputs\n",
             "use {{\n",
@@ -165,14 +181,14 @@ pub fn render_masm_constraints_eval(
             "#! Prepares selector and fold-coefficient inputs, authenticates the ACE circuit, and\n",
             "#! checks that the circuit evaluates to zero.\n",
             "#!\n",
-            "#! Requires bounded AIR heights, a complete height-sorted proof-order map, and the\n",
+            "#! Requires bounded AIR heights, {order_requirement}, and the\n",
             "#! relation's public, lookup-boundary, and OOD values in ACE READ order. The transcript\n",
             "#! must have stored the OOD point and constraint-composition challenges.\n",
             "#!\n",
             "#! Inputs:  [...]\n",
             "#! Outputs: [...]\n",
             "pub proc execute_constraint_evaluation_check()\n",
-            "    push.PROOF_ORDER_IDS_PTR\n",
+            "    push.{selector_ids}\n",
             "    push.QUOTIENT_SHIFT_RATIO\n",
             "    push.QUOTIENT_FIRST_SHIFT\n",
             "    push.QUOTIENT_FIRST_WEIGHT\n",
@@ -215,6 +231,9 @@ pub fn render_masm_constraints_eval(
         ),
         generated_by = config.generated_by,
         layout_module = config.layout_module,
+        selector_import = selector_import,
+        selector_ids = selector_ids,
+        order_requirement = order_requirement,
         num_inputs = config.num_inputs,
         num_eval_gates = config.num_eval_gates,
         max_cycle_len_log = config.max_cycle_len_log,
@@ -223,7 +242,7 @@ pub fn render_masm_constraints_eval(
         quotient_shift_ratio = quotient.shift_ratio.as_canonical_u64(),
         quotient_first_shift = quotient.first_shift.as_canonical_u64(),
         quotient_first_weight = quotient.first_weight.as_canonical_u64(),
-        fold_coefficient_proc = fold_coefficient_proc,
+        fold_coefficient_proc = render_fold_coefficient_staging(config),
         stream_init_cv_0 = stream_init_cv[0].as_canonical_u64(),
         stream_init_cv_1 = stream_init_cv[1].as_canonical_u64(),
         stream_init_cv_2 = stream_init_cv[2].as_canonical_u64(),
@@ -251,6 +270,7 @@ mod tests {
             stream_len: 64,
             max_cycle_len_log: 5,
             num_airs: 4,
+            separate_selector_order: false,
             fold_coefficient_offset: 44,
             quotient_inputs: QuotientRecompositionInputs {
                 shift_ratio: Felt::new_unchecked(2),
@@ -258,6 +278,23 @@ mod tests {
                 first_weight: Felt::new_unchecked(5),
             },
             circuit_digest: [7, 11, 13, 17].map(Felt::new_unchecked).into(),
+        }
+    }
+
+    #[test]
+    fn only_selector_setup_uses_the_separate_height_order() {
+        let mut config = config();
+        for separate in [false, true] {
+            config.separate_selector_order = separate;
+            let masm = render_masm_constraints_eval(&config).unwrap();
+            let (setup, folding) = masm.split_once("proc stage_air_fold_coefficients").unwrap();
+            let ids = if separate {
+                "SELECTOR_ORDER_IDS_PTR"
+            } else {
+                "PROOF_ORDER_IDS_PTR"
+            };
+            assert!(setup.contains(&std::format!("push.{ids}")));
+            assert!(folding.contains("push.PROOF_ORDER_IDS_PTR"));
         }
     }
 

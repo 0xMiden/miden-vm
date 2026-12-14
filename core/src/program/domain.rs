@@ -119,6 +119,13 @@ miden_crypto::eidos_domain_registry! {
                 description: "FIPS 202 deferred hash claims.",
                 schema: "params = [1 (SHAKE256), input bytes, output bytes]; payload = input then output, each independently padded with zeros to at least one 32-byte chunk",
             }
+            pub SECURITY_DESCRIPTOR: SecurityDescriptorDomain {
+                local_id: 0x000e,
+                version: DomainVersion::numbered(1),
+                encoding: FeltSequence,
+                description: "Recursive STARK verifier security descriptor.",
+                schema: "param0 = 13; param1 = 0; param2 = 0; payload = lookup grinding, constraint count, maximum degree, DEEP term count, message width, boundary count, lookup fractions per row, log height, query count, query grinding, DEEP grinding, folding grinding, proof layout",
+            }
         }
     }
 }

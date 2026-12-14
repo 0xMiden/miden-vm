@@ -3,6 +3,9 @@ use {
     AUX_ALPHA_C1_PTR,
     AUX_BETA_C1_PTR,
     AUX_RAND_ELEM_PTR,
+    BLINDED_PTR,
+    LOG_TRACE_LENGTH_PTR,
+    PROOF_ORDER_IDS_PTR,
 } from miden::core::stark::constants
 use miden::core::stark::types
 use miden::core::stark::public_inputs
@@ -55,8 +58,8 @@ use {
 #
 # The statement appends CLAIM_HASH followed by the deferred root (eight felts total) to the
 # buffered Fiat-Shamir stream. The generic verifier has already bound the relation digest,
-# protocol parameters and trusted preprocessed commitment, leaving an empty buffer. The statement
-# fills one compression block. The AIR count and canonical heights follow.
+# protocol parameters and trusted preprocessed commitment. The AIR count and original heights
+# follow the statement. Blinded proofs also bind the layout, capacity and commitment order.
 # CLAIM_HASH binds the authenticated claim's program digest, kernel commitment and stack I/O;
 # raw stack values and kernel digests are used by the constraint checks without a separate
 # transcript observation.
@@ -88,10 +91,10 @@ const BUS_ID_LOG_DEFERRED_ROOT_PLUS_ONE         = 3   # LogDeferredRoot (2) + 1
 #!
 #! See the module banner for the memory layout and canonical Fiat-Shamir schedule.
 #!
-#! Precondition:  `init_seed` has observed the trusted preprocessed-trace commitment and left the
-#!                transcript buffer empty.
-#! Postcondition: the transcript buffer holds the AIR count and four heights (five felts). The
-#!                generic verifier observes the main commitment and flushes before sampling.
+#! After `init_seed` observes the trusted preprocessed commitment, ordinary proofs have an empty
+#! buffer and blinded proofs have four buffered felts. After binding the statement and AIR shape,
+#! the buffer holds five felts for ordinary proofs or seven for blinded proofs. The main
+#! commitment follows before sampling.
 #!
 #! Input:  [...]
 #! Output: [...]
@@ -106,7 +109,7 @@ pub proc process_public_inputs()
     exec.load_public_inputs
     # => [...]
 
-    # Observe the AIR count and per-AIR log heights.
+    # Bind the original heights and any additional commitment geometry.
     exec.observe_miden_air_shape
     # => [...]
 end
@@ -346,8 +349,8 @@ end
 
 #! Observe the Miden AIR shape into the Fiat-Shamir transcript.
 #!
-#! This matches the framework's shape observation: instance count followed by per-AIR log heights in
-#! instance order.
+#! Both layouts bind the original heights in instance order. The blinded layout also binds
+#! its tag, log capacity and validated AIR IDs in commitment order, matching Rust's observe_shape.
 #!
 #! Input:  [...]
 #! Output: [...]
@@ -357,4 +360,12 @@ proc observe_miden_air_shape()
     exec.layout::get_chiplets_trace_length_log exec.random_coin::observe_felt
     exec.layout::get_eidos_compression_trace_length_log exec.random_coin::observe_felt
     push.AND8_LOOKUP_LOG_HEIGHT exec.random_coin::observe_felt
+
+    mem_load.BLINDED_PTR
+    if.true
+        push.2 exec.random_coin::observe_felt
+        mem_load.LOG_TRACE_LENGTH_PTR exec.random_coin::observe_felt
+        padw mem_loadw_le.PROOF_ORDER_IDS_PTR
+        exec.random_coin::observe_word
+    end
 end

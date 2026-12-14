@@ -80,8 +80,8 @@ fn vm_verify_proof_call_masm(claim_commitment: Word) -> String {
         procref.vm::verify_proof exec.sys::build_proof_request_key
         adv.push_mapval dropw
         exec.vm::verify_proof
-        # => [security_descriptor(12), D, padding(16)]
-        dropw dropw dropw dropw
+        # => [descriptor_digest(4), D, padding(16)]
+        dropw dropw
         ",
     )
     .expect("write recursive verifier call source");
@@ -99,8 +99,8 @@ fn verify_pvm_proof_call_masm(claim_commitment: Word) -> String {
         procref.pvm::verify_proof exec.sys::build_proof_request_key
         adv.push_mapval dropw
         exec.pvm::verify_proof
-        # => [security_descriptor(12), padding(16)]
-        dropw dropw dropw
+        # => [descriptor_digest(4), padding(16)]
+        dropw
         ",
     )
     .expect("write PVM verifier call source");

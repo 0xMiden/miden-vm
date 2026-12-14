@@ -158,7 +158,10 @@ impl<F: TwoAdicField> ProofShape<F> {
 
 #[cfg(test)]
 mod tests {
+    use miden_core::{Felt, field::QuadFelt};
+
     use super::Masking;
+    use crate::pcs::PcsParams;
 
     #[test]
     fn masking_chooses_the_smallest_feasible_height() {
@@ -169,5 +172,28 @@ mod tests {
         assert_eq!(mask.size(256, 1, 3), Some((512, 192)));
         assert!(mask.size(1 << 28, 3, 3).is_some());
         assert_eq!(mask.size(1 << 29, 3, 3), None);
+    }
+
+    #[test]
+    fn vm_blinded_capacity_matches_the_largest_original_height() {
+        // The recursive VM derives capacity from original heights, including its fixed And8 AIR.
+        const AND8_ROWS: usize = 1 << 16;
+        for queries in 7..=150 {
+            let pcs = PcsParams::new(3, 2, 7, queries).unwrap().with_rate_slack(1, 8).unwrap();
+            let mask = Masking::new::<Felt, QuadFelt>(&pcs).unwrap();
+            for log_rows in 6..=28 {
+                let rows = 1 << log_rows;
+                for log_degree in 0..=pcs.log_blowup() {
+                    for max_degree in log_degree..=pcs.log_blowup() {
+                        let (padded, _) = mask.size(rows, log_degree, max_degree).unwrap();
+                        assert!(
+                            (rows..=rows.max(AND8_ROWS)).contains(&padded),
+                            "padded {rows} to {padded} with {queries} queries, \
+                             log degree {log_degree}/{max_degree}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

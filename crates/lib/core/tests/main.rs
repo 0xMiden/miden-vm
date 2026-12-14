@@ -255,10 +255,12 @@ fn verifier_signatures_match_operand_stack_layout() {
     let package = core_lib.package();
     for (path, inputs, outputs) in [
         ("::miden::core::stark::verifier::verify", 20, 4),
-        ("::miden::core::stark::security::compute_conjectured_security_level", 12, 1),
-        ("::miden::core::stark::security::compute_proven_security_level", 12, 1),
-        ("::miden::core::sys::vm::verify_proof", 4, 16),
-        ("::miden::core::sys::pvm::verify_proof", 4, 12),
+        ("::miden::core::stark::security_descriptor::commit", 13, 4),
+        ("::miden::core::stark::security_descriptor::open", 4, 13),
+        ("::miden::core::stark::security::compute_conjectured_security_level", 4, 1),
+        ("::miden::core::stark::security::compute_proven_security_level", 4, 1),
+        ("::miden::core::sys::vm::verify_proof", 4, 8),
+        ("::miden::core::sys::pvm::verify_proof", 4, 4),
     ] {
         let Some(PackageExport::Procedure(export)) = package.manifest.get_export(path) else {
             panic!("missing procedure: {path}");

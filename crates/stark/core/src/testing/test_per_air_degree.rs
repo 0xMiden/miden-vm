@@ -315,6 +315,12 @@ fn blinded_mixed_height_proof_verifies_and_replays() {
                 vec![vec![QuadFelt::from_u8(11)], vec![QuadFelt::from_u8(7)]]
             );
             let mut relabeled = output.proof;
+            relabeled.log_capacity += 1;
+            assert!(matches!(
+                verifier.verify(&relabeled, test_challenger()),
+                Err(crate::VerifierError::Shape(crate::ShapeError::InvalidCapacity { .. }))
+            ));
+            relabeled.log_capacity -= 1;
             relabeled.commitment_order.swap(0, 1);
             assert!(matches!(
                 verifier.verify(&relabeled, test_challenger()),

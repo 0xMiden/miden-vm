@@ -38,7 +38,9 @@ fn descriptor(parameters: &security::ProofSecurityParameters) -> [u64; 12] {
 fn run_estimator(parameters: &security::ProofSecurityParameters) -> u64 {
     let source = "
         use miden::core::stark::security
+        use miden::core::stark::security_descriptor
         begin
+            push.0 exec.security_descriptor::commit
             exec.security::compute_proven_security_level
         end
     ";
@@ -89,11 +91,14 @@ fn run_estimator_batch(parameters: &[security::ProofSecurityParameters]) -> Vec<
     use miden_core::Felt;
     use miden_processor::ContextId;
 
-    let mut source = String::from("use miden::core::stark::security\nbegin\n");
+    let mut source = String::from(
+        "use miden::core::stark::security\nuse miden::core::stark::security_descriptor\nbegin\n",
+    );
     for (index, parameters) in parameters.iter().enumerate() {
         for value in descriptor(parameters).into_iter().rev() {
             writeln!(source, "push.{value}").unwrap();
         }
+        writeln!(source, "push.0 exec.security_descriptor::commit").unwrap();
         let address = 3 * index;
         writeln!(source, "clk mem_store.{}", address + 1).unwrap();
         writeln!(source, "exec.security::compute_proven_security_level mem_store.{address}")

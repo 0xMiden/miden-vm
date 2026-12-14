@@ -1,10 +1,7 @@
 use miden_assembly::Assembler;
 use miden_core::{
     Felt,
-    proof::{
-        CURRENT_VM_VERIFIER_ROOT, ExecutionProof, HashFunction, PrecompileStatus, StarkProof,
-        VmProof,
-    },
+    proof::{ExecutionProof, HashFunction, PrecompileStatus, StarkProof, VmProof},
 };
 use miden_processor::{DefaultHost, Processor, TraceGenerationError, WitnessOutput};
 use miden_prover::{AdviceInputs, Prover, ProverError};
@@ -77,17 +74,6 @@ fn native_eidos_blinded_execution() {
     assert!(matches!(err, ProverError::TraceGeneration(
         TraceGenerationError::ProverMemoryExceeded { estimated_bytes, budget_bytes },
     ) if estimated_bytes == estimate && budget_bytes == estimate - 1));
-
-    let err = miden_vm_stark::recursive::RecursiveVerifierInputs::for_request(
-        CURRENT_VM_VERIFIER_ROOT,
-        &proof,
-        &claim,
-    )
-    .unwrap_err();
-    assert!(matches!(
-        err,
-        miden_vm_stark::recursive::RecursiveVerifierInputsError::UnsupportedZkProof,
-    ));
 
     // The witness and claim are identical. Only the RNG state advances.
     let second_proof = prover.prove_zk(witness(7).witness, &mut rng).unwrap();

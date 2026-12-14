@@ -1,10 +1,8 @@
 //! Behavioral oracles for the generated proof-order pass of both relations.
 //!
-//! `stage_proof_order_maps` derives the height-sorted proof order once from the AIR heights and
-//! materializes `pos_by_id` and `id_by_pos`. The out-of-domain scatter, the boundary placement,
-//! and the fold-coefficient staging all read these maps, so this file pins them directly: against
-//! the Rust stable sort by `(height, instance index)` and against each other as inverses, for every
-//! VM order, the PVM structured sample, seeded random heights, and tied heights.
+//! `stage_proof_order_maps` derives the height-sorted order and its inverse. The VM preserves
+//! this order for selector evaluation. Blinded proofs supply a separate commitment permutation
+//! for out-of-domain scatter, boundary placement and fold-coefficient staging.
 
 use miden_ace::{MAX_ORDER_AIRS, compiler::render_proof_order_maps};
 use miden_core::Felt;
@@ -24,6 +22,66 @@ const MAP_MEMORY_SENTINEL: u64 = 0xcafe_f00d;
 
 /// Mixed heights with frequent ties; each generic configuration uses the required prefix.
 const GENERIC_HEIGHTS: [u64; MAX_ORDER_AIRS] = [12, 8, 12, 6, 9, 6, 10, 9, 11, 7, 11, 8];
+
+const LOAD_VM_SHAPE: &str = "
+    use miden::core::sys::vm
+    begin
+        exec.vm::load_proof_layout
+        exec.vm::load_air_context
+    end
+";
+
+#[test]
+fn vm_selector_order_is_independent_of_commitment_order() {
+    // Chiplets and Eidos tie below And8. Core is tallest in every case.
+    let selectors = [1, 2, 3, 0];
+    let check = |mut advice: Vec<u64>, capacity: u64, order: &[usize]| {
+        advice.push(12345);
+        let (output, _) = build_test!(LOAD_VM_SHAPE, &SENTINELS, &advice)
+            .execute_for_output()
+            .unwrap_or_else(|err| panic!("VM shape {advice:?}: {err}"));
+        assert_eq!(output.advice.stack(), [Felt::new_unchecked(12345)]);
+        assert_eq!(output.stack.get_num_elements(4), SENTINELS.map(Felt::new_unchecked));
+        let read = |name, i: usize| {
+            read_memory_felt(&output, stark_constant(name) + i as u32).as_canonical_u64()
+        };
+        assert_eq!(read("LOG_TRACE_LENGTH_PTR", 0), capacity);
+        for (position, &air) in order.iter().enumerate() {
+            assert_eq!(read("SELECTOR_ORDER_IDS_PTR", position), selectors[position] as u64);
+            assert_eq!(read("PROOF_ORDER_IDS_PTR", position), air as u64);
+            assert_eq!(read("PROOF_ORDER_POSITIONS_PTR", air), position as u64);
+        }
+    };
+    check(vec![0, 29, 8, 8], 29, &selectors);
+    for order in permutations(4) {
+        let mut advice = vec![2, 28, 8, 8];
+        advice.extend(order.iter().map(|&id| id as u64));
+        check(advice, 28, &order);
+    }
+}
+
+#[test]
+fn vm_rejects_invalid_blinded_capacity_and_commitment_order() {
+    use miden_processor::{ProcessorError, operation::OperationError};
+
+    let over_capacity = [2, 29, 8, 8, 0, 1, 2, 3];
+    let test = build_test!(LOAD_VM_SHAPE, &[], &over_capacity);
+    expect_assert_error_code_from_msg!(test, "blinded capacity exceeds maximum");
+
+    for advice in [
+        [2, 19, 8, 8, 0, 1, 2, 0], // repeated ID
+        [2, 19, 8, 8, 0, 1, 4, 3], // out-of-range ID
+        [2, 19, 8, 8, 0, (1u64 << 32) + 1, 2, 3],
+    ] {
+        let test = build_test!(LOAD_VM_SHAPE, &[], &advice);
+        miden_utils_testing::expect_exec_error_matches!(
+            test,
+            ProcessorError::Operation(
+                OperationError::FailedAssertion { .. } | OperationError::U32AssertionFailed { .. }
+            )
+        );
+    }
+}
 
 struct Relation {
     module: &'static str,

@@ -41,7 +41,7 @@ parameters, so callers can estimate the corresponding security levels themselves
 level. `parameters.proven_security_report()` exposes both unique- and list-decoding bounds and
 selects the stronger complete bound, including DEEP batching and lookup soundness. Proven bounds
 retain the hash and Fiat-Shamir assumptions, including Eidos pseudorandomness. Recursive consumers
-can pass the verified descriptor to `stark::security::compute_proven_security_level` and compare its
+can pass an ordinary proof's descriptor commitment to `stark::security::compute_proven_security_level` and compare its
 conservative whole-bit bound with their own threshold. `miden_core_lib::proven_security_estimator_root()`
 exposes that procedure's root. The built-in native minimum policy uses conjectured security.
 Deferred verification exposes the authenticated obligation through

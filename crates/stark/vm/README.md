@@ -48,9 +48,12 @@ live in `miden_stark::{config,security}`.
 `Prover::prove_zk` accepts a caller-owned cryptographic RNG with Eidos, Keccak
 or Blake3. Deferred precompile witnesses remain public and their obligations
 remain outstanding. The hiding argument below covers Eidos. For each hash,
-both layouts use the same And8 setup root and
-query its leaves directly. The recursive advice boundary accepts only the
-ordinary layout (tag 0). Native blinded proofs use tag 2.
+both layouts use the same And8 setup root and query its leaves directly.
+Recursive advice uses tag 0 for ordinary Eidos proofs and tag 2 for blinded
+Eidos proofs with an empty deferred root. The recursive verifier authenticates the salts
+and quotient mask and commits to the verified layout in its security descriptor. The
+recursive conjectured estimator opens this commitment and grades the blinded FRI rate and
+extra DEEP batching term. Proven estimates are available only for the ordinary layout.
 
 ### Restricting the lifted relation to original blocks
 
@@ -104,9 +107,16 @@ chooses the smallest power-of-two repetition with `h <= m/8` and
 `delta <= m`. AIRs using all global chunks also require `delta <= m/8`.
 For smaller AIRs the unused chunks absorb the overflow.
 
+The recursive VM can recover the common capacity directly from the original heights.
+Let `N` be their maximum. And8 gives `N >= 65536`, and each original height `n >= 64`.
+For up to 150 queries, `h <= 306`. With `D <= 8`, trying `m = N` gives
+`delta <= 2746 + N/64 <= N/8` and `h <= N/8`. Thus every AIR has a feasible
+padded height at or below `N`. The tallest AIR starts at `N`, so the maximum of
+the minimal padded heights is exactly `N`.
+
 The verifier derives the ordinary terminal length from the public height and
 folding schedule, then multiplies by `9/8` and rounds up. The VM's 64 or 128
-coefficients become 72 or 144. The independent DEEP mask fills the resulting
+coefficients become 72 or 144, filling 18 or 36 Eidos blocks. The independent DEEP mask fills the resulting
 capacity. The security estimate charges the accepted rate of `9/64` and
 the extra DEEP batching challenge. With 29 queries and 17 bits of grinding, the query
 term is about 97.7 bits. Other terms can lower the overall estimate.
@@ -144,7 +154,8 @@ LogUp privacy is deferred.
 For 29 queries, forming quotient values requires masked witness rows at each
 query and its successor and at `z, zω, zω²`. That is at most 58 base points and
 three quadratic points per native base-field column, hence at most 64 base-field
-conditions. The prover uses `h = 2 * queries + 3 * extension_degree = 64`. The mask vanishing factor is
+conditions. The prover uses `h = 2 * queries + 3 * extension_degree = 64`.
+The mask vanishing factor is
 nonzero at those points after projection to each native domain. Interpolation
 over distinct base points and quadratic minimal polynomials gives jointly
 uniform mask evaluations, with repeated or conjugate points sharing conditions.

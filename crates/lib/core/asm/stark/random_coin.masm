@@ -18,9 +18,12 @@
 
 use {
     AUX_RAND_ELEM_PTR,
+    BLINDED_PTR,
     CONSTRAINT_COMPOSITION_COEFS_PTR,
     DEEP_ALPHA_ADVICE_PTR,
     DEEP_COMPOSITION_COEFS_PTR,
+    DEEP_MASK_SCALE_HI_PTR,
+    DEEP_MASK_SCALE_PTR,
     DEEP_POINT_BATCHING_COEF_HI_PTR,
     DEEP_POW_BITS_PTR,
     DOMAIN_OFFSET_INV_PTR,
@@ -55,6 +58,7 @@ use {
     ZERO_WORD_PTR,
 } from miden::core::stark::constants
 
+use {BLINDED_RATE_SLACK} from miden::core::pcs::fri::parameters
 use miden::core::stark::types
 use miden::core::crypto::hashes::eidos
 use miden::core::stark::utils
@@ -471,6 +475,12 @@ pub proc init_seed()
     # length]. All four are zero for the recursive verifier's supported settings.
     padw exec.eidos_observe_word
 
+    # Blinded proofs complete the grinding header's half-block with the rate-slack word.
+    mem_load.BLINDED_PTR
+    if.true
+        push.0.0.0.BLINDED_RATE_SLACK exec.eidos_observe_word
+    end
+
     # Bind the trusted preprocessed-trace commitment before statement-owned inputs.
     padw mem_loadw_le.PREPROCESSED_TRACE_COM_PTR
     exec.eidos_observe_word
@@ -746,7 +756,15 @@ pub proc generate_deep_composition_random_coefficients()
     # (alpha was already stored at positions 2,3 by the mem_storew_le above)
     mem_store.DEEP_COMPOSITION_COEFS_PTR
     mem_store.DEEP_POINT_BATCHING_COEF_HI_PTR
-    #=> [...]
+
+    # Blinded FRI queries open mask(x) + scale * DEEP(x). Sample scale once per proof.
+    mem_load.BLINDED_PTR
+    if.true
+        exec.sample_ext
+        mem_store.DEEP_MASK_SCALE_PTR
+        mem_store.DEEP_MASK_SCALE_HI_PTR
+    end
+    # => [...]
 end
 
 

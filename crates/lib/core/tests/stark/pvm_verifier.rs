@@ -433,7 +433,7 @@ fn run_pvm_verifier_with_advice(
             exec.sys::build_proof_request_key
             adv.push_mapval dropw
             exec.pvm::verify_proof
-            # => [security_descriptor(12), ...]
+            # => [descriptor_digest(4), ...]
             trace.VERIFIER_RETURN
             exec.sys::truncate_stack
         end
@@ -465,7 +465,7 @@ fn assert_pvm_verifies(inputs: &PvmRecursiveVerifierInputs) {
         .map(Felt::as_canonical_u64)
         .max()
         .expect("the PVM relation has chiplet AIRs");
-    let expected = [
+    let descriptor = [
         u64::from(security::testing::LOOKUP_POW_BITS),
         u64::from(air_shape.num_composed_constraints),
         u64::from(air_shape.max_constraint_degree),
@@ -479,7 +479,8 @@ fn assert_pvm_verifies(inputs: &PvmRecursiveVerifierInputs) {
         stream[2].as_canonical_u64(),
         stream[3].as_canonical_u64(),
     ];
-    verifier_stack.assert_outputs_and_caller(&expected);
+    let commitment = crate::support::security::descriptor_commitment(descriptor, 0);
+    verifier_stack.assert_outputs_and_caller(&<[u64; 4]>::from(commitment));
 }
 
 #[track_caller]

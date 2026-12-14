@@ -109,7 +109,7 @@ fn clearing_epilogue(minimum_security: u32) -> String {
         adv.export_deferred_witness
         exec.::miden::core::sys::pvm::request_proof
         dupw exec.::miden::core::sys::pvm::verify_proof
-        # => [security_descriptor(12), ROOT, ...]
+        # => [descriptor_digest(4), ROOT, ...]
         exec.::miden::core::stark::security::compute_conjectured_security_level
         u32lt.{minimum_security} assertz.err=\"{INSUFFICIENT_SECURITY}\"
         # => [ROOT, ...]; the preserved root is exactly the one just verified.

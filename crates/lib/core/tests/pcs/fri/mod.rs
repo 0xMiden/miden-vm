@@ -30,7 +30,8 @@ fn fri_schedule_matches_rust_for_remainder_bounds_and_blowups() {
         let max_coefficients = 1u32 << log_final_degree;
         let parameters = format!(
             "pub const LOG_FINAL_DEGREE = {log_final_degree}\n\
-             pub const REMAINDER_MAX_COEFFICIENTS = {max_coefficients}"
+             pub const REMAINDER_MAX_COEFFICIENTS = {max_coefficients}\n\
+             pub const BLINDED_REMAINDER_MAX_COEFFICIENTS = 144"
         );
         for log_blowup in [3, 4, 5] {
             let params = PcsParams::new(log_blowup, 2, log_final_degree, 1).unwrap();
@@ -300,14 +301,14 @@ fn fri_verifier_matches_rust(#[case] height_offset: i8, #[values(3, 4, 5)] log_b
     let module = include_str!("../../../asm/pcs/fri/frie2f4.masm");
     // Observe [poe_final, index_final, e0, e1] before either remainder check consumes it.
     let marker = "    sub\n    movup.2 drop";
-    assert_eq!(module.matches(marker).count(), 2, "both remainder paths must be observed");
+    assert_eq!(module.matches(marker).count(), 4, "all remainder paths must be observed");
     let observed_module =
         module.replace(marker, &format!("    trace.event(\"test::fri_final_query\")\n{marker}"));
     for repeat_first in [false, true] {
         let module = if repeat_first {
             // Keep advancing the loop cursor, but verify the first query on every iteration.
             let load = "        movup.4\n        mem_loadw_le";
-            assert_eq!(observed_module.matches(load).count(), 2);
+            assert_eq!(observed_module.matches(load).count(), 4);
             observed_module.replace(load,
                 "        movup.4 drop\n        mem_load.FRI_QUERIES_ADDRESS_PTR\n        mem_loadw_le")
         } else {
@@ -393,6 +394,48 @@ fn fri_query_evaluates_remainder_without_query_layers(
         assert_eq!(read_memory_felt(&output, point_ptr + lane as u32), Felt::new_unchecked(value));
     }
     test.check_constraints();
+}
+
+/// With no folding layers, the query checks the loaded remainder directly. Put a nonzero
+/// coefficient at each end so both the stream length and the Horner bound are observable.
+#[rstest::rstest]
+#[case::half(6, 72)]
+#[case::max(7, 144)]
+fn fri_loads_and_verifies_blinded_remainder(#[case] log_height: u8, #[case] size: usize) {
+    // Evaluate (X^(size-1), 11) at X = 2.
+    let high = Felt::new_unchecked(2).exp_u64((size - 1) as u64);
+    let source = format!(
+        "use miden::core::pcs::fri::frie2f4
+         use miden::core::pcs::fri::helper
+         use {{FRI_COM_PTR, FRI_QUERIES_ADDRESS_PTR}} from miden::core::stark::constants
+         use {{BLINDED_PTR, LDE_DOMAIN_GENERATOR_PTR, LOG_TRACE_LENGTH_PTR}} from miden::core::stark::constants
+
+         const QUERY_PTR = FRI_COM_PTR - 4
+         begin
+             push.2 mem_store.LDE_DOMAIN_GENERATOR_PTR
+             push.QUERY_PTR mem_store.FRI_QUERIES_ADDRESS_PTR
+             push.11.{high}.1.2 mem_storew_le.QUERY_PTR dropw
+             push.{log_height} mem_store.LOG_TRACE_LENGTH_PTR
+             push.1 mem_store.BLINDED_PTR
+             exec.helper::generate_fri_parameters
+             exec.helper::load_and_verify_remainder
+             exec.frie2f4::verify
+         end"
+    );
+    let last = size * EXTENSION_DEGREE - 1;
+    let mut advice = vec![0; size * EXTENSION_DEGREE];
+    advice[0] = 1;
+    advice[last] = 11;
+    advice.push(12345);
+    let (output, _) = build_test!(&source, &[], &advice).execute_for_output().unwrap();
+    assert_eq!(output.advice.stack(), [Felt::new_unchecked(12345)]);
+
+    for index in [0, last] {
+        let mut tampered = advice.clone();
+        tampered[index] += 1;
+        let test = build_test!(&source, &[], &tampered);
+        assert!(test.execute().is_err(), "tampered remainder coordinate {index} was accepted");
+    }
 }
 
 /// A tampered remainder coefficient must make verification fail: the Horner evaluation of the

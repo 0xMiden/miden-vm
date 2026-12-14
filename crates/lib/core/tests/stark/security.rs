@@ -90,6 +90,7 @@ fn run_sweep_grid(adapter: &str, push_args: &str, outer_bound: u64, inner_bound:
     let source = format!(
         "
         use miden::core::stark::security
+        use miden::core::stark::security_descriptor
 
         {adapter}
 
@@ -157,6 +158,7 @@ fn vm_sweep(outer_bound: u64, inner_bound: u64, axes: [Axis; 6]) {
             push.{max_constraint_degree}
             push.{num_composed_constraints}
             push.{lookup_pow_bits}
+            push.0 exec.security_descriptor::commit
             exec.security::compute_conjectured_security_level
         end
         ",
@@ -274,17 +276,27 @@ fn vm_security_descriptor(
 /// The MVM constructor supplies the shared PCS, field, and commitment settings. Every value carried
 /// by the descriptor is then replaced with the synthetic test value.
 fn native_level(descriptor: &SecurityDescriptor) -> u64 {
+    native_level_for_layout(descriptor, false)
+}
+
+fn native_level_for_layout(descriptor: &SecurityDescriptor, blinded: bool) -> u64 {
     use miden_air::vm::config;
     use miden_vm_stark::security;
 
+    let pcs = if blinded {
+        config::zk_pcs_params()
+    } else {
+        config::pcs_params()
+    };
     let mut params = security::proof_security_parameters(
-        &config::pcs_params(),
+        &pcs,
         &config::grinding(),
         descriptor.log_max_height as u32,
         0,
         vm_metadata::COMMITMENT_ALIGNMENT,
         miden_core::proof::HashFunction::Eidos,
     );
+    params.blinded = blinded;
     params.protocol_params.num_queries = descriptor.num_queries as u32;
     params.protocol_params.query_pow_bits = descriptor.query_pow_bits as u32;
     params.protocol_params.lookup_pow_bits = descriptor.lookup_pow_bits as u32;
@@ -304,16 +316,110 @@ fn native_level(descriptor: &SecurityDescriptor) -> u64 {
 }
 
 fn run_estimator(descriptor: SecurityDescriptor) -> Result<u64, miden_processor::ExecutionError> {
+    run_estimator_for_layout(descriptor, 0)
+}
+
+fn run_estimator_for_layout(
+    descriptor: SecurityDescriptor,
+    layout: u64,
+) -> Result<u64, miden_processor::ExecutionError> {
     let source = "
         use miden::core::stark::security
+        use miden::core::stark::security_descriptor
 
         begin
+            exec.security_descriptor::commit
             exec.security::compute_conjectured_security_level
         end
-        ";
-    build_test!(source, &descriptor.into_stack())
+    ";
+    let mut inputs = vec![layout];
+    inputs.extend(descriptor.into_stack());
+    build_test!(source, &inputs)
         .execute_for_output()
         .map(|(output, _)| output.stack.get_num_elements(1)[0].as_canonical_u64())
+}
+
+#[test]
+fn estimator_authenticates_the_entire_descriptor_before_grading() {
+    use miden_core::Felt;
+
+    use crate::support::security::descriptor_commitment;
+
+    let fields = vm_security_descriptor(29, 16, 12, 4, 16, 3);
+    let digest = descriptor_commitment(fields, 2);
+    let stack: [u64; 4] = digest.into();
+    let source =
+        "begin exec.::miden::core::stark::security::compute_conjectured_security_level end";
+    let make_test = |preimage| {
+        let mut test = build_test!(source, &stack);
+        test.advice_inputs = test.advice_inputs.with_map([(digest, preimage)]);
+        test
+    };
+    let mut preimage = fields.map(Felt::new_unchecked).to_vec();
+    preimage.push(Felt::from_u8(2));
+    let (output, _) = make_test(preimage.clone()).execute_for_output().unwrap();
+    assert_eq!(
+        output.stack.get_num_elements(1)[0].as_canonical_u64(),
+        native_level_for_layout(&SecurityDescriptor::from_stack(fields), true),
+    );
+
+    // Even a supported ordinary layout or a valid grinding difficulty belongs to another digest.
+    for (index, replacement) in [(12, 0), (9, 31)] {
+        let mut changed = preimage.clone();
+        changed[index] = Felt::from_u8(replacement);
+        expect_assert_error_code_from_msg!(
+            make_test(changed),
+            "security descriptor commitment mismatch"
+        );
+    }
+    preimage.pop();
+    expect_assert_error_code_from_msg!(make_test(preimage), "invalid security descriptor length");
+}
+
+#[test]
+fn blinded_layout_accounts_for_rate_and_deep_mask() {
+    let base = SecurityDescriptor {
+        log_max_height: 16,
+        ..minimal_synthetic_shape()
+    };
+    for height in [16, 17, 28] {
+        for descriptor in [
+            // Query binds with both FRI rates.
+            SecurityDescriptor {
+                num_queries: 7,
+                query_pow_bits: 0,
+                log_max_height: height,
+                ..base
+            },
+            // The mask takes the DEEP count from a power of two to the next rounding interval.
+            SecurityDescriptor {
+                num_deep_terms: 256,
+                deep_pow_bits: 0,
+                log_max_height: height,
+                ..base
+            },
+        ] {
+            let ordinary = run_estimator_for_layout(descriptor, 0).unwrap();
+            let blinded = run_estimator_for_layout(descriptor, 2).unwrap();
+            assert_eq!(ordinary, native_level_for_layout(&descriptor, false));
+            assert_eq!(blinded, native_level_for_layout(&descriptor, true));
+            assert!(blinded < ordinary);
+        }
+    }
+}
+
+#[test]
+fn proven_estimator_rejects_the_blinded_layout() {
+    let source = "
+        use miden::core::stark::security
+        use miden::core::stark::security_descriptor
+        begin
+            push.2 exec.security_descriptor::commit
+            exec.security::compute_proven_security_level
+        end
+    ";
+    let test = build_test!(source, &vm_security_descriptor(29, 16, 12, 4, 16, 0));
+    expect_assert_error_code_from_msg!(test, "proven security is unsupported for blinded proofs");
 }
 
 /// Exercises each branch used to compute the query and lookup terms.
@@ -539,6 +645,7 @@ fn estimator_envelope_violations_trap() {
         num_lookup_boundary_terms: 258,
     };
     assert!(run_estimator(baseline).is_ok(), "the baseline must be accepted");
+    assert!(run_estimator_for_layout(baseline, 1).is_err(), "unsupported layout must trap");
 
     let cases = [
         ("lookup grinding", SecurityDescriptor { lookup_pow_bits: 1, ..baseline }),
@@ -625,7 +732,9 @@ fn common_security_estimator_preserves_the_caller_stack() {
 
     let source = "
         use miden::core::stark::security
+        use miden::core::stark::security_descriptor
         begin
+            push.0 exec.security_descriptor::commit
             exec.security::compute_conjectured_security_level
         end
     ";
@@ -724,8 +833,10 @@ fn security_level_threshold_rejects_below_target() {
     let source = format!(
         "
         use miden::core::stark::security
+        use miden::core::stark::security_descriptor
 
         begin
+            push.0 exec.security_descriptor::commit
             exec.security::compute_conjectured_security_level
             u32lt.{TARGET} assertz
         end
@@ -826,6 +937,7 @@ fn pvm_sweep(outer_bound: u64, inner_bound: u64, axes: [Axis; 5]) {
             push.{max_constraint_degree}
             push.{num_composed_constraints}
             push.{lookup_pow_bits}
+            push.0 exec.security_descriptor::commit
             exec.security::compute_conjectured_security_level
         end
         ",
@@ -895,6 +1007,7 @@ fn synthetic_sweep(
 
     let adapter = "
         proc estimate
+            push.0 exec.security_descriptor::commit
             exec.security::compute_conjectured_security_level
         end
     ";
@@ -988,7 +1101,11 @@ fn proven_security_estimator_root_matches_procref() {
 fn proven_security_estimator_rejects_invalid_descriptors() {
     let source = "
         use miden::core::stark::security
-        begin exec.security::compute_proven_security_level end
+        use miden::core::stark::security_descriptor
+        begin
+            push.0 exec.security_descriptor::commit
+            exec.security::compute_proven_security_level
+        end
     ";
     let baseline = vm_security_descriptor(27, 17, 12, 4, 20, 0);
     for (field, invalid) in [
@@ -1045,8 +1162,10 @@ fn proven_security_estimator_cycles_and_caller_state() {
             let source = format!(
                 "
                 use miden::core::stark::security
+                use miden::core::stark::security_descriptor
                 begin
                     push.123456 mem_store.1024
+                    push.0 exec.security_descriptor::commit
                     clk mem_store.0
                     exec.security::{estimator}
                     clk mem_store.1

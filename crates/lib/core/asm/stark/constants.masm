@@ -79,7 +79,7 @@ pub const TRACE_LENGTH_PTR = 3223322632
 ### data for running FRI check
 pub const FRI_QUERIES_ADDRESS_PTR = 3223322633
 
-### Address storing the maximum per-AIR log height.
+### Log capacity of the lifted domain, at least the maximum original AIR log height.
 ### Used for the lifted-domain math (LDE size, max-AIR selectors, vanishing).
 pub const LOG_TRACE_LENGTH_PTR = 3223322634
 
@@ -92,7 +92,10 @@ pub const DOMAIN_OFFSET_INV_PTR = 3223322636
 ### Address storing the trace-domain generator.
 pub const TRACE_DOMAIN_GENERATOR_PTR = 3223322637
 
-### Word-alignment padding before commitments: 2 felts at 3223322638..3223322640.
+### Boolean derived from the VM layout tag. The PVM always uses ordinary commitments.
+pub const BLINDED_PTR = 3223322638
+
+### Word-alignment padding before commitments: 1 felt at 3223322639..3223322640.
 
 ### Addresses to store the commitments to main, auxiliary and constraints composition polynomials traces
 pub const MAIN_TRACE_COM_PTR = 3223322640
@@ -154,7 +157,9 @@ pub const HOOK_OBSERVE_AUX_TRACE_PTR = 3223322728
 
 ### Relation metadata for this verifier instance.
 pub const RELATION_DIGEST_PTR = 3223322732
-### Unused after the relation digest: 4 felts at 3223322736..3223322740.
+### Authenticated quotient mask [m0, m1, 0, 0] for the current blinded DEEP query.
+pub const DEEP_MASK_PTR = 3223322736
+pub const DEEP_MASK_HI_PTR = DEEP_MASK_PTR + 1
 pub const PREPROCESSED_TRACE_COM_PTR = 3223322740
 
 ### Per-AIR log-height scratch, with sixteen scalar cells. Each relation assigns meaning to
@@ -162,7 +167,8 @@ pub const PREPROCESSED_TRACE_COM_PTR = 3223322740
 ### miden_ace::MAX_ORDER_AIRS (u32 permutation tags).
 pub const LOG_AIR_TRACE_LENGTHS_PTR = 3223322744
 
-### Unused after AIR heights: 4 felts at 3223322760..3223322764.
+### VM AIR IDs sorted by original height, preserved when blinded commitments change order.
+pub const SELECTOR_ORDER_IDS_PTR = 3223322760
 
 ### Addresses to store proof-of-work bit counts.
 ### query_pow_bits: PoW before query index sampling (PCS_PARAMS.query_pow_bits)
@@ -179,11 +185,15 @@ pub const RANDOM_COIN_INPUT_LENGTH_PTR = 3223322767
 pub const RANDOM_COIN_OUTPUT_LENGTH_PTR = 3223322768
 pub const RANDOM_COIN_COUNTER_PTR = 3223322769
 
-### Unused before proof-order maps: 10 felts at 3223322770..3223322780.
+### Blinded DEEP challenge sampled after the column and point challenges.
+pub const DEEP_MASK_SCALE_PTR = 3223322770
+pub const DEEP_MASK_SCALE_HI_PTR = DEEP_MASK_SCALE_PTR + 1
+
+### Unused before proof-order maps: 8 felts at 3223322772..3223322780.
 
 ### Proof-order maps, with sixteen scalar cells each.
 ### The positions map sends canonical AIR ids to proof positions; the ids map is its inverse.
-### The generated proof-order pass fills the live entries from validated AIR heights.
+### Ordinary proofs use height order. Blinded VM proofs supply a checked permutation.
 pub const PROOF_ORDER_POSITIONS_PTR = 3223322780
 pub const PROOF_ORDER_IDS_PTR = 3223322796
 
@@ -198,9 +208,9 @@ pub const OOD_SCATTER_TABLE_PTR = 3223322812
 ## FRI_COM_PTR - 4 * NUM_QUERIES_MAX. Layer records and the remainder grow forward.
 ##
 ## Each layer uses eight felts: a commitment word and a word holding its folding challenge and
-## domain parameters. The 512-felt forward reservation allows up to 32 layer records plus 128
-## quadratic-extension remainder coefficients. The remainder starts immediately after the last
-## layer record; REMAINDER_POLY_ADDRESS_PTR stores its address.
+## domain parameters. Allowing for eleven fold-4 records and the largest blinded remainder of
+## 144 quadratic-extension coefficients bounds usage at 376 of the 512 felts.
+## REMAINDER_POLY_ADDRESS_PTR stores the address immediately after the last layer record.
 # FRI_FORWARD_REGION_SIZE = 512
 pub const FRI_COM_PTR = 4294912800
 
