@@ -1,6 +1,5 @@
-#! SHAKE256 claims for ML-DSA. Each call appends its input and requested output to the
-#! deferred computation. The caller logs the combined root or includes it in a larger claim.
-#! SHAKE256 inputs can include the signing credential's hash and the message word.
+#! SHAKE256 claims for ML-DSA. The host supplies each output. The claim commits to the input
+#! and output bytes, including the public-key hash and signed word in the first input.
 
 use miden::core::precompiles
 use miden::core::precompiles::hashes::fips202
@@ -14,8 +13,8 @@ pub const STREAM_LIMBS = STREAM_BYTES // 4
 # Public-key tag in MidenCryptoDomainRegistry.
 pub const ML_DSA_PUBLIC_KEY = 0x00001901
 
-#! Computes the first hash, the first `output_bytes` bytes of H on the `input_bytes` bytes at
-#! `input_ptr`, and stores the root of the claim in HASH_LAYER_STATE.
+#! Requests `output_bytes` bytes of SHAKE256 from the host for the `input_bytes` bytes at
+#! `input_ptr`. Stores the first claim's root in HASH_LAYER_STATE.
 #!
 #! Input:  [input_ptr, input_bytes, output_bytes, ...]
 #! Output: [...]
@@ -25,8 +24,8 @@ pub proc h_begin(input_ptr: ptr<u32>, input_bytes: u32, output_bytes: u32)
     mem_storew_le.HASH_LAYER_STATE dropw
 end
 
-#! Computes a further hash, the first `output_bytes` bytes of H on the `input_bytes` bytes at
-#! `input_ptr`, and joins the claim to the root in HASH_LAYER_STATE.
+#! Requests another SHAKE256 prefix as in `h_begin` and joins the new claim to the root in
+#! HASH_LAYER_STATE.
 #!
 #! Input:  [input_ptr, input_bytes, output_bytes, ...]
 #! Output: [...]

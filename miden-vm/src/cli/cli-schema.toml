@@ -11,7 +11,7 @@ max-cycles = { type = "u32", description = "Maximum execution cycles." }
 expected-cycles = { type = "u32", description = "Expected cycles, rounded up to a power of two and at least the minimum trace length." }
 core-trace-fragment-size = { type = "usize", description = "Number of cycles in each core trace fragment. Must be positive." }
 max-advice-size-bytes = { type = "bytes-usize", description = "Maximum combined logical size of the advice stack, map, and Merkle store." }
-max-hash-input-bytes = { type = "bytes-usize", description = "Maximum input bytes in one hash invocation." }
+max-hash-input-bytes = { type = "bytes-usize", description = "Maximum bytes per hash invocation. Count the input and, for SHAKE256, the requested output." }
 max-num-continuations = { type = "usize", description = "Maximum entries on the execution continuation stack." }
 max-stack-depth = { type = "usize", description = "Maximum operand-stack elements across active and suspended contexts." }
 max-memory-elements = { type = "usize", description = "Maximum memory elements, rounded up to whole words." }
@@ -30,8 +30,8 @@ curve = { group = "fixed-size-work" }
 
 [groups.hash-work]
 max-count = { type = "u64", description = "Maximum hash operations." }
-max-total-size = { type = "bytes-u64", description = "Maximum total hash input bytes." }
-max-size = { type = "bytes-u32", description = "Maximum input bytes for one hash operation." }
+max-total-size = { type = "bytes-u64", description = "Maximum total bytes across hash operations. Count each input and, for SHAKE256, the requested output." }
+max-size = { type = "bytes-u32", description = "Maximum bytes per hash operation. Count the input and, for SHAKE256, the requested output." }
 
 [groups.msm-work]
 max-count = { type = "u64", description = "Maximum MSM operations." }

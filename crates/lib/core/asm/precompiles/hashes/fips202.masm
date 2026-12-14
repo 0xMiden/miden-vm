@@ -9,14 +9,17 @@ const CHUNK_BYTES = 32
 const CHUNK_LIMBS = 8
 const CHUNK_ROUND_UP = CHUNK_BYTES - 1
 
-#! Writes a SHAKE256 prefix and returns the assertion root.
+#! Writes the host-supplied SHAKE256 prefix and returns the claim root without logging it.
 #!
 #! The word-aligned buffer starts with max(1, ceil(input_len / 32)) chunks of eight
 #! little-endian u32 limbs. The caller must supply zero padding to the end of those
 #! chunks. The output starts at the next chunk and uses the same encoding, including
-#! one zero chunk for an empty output. The execution and native verification limits charge the sum
-#! of the input and requested output lengths in bytes, before padding.
-#! The caller must log or compose the returned root to require settlement of the output.
+#! one zero chunk for an empty output. Both padded segments must fit below this procedure's
+#! local frame. The buffer may occupy the caller's locals.
+#!
+#! Execution and native verification charge the input and requested output lengths in bytes
+#! before padding. For settlement, log the returned root directly or include it in a logged
+#! statement that contributes to the final deferred root.
 @locals(4)
 pub proc shake256_with_root(ptr: ptr<u32>, input_len: u32, output_len: u32) -> precompiles::Digest
     dup.1 u32assert drop

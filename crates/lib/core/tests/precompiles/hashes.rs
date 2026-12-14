@@ -536,20 +536,26 @@ fn shake256_wrapper_handles_empty_and_partial_segments() {
 }
 
 #[test]
-fn shake256_handler_rejects_invalid_buffers_before_writing_advice() {
+fn shake256_handler_rejects_invalid_buffers() {
     use miden_precompiles::fips202::MAX_SEGMENT_BYTES;
-    for (ptr, input, output) in [
-        (1, 1, 1),
-        (u32::MAX - 3, 1, 1),
-        (0, MAX_SEGMENT_BYTES + 1, 0),
-        (0, 0, MAX_SEGMENT_BYTES + 1),
-        (0, 1, miden_processor::ExecutionOptions::DEFAULT_MAX_HASH_LEN_BYTES as u32),
+    use miden_processor::ExecutionOptions;
+
+    let last_aligned = u32::MAX - 3;
+    let too_long = MAX_SEGMENT_BYTES + 1;
+    let limit = ExecutionOptions::DEFAULT_MAX_HASH_LEN_BYTES as u32;
+    for (ptr, input, output, cause) in [
+        (1, 1, 1, "address 1 is not word-aligned"),
+        (last_aligned, 1, 1, &format!("start: {last_aligned}, padded length: 16 felts")),
+        (0, too_long, 0, "SHAKE256 segment length"),
+        (0, 0, too_long, "SHAKE256 segment length"),
+        (0, 1, limit, "SHAKE256 hash work limit"),
     ] {
-        let source = format!(
+        let program = format!(
             "begin push.{output}.{input}.{ptr}
             exec.::miden::core::precompiles::hashes::fips202::shake256_with_root dropw end"
         );
-        assert!(run_precompile_program(&source).is_err());
+        let err = run_precompile_program(&program).expect_err("invalid SHAKE256 buffer");
+        assert_shake256_event_error(&err, cause);
     }
 }
 
@@ -572,10 +578,9 @@ fn shake256_limits_charge_the_requested_output_before_padding() {
         Processor::new(&program).with_options(options).execute().run_sync(&mut host)
     };
     let err = run(303).expect_err("input and output require 304 bytes");
-    assert!(
-        matches!(err.kind(), ProcessorError::Event { source, .. }
-        if source.to_string().contains("hash work limit")),
-        "{err:?}"
+    assert_shake256_event_error(
+        &err,
+        "hash work limit of 303 bytes exceeded (input: 32 B, output: 272 B)",
     );
     let witness = run(304).unwrap().precompile_witness.unwrap();
     let limits = |max_size| {
@@ -593,4 +598,14 @@ fn shake256_limits_charge_the_requested_output_before_padding() {
         )))
     ));
     witness.prepare(Arc::new(registry()), &limits(304)).unwrap().evaluate().unwrap();
+}
+
+fn assert_shake256_event_error(err: &ExecutionError, cause: &str) {
+    use miden_core_lib::handlers::precompiles::fips202::SHAKE256_EVENT_NAME;
+
+    let ProcessorError::Event { event_id, source, .. } = err.kind() else {
+        panic!("expected a SHAKE256 event error, got {err:?}");
+    };
+    assert_eq!(*event_id, SHAKE256_EVENT_NAME.to_event_id());
+    assert!(source.to_string().contains(cause), "expected {cause:?}, got {source}");
 }

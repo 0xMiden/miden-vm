@@ -24,7 +24,7 @@ const SEED_BYTES = 32
 const SEED_WORDS = SEED_BYTES // 16
 const SEED = STREAM - 8 * ((SEED_WORDS + 1) // 2)
 
-# A response is accepted when every coefficient lies in -G..G for G = gamma1 - beta - 1.
+# Each response coefficient must lie in [-G, G] for G = gamma1 - beta - 1.
 const RESPONSE_BOUND = GAMMA1 - BETA - 1
 # SampleInBall runs one step for each position N - tau, ..., N - 1, and each step adds one
 # nonzero coefficient to the challenge.
@@ -57,11 +57,8 @@ const COMMITMENT_HASH = W1 + W1_LIMBS
 # STEPS
 # =================================================================================================
 
-#! Reads the challenge seed c~ from advice and returns the arguments of its hash, the stream
-#! H(c~): the address and the bytes of the seed. A hash layer writes the stream at STREAM,
-#! in one bounded prefix.
-#!
-#! Asserts that every limb of the seed is a u32.
+#! Reads the challenge seed c~ from advice, checks that each limb is a u32 and returns the
+#! seed's address and length in bytes. The hash layer writes a prefix of H(c~) at STREAM.
 #!
 #! Input:  [...]
 #! Output: [seed_ptr, seed_bytes, ...]
@@ -74,10 +71,8 @@ pub proc seed_input() -> (ptr<u32>, u32)
     push.SEED_BYTES push.SEED
 end
 
-#! Starts the challenge c = SampleInBall(c~) on the first window of the stream, the `limbs`
-#! limbs at STREAM, and returns whether positions remain when the window runs out.
-#!
-#! The public verifier rejects a challenge that exhausts this prefix.
+#! Samples the challenge c = SampleInBall(c~) from `limbs` limbs at STREAM. Returns true if
+#! any positions remain unfilled, in which case the public verifier rejects the signature.
 #!
 #! Input:  [limbs, ...]
 #! Output: [more, ...]
@@ -85,16 +80,14 @@ pub proc begin_challenge(limbs: u32) -> i1
     push.FIRST_POSITION swap exec.common::begin_challenge
 end
 
-#! Computes the commitment w1 = UseHint(h, A z - c 2^13 t1) of the signature in advice, writes
-#! w1Encode(w1) behind mu, and returns the arguments of the last hash,
-#! H(mu || w1Encode(w1)): the address and the bytes of its input, and the bytes of its
-#! output, those of the challenge seed.
+#! Computes w1 = UseHint(h, A z - c 2^13 t1) and writes w1Encode(w1) immediately after mu.
+#! Returns the address and byte length of mu || w1Encode(w1) and the requested hash output
+#! length in bytes, which equals the length of the challenge seed.
 #!
-#! Reads the point alpha, the response, the rows and the hints from advice. Asserts that the
-#! response is within its bound, that the row identity of every row holds at alpha, that
-#! alpha is the transcript's point, that `public_key` commits, in the domain
-#! `public_key_domain`, to the prepared key and to tr, and that the hints are valid. Requires
-#! the challenge that the sampler wrote.
+#! Requires the sampled challenge in memory. Reads alpha, the response, the rows and the hints
+#! from advice. Checks the response bounds and row identities at alpha, then verifies that the
+#! transcript yields alpha. Checks that `public_key` commits to the prepared key and tr in
+#! `public_key_domain` and validates each hint before applying it.
 #!
 #! Input:  [public_key_domain, public_key(4), ...]
 #! Output: [input_ptr, input_bytes, output_bytes, ...]
@@ -109,8 +102,7 @@ pub proc commitment_input(
     push.SEED_BYTES push.COMMITMENT_INPUT_BYTES push.MU
 end
 
-#! Asserts that the last hash, which a hash layer wrote behind the limbs of w1, is the
-#! challenge seed c~.
+#! Checks that the hash following w1Encode(w1) in memory equals the challenge seed c~.
 #!
 #! Input:  [...]
 #! Output: [...]
@@ -151,8 +143,8 @@ proc evaluate_response()
     push.HIGH_PARTS exec.common::end_coefficients
 end
 
-#! Reads the prepared key and the row witness, hashes the key, checks the row identity of
-#! every row at the point alpha, and asserts that alpha is the transcript's point.
+#! Hashes the prepared key and checks each row identity at alpha. Checks that the transcript
+#! yields alpha after absorbing the last row witness and the prepared-key digest.
 #!
 #! Input:  [...]
 #! Output: [...]

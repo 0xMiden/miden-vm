@@ -1,54 +1,34 @@
-#! Procedures of ML-DSA signature verification on a prepared public key (FIPS 204, Algorithm 8).
+#! Shared ML-DSA verification procedures for a prepared public key (FIPS 204, Algorithm 8).
 #!
-#! A verification takes a public key and a message word, and reads a signature (c~, z, h) from
-#! advice. It computes the message representative mu = H(tr || M'), samples the challenge c
-#! from the seed c~, and computes w_i = sum_j A_ij z_j - c T_i in Z_q[X]/(X^N + 1) for each of
-#! the k rows of the key, with T_i = 2^13 t1_i. It applies the hints h to the w_i, which gives
-#! their high parts w1. The signature is valid if every coefficient of the response z is within
-#! its bound and c~ = H(mu || w1Encode(w1)).
+#! The verifier reads the signature (c~, z, h) from advice. It computes the message
+#! representative mu = H(tr || M'), samples the challenge c from c~ and applies the hints h
+#! to recover the high parts w1 of the rows
 #!
-#! The procedures compute this as follows.
+#!   w_i = sum_j A_ij z_j - c T_i in Z_q[X]/(X^N + 1), with T_i = 2^13 t1_i.
 #!
-#! - The key is prepared. The issuer expands pk into the polynomials A_ij and T_i as
-#!   coefficients, and commits to them and to tr = H(pk) in the public key. The procedures read
-#!   both from advice and assert that the public key commits to them (PUBLIC KEY). They assume
-#!   the issuer prepared the key correctly, with the hashes of the hash layer.
-#! - The products of a row are not computed. The advice holds a witness of each w_i, and the
-#!   procedures check the row identity that the witness states at one point alpha of the
-#!   quadratic extension field (ROW CHECK COEFFICIENTS). The point is derived from the hash of
-#!   a transcript that holds the response, the challenge c, the witness of every row and the
-#!   digest of the prepared key (`check_point`).
-#! - The procedures compute no hash of FIPS 204. They write the input of each call of H in
-#!   memory, in the buffer layout of the FIPS 202 precompile, and a hash layer writes the
-#!   output behind it: mu, the stream H(c~) from which the challenge is sampled, and
-#!   H(mu || w1Encode(w1)). The sampler reads a bounded prefix of the challenge stream.
-#! - The procedures assert a u32 where they compute with a limb that a hash layer wrote: the
-#!   sampler on every limb of the stream that it reads. The last hash is compared with c~,
-#!   whose limbs are asserted to be u32s. The procedures do not read mu, which passes from the
-#!   first hash into the input of the last.
+#! Verification requires a bounded response z, valid hints and c~ = H(mu || w1Encode(w1)).
 #!
-#! The modules `set_44`, `set_65` and `set_87` state the parameters of one parameter set each
-#! and compose the procedures of this module into the steps of a verification. The public
-#! modules run the steps of a parameter set with a hash layer: `ml_dsa_65` with `fips_hashes`,
-#! for example. A procedure of this module handles one polynomial, one row or one window, and
-#! the parameter set repeats it over its dimensions and passes its parameters on the stack.
-#! The lengths that differ between the parameter sets are theirs to state: the dimensions and
-#! the bytes of the seed. w1Encode is the one place where the parameter sets differ in kind:
-#! the high parts have six bits for ML-DSA-44 and four for ML-DSA-65 and ML-DSA-87, and each
-#! width has its packing procedure.
+#! - The issuer commits to the coefficient rows of A and T and to tr = H(pk). The verifier
+#!   checks the rows and tr supplied through advice against this commitment (`check_public_key`).
+#!   It assumes the issuer expanded the intended public key correctly.
+#! - The host supplies a witness for each row product. The verifier checks the row identities
+#!   and the response bounds at a point alpha in the quadratic extension field. `check_point`
+#!   derives alpha from a transcript of the response, the challenge, the row witnesses and
+#!   the prepared-key digest, and compares it with the point supplied through advice.
+#! - The verifier writes each hash input in the FIPS 202 precompile's buffer layout. The hash
+#!   layer writes the host's output after the padded input and records a claim for settlement.
+#!   The sampler checks each limb it reads from H(c~) against the u32 range. The verifier
+#!   compares the final hash with the u32 limbs of c~. The first output, mu, passes directly
+#!   into the final hash input.
 #!
-#! The sections below follow the order of a verification: message representative, challenge,
-#! polynomials at the point, response, coefficients of the row check, row check, public key,
-#! hints, high parts, commitment hash.
+#! The modules `set_44`, `set_65` and `set_87` supply the dimensions and seed lengths and repeat
+#! the shared procedures over polynomials and rows. They select the six-bit encoder for the
+#! high parts in ML-DSA-44 and the four-bit encoder in ML-DSA-65 and ML-DSA-87.
+#! The public modules combine these steps with the SHAKE256 claims in `fips_hashes`.
 #!
-#! Procedures that a parameter set repeats keep their position on the stack as a cursor: each
-#! one takes the cursor and leaves it at the next value or polynomial. The procedures that a
-#! run-time loop repeats read whole blocks with `adv_pipe` or `mem_stream`, whose pointer lies
-#! at position 12 of the stack, and the parameter set ends the loop when that pointer reaches
-#! the end of its region.
-#!
-#! The procedures use the fixed addresses below, and several rely on memory that starts at
-#! zero, so a public module runs them inside a `call`.
+#! The loops over polynomials and rows advance a cursor on the stack. Each `adv_pipe` or
+#! `mem_stream` advances the pointer at stack position 12 by eight elements. The public
+#! modules use `call` so that the fixed addresses below start in fresh, zeroed memory.
 
 use miden::core::crypto::hashes::eidos
 
@@ -235,7 +215,7 @@ const SIX_BIT_PAIR_SCALE = 288230376151711744
 const ERR_NOT_U32 = "ML-DSA value is not a u32"
 const ERR_RESPONSE = "ML-DSA response is out of bounds"
 const ERR_ROW_IDENTITY = "ML-DSA row identity does not hold"
-const ERR_POINT = "ML-DSA point is not the transcript's"
+const ERR_POINT = "ML-DSA evaluation point does not match the transcript"
 const ERR_PUBLIC_KEY = "ML-DSA prepared key does not match the public key"
 const ERR_HINT = "ML-DSA hints are not valid"
 const ERR_SEED = "ML-DSA challenge seed is not the hash of the commitment"
@@ -414,7 +394,7 @@ end
 
 #! Reads the point alpha from advice, as the word [alpha_0, alpha_1, 0, 0].
 #!
-#! `check_point` asserts that alpha is the transcript's point.
+#! `check_point` checks alpha against the point derived from the transcript.
 #!
 #! Input:  [...]
 #! Output: [...]
@@ -499,11 +479,12 @@ end
 #! Reads one polynomial z_j of the response as z_j + G and its complement G - z_j, absorbs
 #! both into the transcript, and stores R_j = rev(z_j)(alpha).
 #!
-#! Asserts that every coefficient of both polynomials is a u32, and that their sum is the
-#! polynomial with every coefficient 2 G, as an identity at the point. Then every coefficient
-#! of z_j lies in -G..G, which for G = gamma1 - beta - 1 is the bound that the verification
-#! asks of z. The value of z_j + G is R_j + G S, so the value of the complement must be
-#! G S - R_j.
+#! Checks that both polynomials have u32 coefficients. If each pair of coefficients sums
+#! to 2 G, both lie in [0, 2 G], so each coefficient of z_j lies in [-G, G] for
+#! G = gamma1 - beta - 1.
+#!
+#! The verifier tests this identity at alpha. Since z_j + G evaluates to R_j + G S in
+#! reverse coefficient order, the complement must evaluate to G S - R_j.
 #!
 #! Input:  [block(8), cv(4), ptr, alpha_ptr, 0, 0, value_ptr, ...]
 #! Output: [block(8), cv'(4), ptr + 2 N, alpha_ptr, 0, 0, value_ptr + 2, ...]
@@ -751,11 +732,9 @@ pub proc end_rows(frame: RowCheckFrame)
     dropw dropw dropw dropw drop drop drop
 end
 
-#! Ends the transcript with the digest of the prepared key, in a last block that zeros fill,
-#! and asserts that alpha is the point that the transcript's digest gives.
-#!
-#! A run therefore passes only if every identity holds at the transcript's point, as when
-#! the point is derived before the checks.
+#! Appends the prepared-key digest and four zeros to finish the transcript. Checks that the
+#! point supplied through advice for all preceding identity checks matches the point derived
+#! from the transcript digest.
 #!
 #! Input:  [...]
 #! Output: [...]
@@ -778,9 +757,10 @@ end
 #! A digest element is below 2^63, so a coordinate that is one element takes at most 2^63
 #! values. The 31 high bits and the 32 low bits of d_2 extend the coordinates to integers
 #! below 2^94 and 2^95. At most 2^30 + 1 of the first and 2^31 + 1 of the second reduce to one
-#! field element. For uniform digest elements, no point therefore has probability above
-#! (2^30 + 1) (2^31 + 1) / 2^189 < 2^-127.99, and an identity of degree below 3 N that does
-#! not hold passes at the point with probability below 3 N 2^-127.99 < 2^-118.4.
+#! field element. For independent uniform digest elements, each point has probability at most
+#! (2^30 + 1) (2^31 + 1) / 2^189 < 2^-127.99. A fixed nonzero polynomial of degree below
+#! 3 N has fewer than 3 N roots, so it vanishes at this point with probability below
+#! 3 N 2^-127.99 < 2^-118.4.
 #!
 #! Input:  [d_0, d_1, d_2, ...]
 #! Output: [alpha_0, alpha_1, ...]
@@ -816,39 +796,39 @@ end
 # HINTS
 # =================================================================================================
 
-# After the row check, Y = m x for x = (w + gamma2) mod q, for every coefficient w of every
-# w_i. The high part of w is r1 = floor(Y / q), and its low part is positive when
-# (Y mod q) + r1 > (q - 1) / 2 (FIPS 204, Algorithm 36). UseHint moves the high part of a
+# When the row identities hold as polynomials, each coefficient w of w_i corresponds to
+# Y = m ((w + gamma2) mod q). The high part of w is r1 = floor(Y / q). Its low part is positive
+# when (Y mod q) + r1 > (q - 1) / 2 (FIPS 204, Algorithm 36). UseHint moves the high part of a
 # hinted coefficient by one modulo m, up when the low part is positive and down otherwise
 # (Algorithm 40). Adding q to Y moves floor(Y / q) up by one, and Y lies in 0..mq-1, so a hint
 # replaces Y by (Y + q) mod m q or by (Y - q) mod m q.
 
 #! Reads the hints from advice and applies each one to its coefficient of Y.
 #!
-#! The position of coefficient n of row i is N i + n, and `positions` is their number. The
-#! advice holds the number of hints, which must be at most `omega`, and then one number for
-#! each hint, from the highest position down: how many positions lie between the hint and
-#! the one before it, or the end for the first. A number is accepted only if that many
-#! positions and one for the hint remain, so every hint lies at a position of its own before
-#! it is applied. One set of hints has one such list, as it has one encoding in a signature
-#! (Algorithm 21).
+#! Coefficient n of row i has position N i + n. Advice supplies the hint count (at most
+#! `omega`), followed by one skip distance per hint, in descending order of position.
+#! Starting at the exclusive bound `positions`, each distance selects the coefficient at
+#! `bound - (skipped + 1)`, which becomes the next bound. The positions must therefore be
+#! distinct and in range. This gives one distance list for each hint set decoded by
+#! FIPS 204, Algorithm 21.
 #!
 #! `mq` is m q for the number m of values of a high part.
 #!
 #! Input:  [omega, mq, positions, ...]
 #! Output: [...]
 pub proc use_hints(omega: u32, mq: u32, positions: u32)
-    adv_push u32assert.err=ERR_HINT
-    dup movdn.2 sub u32assert.err=ERR_HINT drop
+    adv_push dup movdn.2 sub
+    # For a u32 count above omega, the field difference omega - count exceeds u32::MAX.
+    u32assert2.err=ERR_HINT drop
     movup.2 swap
     # => [count, bound, mq, ...]: the next hint lies below `bound`
     dup neq.0
     while.true
         sub.1 swap
         # => [bound, count, mq, ...]
-        # The position is bound - 1 - skipped, which is a u32 only if it is not negative.
-        # Each assertion also covers the element below, which is a u32 already.
-        adv_push u32assert2.err=ERR_HINT sub sub.1 u32assert2.err=ERR_HINT
+        adv_push u32assert2.err=ERR_HINT add.1 sub
+        # If skipped >= bound, the position wraps in the field and fails this u32 check.
+        u32assert2.err=ERR_HINT
         # => [position, count, mq, ...]
         dup.2 dup.1 exec.use_hint
         swap dup neq.0

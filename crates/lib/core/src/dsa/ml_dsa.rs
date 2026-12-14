@@ -18,7 +18,7 @@ use shake::{
     digest::{ExtendableOutput, Update, XofReader},
 };
 
-/// The degree of the ring Z_q[X]/(X^N + 1).
+/// Degree of the polynomial modulus in `Z_q[X]/(X^N + 1)`.
 const N: usize = 256;
 /// The modulus q.
 const Q: u32 = 8_380_417;
@@ -58,10 +58,11 @@ impl PreparedPublicKey {
             return None;
         }
         let (rho, t1) = pk.split_at(32);
+        let zetas = zetas();
         let mut rows = Vec::with_capacity(params.k() * (params.l() + 1));
         for i in 0..params.k() {
             for j in 0..params.l() {
-                rows.push(inverse_ntt(rej_ntt_poly(rho, j as u8, i as u8)));
+                rows.push(inverse_ntt(rej_ntt_poly(rho, j as u8, i as u8), &zetas));
             }
             let mut scaled = [0; N];
             for (c, field) in bit_fields(&t1[320 * i..320 * (i + 1)], 10).enumerate() {
@@ -85,7 +86,7 @@ impl PreparedPublicKey {
 
     /// Encodes a valid signature over the 32 little-endian message bytes with empty context.
     /// Returns advice in stack consumption order. Returns `None` for an invalid signature
-    /// or when SampleInBall exhausts the verifier's bounded SHAKE256 prefix.
+    /// or if SampleInBall needs more than 272 bytes of SHAKE256 output.
     pub fn encode_signature(&self, message: Word, bytes: &[u8]) -> Option<Vec<Felt>> {
         let signature = Signature::decode(self.params, bytes)?;
         let bound = self.params.response_bound() as i32;
@@ -205,7 +206,7 @@ impl ParameterSet {
         self.challenge_len() + self.l() * 32 * self.z_bits() + self.omega() + self.k()
     }
 
-    /// G = gamma1 - beta - 1: a response is accepted when every coefficient is in -G..G.
+    /// Each response coefficient must lie in `[-G, G]` for G = gamma1 - beta - 1.
     const fn response_bound(self) -> u32 {
         self.gamma1() - self.beta() - 1
     }
@@ -309,8 +310,7 @@ fn zetas() -> [u32; N] {
 }
 
 /// NTT^-1 (Algorithm 42).
-fn inverse_ntt(mut w: Poly) -> Poly {
-    let zetas = zetas();
+fn inverse_ntt(mut w: Poly, zetas: &[u32; N]) -> Poly {
     let q = Q as u64;
     let (mut m, mut len) = (N, 1);
     while len < N {
@@ -349,9 +349,8 @@ fn rej_ntt_poly(rho: &[u8], column: u8, row: u8) -> Poly {
     })
 }
 
-/// SampleInBall (Algorithm 29) from a prefix of H(c~): eight bytes of signs, then the candidate
-/// indices. Returns the challenge, or nothing if the prefix ends
-/// before the last index is accepted.
+/// SampleInBall (Algorithm 29) reads eight bytes of signs followed by candidate indices from
+/// H(c~). Returns `None` if the prefix ends before the last index is accepted.
 fn sample_in_ball(params: ParameterSet, stream: &[u8]) -> Option<[i8; N]> {
     let signs = u64::from_le_bytes(stream.get(..8)?.try_into().expect("eight bytes"));
     let mut c = [0i8; N];

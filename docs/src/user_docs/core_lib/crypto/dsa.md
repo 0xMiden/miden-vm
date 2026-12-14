@@ -41,27 +41,25 @@ this commitment. It relies on the issuer to prepare the rows and `tr` from the i
 
 For either entry point, place `[PK_COMM, MSG, ...]` on the operand stack and use
 `PreparedPublicKey::encode_signature` with the message word and `signature.to_bytes()` to
-prepare the advice. The verifier checks the response, the hints and the commitment challenge.
-Its bounded sampler rejects a challenge that exhausts the 272-byte SHAKE256 prefix.
+prepare the advice. The verifier checks the response bounds and polynomial row identities at
+an extension-field point derived from the Eidos transcript. It applies the hints and checks
+the resulting commitment against the challenge seed. It rejects the signature if SampleInBall
+needs more than 272 bytes of SHAKE256 output.
 
 | Procedure | Output | Hash obligations |
 |-----------|--------|------------------|
 | `verify` | `[...]` | Appends the signature's hash-claim root to the current deferred root. |
-| `verify_with_root` | `[ROOT, ...]` | Returns the hash-claim root for the caller to log or compose. |
+| `verify_with_root` | `[ROOT, ...]` | Returns the hash-claim root without logging it. |
 
-The root joins three SHAKE256 claims in order. They compute the message digest from
+The root joins three SHAKE256 claims in call order. They compute the message digest from
 `tr || 0x00 || 0x00 || MSG`, expand the signature's challenge seed for sampling, and hash the
 message digest together with the encoded high parts of the commitment. Anyone who receives
-the raw deferred witness can read `tr` and the signed message. Native verification of a
-deferred proof evaluates these claims and reports the outstanding root. Generating a complete
-proof requires a precompile STARK with SHAKE256 support.
+the raw deferred witness can read `tr` and the signed message.
 
-The VM checks the polynomial row identities at an extension-field point derived from the
-Eidos transcript. For one fixed false identity and one transcript, modeling the digest
-elements as independent and uniform, the false identity passes with probability below
-`2^-118.4` for each parameter set. Its degree is below `3 * 256`, and any one point has
-probability below `2^-127.99`. An end-to-end security estimate must also account for the
-number of transcripts tried, hash binding, and the security of the VM proof and hash settlement.
+With `verify_with_root`, log `ROOT` directly or include it in a logged statement that
+contributes to the final deferred root. Native verification of a deferred proof evaluates
+the claims reachable from that root and reports it as outstanding. Settling the three claims
+in a complete proof requires a precompile STARK with SHAKE256 support.
 
 ## Ed25519 SHA512
 

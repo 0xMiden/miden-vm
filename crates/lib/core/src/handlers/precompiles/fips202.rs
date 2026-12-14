@@ -32,13 +32,14 @@ pub(crate) fn handle_shake256(
     };
     let input = len(2)?;
     let output = len(3)?;
-    if (input + output) as usize > process.execution_options().max_hash_len_bytes() {
-        return Err(ShakeError::WorkLimit.into());
+    let limit = process.execution_options().max_hash_len_bytes();
+    if (input + output) as usize > limit {
+        return Err(ShakeError::WorkLimit { input, output, limit }.into());
     }
     let output_felts = n_chunks(output).get() * 8;
     let total_felts = n_chunks(input).get() * 8 + output_felts;
     if ptr > u64::from(u32::MAX - total_felts) {
-        return Err(ShakeError::Address.into());
+        return Err(ShakeError::Address { ptr, total_felts }.into());
     }
     let message = read_memory_packed_u32(process, ptr, input as usize)?;
     let mut limbs = bytes_to_packed_u32_elements(&shake256(&message, output as usize));
@@ -52,8 +53,12 @@ pub(crate) fn handle_shake256(
 enum ShakeError {
     #[error("SHAKE256 segment length {bytes} exceeds {MAX_SEGMENT_BYTES} bytes")]
     Length { bytes: u64 },
-    #[error("SHAKE256 input and output exceed the configured hash work limit")]
-    WorkLimit,
-    #[error("SHAKE256 input and output buffer exceeds the u32 memory address space")]
-    Address,
+    #[error(
+        "SHAKE256 hash work limit of {limit} bytes exceeded (input: {input} B, output: {output} B)"
+    )]
+    WorkLimit { input: u32, output: u32, limit: usize },
+    #[error(
+        "SHAKE256 exclusive buffer end exceeds u32::MAX (start: {ptr}, padded length: {total_felts} felts)"
+    )]
+    Address { ptr: u64, total_felts: u32 },
 }

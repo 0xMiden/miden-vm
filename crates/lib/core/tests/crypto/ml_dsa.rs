@@ -206,6 +206,25 @@ fn assert_appends_to_previous_root(key: Word, advice: &[Felt], expected_root: Wo
 }
 
 #[test]
+fn ml_dsa_rejects_nonzero_hint_padding() {
+    const ROWS: usize = 4;
+    const OMEGA: usize = 80;
+    let (pk, sig) = include_bytes!("ml_dsa/ml_dsa_44.bin").split_at(1312);
+    let key = PreparedPublicKey::new(ParameterSet::MlDsa44, pk).unwrap();
+    assert!(Signature::<MlDsa44>::from_bytes(sig).is_some());
+    assert!(key.encode_signature(signed_word(), sig).is_some());
+
+    // The last row's end offset points to the first unused hint byte.
+    let mut sig = sig.to_vec();
+    let hints = sig.last_chunk_mut::<{ OMEGA + ROWS }>().unwrap();
+    let used = hints[OMEGA + ROWS - 1] as usize;
+    assert!(used < OMEGA);
+    hints[used] = 1;
+    assert!(Signature::<MlDsa44>::from_bytes(&sig).is_none());
+    assert!(key.encode_signature(signed_word(), &sig).is_none());
+}
+
+#[test]
 fn ml_dsa_rejects_changed_message_key_and_advice() {
     let (pk, sig) = include_bytes!("ml_dsa/ml_dsa_44.bin").split_at(1312);
     let key = PreparedPublicKey::new(ParameterSet::MlDsa44, pk).unwrap();
@@ -250,7 +269,11 @@ fn ml_dsa_rejects_changed_message_key_and_advice() {
     const HINTS: usize = ROWS + 4 * (5 + 4) * N;
     assert_ne!(advice[HINTS], Felt::ZERO);
     for (index, value, reason) in [
-        (POINT, advice[POINT] + Felt::ONE, "ML-DSA point is not the transcript's"),
+        (
+            POINT,
+            advice[POINT] + Felt::ONE,
+            "ML-DSA evaluation point does not match the transcript",
+        ),
         (RESPONSE, -Felt::ONE, "ML-DSA value is not a u32"),
         (
             RESPONSE + N,
