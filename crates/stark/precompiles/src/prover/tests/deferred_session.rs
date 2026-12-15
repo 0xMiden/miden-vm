@@ -108,6 +108,26 @@ fn deferred_session_rejects_false_sha256_assertion() {
 }
 
 #[test]
+fn deferred_session_rejects_false_and_malformed_sha3_512_claims() {
+    use miden_precompiles::fips202::{Fips202Request, shake256};
+
+    let input = [0x42; 64];
+    let frame = Fips202Request::Sha3_512 { input: 64 }.frame();
+    // Keep both lengths valid for SHA3-512 but supply the output of SHAKE256.
+    let message = Node::chunks_from_bytes(&input);
+    let digest = Node::chunks_from_bytes(&shake256(&input, 64));
+    let mut chunks = [message.payload().as_chunks(), digest.payload().as_chunks()].concat();
+    for (limb, reason) in [
+        (chunks[3][7], "false SHA3-512 assertion"),
+        (Felt::new_unchecked(1 << 32), "malformed SHA3-512 assertion"),
+    ] {
+        chunks[3][7] = limb;
+        let claim = Node::try_data(frame, chunks.as_slice()).unwrap();
+        assert_invalid_hash_claim(claim, reason);
+    }
+}
+
+#[test]
 fn deferred_session_rejects_false_and_malformed_shake256_claims() {
     use miden_precompiles::fips202::{shake256, shake256_frame};
 
@@ -125,21 +145,25 @@ fn deferred_session_rejects_false_and_malformed_shake256_claims() {
         (wrong_byte, "false SHAKE256 assertion"),
         (nonzero_padding, "malformed SHAKE256 assertion"),
     ] {
-        let mut state = state();
         let claim = Node::try_data(shake256_frame(0, 1), [input, output]).unwrap();
-        let root = state.register(claim).unwrap();
-        state.log_statement(root).unwrap();
-        let error = session_from_witnesses(vec![state.witness()]).err().unwrap();
-        assert!(
-            matches!(
-                &error,
-                crate::prover::PrecompileProvingError::Input(
-                    crate::prover::SessionInputError::Invalid { reason, .. }
-                ) if *reason == expected_reason
-            ),
-            "expected {expected_reason}: {error}"
-        );
+        assert_invalid_hash_claim(claim, expected_reason);
     }
+}
+
+fn assert_invalid_hash_claim(claim: Node, expected_reason: &str) {
+    let mut state = state();
+    let root = state.register(claim).unwrap();
+    state.log_statement(root).unwrap();
+    let error = session_from_witnesses(vec![state.witness()]).err().unwrap();
+    assert!(
+        matches!(
+            &error,
+            crate::prover::PrecompileProvingError::Input(
+                crate::prover::SessionInputError::Invalid { reason, .. }
+            ) if *reason == expected_reason
+        ),
+        "expected {expected_reason}: {error}"
+    );
 }
 
 #[test]

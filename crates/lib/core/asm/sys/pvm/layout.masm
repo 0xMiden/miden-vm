@@ -34,7 +34,7 @@ pub const AUX_BUS_BOUNDARY_PTR = 3225422952
 ### AUXILIARY_ACE_INPUTS_PTR: 120 felts at 3225422976..3225423096.
 pub const AUXILIARY_ACE_INPUTS_PTR = 3225422976
 
-### 15096 felts: 3225423096..3225438192.
+### 15136 felts: 3225423096..3225438232.
 pub const ACE_CIRCUIT_STREAM_PTR = 3225423096
 
 ### Public values occupy consecutive quadratic-extension slots.

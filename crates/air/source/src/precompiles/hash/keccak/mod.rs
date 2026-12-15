@@ -1,15 +1,10 @@
-//! Keccak hasher.
+//! Keccak-256, SHAKE256 and SHA3-512 share the [`sponge`] and [`round`] chiplets.
 //!
-//! The [`round`] chiplet (TAM-style miniVM running one Keccak-f\[1600]
-//! round), the [`sponge`] chiplet that absorbs / squeezes around it,
-//! the [`node`] chiplet that ties chunks + sponge into a Keccak
-//! transcript-DAG node, and the [`mod@reference`] implementation used as a
-//! trace-gen oracle. Connects to the shared
-//! [`memory64`](super::memory64) bus and consumes input chunks from the
-//! [`chunk`](super::chunk) chiplet.
-//!
-//! See the design notes, the design notes, and
-//! the design notes for the design rationale.
+//! The sponge absorbs the input and passes the state to the round chiplet through
+//! [`memory64`](super::memory64). The Keccak-256 [`node`] reads its digest from the final
+//! permutation. For FIPS 202 claims, [`output`] checks the requested bytes against the
+//! output chunks. The prover uses the [reference implementation](mod@reference) to
+//! compute the intermediate states.
 
 pub mod digest;
 pub mod node;

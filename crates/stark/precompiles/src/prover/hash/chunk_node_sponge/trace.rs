@@ -3,14 +3,14 @@
 use alloc::vec::Vec;
 
 use miden_air_definitions::precompiles::hash::{
-    chunk_node as layout, chunk_node_sponge::shake as shake_layout,
+    chunk_node as layout, chunk_node_sponge::fips202 as fips202_layout,
 };
 use miden_core::{
     Felt,
     utils::{Matrix, RowMajorMatrix},
 };
 
-use super::shake::ShakeRow;
+use super::fips202::Fips202Row;
 use crate::prover::hash::{
     chunk::trace::{ChunkRequires, generate_trace_padded_to as chunk_trace},
     chunk_node_sponge::NUM_MAIN_COLS,
@@ -37,7 +37,7 @@ pub(crate) fn generate_trace(
     chunk: ChunkRequires,
     node: KeccakNodeRequires,
     mut sponge: SpongeRequires,
-    shake_rows: &[ShakeRow],
+    fips202_rows: &[Fips202Row],
 ) -> RowMajorMatrix<Felt> {
     let node_count = node.total_rows() as usize;
     let chunk_count = chunk.total_chunks() as usize;
@@ -45,7 +45,7 @@ pub(crate) fn generate_trace(
     let required = required_periods(sponge_periods, chunk_count);
     let output_invocations = core::mem::take(&mut sponge.outputs);
     let sponge_main = sponge_trace(sponge, required * sponge::SPONGE_PERIOD);
-    let mut shake_rows = shake_rows.iter().peekable();
+    let mut fips202_rows = fips202_rows.iter().peekable();
     let height = sponge_main.height();
     let periods = height / sponge::SPONGE_PERIOD;
     assert!(node_count <= periods, "one node slot is available per sponge period");
@@ -142,11 +142,11 @@ pub(crate) fn generate_trace(
             Felt::new(chunk_seq as u64).expect("chunk sequence fits the field");
         output[layout::COL_CHUNK_ID] = chunk_id;
         output[layout::COL_CHUNK_ACT] = chunk_act;
-        if shake_rows.peek().is_some_and(|entry| entry.index == row) {
-            let next = shake_rows.next().unwrap();
+        if fips202_rows.peek().is_some_and(|entry| entry.index == row) {
+            let next = fips202_rows.next().unwrap();
             debug_assert_eq!(chunk_head, Felt::from(next.chunk_head));
-            output[shake_layout::EIDOS_HEAD_OFFSET] = Felt::from(next.eidos_head);
-            output[shake_layout::COL_OFFSET..].copy_from_slice(&next.cells);
+            output[fips202_layout::EIDOS_HEAD_OFFSET] = Felt::from(next.eidos_head);
+            output[fips202_layout::COL_OFFSET..].copy_from_slice(&next.cells);
             chunk_head += Felt::from(next.chunk_count);
         }
         values.extend(output);
@@ -155,6 +155,6 @@ pub(crate) fn generate_trace(
         }
     }
     let mut trace = RowMajorMatrix::new(values, NUM_MAIN_COLS);
-    output::trace::write_trace(output_invocations, &mut trace, shake_layout::OUTPUT_OFFSET);
+    output::trace::write_trace(output_invocations, &mut trace, fips202_layout::OUTPUT_OFFSET);
     trace
 }

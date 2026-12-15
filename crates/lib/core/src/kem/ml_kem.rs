@@ -22,9 +22,6 @@
 //! the public key and ciphertext. Keep the execution proof private, including serialized
 //! copies and any logs containing witness data.
 //!
-//! The native verifier evaluates both hashes and reports the root as outstanding. The
-//! precompile prover cannot settle it because it lacks SHA3-512 support.
-//!
 //! Callers of `encapsulate_with_root` must log the returned root or include it in a root
 //! they log for settlement. Otherwise a complete proof can leave the hash outputs unchecked.
 //!

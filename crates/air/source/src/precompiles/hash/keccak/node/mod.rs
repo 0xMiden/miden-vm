@@ -1,35 +1,24 @@
-//! Keccak transcript-DAG node chiplet.
+//! Each active row binds a Keccak-256 assertion to its input chunks and computed digest.
 //!
-//! Ties one chunk-absorption chain + one sponge invocation into one
-//! Keccak transcript-DAG node and provides `Binding(H_keccak, True, 0, 0)`.
-//! One row per Keccak invocation; sticky-downward `act` flag, no
-//! periodic columns.
+//! The sponge request identifies the first sponge row, the first input lane and the byte
+//! length. Keccak-256 sets the operation and all three output fields to zero. The node
+//! reads the first four lanes of the final permutation directly from Memory64. The range
+//! checks fix the permutation count at `floor(len_bytes / 136) + 1`, including the block
+//! that absorbs the padding.
 //!
-//! Per row, the chip:
+//! Three Eidos hashes identify the assertion.
 //!
-//! 1. Issues `KeccakSponge(sponge_seq_id_head, 4·chunk_seq_id_head, len_bytes)` — pins the
-//!    invocation's sponge anchor and chunk-tape base.
-//! 2. Consumes a `ChunkChain(chunk_seq_id_head, absorption_id_chunks)` provide from the chunk
-//!    chiplet and supplies the chain's length-bound initial CV.
-//! 3. Reads the 4-lane Keccak digest `D` from `Memory64` at the round chiplet's perm-N
-//!    digest-output addresses, consuming one copy; the sponge consumes the other copy.
-//! 4. Drives one framed Eidos compression chain to hash `D[8 felts]` (block low = lanes 0-1, block
-//!    high = lanes 2-3) as one deferred CHUNKS block → `H_digest_chunks`.
-//! 5. Reads `H_input_chunks` from `EidosOut` at `absorption_id_chunks + n_chunks − 1` — the chunks
-//!    chain tail.
-//! 6. Drives a second framed Eidos compression chain over `[H_input_chunks | H_digest_chunks]`
-//!    (block low = H_input_chunks, block high = H_digest_chunks) under the VM Keccak-256 assertion
-//!    frame `(KECCAK256_PRECOMPILE, ASSERT, len_bytes, 0)` → `H_keccak`.
-//! 7. Provides `Binding(H_keccak, True, 0, 0)`.
-//! 8. Range-checks `n_sponge_perms − 1` and the last sponge block's remainder, pinning
-//!    `n_sponge_perms = floor(len_bytes / 136) + 1`.
+//! 1. `H_input_chunks` is the digest of the input chain. The ChunkChain lookup identifies the first
+//!    compression, and EidosOut supplies the digest at the last compression.
+//! 2. `H_digest_chunks` hashes the four digest lanes as one chunk of eight u32 limbs, low limb
+//!    first in each lane.
+//! 3. `H_keccak` hashes `H_input_chunks || H_digest_chunks` under the Keccak-256 assertion frame,
+//!    which includes the input byte length. The node supplies the truth binding for `H_keccak` to
+//!    its consumers.
 //!
-//! Continuity (`+n_chunks` on `chunk_seq_id_head`, `+32·n_sponge_perms`
-//! on `sponge_seq_id_head`, gated on `act_next`) prevents per-namespace
-//! aliasing and gaps across invocations on the two single-producer
-//! namespaces (chunk-tape, sponge rows). `absorption_id_chunks` is
-//! bus-pinned per row (`ChunkChain`) but not constrained across rows —
-//! Eidos is shared with other callers.
+//! Consecutive active rows advance the chunk and sponge indices by `n_chunks` and
+//! `32 * n_sponge_perms` respectively. The Eidos table serves other callers too, so each
+//! row obtains its input chain's starting address independently through ChunkChain.
 
 use alloc::vec::Vec;
 use core::array;
@@ -77,45 +66,30 @@ use crate::precompiles::{
 // - Chunk count (2): Last-chunk remainder and inverse of n_chunks. A byte-pair lookup pins the
 //   remainder to 0..31; the length equation determines whether the input is empty.
 
-/// Sticky-downward activity flag. Gates every bus multiplicity.
+/// Active rows form a prefix. Inactive rows contribute no lookups.
 pub const COL_ACT: usize = 0;
 
-/// Sponge invocation start (= sponge's row counter at the first row of
-/// this invocation). Pinned by the `KeccakSponge` provide; continuity
-/// `sponge_seq_id_head_next = sponge_seq_id_head + 32·n_sponge_perms`
-/// keeps the sponge namespace gap-free across invocations.
+/// First row of this invocation in the sponge trace.
 pub const COL_SPONGE_SEQ_ID_HEAD: usize = 1;
-/// Number of Keccak permutations this invocation occupies on the sponge
-/// (= sponge blocks), `floor(len_bytes / 136) + 1`. The range lookups
-/// pin it to that value on every active row.
+/// Number of permutations, including the one that absorbs the padding.
 pub const COL_N_SPONGE_PERMS: usize = 2;
-/// Head chunk index of this invocation's chunk chain. Pinned by the
-/// `ChunkChain` consume; `chunk_seq_id_head_next = chunk_seq_id_head +
-/// n_chunks` keeps the chunk-side namespace contiguous.
+/// Index of the first input chunk. The sponge reads four lanes per chunk.
 pub const COL_CHUNK_SEQ_ID_HEAD: usize = 3;
 /// Number of chunks in this invocation, `max(1, ceil(len_bytes / 32))`.
 /// The length constraints and byte-pair lookup determine the count up to field wrap. The
 /// length-bound initial CV and `(head, tail, digest)` Eidos output relation bind the count to
 /// the physical chunk chain. For empty input, the single chunk is also the chain's tail.
 pub const COL_N_CHUNKS: usize = 4;
-/// Eidos cycle at the head of this invocation's chunks-absorption chain.
-/// Pinned by the `ChunkChain` consume per row (the FK closes there);
-/// *not* constrained to be contiguous across keccak-node rows — other
-/// Eidos callers (transcript-node hashing, the digest-chunks / keccak
-/// one-shots this chiplet drives, …) interleave with chunk-content absorptions,
-/// so successive rows' `absorption_id_chunks` values can have gaps.
+/// First Eidos compression of the input chunks, identified by the `ChunkChain` lookup.
 pub const COL_ABSORPTION_ID_CHUNKS: usize = 5;
 /// Invocation byte length. Pinned by the `KeccakSponge` provide.
 /// Bound by the Keccak assertion frame's second parameter.
 pub const COL_LEN_BYTES: usize = 6;
 
-/// Eidos cycle used internally to hash `D` as a semantic one-chunk payload.
-/// Free witness; Eidos-bus balance pins it to an Eidos chiplet cycle running a
-/// 1-block absorption.
+/// Eidos compression that hashes the four digest lanes under the one-chunk frame.
+/// The Eidos lookups bind this index to the frame, block and resulting digest.
 pub const COL_ABSORPTION_ID_DIGEST_CHUNKS: usize = 7;
-/// Eidos cycle used internally to hash `[H_input_chunks | H_digest_chunks]`
-/// into the Keccak node. Free witness; same pinning as
-/// `absorption_id_digest_chunks`.
+/// Eidos compression that hashes the two chunk digests under the assertion frame.
 pub const COL_ABSORPTION_ID_KECCAK: usize = 8;
 
 /// First of the 8 Keccak-digest content felts, laid out as
@@ -149,12 +123,8 @@ pub const COL_H_DIGEST_CHUNKS_END: usize = COL_H_DIGEST_CHUNKS_BEGIN + NUM_HASH;
 pub const COL_H_KECCAK_BEGIN: usize = COL_H_DIGEST_CHUNKS_END;
 pub const COL_H_KECCAK_END: usize = COL_H_KECCAK_BEGIN + NUM_HASH;
 
-/// Witnessed per-row count of downstream consumers of the
-/// `Binding(H_keccak, True, 0, 0)` provide — a plain count pinned to the
-/// consumer count by `Binding` bus balance (not range-checked) and pinned to 0 on inactive rows by
-/// `(1 − act) · out_mult = 0`. Lets a `KeccakNodeRequires` dedupe by
-/// Keccak digest and tally consumers without re-emitting the Binding
-/// tuple per consumer — true dedup, one row per digest at any count.
+/// Number of consumers of this assertion. The Binding lookup balances this multiplicity
+/// against all uses of the digest. Inactive rows must set it to zero.
 pub const COL_OUT_MULT: usize = COL_H_KECCAK_END;
 
 /// `(len_bytes - 1) % 32`, or zero for empty input. The byte-pair lookup
@@ -271,22 +241,16 @@ impl LiftedAir<Felt, QuadFelt> for KeccakNodeAir {
         let chunk_seq_id_head_next: AB::Expr = next[COL_CHUNK_SEQ_ID_HEAD].into();
         let n_chunks: AB::Expr = local[COL_N_CHUNKS].into();
 
-        // `absorption_id_chunks` is read only by the LookupAir below
-        // (no local cross-row constraint — see the comment in the
-        // namespace-continuity section).
+        // Each row obtains its Eidos chain head independently through ChunkChain.
         let _ = next[COL_ABSORPTION_ID_CHUNKS];
 
         // Boundary -----------------------------------------------
-        // Pin `sponge_seq_id_head` and `chunk_seq_id_head` at row 0 to
-        // align the orchestrator's first invocation with the sponge's
-        // and chunk chiplet's row-0 anchors. Ungated by `act` — an
-        // all-inactive trace's prover sets them to 0 anyway, and the
-        // gating cost (one mult) is not worth it.
+        // Keccak-256 requests start at the beginning of both tables, even when FIPS 202
+        // claims appear first in the witness.
         builder.when_first_row().assert_zero(sponge_seq_id_head.clone());
         builder.when_first_row().assert_zero(chunk_seq_id_head.clone());
 
         // Activity -----------------------------------------------
-        // Binary, sticky-downward (matches chunk / sponge convention).
         builder.assert_bool(local[COL_ACT]);
         builder
             .when_transition()
@@ -317,15 +281,6 @@ impl LiftedAir<Felt, QuadFelt> for KeccakNodeAir {
         builder
             .when_transition()
             .assert_zero(act_next * (chunk_seq_id_head_next - chunk_seq_id_head - n_chunks));
-        // No Eidos chunks-absorption namespace continuity. Other Eidos
-        // callers (transcript-node hashing, the digest-chunks / keccak
-        // one-shots this chiplet drives, …) interleave with chunk-
-        // content absorptions, so `absorption_id_chunks` is *not*
-        // contiguous across keccak-node rows. The `ChunkChain` bus
-        // pins each row's `(chunk_seq_id_head, absorption_id_chunks)`
-        // pair to a real chunk-side chain head, which is what closes
-        // the FK — see the chunk chiplet's `absorption_id` column doc
-        // for the matching shared-namespace argument.
 
         // Phase 2: LogUp argument via the LogUp adapter.
         let mut lb = ConstraintLookupBuilder::new(builder, self);
@@ -465,7 +420,7 @@ where
                     sponge_seq_id: local[COL_SPONGE_SEQ_ID_HEAD].into(),
                     chunk_ptr: chunk_ptr_head,
                     len_bytes: len_bytes.clone(),
-                    is_shake: LB::Expr::ZERO,
+                    fips_op: LB::Expr::ZERO,
                     output_chunk_ptr: LB::Expr::ZERO,
                     output_len: LB::Expr::ZERO,
                     output_end: LB::Expr::ZERO,

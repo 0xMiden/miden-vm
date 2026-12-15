@@ -25,9 +25,8 @@ use miden_processor::{
 };
 
 use super::helpers::{
-    TRUNCATE_STACK_TO_OUTPUT_PROC, assert_precompile_witness_round_trips,
-    assert_sha3_512_unsupported, masm_store_felts, read_memory_felts, read_stack_felts,
-    run_precompile_program,
+    TRUNCATE_STACK_TO_OUTPUT_PROC, assert_precompile_witness_round_trips, assert_settled,
+    masm_store_felts, read_memory_felts, read_stack_felts, run_precompile_program,
 };
 
 const IN_PTR: u32 = 128;
@@ -523,12 +522,8 @@ fn cycle_hash_mem_source(module: &str, proc: &str, input: &[u8]) -> String {
 fn shake256_deferred_claims_settle_across_chunk_and_rate_boundaries() {
     use miden_core::deferred::{TRUE_DIGEST, fold_deferred_root};
     use miden_precompiles::fips202::{shake256, shake256_frame};
-    use miden_precompiles_stark::{
-        HashFunction, prover::prove_precompiles, verifier::verify_deferred,
-    };
 
-    let mut roots = Vec::new();
-    let mut witnesses = Vec::new();
+    let mut claims = Vec::new();
     for (input_len, output_len) in [
         (0, 0),
         (0, 1),
@@ -569,13 +564,9 @@ fn shake256_deferred_claims_settle_across_chunk_and_rate_boundaries() {
         let claim = Node::try_data(shake256_frame(input_len, output_len), chunks).unwrap();
         let expected_root = fold_deferred_root(TRUE_DIGEST, claim.digest());
         assert_eq!(execution.precompile_root(), expected_root);
-        roots.push(expected_root);
-        witnesses.push(execution.precompile_witness.unwrap());
+        claims.push((execution.precompile_witness.unwrap(), expected_root));
     }
-    let settlement = prove_precompiles(witnesses, HashFunction::Eidos).unwrap();
-    assert_eq!(settlement.roots, roots);
-    let batch_root = roots.into_iter().reduce(fold_deferred_root).unwrap();
-    verify_deferred(&settlement.proof, batch_root).unwrap();
+    assert_settled(claims);
 }
 
 #[test]
@@ -608,6 +599,7 @@ fn sha3_512_wrapper_registers_the_digest_across_chunk_and_rate_boundaries() {
     use miden_core::deferred::{TRUE_DIGEST, fold_deferred_root};
     use miden_precompiles::fips202::{Fips202Request, sha3_512};
 
+    let mut claims = Vec::new();
     for len in [0, 31, 32, 33, 64, 71, 72, 73, 144] {
         let input: Vec<_> = (0..len).map(|i| i as u8).collect();
         let stores = masm_store_felts(&bytes_to_packed_u32_elements(&input), IN_PTR);
@@ -632,8 +624,9 @@ fn sha3_512_wrapper_registers_the_digest_across_chunk_and_rate_boundaries() {
         let claim = Node::try_data(frame, [message, digest].concat()).unwrap();
         let root = fold_deferred_root(TRUE_DIGEST, claim.digest());
         assert_eq!(execution.precompile_root(), root);
-        assert_sha3_512_unsupported(execution.precompile_witness.unwrap());
+        claims.push((execution.precompile_witness.unwrap(), root));
     }
+    assert_settled(claims);
 }
 
 #[test]

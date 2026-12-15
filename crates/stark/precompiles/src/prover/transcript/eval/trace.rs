@@ -1,39 +1,18 @@
 //! Trace generation for the transcript eval chiplet.
 //!
-//! The transcript is built **explicitly** from [`Truthy`] and
-//! [`UintNode`] handles. A `Truthy` stands for a `Binding(hash, True)`
-//! claim — issued for a binding a downstream chip provides
-//! ([`issue_keccak`](TranscriptEvalRequires::issue_keccak) for the Keccak chip's
-//! `Binding(H_keccak, True)`), as a `ZERO_HASH` leaf
-//! ([`zero`](TranscriptEvalRequires::zero)), or by the `Is` predicate. A `UintNode` stands for a
-//! `Binding(hash, Uint, ptr, bound_ptr)` value — a transient uint leaf
-//! or an arithmetic op's result — consumed any number of times by
-//! further ops. [`record_and`](TranscriptEvalRequires::record_and) folds
-//! two `Truthy`s into an AND node by hashing `lhs || rhs` with the registered deferred-AND
-//! framing;
-//! [`uint_op`](TranscriptEvalRequires::uint_op) /
-//! [`record_is`](TranscriptEvalRequires::record_is) record the uint-op
-//! nodes, while EC create rows commit the selected `group_ptr` in the curve
-//! VALUE frame. Each recording entry drives its own Eidos absorption —
-//! and the uint entries their store / relation demand — through the
-//! `&mut` requires it takes, the keccak-node pattern.
+//! A [`Truthy`] handle represents a claim that can contribute to the public root. Hash
+//! chiplets supply such claims directly. The evaluation trace records zero leaves, equality
+//! checks and AND nodes. [`TranscriptEvalRequires::record_and`] hashes the two child digests
+//! in order under the deferred AND frame.
 //!
-//! Value nodes **intern by preimage**: a leaf keys on its (canonical)
-//! ptr, an op on `(op, child hashes)` — the structural DAG identity, so
-//! a re-requested node returns the existing shared-use handle (sharing
-//! rides `out_mult`) and lays no fresh row, compression, or relation op. Two
-//! nodes with one ptr but different hashes (a leaf and an op result
-//! that collide in value) stay distinct claims — that ptr-equality
-//! across hash-distinct nodes is exactly what `Is` proves.
+//! [`UintNode`] and [`EcNode`] represent intermediate values. Two expressions with different
+//! hashes can refer to the same stored value. An equality check binds both operands to the
+//! same store pointer.
 //!
-//! All handles are shared and counted: each recorded consumer edge increments its child's
-//! count, which becomes the provider row's `out_mult`. The designated truthy root must have
-//! no consumers; every other truthy claim must be consumed. Session additionally rejects
-//! unused value nodes. External Keccak, SHA-512, and SHA-256 claims carry their provider row in
-//! this same ledger, so Session can forward their final use counts before laying those traces.
-//!
-//! Row order is free (children flow over the bus), so the root sits at row 0 with
-//! `out_mult = 0`. Non-root zero leaves merge into one row with their summed consumer count.
+//! Each use of a handle increments its consumer count. For external hash claims, the session
+//! passes the counts to the corresponding providers before building their traces. For local
+//! nodes, lookups connect parents to children independently of row order. The root occupies
+//! row zero with no consumers. Other zero leaves share one row with the sum of their counts.
 
 use alloc::{collections::BTreeMap, vec::Vec};
 
@@ -282,7 +261,7 @@ enum ClaimKind {
     Truthy,
     Value,
     Keccak { row: u32 },
-    Shake { invocation: usize },
+    Fips202 { invocation: usize },
     Sha512 { invocation: u32 },
     Sha256 { invocation: u32 },
 }
@@ -293,11 +272,9 @@ enum ClaimKind {
 pub struct TranscriptEvalRequires {
     /// A handle's id indexes its consumer count and provider kind.
     claims: Vec<Claim>,
-    /// Zero leaves + AND / uint-leaf / uint-op nodes, in record order.
+    /// Nodes with their own evaluation rows, in recording order.
     nodes: Vec<EvalNode>,
-    /// Uint value-node interning (leaf + op), keyed by [`UintKey`] —
-    /// mirroring keccak's input-keyed dedup (a re-requested node collapses
-    /// onto one row; sharing rides `out_mult`).
+    /// Shared uint leaves and operations, keyed by their preimages.
     uint_dedup: BTreeMap<UintKey, UintNode>,
     /// EC value-node interning (create + binop + MSM claim), keyed by
     /// [`EcKey`].
@@ -910,15 +887,15 @@ impl TranscriptEvalRequires {
         Truthy { id, hash }
     }
 
-    pub(crate) fn shake_uses(&self) -> impl Iterator<Item = (usize, ProvideMult)> + '_ {
+    pub(crate) fn fips202_uses(&self) -> impl Iterator<Item = (usize, ProvideMult)> + '_ {
         self.claims.iter().filter_map(|claim| match claim.kind {
-            ClaimKind::Shake { invocation } => Some((invocation, claim.consumers)),
+            ClaimKind::Fips202 { invocation } => Some((invocation, claim.consumers)),
             _ => None,
         })
     }
 
-    pub(crate) fn issue_shake(&mut self, hash: EidosDigest, invocation: usize) -> Truthy {
-        let id = self.new_claim(ClaimKind::Shake { invocation });
+    pub(crate) fn issue_fips202(&mut self, hash: EidosDigest, invocation: usize) -> Truthy {
+        let id = self.new_claim(ClaimKind::Fips202 { invocation });
         Truthy { id, hash }
     }
 
@@ -981,14 +958,12 @@ impl TranscriptEvalRequires {
     }
 }
 
-/// Lay the eval chip's main trace, designating `root` (its hash is the
-/// transcript `public_root`, pinned at row 0). Panics if `root` is not a
-/// recorded node — a raw keccak handle has no eval row — or if any other
-/// issued `Truthy` is still unconsumed (a stray claim). Zero-consumer
-/// *value* nodes are laid dormant (`out_mult = 0`, balanced) — flagging
-/// them as bugs is the Session's policy
-/// ([`assert_no_stray_values`](TranscriptEvalRequires::assert_no_stray_values)),
-/// not this mechanism layer's.
+/// Writes the evaluation trace with `root` in row zero. The session checks for unused
+/// values separately via [`TranscriptEvalRequires::assert_no_stray_values`].
+///
+/// # Panics
+/// Panics unless `root` is an unconsumed evaluation node and every other truth claim has
+/// at least one consumer. A raw hash claim has no evaluation row.
 pub fn generate_trace(requires: TranscriptEvalRequires, root: Truthy) -> RowMajorMatrix<Felt> {
     let root_id = root.id;
     let public_root = root.hash;

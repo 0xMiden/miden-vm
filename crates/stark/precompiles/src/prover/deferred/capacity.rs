@@ -10,12 +10,11 @@ use miden_air_definitions::precompiles::{
 };
 use miden_core::deferred::{DataChunk, PrecompileWitness, PrecompileWitnessEntry, PreparedNode};
 use miden_precompiles::{
-    CurveOp, Keccak256Precompile, Sha256Precompile, Sha512Precompile,
-    fips202::shake256_frame_lengths,
+    CurveOp, Keccak256Precompile, Sha256Precompile, Sha512Precompile, fips202::Fips202Request,
 };
 
 use crate::prover::{
-    PrecompileProvingError, hash::keccak::sponge::trace::shake256_permutations,
+    PrecompileProvingError, hash::keccak::sponge::trace::fips202_permutations,
     primitives::byte_pair_lut::NUM_BYTE_PAIRS, relations::ProvideMult,
 };
 
@@ -33,9 +32,9 @@ pub(crate) const SESSION_BYTES: u64 =
 // Allow for eval/commitment caches and the uint/EC records of a fixed-size operation, including
 // collection slack. Variable hash and MSM recording demand is charged in addition to this.
 pub(crate) const IMPORT_BYTES_PER_NODE: u64 = 64 << 10;
-// Keccak retains 24 200-byte round states per 136 input bytes (about 35 bytes per input byte),
-// plus sponge/chunk/Eidos records and byte buffers. Growing the round-state vector can briefly
-// hold the old and new buffers. SHA-256 and SHA-512 retain less per input byte.
+// Each Keccak permutation records 24 states of 200 bytes plus sponge, chunk and Eidos data.
+// Growing the state vector can briefly retain both buffers. SHA-256 and SHA-512 need less
+// space per input byte.
 const IMPORT_BYTES_PER_HASH_BYTE: u64 = 192;
 // A 256-bit scalar can have 257 wNAF digits. Allow 16 KiB per digit for the ladder's EC/uint
 // records and tables, plus 1 KiB per digit and balanced-reduction level for copied term rows.
@@ -98,8 +97,10 @@ pub(super) fn import_bytes(prepared: &PreparedNode) -> Option<u64> {
             Sha256Precompile::decode_assert_frame(frame).expect("preparation validates hash frames")
         })
         .or_else(|| {
-            let (input_len, output_len) = shake256_frame_lengths(frame)?;
-            Some(shake256_permutations(input_len, output_len) * SPONGE_RATE_BYTES)
+            let request = Fips202Request::from_frame(frame)?;
+            // Reserve the same round and sponge storage per permutation for both rates
+            // and for SHAKE256 squeeze blocks.
+            Some(fips202_permutations(request) * SPONGE_RATE_BYTES)
         });
     if let Some(bytes) = hash_bytes {
         return IMPORT_BYTES_PER_NODE

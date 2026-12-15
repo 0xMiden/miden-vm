@@ -38,7 +38,7 @@ use rand_chacha::{
 
 use crate::{
     helpers::decode_exported_witness,
-    precompiles::helpers::{assert_sha3_512_unsupported, read_memory_felts},
+    precompiles::helpers::{assert_settled, read_memory_felts},
 };
 
 /// The caller's values below the public key. The entries must leave them as they found them.
@@ -109,6 +109,7 @@ fn ml_kem_encapsulate_matches_native_encapsulation() {
 /// the returned root because the entry leaves the caller's logged root unchanged.
 #[test]
 fn ml_kem_encapsulate_with_root_returns_the_claims_in_call_order() {
+    let mut batch = Vec::new();
     for set in ParameterSet::ALL {
         let suite = Suite::Fips;
         let (_, key, message) = prepare(set.k() as u64, set, suite);
@@ -156,8 +157,9 @@ fn ml_kem_encapsulate_with_root_returns_the_claims_in_call_order() {
         assert_eq!(claims, expected, "{set}: the claims of the exported graph");
         assert_eq!(joins, leaves.len() - 1, "{set}: the joins of the exported graph");
 
-        assert_sha3_512_unsupported(witness);
+        batch.push((witness, returned));
     }
+    assert_settled(batch);
 }
 
 /// Two calls use the same addresses in distinct contexts. The caller owns the word at the
