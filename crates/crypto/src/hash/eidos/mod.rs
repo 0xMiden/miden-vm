@@ -27,6 +27,7 @@ mod frame;
 mod framing;
 mod lmcs;
 mod primitive;
+pub mod xof;
 
 #[cfg(test)]
 mod tests;
