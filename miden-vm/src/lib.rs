@@ -46,6 +46,8 @@ pub use miden_processor::{
     field, serde, trace, utils,
 };
 pub use miden_prover::{PrecompileProvingError, Prover, ProverError, VmProvingError};
+#[cfg(feature = "masm")]
+pub use miden_verifier::MasmVerificationError;
 pub use miden_verifier::{
     PrecompileVerificationError, ProofSecurityParameters, ProvenSecurityReport, SecurityReport,
     StarkVerificationError, VerificationError, VerificationOutcome, Verifier,

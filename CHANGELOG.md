@@ -4,6 +4,7 @@
 
 #### Features
 
+- Added `Verifier::verify_masm` and `Verifier::verify_precompile_masm` to verify Eidos proofs in the processor with the `masm` feature.
 - Added `RocksDbStorage::recompute_counts` to repair stored leaf and entry counts ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
 - Restored `ProgramExecutor` for custom execution engines. Implement `prepare` to consume a configured `Processor` and `run` to execute it with a host. `FastProcessor` provides the default implementation ([#4316](https://github.com/0xMiden/miden-vm/pull/4316)).
 
