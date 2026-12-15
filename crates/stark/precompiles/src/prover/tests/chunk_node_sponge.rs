@@ -5,9 +5,11 @@ use std::{vec, vec::Vec};
 use miden_core::{
     Felt,
     crypto::hash::Keccak256,
+    deferred::Node,
     field::{PrimeCharacteristicRing, QuadFelt},
     utils::{Matrix, RowMajorMatrix, bytes_to_packed_u32_elements},
 };
+use miden_precompiles::fips202::shake256;
 use miden_stark::{
     air::{BaseAir, ConstraintDegrees},
     lookup::{
@@ -42,7 +44,7 @@ use crate::prover::{
     logup::{Challenges, NUM_LOGUP_VALUES, NUM_RANDOMNESS},
     primitives::byte_pair_lut::BytePairLutRequires,
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
-    session::Session,
+    session::{Session, Truthy},
     tests::{
         assert_same_rational_fold, log_quotient_degree, lookup_column_folds, lookup_fractions,
         sum_rational_folds,
@@ -72,8 +74,6 @@ fn all_suffix_offsets_match_keccak_and_close_the_chiplet_stack() {
 #[test]
 fn shake256_checks_both_length_boundaries_and_shares_the_round_table() {
     use miden_air_definitions::precompiles::hash::{chunk_node_sponge::shake, keccak::output};
-    use miden_core::deferred::Node;
-    use miden_precompiles::fips202::shake256;
 
     let mut session = Session::new();
     let (_, keccak) = session.keccak(&[0x1e; 137]);
@@ -98,12 +98,7 @@ fn shake256_checks_both_length_boundaries_and_shares_the_round_table() {
         (137, 1024),
     ] {
         let input: Vec<_> = (0..input_len).map(|i| i as u8).collect();
-        let output = shake256(&input, output_len as usize);
-        let input_chunks = Node::chunks_from_bytes(&input);
-        let output_chunks = Node::chunks_from_bytes(&output);
-        let chunks =
-            [input_chunks.payload().as_chunks(), output_chunks.payload().as_chunks()].concat();
-        claims.push(session.record_shake256(input_len, output_len, &chunks).unwrap());
+        claims.push(record_shake256(&mut session, &input, &shake256(&input, output_len)));
     }
     let root = session.assert_and_fold(claims);
     let expected_heights = session.trace_heights().unwrap();
@@ -152,6 +147,72 @@ fn shake256_checks_both_length_boundaries_and_shares_the_round_table() {
         bad.values[row * NUM_MAIN_COLS + shake::OUTPUT_OFFSET + output::COL_BYTES] += Felt::ONE;
         super::assert_local_rejects(ChunkNodeSpongeAir, &bad);
     }
+}
+
+#[test]
+fn shake256_trace_grows_when_output_needs_an_eighth_chunk() {
+    let input = [0xa5; 135];
+    // Both requests use one permutation. Five input chunks leave two slots for output.
+    for (output_len, expected_height) in [(64, 32), (65, 64)] {
+        let mut session = Session::new();
+        let claim = record_shake256(&mut session, &input, &shake256(&input, output_len));
+        let root = session.assert_and_fold([claim]);
+        assert_eq!(session.trace_heights().unwrap()[0], expected_height);
+        let traces = session.finish(root);
+        assert_eq!(traces.mains()[0].height(), expected_height);
+        traces.check();
+    }
+}
+
+#[test]
+fn shake256_binds_the_last_squeezed_byte_to_the_output_chunk() {
+    use crate::prover::{
+        hash::memory64::{CHUNK_ADDR_BASE, Memory64Msg},
+        logup::LookupMessage,
+        tests::bus_balance::session_stack_net,
+    };
+
+    let output = shake256(b"abc", 137);
+    let mut session = Session::new();
+    let claim = record_shake256(&mut session, b"abc", &output);
+    let root = session.assert_and_fold([claim]);
+    let traces = session.finish(root);
+    traces.check();
+
+    // One input chunk precedes five output chunks. Byte 136 starts the second squeeze
+    // block and occupies lane 1 of the last chunk. Its other seven bytes are padding.
+    let mains = traces.mains();
+    let mut main = mains[0].clone();
+    let row = chunk_node::CHUNK_ROWS[5];
+    let column = chunk_node::CHUNK_LATE_COLUMNS[chunk::COL_F_BEGIN + 2];
+    let limb = &mut main.values[row * NUM_MAIN_COLS + column];
+    let squeezed = Felt::from(output[136]);
+    let changed = Felt::from(output[136] ^ 1);
+    assert_eq!(*limb, squeezed);
+    *limb = changed;
+    super::check_local(ChunkNodeSpongeAir, &main);
+
+    let challenges = Challenges::new(
+        QuadFelt::from_u64(101),
+        QuadFelt::from_u64(103),
+        MAX_MESSAGE_WIDTH,
+        NUM_BUS_IDS,
+    );
+    let net = session_stack_net(&mains, &[(0, &main)], &challenges);
+    let address = Felt::from_u64(CHUNK_ADDR_BASE + 4 * 5 + 1);
+    for (lo, multiplicity) in [(squeezed, Felt::ONE), (changed, -Felt::ONE)] {
+        let message = Memory64Msg { addr: address, lo, hi: Felt::ZERO };
+        assert_eq!(net[&message.encode(&challenges)].0, multiplicity);
+    }
+}
+
+fn record_shake256(session: &mut Session, input: &[u8], output: &[u8]) -> Truthy {
+    let input_chunks = Node::chunks_from_bytes(input);
+    let output_chunks = Node::chunks_from_bytes(output);
+    let chunks = [input_chunks.payload().as_chunks(), output_chunks.payload().as_chunks()].concat();
+    session
+        .record_shake256(input.len() as u32, output.len() as u32, &chunks)
+        .unwrap()
 }
 
 #[test]
