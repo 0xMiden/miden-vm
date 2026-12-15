@@ -97,7 +97,6 @@ pub use sparse::{MastForestId, SparseMastForest, SparseMastForestBuilder, VisitK
 
 mod forest_read;
 pub use forest_read::MastForestRead;
-pub(crate) use forest_read::StoredContentKey;
 
 #[cfg(test)]
 mod tests;
@@ -1048,8 +1047,6 @@ pub enum MastForestError {
     NotAProcedureRoot(MastNodeId),
     #[error("requested procedure root {0:?} is external and has no local body")]
     ExternalProcedureRoot(MastNodeId),
-    #[error("external node digest {0} resolves to conflicting full nodes")]
-    ConflictingNodeDigestOnMerge(Word),
     #[error("cyclic dependency encountered while merging node {0:?}")]
     CyclicDependencyOnMerge(MastNodeId),
     #[error("digest is required for deserialization")]

@@ -14,7 +14,7 @@ use crate::{
     crypto::merkle::MerkleStore,
     mast::{
         CallNodeBuilder, DenseMastForestBuilder, DynNodeBuilder, ExternalNodeBuilder,
-        JoinNodeBuilder, LoopNodeBuilder, SplitNodeBuilder,
+        JoinNodeBuilder, LoopNodeBuilder, MastNodeContext, SplitNodeBuilder,
     },
     operations::Operation,
     program::{KernelDescriptor, Program},

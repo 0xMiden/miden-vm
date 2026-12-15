@@ -109,7 +109,7 @@ impl<'forest> MultiMastForestNodeIter<'forest> {
                 // the forest's number of nodes.
                 let node_id = MastNodeId::new_unchecked(node_idx as u32);
                 if !node.is_external() {
-                    non_external_nodes.insert(node.digest(), (forest_idx, node_id));
+                    non_external_nodes.entry(node.digest()).or_insert((forest_idx, node_id));
                 }
             }
         }

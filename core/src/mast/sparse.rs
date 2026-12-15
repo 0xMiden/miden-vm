@@ -659,7 +659,6 @@ mod tests {
             JoinNodeBuilder, LoopNodeBuilder, MastForestRead, SplitNodeBuilder,
         },
         operations::Operation,
-        serde::{Deserializable, Serializable},
     };
 
     #[test]
@@ -885,55 +884,47 @@ mod tests {
         }
     }
 
-    /// Equal procedure digests must map to one dense ID even when assertion codes differ. A child
-    /// of the discarded body survives if it is a retained root or another replay component uses it.
+    /// External nodes and digest-only entries with the same digest coalesce into one dense ID,
+    /// preferring a full local procedure body when one is present.
     #[test]
-    fn dense_conversion_selects_one_body_or_external_per_procedure_digest() {
+    fn dense_conversion_coalesces_external_and_digest_entries_by_digest() {
         let mut source = MastForest::new();
-        let mut add_assert = |code| {
-            BasicBlockNodeBuilder::new(vec![Operation::Assert(Felt::from_u32(code))])
-                .add_to_forest(&mut source)
-                .unwrap()
-        };
-        let first_block = add_assert(1);
-        let second_block = add_assert(2);
-        let first = LoopNodeBuilder::new(first_block).add_to_forest(&mut source).unwrap();
-        let digest = source[first].digest();
+        let body_block = BasicBlockNodeBuilder::new(vec![Operation::Assert(Felt::from_u32(1))])
+            .add_to_forest(&mut source)
+            .unwrap();
+        let helper = LoopNodeBuilder::new(body_block).add_to_forest(&mut source).unwrap();
+        let digest = source[helper].digest();
         let external = ExternalNodeBuilder::new(digest).add_to_forest(&mut source).unwrap();
         let caller = CallNodeBuilder::new(external).add_to_forest(&mut source).unwrap();
-        let second = LoopNodeBuilder::new(second_block).add_to_forest(&mut source).unwrap();
-        let main = JoinNodeBuilder::new([first, second]).add_to_forest(&mut source).unwrap();
-        for id in [second, main, caller, first] {
+        let main = JoinNodeBuilder::new([helper, external]).add_to_forest(&mut source).unwrap();
+        for id in [main, caller, helper] {
             source.make_root(id);
         }
-        assert_eq!(source[second].digest(), digest);
-        assert_ne!(source[first_block], source[second_block]);
 
-        for (roots, known, chosen_block) in [
-            (vec![main, caller], false, Some(first_block)),
-            (vec![main, caller], true, None),
-            (vec![second, caller, main], true, Some(second_block)),
-        ] {
-            let sparse =
-                SparseMastForest::from_procedure_roots_with_externals(&source, &roots, |d| {
-                    known && d == digest
-                })
-                .unwrap();
+        // When `helper` is included in full, `external` coalesces to `helper`.
+        // When `helper` is marked known (digest-only), `helper` and `external` coalesce to one
+        // `External` node.
+        for known in [false, true] {
+            let sparse = SparseMastForest::from_procedure_roots_with_externals(
+                &source,
+                &[main, caller],
+                |d| known && d == digest,
+            )
+            .unwrap();
             let (dense, ids) = sparse.to_mast_forest_with_externals().unwrap();
-            let representative = ids[&first];
-            assert_eq!(ids[&second], representative);
+            let representative = ids[&helper];
             assert_eq!(ids[&external], representative);
             assert_eq!(dense[ids[&caller]].unwrap_call().callee(), representative);
             assert_eq!(dense[ids[&main]].unwrap_join().first(), representative);
             assert_eq!(dense[ids[&main]].unwrap_join().second(), representative);
             assert_eq!(dense[ids[&main]].digest(), source[main].digest());
             assert_eq!(dense[ids[&caller]].digest(), source[caller].digest());
-            if let Some(block) = chosen_block {
+            if !known {
                 assert_eq!(dense.num_nodes(), 4);
                 assert_eq!(dense.num_procedures(), 3);
                 assert_eq!(dense.find_procedure_root(digest), Some(representative));
-                assert_eq!(dense[representative].unwrap_loop().body(), ids[&block]);
-                assert_eq!(dense[ids[&block]], source[block]);
+                assert_eq!(dense[representative].unwrap_loop().body(), ids[&body_block]);
+                assert_eq!(dense[ids[&body_block]], source[body_block]);
             } else {
                 assert_eq!(dense.num_nodes(), 3);
                 assert_eq!(dense.num_procedures(), 2);
@@ -941,37 +932,53 @@ mod tests {
                 assert_eq!(dense[representative].unwrap_external().digest(), digest);
             }
         }
+    }
 
-        // A separate replay component can still use a descendant of the discarded body.
-        let detached = CallNodeBuilder::new(second_block).add_to_forest(&mut source).unwrap();
-        let mut replay = SparseMastForestBuilder::new(Arc::new(source.clone()));
-        for id in [first_block, second_block, first, second, detached] {
-            replay.record_visit(id, VisitKind::FullVisit);
+    /// When an unmerged forest carries two full procedures with the same digest, dense conversion
+    /// retains both bodies and resolves external and digest-only references to the lower-ID body.
+    #[test]
+    fn dense_conversion_retains_duplicate_full_roots_and_aliases_opaques_to_lowest_id() {
+        let mut source = MastForest::new();
+        let first_block = BasicBlockNodeBuilder::new(vec![Operation::Assert(Felt::from_u32(1))])
+            .add_to_forest(&mut source)
+            .unwrap();
+        let second_block = BasicBlockNodeBuilder::new(vec![Operation::Assert(Felt::from_u32(2))])
+            .add_to_forest(&mut source)
+            .unwrap();
+        let first = LoopNodeBuilder::new(first_block).add_to_forest(&mut source).unwrap();
+        let second = LoopNodeBuilder::new(second_block).add_to_forest(&mut source).unwrap();
+        let digest = source[first].digest();
+        assert_eq!(source[second].digest(), digest);
+        assert_ne!(source[first_block], source[second_block]);
+
+        let external = ExternalNodeBuilder::new(digest).add_to_forest(&mut source).unwrap();
+        let opaque_target = ExternalNodeBuilder::new(digest).add_to_forest(&mut source).unwrap();
+        let ext_caller = CallNodeBuilder::new(external).add_to_forest(&mut source).unwrap();
+        let digest_caller = CallNodeBuilder::new(opaque_target).add_to_forest(&mut source).unwrap();
+        for id in [second, first, ext_caller, digest_caller] {
+            source.make_root(id);
         }
-        let replay = SparseMastForest::read_from_bytes(&replay.finalize().to_bytes()).unwrap();
-        let (dense, ids) = replay.to_mast_forest_with_externals().unwrap();
-        assert_eq!(ids[&second], ids[&first]);
-        assert_eq!(dense[ids[&first]].unwrap_loop().body(), ids[&first_block]);
-        assert_eq!(dense[ids[&detached]].unwrap_call().callee(), ids[&second_block]);
+
+        let mut builder = SparseMastForestBuilder::new(Arc::new(source.clone()));
+        for id in [first_block, second_block, first, second, external, ext_caller, digest_caller] {
+            builder.record_visit(id, VisitKind::FullVisit);
+        }
+        builder.record_visit(opaque_target, VisitKind::DigestOnly);
+        let sparse = builder.finalize();
+
+        let (dense, ids) = sparse.to_mast_forest_with_externals().unwrap();
+        assert_ne!(ids[&first], ids[&second]);
         assert_ne!(ids[&first_block], ids[&second_block]);
+        assert_eq!(dense[ids[&first]].unwrap_loop().body(), ids[&first_block]);
+        assert_eq!(dense[ids[&second]].unwrap_loop().body(), ids[&second_block]);
+        assert_eq!(dense[ids[&first_block]], source[first_block]);
+        assert_eq!(dense[ids[&second_block]], source[second_block]);
 
-        // From main, only the discarded body reaches second_block. Once it is a procedure
-        // in its own right, keeping it in full makes it a dense root.
-        source.make_root(second_block);
-        let child_digest = source[second_block].digest();
-        for known in [false, true] {
-            let sparse =
-                SparseMastForest::from_procedure_roots_with_externals(&source, &[main], |d| {
-                    known && d == child_digest
-                })
-                .unwrap();
-            let restored = SparseMastForest::read_from_bytes(&sparse.to_bytes()).unwrap();
-            let (dense, ids) = restored.to_mast_forest_with_externals().unwrap();
-            assert_eq!(ids[&first], ids[&second]);
-            assert_eq!(dense[ids[&first]].unwrap_loop().body(), ids[&first_block]);
-            assert_eq!(ids.contains_key(&second_block), !known);
-            assert_eq!(dense.find_procedure_root(child_digest), ids.get(&second_block).copied());
-        }
+        // Both the External node and the digest-only entry resolve to the lower-ID full procedure.
+        assert_eq!(ids[&external], ids[&first]);
+        assert_eq!(ids[&opaque_target], ids[&first]);
+        assert_eq!(dense[ids[&ext_caller]].unwrap_call().callee(), ids[&first]);
+        assert_eq!(dense[ids[&digest_caller]].unwrap_call().callee(), ids[&first]);
     }
 
     /// A replayed call needs at least its target's digest for dense conversion. A separately
