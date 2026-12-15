@@ -1,5 +1,14 @@
+use {
+    AUXILIARY_POW_BITS_OFFSET,
+    EXPLICIT_SCHEDULE_OFFSET,
+    LOG_TRACE_LENGTH_OFFSET,
+    NUM_COMPOSED_CONSTRAINTS_OFFSET,
+    NUM_LOOKUP_BOUNDARY_TERMS_OFFSET,
+    PROOF_LAYOUT_OFFSET,
+} from miden::core::stark::constants
 use miden::core::stark::security_descriptor
 use miden::core::stark::types
+
 # Shared Q16 constants for the MVM and PVM conjectured security estimators.
 # Eidos samples each quadratic-extension challenge from a set of size 2^126. Polynomial
 # root-counting bounds use that support; the FRI query rate uses the full extension-field size.
@@ -71,6 +80,45 @@ proc deep_security_level(n: u32, log_height: u8, deep_pow_bits: u8) -> u32
     push.DEEP_FIELD_BASE_BITS swap sub
     swap sub swap add
     push.SECURITY_CAP_BITS u32min
+end
+
+#! Opens the descriptor and checks the grinding modes supported by both estimators.
+#! The caller provides a 36-felt local buffer. Locals start on
+#! a word boundary. Rounding the address of the second word down to an Eidos block boundary
+#! selects either the first or the second word, leaving room for all 32 descriptor felts.
+#! Inputs: [second_word, commitment(4), ...]
+#! Outputs: [layout, descriptor, ...]
+proc open_descriptor(
+    second_word: ptr<word>,
+    commitment: types::Digest,
+) -> (u32, ptr<types::SecurityDescriptor>)
+    push.0xfffffff8 u32and
+    dup movdn.5 movdn.4
+    # => [commitment(4), descriptor, descriptor, ...]
+    exec.security_descriptor::open
+
+    # The flag distinguishes uniform grinding from an explicit schedule even at zero folds.
+    dup add.EXPLICIT_SCHEDULE_OFFSET mem_load
+    assertz.err="explicit fold schedules are unsupported"
+    padw dup.4 add.AUXILIARY_POW_BITS_OFFSET mem_loadw_le
+    assertz.err="lookup grinding must be zero"
+    assertz.err="constraint composition grinding must be zero"
+    assertz.err="OOD grinding must be zero"
+    drop  # The verifier sets schedule_len to zero for uniform grinding.
+
+    dup add.PROOF_LAYOUT_OFFSET mem_load
+end
+
+#! Appends the lookup inputs from the last word of the authenticated descriptor.
+#! Inputs: [descriptor, width, ...]
+#! Outputs: [width, boundary_terms, fractions_per_row, log_height, ...]
+proc load_lookup_inputs(
+    descriptor: ptr<types::SecurityDescriptor>,
+    width: u32,
+) -> (u32, u32, u32, u32)
+    padw movup.4 add.NUM_LOOKUP_BOUNDARY_TERMS_OFFSET mem_loadw_le
+    # => [boundary_terms, fractions_per_row, log_height, layout, width, ...]
+    movup.3 drop movup.3
 end
 
 #! Computes a proof's conjectured security level from the descriptor commitment returned by the
@@ -152,10 +200,11 @@ end
 #!
 #! # Contract
 #!
-#! The input must be the digest returned by a successful MVM or PVM recursive verifier. The
-#! estimator opens the committed descriptor from the advice map before using its fields.
+#! The caller must supply the digest returned by a successful MVM or PVM recursive verifier.
+#! The estimator authenticates all 32 felts and relies on the verifier to set the fixed FRI
+#! geometry, uniform schedule length, layout-specific rate slack and zero padding. It checks
+#! that it supports the layout and grinding mode before applying the arithmetic bounds.
 #!
-#! Every descriptor field is checked against the estimator envelope before it is used or discarded.
 #! The lower bounds on height and the lookup coefficient support the proof that the other terms
 #! cannot determine the result.
 #! The upper bounds on height, coefficient, and boundary terms keep the arithmetic in range, and
@@ -174,49 +223,56 @@ end
 #! Outputs: [level, ...]
 #!
 #! Invocation: exec
+@locals(36)
 pub proc compute_conjectured_security_level(commitment: types::Digest) -> u32
-    exec.security_descriptor::open
+    locaddr.4 exec.open_descriptor
     exec.grade_conjectured_descriptor
 end
 
 #! Grades the authenticated fields. Both estimator entry points open the descriptor once.
-#! Inputs: [layout, lookup_pow_bits, composed, degree, num_deep_terms, width, boundary_terms,
-#!          fractions_per_row, log_height, num_queries, query_pow, deep_pow, folding_pow, ...]
+#! Inputs: [layout, descriptor, ...]
 #! Outputs: [level, ...]
-proc grade_conjectured_descriptor
+proc grade_conjectured_descriptor(layout: u32, descriptor: ptr<types::SecurityDescriptor>) -> u32
+    padw dup.5 add.NUM_COMPOSED_CONSTRAINTS_OFFSET mem_loadw_le
+    # => [composed, degree, num_deep_terms, width, layout, descriptor, ...]
+
     # Check the estimator envelope for the u32 fields supplied by a successful MVM or PVM
     # verifier. These comparisons do not establish the u32 ranges themselves.
-    # The recursive verifiers require zero difficulty before the auxiliary (lookup) challenges.
-    movdn.4
-    # => [lookup_pow_bits, composed, degree, num_deep_terms, layout, width, ...]
-    assertz.err="lookup grinding must be zero"
     dup eq.0 assertz.err="num_composed_constraints must be positive"
     u32lte.MAX_COMPOSED_CONSTRAINTS assert.err="num_composed_constraints exceeds the estimator envelope"
     u32lte.MAX_CONSTRAINT_DEGREE assert.err="max_constraint_degree exceeds the estimator envelope"
     dup eq.0 assertz.err="num_deep_terms must be positive"
     dup u32lte.MAX_DEEP_TERMS assert.err="num_deep_terms exceeds the estimator envelope"
-    swap dup eq.2
+    dup.3 add.LOG_TRACE_LENGTH_OFFSET mem_load
+    dup u32gte.MIN_LOG_HEIGHT assert.err="log trace height below the estimator envelope"
+    movup.3
+    # => [layout, log_height, num_deep_terms, width, descriptor, ...]
+    dup eq.2
     if.true
         drop
-        dup.4 u32lte.BLINDED_MAX_LOG_HEIGHT assert.err="blinded log trace height exceeds the estimator envelope"
-        add.1 push.BLINDED_BITS_PER_QUERY_FP
+        dup u32lte.BLINDED_MAX_LOG_HEIGHT assert.err="blinded log trace height exceeds the estimator envelope"
+        swap add.1 swap push.BLINDED_BITS_PER_QUERY_FP
     else
         assertz.err="unsupported security descriptor layout"
+        dup u32lte.MAX_LOG_HEIGHT assert.err="log trace height exceeds the estimator envelope"
         push.BITS_PER_QUERY_FP
     end
-    movdn.9
-    # => [num_deep_terms, width, boundary_terms, fractions_per_row, log_height,
-    #     num_queries, query_pow, deep_pow, folding_pow, bits_per_query_fp, ...]
-    movup.8 u32lte.MAX_POW_BITS assert.err="folding_pow_bits exceeds the estimator envelope"
-    dup.7 u32lte.MAX_POW_BITS assert.err="deep_pow_bits exceeds the estimator envelope"
-    # => [num_deep_terms, max_message_width, boundary_terms, fractions_per_row, log_height,
-    #     num_queries, query_pow, deep_pow, ...]
-    dup dup.5 dup.9 swap movup.2 exec.deep_security_level
-    # => [deep_level, num_deep_terms, max_message_width, boundary_terms, fractions_per_row,
-    #     log_height, num_queries, query_pow, deep_pow, ...]
-    movdn.8 drop movup.6 drop
-    # => [max_message_width, boundary_terms, fractions_per_row, log_height, num_queries,
-    #     query_pow, deep_level, ...]
+    # => [bits_per_query_fp, log_height, num_deep_terms, width, descriptor, ...]
+
+    # The lookup round caps the result at 111 bits, so the query term needs no field cap.
+    padw dup.8 mem_loadw_le
+    # => [num_queries, query_pow, deep_pow, folding_pow, bits_per_query_fp, log_height,
+    #     num_deep_terms, width, descriptor, ...]
+    dup u32lte.MAX_NUM_QUERIES assert.err="num_queries exceeds the estimator envelope"
+    dup.1 u32lte.MAX_POW_BITS assert.err="query_pow_bits exceeds the estimator envelope"
+    movup.4 mul u32shr.FP_SHIFT add
+    movup.2 u32lte.MAX_POW_BITS assert.err="folding_pow_bits exceeds the estimator envelope"
+    swap dup u32lte.MAX_POW_BITS assert.err="deep_pow_bits exceeds the estimator envelope"
+    # => [deep_pow, query_level, log_height, num_deep_terms, width, descriptor, ...]
+    movup.2 movup.3 exec.deep_security_level u32min
+    # => [min(query, deep), width, descriptor, ...]
+    swap.2 exec.load_lookup_inputs
+    # => [width, boundary_terms, fractions_per_row, log_height, min(query, deep), ...]
 
     # A = (max_message_width + 2) * fractions_per_row. Each factor is bounded before the
     # multiplication, so the product is at most 2^32 and remains below the field modulus. The
@@ -226,51 +282,42 @@ proc grade_conjectured_descriptor
     dup u32lte.MAX_LOOKUP_COEFFICIENT assert.err="lookup message width exceeds the estimator envelope"
     dup.2 u32lte.MAX_LOOKUP_COEFFICIENT assert.err="lookup fractions exceed the estimator envelope"
     dup.1 u32lte.MAX_BOUNDARY_TERMS assert.err="boundary terms exceed the estimator envelope"
-    dup.3 dup u32gte.MIN_LOG_HEIGHT assert.err="log trace height below the estimator envelope"
-    u32lte.MAX_LOG_HEIGHT assert.err="log trace height exceeds the estimator envelope"
     dup.2 mul
     dup u32gte.MIN_LOOKUP_COEFFICIENT assert.err="lookup coefficient below the estimator envelope"
     dup u32lte.MAX_LOOKUP_COEFFICIENT assert.err="lookup coefficient exceeds the estimator envelope"
-    # => [A, boundary_terms, fractions_per_row, log_height, num_queries, query_pow, ...]
+    # => [A, boundary_terms, fractions_per_row, log_height, min(query, deep), ...]
 
     # Compute the boundary correction while retaining the height, then split it into whole and
     # fractional Q16 parts.
     movdn.3 exec.lookup_boundary_correction
     u32divmod.FP_ONE
     movup.3
-    # => [A, r_f, r_w, log_height, num_queries, query_pow, ...]
+    # => [A, r_f, r_w, log_height, min(query, deep), ...]
 
     # q = ceil(log2(A)) = 32 - clz(A - 1), and g = 2^q - A.
     dup sub.1 u32clz push.32 swap sub
     dup pow2 dup movup.3 sub
-    # => [g, P, q, r_f, r_w, log_height, num_queries, query_pow, ...]
+    # => [g, P, q, r_f, r_w, log_height, min(query, deep), ...]
 
     # Slack lower bound b = floor(LOG2_E_FP * g / P) + floor(t1 * g / (2 * P)).
     dup mul.LOG2_E_FP dup.2 u32div
     dup dup.2 mul
     movup.3 mul.2 u32div
     add
-    # => [b, g, q, r_f, r_w, log_height, num_queries, query_pow, ...]
+    # => [b, g, q, r_f, r_w, log_height, min(query, deep), ...]
 
     # Borrow one bit when the lower bound on slack cannot cover the fractional correction.
     dup.3 u32lt
     swap drop
     movup.2 drop
-    # => [borrow, q, r_w, log_height, num_queries, query_pow, ...]
+    # => [borrow, q, r_w, log_height, min(query, deep), ...]
 
     # base = 126 - q - height - r_w. The envelope gives base >= 12; the local assertion
     # also prevents underflow when subtracting the one-bit borrow.
     push.CHALLENGE_SAMPLE_BITS movup.2 sub movup.3 sub movup.2 sub
     dup u32gte.1 assert.err="lookup correction exceeds the estimator envelope"
     swap sub
-    # => [lookup, num_queries, query_pow, deep_level, bits_per_query_fp, ...]
-
-    # FRI queries. The lookup round is at most 111 bits inside the envelope, so neither this
-    # term nor the final minimum needs the collision/field cap. Validate and consume both inputs.
-    dup.1 u32lte.MAX_NUM_QUERIES assert.err="num_queries exceeds the estimator envelope"
-    dup.2 u32lte.MAX_POW_BITS assert.err="query_pow_bits exceeds the estimator envelope"
-    movdn.2 movup.4 mul u32shr.FP_SHIFT add
-    u32min
+    # => [lookup, min(query, deep), ...]
     u32min
     # => [level, ...]
 end
@@ -357,7 +404,8 @@ end
 #! It assumes log blowup 3, log folding arity 2, final degree log 7, two OOD points,
 #! and a 125-bit challenge support, as in the native proven report.
 #!
-#! The conjectured procedure validates the descriptor and supplies a cap K on both regimes.
+#! The caller must supply a successful verifier's digest. The same verifier guarantees and
+#! arithmetic bounds apply as for conjectured security, which supplies a cap K on both regimes.
 #! Within the envelope K is below the UDR composition, OOD, and folding terms, so UDR needs only
 #! its query and batching terms; reaching K or that batching bound skips LDR. LDR evaluates
 #! every round. Its composition, OOD, and lookup terms pay the list size `L+=(2m+1)*sqrt(2)`.
@@ -367,23 +415,22 @@ end
 #! binary search over whole-bit levels finds the best integer m. Rounding is conservative, and
 #! for deployed shapes the result is at most one bit below native.
 #!
-#! Unsupported descriptors trap. Caller stack values and memory are preserved.
+#! Unsupported layouts and grinding modes trap. Caller stack values and memory are preserved.
 #!
 #! Inputs: [descriptor_commitment(4), ...]
 #! Outputs: [level, ...]
 #! Invocation: exec
-@locals(25)
+@locals(64)
 pub proc compute_proven_security_level(commitment: types::Digest) -> u32
-    exec.security_descriptor::open
+    # Scratch occupies locals 0..25. The aligned descriptor fits in locals 28..64.
+    locaddr.32 exec.open_descriptor
     assertz.err="proven security is unsupported for blinded proofs"
-    # Validate a stack copy. The last input stays as the result's placeholder, so dropping
-    # below the minimum stack depth adds no output padding.
-    repeat.12
-        dup.11
-    end
-    push.0 exec.grade_conjectured_descriptor mul.FP_ONE loc_store.12
-    drop loc_store.1 drop loc_store.3
-    # => [max_message_width, boundary_terms, fractions_per_row, log_height, ...]
+    dup push.0 exec.grade_conjectured_descriptor mul.FP_ONE loc_store.12
+    padw dup.4 add.NUM_COMPOSED_CONSTRAINTS_OFFSET mem_loadw_le
+    loc_store.1 drop loc_store.3
+    # => [width, descriptor, ...]
+    dup.1 exec.load_lookup_inputs
+    # => [width, boundary_terms, fractions_per_row, log_height, descriptor, ...]
 
     # Lookup before its list-size loss: 125.5 - U(A) - h - R, with the half bit from L+. It
     # exceeds U(2M+1)+1/2 by over four bits, so the list-scaled subtractions cannot underflow.
@@ -393,6 +440,9 @@ pub proc compute_proven_security_level(commitment: types::Digest) -> u32
     movup.2 add dup.1 mul.FP_ONE add
     push.PROVEN_LOOKUP_BASE_FP swap sub loc_store.2
     loc_store.7
+    padw movup.4 mem_loadw_le
+    # => [num_queries, query_pow, deep_pow, folding_pow, ...]
+    # Retain the last input as a result slot at minimum stack depth.
     loc_store.15 mul.FP_ONE loc_store.16 loc_store.10 dup loc_store.11
     loc_load.7 pow2 loc_store.17
 

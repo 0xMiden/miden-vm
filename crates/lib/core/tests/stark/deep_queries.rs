@@ -139,7 +139,7 @@ pub(super) fn check_vm_queries(source: &str) {
         config::EIDOS_PREPROCESSED_COMMITMENT,
     );
     let data = generate_advice_inputs(super::vm_verify_proof_root(), &proof, &claim).unwrap();
-    super::run_recursive_verifier(&data);
+    super::run_recursive_verifier(&data, &proof, &claim);
     let test = build_test!(
         &super::vm_verify_proof_program(),
         &data.initial_stack(),

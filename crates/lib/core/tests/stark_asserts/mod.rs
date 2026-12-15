@@ -172,13 +172,15 @@ fn init_seed_trace_length_too_large_has_message() {
     let source = "
         use {RELATION_DIGEST_PTR, LOG_TRACE_LENGTH_PTR} from miden::core::stark::constants
         use miden::core::stark::random_coin
+        use miden::core::stark::utils
         begin
+            exec.utils::load_security_params
             push.32 mem_store.LOG_TRACE_LENGTH_PTR
             push.0.0.0.0 mem_storew_le.RELATION_DIGEST_PTR dropw
             exec.random_coin::init_seed
         end
     ";
-    let test = build_test!(source, &[]);
+    let test = build_test!(source, &[], &[27, 0, 0, 0]);
     expect_assert_error_message!(test);
 }
 
@@ -189,21 +191,17 @@ fn check_pow_invalid_has_message() {
     // The advice nonce (0) will fail the PoW check.
     let source = "
         use miden::core::stark::random_coin
-        use {DEEP_POW_BITS_PTR, FOLDING_POW_BITS_PTR} from miden::core::stark::constants
-        use {NUM_QUERIES_PTR, QUERY_POW_BITS_PTR} from miden::core::stark::constants
+        use miden::core::stark::utils
         use {RELATION_DIGEST_PTR, LOG_TRACE_LENGTH_PTR} from miden::core::stark::constants
         begin
-            push.27 mem_store.NUM_QUERIES_PTR
-            push.16 mem_store.QUERY_POW_BITS_PTR
-            push.0  mem_store.DEEP_POW_BITS_PTR
-            push.16 mem_store.FOLDING_POW_BITS_PTR
+            exec.utils::load_security_params
             push.10 mem_store.LOG_TRACE_LENGTH_PTR
             push.0.0.0.0 mem_storew_le.RELATION_DIGEST_PTR dropw
             exec.random_coin::init_seed
             exec.random_coin::check_query_pow
         end
     ";
-    let advice_stack = &[0_u64];
+    let advice_stack = &[27_u64, 16, 0, 16, 0];
     let test = build_test!(source, &[], advice_stack);
     expect_assert_error_message!(test);
 }

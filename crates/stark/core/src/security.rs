@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use miden_core::{
     Felt,
-    field::{BasedVectorSpace, PrimeField64, QuadFelt, TwoAdicField},
+    field::{BasedVectorSpace, PrimeCharacteristicRing, PrimeField64, QuadFelt, TwoAdicField},
     proof::HashFunction,
 };
 pub use p3_security::budget::{AirShape, InstanceShape, LookupShape, SecurityReport, SecurityTerm};
@@ -23,7 +23,7 @@ use crate::{
     pcs::{PcsParams, fri::fold::FriFold},
 };
 
-/// Transcript parameters used to grade a verified proof.
+/// Protocol parameters bound by the transcript and used to grade a verified proof.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProtocolParams {
     /// Log2 of the LDE blowup factor.
@@ -46,9 +46,53 @@ pub struct ProtocolParams {
     pub deep_pow_bits: u32,
     /// Grinding before each FRI folding challenge, starting with the first fold.
     pub folding_grinding: FoldingGrinding,
+    /// Exact rate-slack numerator and denominator absorbed before FRI rounding.
+    pub rate_slack: (u8, u8),
 }
 
 impl ProtocolParams {
+    /// Encodes the protocol parameters in Fiat-Shamir order for every Miden challenger.
+    ///
+    /// The twelve-felt header binds the PCS geometry and grinding settings. An explicit
+    /// schedule sets the uniform difficulty to zero and appends all configured entries,
+    /// including unused rounds. Its flag distinguishes an empty schedule from uniform grinding.
+    ///
+    /// Ordinary proofs end after the schedule. Blinded proofs append the packed rate slack
+    /// and enough zeros to complete its eight-felt Eidos block. The exact fraction matters
+    /// even when two fractions give the same rounded coefficient bound.
+    pub fn to_elements(&self) -> impl Iterator<Item = Felt> + '_ {
+        use miden_crypto::hash::eidos::BLOCK_LEN;
+
+        let explicit = self.folding_grinding.per_round_bits();
+        let entries = explicit.unwrap_or_default();
+        let header = [
+            Felt::from_u32(self.num_queries),
+            Felt::from_u32(self.query_pow_bits),
+            Felt::from_u32(self.deep_pow_bits),
+            Felt::from_u32(self.folding_grinding.uniform_bits().unwrap_or(0) as u32),
+            Felt::from_u32(self.log_blowup),
+            Felt::from_u32(self.log_final_degree),
+            Felt::ONE.mul_2exp_u64(u64::from(self.log_folding_arity)),
+            Felt::from_u32(u32::from(explicit.is_some())),
+            Felt::from_u32(self.lookup_pow_bits),
+            Felt::from_u32(self.composition_pow_bits),
+            Felt::from_u32(self.ood_pow_bits),
+            Felt::from_u32(entries.len() as u32),
+        ];
+        let (num, den) = self.rate_slack;
+        let mut suffix = [Felt::ZERO; BLOCK_LEN];
+        let suffix_len = if num == 0 {
+            0
+        } else {
+            suffix[0] = Felt::from_u16(u16::from_be_bytes([num, den]));
+            BLOCK_LEN - (header.len() + entries.len()) % BLOCK_LEN
+        };
+        header
+            .into_iter()
+            .chain(entries.iter().copied().map(Felt::from_u8))
+            .chain(suffix.into_iter().take(suffix_len))
+    }
+
     fn num_rounds(&self, log_height: u32) -> Option<usize> {
         let fold = FriFold::new(u8::try_from(self.log_folding_arity).ok()?)?;
         fold.num_rounds(log_height, self.log_final_degree)
@@ -367,6 +411,7 @@ pub fn protocol_params(params: &PcsParams, grinding: &GrindingSchedule) -> Proto
         ood_pow_bits: grinding.ood() as u32,
         deep_pow_bits: pcs.deep() as u32,
         folding_grinding: *pcs.folding(),
+        rate_slack: params.rate_slack(),
     }
 }
 
@@ -721,6 +766,35 @@ mod tests {
             },
             num_ood_points: 2,
             num_lookup_boundary_terms: 0,
+        }
+    }
+
+    #[test]
+    fn protocol_elements_preserve_long_schedules_and_exact_slack() {
+        let pcs = PcsParams::new(3, 2, 7, 29).unwrap();
+        let first = pcs.with_rate_slack(1, 8).unwrap();
+        let second = pcs.with_rate_slack(2, 16).unwrap();
+        assert_eq!(fri_degree_slack(&first, 16), fri_degree_slack(&second, 16));
+
+        // Eleven entries fit the recursive record. Native transcripts bind up to 63.
+        for (entries, padded_len) in [(&[3; 11][..], 24), (&[7; 63][..], 80)] {
+            let folding = FoldingGrinding::per_round(entries).unwrap();
+            let grinding = GrindingSchedule::from_pcs(PcsGrinding::new(11, folding, 13).unwrap());
+            let mut expected = [29, 13, 11, 0, 3, 7, 4, 1, 0, 0, 0, entries.len() as u32]
+                .map(Felt::from_u32)
+                .to_vec();
+            expected.extend(entries.iter().copied().map(Felt::from_u8));
+            let elements = |params: &PcsParams| {
+                protocol_params(params, &grinding).to_elements().collect::<Vec<_>>()
+            };
+            assert_eq!(elements(&pcs), expected);
+
+            for (params, packed) in [(first, 0x0108), (second, 0x0210)] {
+                let mut blinded = expected.clone();
+                blinded.push(Felt::from_u16(packed));
+                blinded.resize(padded_len, Felt::ZERO);
+                assert_eq!(elements(&params), blinded);
+            }
         }
     }
 

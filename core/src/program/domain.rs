@@ -121,10 +121,10 @@ miden_crypto::eidos_domain_registry! {
             }
             pub SECURITY_DESCRIPTOR: SecurityDescriptorDomain {
                 local_id: 0x000e,
-                version: DomainVersion::numbered(1),
+                version: DomainVersion::numbered(2),
                 encoding: FeltSequence,
                 description: "Recursive STARK verifier security descriptor.",
-                schema: "param0 = 13; param1 = 0; param2 = 0; payload = lookup grinding, constraint count, maximum degree, DEEP term count, message width, boundary count, lookup fractions per row, log height, query count, query grinding, DEEP grinding, folding grinding, proof layout",
+                schema: "param0 = 32; param1 = 0; param2 = 0; payload = STARK transcript parameters zero-padded to 24 felts, constraint count, maximum degree, DEEP term count, message width, boundary count, lookup fractions per row, log height, proof layout",
             }
         }
     }

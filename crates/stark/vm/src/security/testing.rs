@@ -1,15 +1,12 @@
 //! Reference reports and synthetic Eidos inputs used by recursive-verifier tests.
 use miden_air::vm::{
     config,
-    security::{
-        AIR_SHAPE, COMMITMENT_ALIGNMENT, FIXED_LOOKUP_ERROR_TERMS, LOOKUP_POW_BITS, LOOKUP_SHAPE,
-        OOD_POW_BITS,
-    },
+    security::{AIR_SHAPE, COMMITMENT_ALIGNMENT, FIXED_LOOKUP_ERROR_TERMS, LOOKUP_SHAPE},
 };
 use miden_core::proof::HashFunction;
 use miden_stark::security::{
     CHALLENGE_FIELD_BITS, InstanceShape, ProtocolParams, SecurityReport, apply_lookup_correction,
-    lookup_boundary_correction, security_report_with_hash,
+    lookup_boundary_correction, protocol_params, security_report_with_hash,
 };
 
 /// Computes a reference level for a synthetic MVM descriptor using Eidos, zero auxiliary,
@@ -24,16 +21,11 @@ pub fn conjectured_security_level(
     num_kernel_procedures: u32,
 ) -> u32 {
     let protocol = ProtocolParams {
-        log_blowup: config::LOG_BLOWUP as u32,
-        log_folding_arity: config::LOG_FOLDING_ARITY as u32,
         num_queries,
         query_pow_bits,
-        ood_pow_bits: OOD_POW_BITS,
         deep_pow_bits,
         folding_grinding: miden_stark::grinding::FoldingGrinding::uniform(folding_pow_bits),
-        lookup_pow_bits: LOOKUP_POW_BITS,
-        composition_pow_bits: 0,
-        log_final_degree: u32::from(config::pcs_params().log_final_degree()),
+        ..protocol_params(&config::pcs_params(), &config::grinding())
     };
     super::mvm_security_parameters_from_protocol(
         protocol,

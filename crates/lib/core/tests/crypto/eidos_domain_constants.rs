@@ -300,7 +300,7 @@ fn masm_initial_chaining_words_match_rust() {
     assert_word(
         DESCRIPTOR,
         "DESCRIPTOR_INIT_CV",
-        Eidos::init_chaining_word(SECURITY_DESCRIPTOR, 13),
+        Eidos::init_chaining_word(SECURITY_DESCRIPTOR, 32),
     );
 
     assert_word(FRI, "FRI_ROW_HASH_INIT_CV", Eidos::init_chaining_word(LMCS_LEAF, 8));

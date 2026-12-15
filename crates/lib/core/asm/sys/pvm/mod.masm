@@ -2,8 +2,13 @@ use {
     BLINDED_PTR,
     LOG_AIR_TRACE_LENGTHS_PTR,
     LOG_TRACE_LENGTH_PTR,
+    LOOKUP_FRACTIONS_PER_ROW_PTR,
+    NUM_COMPOSED_CONSTRAINTS_PTR,
+    NUM_LOOKUP_BOUNDARY_TERMS_PTR,
     PREPROCESSED_TRACE_COM_PTR,
+    PROOF_LAYOUT_PTR,
     RELATION_DIGEST_PTR,
+    SECURITY_DESCRIPTOR_PTR,
 } from miden::core::stark::constants
 use miden::core::stark::security_descriptor
 use miden::core::stark::types
@@ -46,9 +51,6 @@ pub mod layout
 pub mod ood_frames
 pub mod parameters
 pub mod public_inputs
-
-# Auxiliary (lookup) grinding difficulty required by this verifier.
-const LOOKUP_POW_BITS = 0
 
 # Inclusive upper bound used by the PVM shape checks.
 const LOG_HEIGHT_MAX = 29
@@ -161,23 +163,18 @@ proc store_relation_digest()
     dropw
 end
 
-#! Commits the verified proof parameters, ordinary layout and PVM relation data for the estimator.
+#! Completes the descriptor with the PVM relation data for the estimator.
 #!
 #! The relation fields are fixed except for the maximum trace height, which the proof transcript
 #! binds. `FIXED_LOOKUP_ERROR_TERMS` counts the fixed boundary fractions.
 #!
-#! Inputs:  [num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits, ...]
-#! Outputs: [descriptor_digest(4), ...]
-proc commit_security_descriptor(parameters: types::StackProofParameters) -> types::Digest
-    mem_load.LOG_TRACE_LENGTH_PTR
-    push.LOOKUP_FRACTIONS_PER_ROW
-    push.FIXED_LOOKUP_ERROR_TERMS
-    push.MAX_MESSAGE_WIDTH
-    push.NUM_DEEP_TERMS
-    push.MAX_CONSTRAINT_DEGREE
-    push.NUM_COMPOSED_CONSTRAINTS
-    push.LOOKUP_POW_BITS
-    push.0 exec.security_descriptor::commit
+#! Inputs:  [...]
+#! Outputs: [...]
+proc store_security_metadata()
+    push.MAX_MESSAGE_WIDTH.NUM_DEEP_TERMS.MAX_CONSTRAINT_DEGREE.NUM_COMPOSED_CONSTRAINTS
+    mem_storew_le.NUM_COMPOSED_CONSTRAINTS_PTR dropw
+    push.FIXED_LOOKUP_ERROR_TERMS mem_store.NUM_LOOKUP_BOUNDARY_TERMS_PTR
+    push.LOOKUP_FRACTIONS_PER_ROW mem_store.LOOKUP_FRACTIONS_PER_ROW_PTR
 end
 
 proc store_preprocessed_commitment
@@ -276,6 +273,7 @@ proc verify_proof_inner(deferred_root: types::Digest) -> types::Digest
 
     exec.utils::load_security_params
     push.0 mem_store.BLINDED_PTR
+    push.0 mem_store.PROOF_LAYOUT_PTR
     # => [D(4), pad(12)]
 
     # Consuming D leaves scratch at the VM's minimum stack depth of 16.
@@ -283,6 +281,7 @@ proc verify_proof_inner(deferred_root: types::Digest) -> types::Digest
     # => [scratch(16)]
 
     exec.load_air_context
+    exec.store_security_metadata
     # => [scratch(16)]
 
     # --- Verify ----------------------------------------------------------------------------------
@@ -296,11 +295,11 @@ proc verify_proof_inner(deferred_root: types::Digest) -> types::Digest
     # => [D0(4), D1(4), D2(4), D3(4), D4(4), scratch(16)]
 
     exec.verifier::verify
-    # => [num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits, scratch(16)]
+    # => [scratch(16)]
 
     # --- Return result ---------------------------------------------------------------------------
 
-    exec.commit_security_descriptor
+    push.SECURITY_DESCRIPTOR_PTR exec.security_descriptor::commit
     # => [descriptor_digest(4), scratch(16)]
     swapw dropw
     # => [descriptor_digest(4), scratch(12)]

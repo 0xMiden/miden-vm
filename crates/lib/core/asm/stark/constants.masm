@@ -59,43 +59,39 @@ pub const LDE_DOMAIN_SIZE_PTR = 3223322624
 pub const LOG_LDE_DOMAIN_SIZE_PTR = 3223322625
 pub const LDE_DOMAIN_GENERATOR_PTR = 3223322626
 
-### Address to store the number of FRI queries
-pub const NUM_QUERIES_PTR = 3223322628
-
 ### Address to store the size of the FRI remainder polynomial: the number of coefficients,
 ### equivalently its degree plus one.
-pub const REMAINDER_POLY_SIZE_PTR = 3223322629
+pub const REMAINDER_POLY_SIZE_PTR = 3223322628
 
 ### Address to store the number of FRI folded oracles
-pub const NUM_FRI_LAYERS_PTR = 3223322630
+pub const NUM_FRI_LAYERS_PTR = 3223322629
 
 ### The first address of the region of memory storing the FRI remainder polynomial
-pub const REMAINDER_POLY_ADDRESS_PTR = 3223322631
-
-### Address to store the length of the execution trace
-pub const TRACE_LENGTH_PTR = 3223322632
+pub const REMAINDER_POLY_ADDRESS_PTR = 3223322630
 
 ### The first address of the region of memory storing the FRI queries, together with some useful
 ### data for running FRI check
-pub const FRI_QUERIES_ADDRESS_PTR = 3223322633
+pub const FRI_QUERIES_ADDRESS_PTR = 3223322631
 
-### Log capacity of the lifted domain, at least the maximum original AIR log height.
-### Used for the lifted-domain math (LDE size, max-AIR selectors, vanishing).
-pub const LOG_TRACE_LENGTH_PTR = 3223322634
+### Length and generator of the lifted trace domain.
+pub const TRACE_LENGTH_PTR = 3223322632
+pub const TRACE_DOMAIN_GENERATOR_PTR = 3223322633
 
 ### The LDE coset offset is the canonical lifted-domain shift
 ### `g^(2^(TWO_ADICITY - log_lde))` (g = 7, the field generator), so it depends on the
 ### LDE domain size and is computed per proof in `random_coin::init_seed`.
-pub const DOMAIN_OFFSET_PTR = 3223322635
-pub const DOMAIN_OFFSET_INV_PTR = 3223322636
+pub const DOMAIN_OFFSET_PTR = 3223322634
+pub const DOMAIN_OFFSET_INV_PTR = 3223322635
 
-### Address storing the trace-domain generator.
-pub const TRACE_DOMAIN_GENERATOR_PTR = 3223322637
+### Random-coin buffer lengths.
+### The input length counts pending block elements awaiting compression (0..8).
+### The output length counts cached elements still available for sampling (0..4).
+pub const RANDOM_COIN_INPUT_LENGTH_PTR = 3223322636
+pub const RANDOM_COIN_OUTPUT_LENGTH_PTR = 3223322637
+pub const RANDOM_COIN_COUNTER_PTR = 3223322638
 
 ### Boolean derived from the VM layout tag. The PVM always uses ordinary commitments.
-pub const BLINDED_PTR = 3223322638
-
-### Word-alignment padding before commitments: 1 felt at 3223322639..3223322640.
+pub const BLINDED_PTR = 3223322639
 
 ### Addresses to store the commitments to main, auxiliary and constraints composition polynomials traces
 pub const MAIN_TRACE_COM_PTR = 3223322640
@@ -170,37 +166,52 @@ pub const LOG_AIR_TRACE_LENGTHS_PTR = 3223322744
 ### VM AIR IDs sorted by original height, preserved when blinded commitments change order.
 pub const SELECTOR_ORDER_IDS_PTR = 3223322760
 
-### Addresses to store proof-of-work bit counts.
-### query_pow_bits: PoW before query index sampling (PCS_PARAMS.query_pow_bits)
-### deep_pow_bits: PoW before DEEP challenge sampling (PCS_PARAMS.deep.deep_pow_bits)
-### folding_pow_bits: PoW per FRI folding round (PCS_PARAMS.fri.folding_pow_bits), same for all layers
-pub const QUERY_POW_BITS_PTR = 3223322764
-pub const DEEP_POW_BITS_PTR = 3223322765
-pub const FOLDING_POW_BITS_PTR = 3223322766
-
-### Random-coin buffer lengths.
-### The input length counts pending block elements awaiting compression (0..8).
-### The output length counts cached elements still available for sampling (0..4).
-pub const RANDOM_COIN_INPUT_LENGTH_PTR = 3223322767
-pub const RANDOM_COIN_OUTPUT_LENGTH_PTR = 3223322768
-pub const RANDOM_COIN_COUNTER_PTR = 3223322769
-
 ### Blinded DEEP challenge sampled after the column and point challenges.
-pub const DEEP_MASK_SCALE_PTR = 3223322770
+pub const DEEP_MASK_SCALE_PTR = 3223322764
 pub const DEEP_MASK_SCALE_HI_PTR = DEEP_MASK_SCALE_PTR + 1
 
-### Unused before proof-order maps: 8 felts at 3223322772..3223322780.
+### Alignment padding before the security descriptor: 2 felts at 3223322766..3223322768.
+
+### Felt offsets shared by the verifier and estimators opening a SecurityDescriptor in locals.
+pub const LOG_BLOWUP_OFFSET = 4
+pub const EXPLICIT_SCHEDULE_OFFSET = 7
+pub const AUXILIARY_POW_BITS_OFFSET = 8
+pub const SCHEDULE_AND_SLACK_OFFSET = 12
+pub const NUM_COMPOSED_CONSTRAINTS_OFFSET = 24
+pub const NUM_LOOKUP_BOUNDARY_TERMS_OFFSET = 28
+pub const LOG_TRACE_LENGTH_OFFSET = 30
+pub const PROOF_LAYOUT_OFFSET = 31
+
+### SecurityDescriptor occupies four aligned Eidos blocks. Its first three blocks hold the
+### ProofParameters record in transcript order.
+pub const SECURITY_DESCRIPTOR_PTR = 3223322768
+pub const PROOF_PARAMETERS_PTR = SECURITY_DESCRIPTOR_PTR
+pub const NUM_QUERIES_PTR = PROOF_PARAMETERS_PTR
+pub const QUERY_POW_BITS_PTR = PROOF_PARAMETERS_PTR + 1
+pub const DEEP_POW_BITS_PTR = PROOF_PARAMETERS_PTR + 2
+pub const FOLDING_POW_BITS_PTR = PROOF_PARAMETERS_PTR + 3
+pub const LOG_BLOWUP_PTR = PROOF_PARAMETERS_PTR + LOG_BLOWUP_OFFSET
+pub const AUXILIARY_POW_BITS_PTR = PROOF_PARAMETERS_PTR + AUXILIARY_POW_BITS_OFFSET
+pub const SCHEDULE_AND_SLACK_PTR = PROOF_PARAMETERS_PTR + SCHEDULE_AND_SLACK_OFFSET
+
+### The estimator block holds the relation's AIR and lookup bounds, the checked log capacity
+### used for lifted-domain math, and the layout tag (ordinary = 0, blinded = 2).
+pub const NUM_COMPOSED_CONSTRAINTS_PTR = SECURITY_DESCRIPTOR_PTR + NUM_COMPOSED_CONSTRAINTS_OFFSET
+pub const NUM_LOOKUP_BOUNDARY_TERMS_PTR = SECURITY_DESCRIPTOR_PTR + NUM_LOOKUP_BOUNDARY_TERMS_OFFSET
+pub const LOOKUP_FRACTIONS_PER_ROW_PTR = SECURITY_DESCRIPTOR_PTR + 29
+pub const LOG_TRACE_LENGTH_PTR = SECURITY_DESCRIPTOR_PTR + LOG_TRACE_LENGTH_OFFSET
+pub const PROOF_LAYOUT_PTR = SECURITY_DESCRIPTOR_PTR + PROOF_LAYOUT_OFFSET
 
 ### Proof-order maps, with sixteen scalar cells each.
 ### The positions map sends canonical AIR ids to proof positions; the ids map is its inverse.
 ### Ordinary proofs use height order. Blinded VM proofs supply a checked permutation.
-pub const PROOF_ORDER_POSITIONS_PTR = 3223322780
-pub const PROOF_ORDER_IDS_PTR = 3223322796
+pub const PROOF_ORDER_POSITIONS_PTR = 3223322800
+pub const PROOF_ORDER_IDS_PTR = 3223322816
 
 ### OOD dispatch storage: row pointer, packed destination/pipe pairs, then pipe-procedure digests.
 ### Occupies the rest of the generic frame, up to RELATION_STATE_START. Each generator checks
 ### its scatter plan fits this reservation, independently of the relation's AIR count.
-pub const OOD_SCATTER_TABLE_PTR = 3223322812
+pub const OOD_SCATTER_TABLE_PTR = 3223322832
 
 ## FRI
 ##

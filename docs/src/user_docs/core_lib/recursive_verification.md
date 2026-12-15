@@ -27,17 +27,49 @@ Otherwise, to fully close verification we need to settle `D` or explicitly propa
 
 ## Checking proof security
 
-Both verifiers publish the verified descriptor in the advice map under its versioned Eidos
-commitment `S`. The version 1 preimage contains 13 felts in the following order.
+Both verifiers publish a `SecurityDescriptor` in the advice map under its versioned Eidos
+commitment `S`. Version 2 commits all 32 felts, including the zero padding. The first 24 felts
+form a `ProofParameters` record in STARK transcript order.
 
-```text
-[lookup_pow_bits, num_composed_constraints, max_constraint_degree, num_deep_terms,
- max_message_width, num_lookup_boundary_terms, lookup_fractions_per_row,
- log_max_height, num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits, layout]
+| Felt offsets | Contents |
+| --- | --- |
+| 0–3 | `num_queries`, `query_pow_bits`, `deep_pow_bits`, `folding_pow_bits` |
+| 4–7 | `log_blowup`, `log_final_degree`, `folding_arity`, `explicit_schedule` |
+| 8–11 | `auxiliary_pow_bits`, `composition_pow_bits`, `ood_pow_bits`, `schedule_len` |
+| 12–23 | `schedule_and_slack` |
+| 24–27 | `num_composed_constraints`, `max_constraint_degree`, `num_deep_terms`, `max_message_width` |
+| 28–31 | `num_lookup_boundary_terms`, `lookup_fractions_per_row`, `log_max_height`, `layout` |
+
+The suffix starts with one difficulty per explicit folding round. Blinded proofs append
+the packed rate slack immediately after those entries and complete the Eidos block with zeros.
+The recursive verifiers currently support uniform folding only, so `explicit_schedule` and
+`schedule_len` are zero. Ordinary proofs absorb 12 parameter felts. Blinded proofs absorb
+16, including the suffix word `[0x0108, 0, 0, 0]` for a rate slack of 1/8.
+
+To inspect the fields directly, pass `[S, dst, ...]` to `stark::security_descriptor::open`.
+Reserve 32 writable felts at an address divisible by eight. The procedure authenticates the
+record against `S` as it writes it. Use the digest returned by a successful verifier invocation.
+
+In Rust, derive the same commitment and advice-map value from a successful native verification.
+For a PVM proof, use the outcome's `precompile_security_parameters()` when present.
+
+```rust,ignore
+use miden_stark::recursive::SecurityDescriptor;
+
+let outcome = verifier.verify(&claim, &proof)?;
+let descriptor = SecurityDescriptor::try_from(outcome.vm_security_parameters())?;
+let entry = (descriptor.commitment(), descriptor.to_elements().to_vec());
 ```
 
-Pass the returned `S` to the estimator. It opens the map entry and checks its digest before
-grading the proof. Layout 0 supports both estimators. For blinded MVM proofs (layout 2), use
+Conversion checks compatibility with the recursive verifier. It cannot authenticate
+parameters constructed independently of verification.
+
+Pass the returned `S` directly to the estimator. It authenticates all 32 felts and checks
+the supported layouts, grinding modes, and arithmetic bounds. It relies on the verifier to
+set the FRI geometry, uniform schedule length, rate slack, and padding. A caller-supplied
+digest alone cannot establish that a proof was verified.
+
+Layout 0 supports both estimators. For blinded MVM proofs (layout 2), use
 `compute_conjectured_security_level`, which accounts for the larger FRI remainder and the
 extra DEEP batching term. Calling the proven estimator on this layout fails.
 Check the returned bit count against your required minimum security target for each proof.

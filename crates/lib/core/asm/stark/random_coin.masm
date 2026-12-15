@@ -17,6 +17,7 @@
 #!   RANDOM_COIN_OUTPUT_LENGTH_PTR  - felts left in the output cache, 0..=4
 
 use {
+    AUXILIARY_POW_BITS_PTR,
     AUX_RAND_ELEM_PTR,
     BLINDED_PTR,
     CONSTRAINT_COMPOSITION_COEFS_PTR,
@@ -29,17 +30,17 @@ use {
     DOMAIN_OFFSET_INV_PTR,
     DOMAIN_OFFSET_PTR,
     FOLDING_POW_BITS_PTR,
-    FRI_FOLD_ARITY,
     FRI_QUERIES_ADDRESS_PTR,
     LDE_DOMAIN_INFO_PTR,
     LDE_DOMAIN_SIZE_PTR,
     LOG_BLOWUP_FACTOR,
-    LOG_FINAL_DEGREE,
+    LOG_BLOWUP_PTR,
     LOG_LDE_DOMAIN_SIZE_PTR,
     LOG_TRACE_LENGTH_PTR,
     NUM_QUERIES_PTR,
     OOD_POINT_PTR,
     PREPROCESSED_TRACE_COM_PTR,
+    PROOF_PARAMETERS_PTR,
     QUERY_POW_BITS_PTR,
     RANDOM_COIN_COUNTER_PTR,
     RANDOM_COIN_CV_PTR,
@@ -52,13 +53,13 @@ use {
     RANDOM_COIN_OUTPUT_LENGTH_PTR,
     RANDOM_COIN_OUTPUT_WORD_PTR,
     RELATION_DIGEST_PTR,
+    SCHEDULE_AND_SLACK_PTR,
     TMP3_PTR,
     TRACE_DOMAIN_GENERATOR_PTR,
     TRACE_LENGTH_PTR,
     ZERO_WORD_PTR,
 } from miden::core::stark::constants
 
-use {BLINDED_RATE_SLACK} from miden::core::pcs::fri::parameters
 use miden::core::stark::types
 use miden::core::crypto::hashes::eidos
 use miden::core::stark::utils
@@ -435,8 +436,8 @@ end
 #!
 #! The blowup factor is fixed to 8.
 #!
-#! Precondition: num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits, relation digest,
-#! and trace-height metadata must already be stored in memory before calling this procedure.
+#! Requires the descriptor's uniform proof parameters, layout flag, relation digest,
+#! preprocessed commitment and trace-height metadata in verifier memory.
 #!
 #! Input: [...]
 #! Output: [...]
@@ -453,32 +454,20 @@ pub proc init_seed()
     padw mem_loadw_le.RELATION_DIGEST_PTR
     exec.eidos_init_challenger
 
-    # Absorb PCS parameters as one full Eidos block:
-    # [nq, query_pow_bits, deep_pow_bits, folding_pow_bits,
-    #  log_blowup, log_final_degree, fold_arity, 0].
-    # The final felt is the explicit-schedule flag; zero selects one FRI difficulty for every
-    # fold.
-    mem_load.FOLDING_POW_BITS_PTR
-    mem_load.DEEP_POW_BITS_PTR
-    mem_load.QUERY_POW_BITS_PTR
-    mem_load.NUM_QUERIES_PTR
-
-    push.0
-    push.FRI_FOLD_ARITY
-    push.LOG_FINAL_DEGREE
-    push.LOG_BLOWUP_FACTOR
-    swapw
+    # Read the active prefix of ProofParameters in native transcript order.
+    padw mem_loadw_le.LOG_BLOWUP_PTR
+    padw mem_loadw_le.PROOF_PARAMETERS_PTR
     exec.eidos_absorb_block
-    #=> [...]
 
-    # Bind [auxiliary difficulty, composition difficulty, OOD difficulty, explicit schedule
-    # length]. All four are zero for the recursive verifier's supported settings.
-    padw exec.eidos_observe_word
-
-    # Blinded proofs complete the grinding header's half-block with the rate-slack word.
+    # Uniform grinding ends at felt 12. Blinded proofs complete the block with rate slack
+    # and three zeros. Ordinary proofs share this block with the preprocessed commitment.
+    padw mem_loadw_le.AUXILIARY_POW_BITS_PTR
     mem_load.BLINDED_PTR
     if.true
-        push.0.0.0.BLINDED_RATE_SLACK exec.eidos_observe_word
+        padw mem_loadw_le.SCHEDULE_AND_SLACK_PTR
+        swapw exec.eidos_absorb_block
+    else
+        exec.eidos_observe_word
     end
 
     # Bind the trusted preprocessed-trace commitment before statement-owned inputs.

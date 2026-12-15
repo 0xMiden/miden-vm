@@ -20,6 +20,7 @@ use crate::{
     lmcs::{Lmcs, proof::BatchProofView},
     pcs::{OpenedValues, PcsParams},
     proof::StarkProof,
+    security::{ProtocolParams, protocol_params},
 };
 
 /// A malformed proof component encountered while encoding recursive verifier advice.
@@ -61,18 +62,18 @@ pub type MerkleAdvice = (MerkleStore, Vec<(Word, Vec<Felt>)>);
 
 /// LDE blowup, FRI arity, and remainder cap hard-coded by the recursive verifier
 /// (`stark/constants.masm`, `pcs/fri/parameters.masm`), as base-two logarithms.
-const RECURSIVE_LOG_BLOWUP: u8 = 3;
-const RECURSIVE_LOG_FOLDING_ARITY: u8 = 2;
-const RECURSIVE_LOG_FINAL_DEGREE: u8 = 7;
+const RECURSIVE_LOG_BLOWUP: u32 = 3;
+const RECURSIVE_LOG_FOLDING_ARITY: u32 = 2;
+const RECURSIVE_LOG_FINAL_DEGREE: u32 = 7;
 /// Query counts accepted by the recursive verifier (`stark/utils.masm`).
-const RECURSIVE_QUERIES: core::ops::RangeInclusive<usize> = 7..=150;
+const RECURSIVE_QUERIES: core::ops::RangeInclusive<u32> = 7..=150;
 
 /// Returns the MASM security header `[queries, query grinding, DEEP grinding, fold grinding]`.
 ///
-/// The recursive verifier hard-codes blowup 8, arity-four FRI, and a remainder of at most 128
-/// coefficients, and accepts 7 to 150 queries. It supports uniform FRI grinding and fixes the
-/// auxiliary, constraint-composition, and OOD difficulties at zero, so its advice has no slots
-/// for those three witnesses; the Rust proof parser checks that they are zero.
+/// The recursive verifier uses blowup 8, arity-four FRI and an ordinary remainder cap of 128
+/// coefficients. The layout selects the rate slack separately. The verifier accepts 7 to 150
+/// queries and uniform FRI grinding. The Rust proof parser checks that the auxiliary,
+/// constraint-composition and OOD grinding witnesses are zero, so advice omits them.
 ///
 /// # Errors
 ///
@@ -82,24 +83,31 @@ pub fn security_parameter_words(
     params: &PcsParams,
     grinding: &GrindingSchedule,
 ) -> Result<[Felt; 4], AdviceError> {
-    let supported_geometry = params.log_blowup() == RECURSIVE_LOG_BLOWUP
-        && params.log_folding_arity() == RECURSIVE_LOG_FOLDING_ARITY
-        && params.log_final_degree() == RECURSIVE_LOG_FINAL_DEGREE
-        && RECURSIVE_QUERIES.contains(&params.num_queries());
+    let params = protocol_params(params, grinding);
+    check_protocol(&params)?;
+    let mut elements = params.to_elements();
+    Ok(core::array::from_fn(|_| elements.next().expect("four-felt protocol header")))
+}
+
+/// Both the advice input and the descriptor output must describe a supported recursive proof.
+pub(super) fn check_protocol(params: &ProtocolParams) -> Result<(), AdviceError> {
+    let supported_geometry = params.log_blowup == RECURSIVE_LOG_BLOWUP
+        && params.log_folding_arity == RECURSIVE_LOG_FOLDING_ARITY
+        && params.log_final_degree == RECURSIVE_LOG_FINAL_DEGREE
+        && RECURSIVE_QUERIES.contains(&params.num_queries);
     if !supported_geometry {
         return Err(AdviceError::UnsupportedParameters);
     }
-    if grinding.auxiliary() != 0 || grinding.composition() != 0 || grinding.ood() != 0 {
+    if params.lookup_pow_bits != 0
+        || params.composition_pow_bits != 0
+        || params.ood_pow_bits != 0
+        || params.query_pow_bits > 31
+        || params.deep_pow_bits > 31
+        || !matches!(params.folding_grinding.uniform_bits(), Some(0..=31))
+    {
         return Err(AdviceError::UnsupportedGrinding);
     }
-    let pcs = grinding.pcs();
-    let folding = pcs.folding().uniform_bits().ok_or(AdviceError::UnsupportedGrinding)?;
-    Ok([
-        Felt::from_u32(params.num_queries),
-        Felt::new_unchecked(pcs.query() as u64),
-        Felt::new_unchecked(pcs.deep() as u64),
-        Felt::new_unchecked(folding as u64),
-    ])
+    Ok(())
 }
 
 /// Appends commitments, auxiliary finals, DEEP evaluations and witnesses, and the FRI proof.

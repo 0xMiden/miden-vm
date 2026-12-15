@@ -1,12 +1,19 @@
 use {
     BLINDED_PTR,
     LOG_TRACE_LENGTH_PTR,
+    LOOKUP_FRACTIONS_PER_ROW_PTR,
+    NUM_COMPOSED_CONSTRAINTS_PTR,
+    NUM_LOOKUP_BOUNDARY_TERMS_PTR,
     PREPROCESSED_TRACE_COM_PTR,
+    PROOF_LAYOUT_PTR,
     PROOF_ORDER_IDS_PTR,
     PROOF_ORDER_POSITIONS_PTR,
     RELATION_DIGEST_PTR,
+    SCHEDULE_AND_SLACK_PTR,
+    SECURITY_DESCRIPTOR_PTR,
     SELECTOR_ORDER_IDS_PTR,
 } from miden::core::stark::constants
+use {BLINDED_RATE_SLACK} from miden::core::pcs::fri::parameters
 use miden::core::stark::security_descriptor
 use miden::core::stark::types
 use {
@@ -46,9 +53,6 @@ pub mod ood_frames
 pub mod parameters
 pub mod public_inputs
 
-# Auxiliary (lookup) grinding difficulty required by this verifier.
-const LOOKUP_POW_BITS = 0
-
 # Number of fixed boundary lookup fractions.
 const FIXED_LOOKUP_ERROR_TERMS = 3
 
@@ -71,12 +75,16 @@ const FELTS_PER_KERNEL_DIGEST = 4
 const MAX_NUM_KERNEL_PROCEDURES = 255
 
 #! Reads the VM layout tag after the four security parameters. Only tag 2 uses rate slack.
+#! For uniform grinding the packed slack immediately follows the twelve-felt header.
 #! The PVM has no layout field in its advice stream.
 pub proc load_proof_layout()
     adv_push
     dup eq.2
+    dup.1 eq.0 dup.1 or assert.err="unsupported VM proof layout"
+    # => [blinded, layout, ...]
     dup mem_store.BLINDED_PTR
-    swap eq.0 or assert.err="unsupported VM proof layout"
+    mul.BLINDED_RATE_SLACK mem_store.SCHEDULE_AND_SLACK_PTR
+    mem_store.PROOF_LAYOUT_PTR
 end
 
 #! Loads the VM-specific AIR context used by the generic STARK verifier.
@@ -207,27 +215,21 @@ proc materialize_kernel_witness()
     # => [...]
 end
 
-#! Commits the verified proof parameters, layout and MVM relation data for the estimator.
+#! Completes the descriptor with the MVM relation data for the estimator.
 #!
 #! The AIR shape and per-row lookup count are fixed by this relation. The per-proof lookup error
 #! budget adds one term per kernel procedure to `FIXED_LOOKUP_ERROR_TERMS`. The procedure count
 #! is derived from the kernel witness and authenticated against the claim's kernel commitment
 #! before proof verification.
 #!
-#! Inputs:  [num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits, ...]
-#! Outputs: [descriptor_digest(4), ...]
-proc commit_security_descriptor(parameters: types::StackProofParameters) -> types::Digest
-    mem_load.LOG_TRACE_LENGTH_PTR
-    push.LOOKUP_FRACTIONS_PER_ROW
-    mem_load.NUM_KERNEL_PROCEDURES_PTR
-    add.FIXED_LOOKUP_ERROR_TERMS
-    push.MAX_MESSAGE_WIDTH
-    push.NUM_DEEP_TERMS
-    push.MAX_CONSTRAINT_DEGREE
-    push.NUM_COMPOSED_CONSTRAINTS
-    push.LOOKUP_POW_BITS
-    mem_load.BLINDED_PTR mul.2
-    exec.security_descriptor::commit
+#! Inputs:  [...]
+#! Outputs: [...]
+proc store_security_metadata()
+    push.MAX_MESSAGE_WIDTH.NUM_DEEP_TERMS.MAX_CONSTRAINT_DEGREE.NUM_COMPOSED_CONSTRAINTS
+    mem_storew_le.NUM_COMPOSED_CONSTRAINTS_PTR dropw
+    mem_load.NUM_KERNEL_PROCEDURES_PTR add.FIXED_LOOKUP_ERROR_TERMS
+    mem_store.NUM_LOOKUP_BOUNDARY_TERMS_PTR
+    push.LOOKUP_FRACTIONS_PER_ROW mem_store.LOOKUP_FRACTIONS_PER_ROW_PTR
 end
 
 #! Verifies a lifted-STARK proof of the Miden VM execution claim named by the caller-provided
@@ -326,6 +328,7 @@ proc verify_proof_inner(claim_commitment: types::Digest) -> (types::Digest, type
     # => [scratch(16)]
 
     exec.load_air_context
+    exec.store_security_metadata
     # => [scratch(16)]
 
     # --- Verify ----------------------------------------------------------------------------------
@@ -339,11 +342,11 @@ proc verify_proof_inner(claim_commitment: types::Digest) -> (types::Digest, type
     # => [D0(4), D1(4), D2(4), D3(4), D4(4), scratch(16)]
 
     exec.verifier::verify
-    # => [num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits, scratch(16)]
+    # => [scratch(16)]
 
     # --- Return result ---------------------------------------------------------------------------
 
-    exec.commit_security_descriptor
+    push.SECURITY_DESCRIPTOR_PTR exec.security_descriptor::commit
     # => [descriptor_digest(4), scratch(16)]
     swapw dropw
     swapw mem_loadw_le.DEFERRED_ROOT_PTR swapw

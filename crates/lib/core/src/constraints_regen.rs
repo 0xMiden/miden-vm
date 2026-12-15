@@ -1027,7 +1027,7 @@ pub fn security_masm_matches_air() -> Result<(), String> {
     for (name, (source, path), expected) in [
         (
             "LOOKUP_POW_BITS",
-            wrapper_source,
+            (&utils, GENERIC_UTILS_PATH),
             miden_air::vm::security::LOOKUP_POW_BITS as u64,
         ),
         (

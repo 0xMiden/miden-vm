@@ -1,55 +1,34 @@
 use miden::core::crypto::hashes::eidos
 use miden::core::stark::types
 
-const NUM_ELEMENTS = 13
-# Eidos::init_chaining_word(SECURITY_DESCRIPTOR = 0x01000e01, 13).
-const DESCRIPTOR_INIT_CV = [13503953893964385793, 11912009168875159565, 11170449401267093504, 6620516959492505600]
+const NUM_ELEMENTS = 32
+# Eidos::init_chaining_word(SECURITY_DESCRIPTOR = 0x01000e02, 32).
+const DESCRIPTOR_INIT_CV = [13503953893964385794, 11912009168875159584, 11170449401267093504, 6620516959492505600]
 
-# The aligned buffer holds the thirteen descriptor felts followed by three zero padding felts.
-proc hash_descriptor(start: ptr<felt>) -> types::Digest
-    push.DESCRIPTOR_INIT_CV padw padw
-    repeat.2 mem_stream compress end
-    # => [last_block(8), digest(4), end_of_padded_buffer, ...]
-    exec.eidos::digest movup.4 drop
-end
-
-#! Commits the twelve estimator fields in stack order followed by the verified layout tag.
-#! Publishes these thirteen felts in the advice map under the returned Eidos digest.
-@locals(16)
-pub proc commit(layout: u8, fields: types::StackSecurityDescriptor) -> types::Digest
-    push.0.0.0 movup.3 loc_storew_le.12 dropw
-    # locals[12..16] = [layout, 0, 0, 0]
-    loc_storew_le.0 dropw
-    loc_storew_le.4 dropw
-    loc_storew_le.8
-    # Keep the last input word as the output slot at minimum operand-stack depth.
-
-    locaddr.13 locaddr.0
-    dup exec.hash_descriptor
-    # => [DIGEST, start, end, input_word, ...]
+#! Commits the complete 32-felt security descriptor at the eight-felt-aligned address `src`.
+#! Publishes those same felts in the advice map under the returned Eidos digest. The caller
+#! must initialize the entire record, including the unused cells of the parameter suffix.
+pub proc commit(src: ptr<types::SecurityDescriptor>) -> types::Digest
+    dup push.DESCRIPTOR_INIT_CV padw padw
+    repeat.4 mem_stream compress end
+    exec.eidos::digest
+    # => [DIGEST, end, src, ...]
+    movup.5 movdn.4
     adv.insert_mem
+    # => [DIGEST, src, end, ...]
     movup.4 drop movup.4 drop
-    swapw dropw
 end
 
-#! Opens a descriptor commitment. The caller supplies the digest returned by the verifier.
-#! Its advice-map entry must have the v1 length and hash to that digest.
-@locals(16)
-pub proc open(commitment: types::Digest) -> (u8, types::StackSecurityDescriptor)
+#! Opens the verifier's descriptor commitment into 32 felts at the eight-felt-aligned address
+#! `dst`. Checks the advice-map entry's length and hashes the record as it is written.
+#! The descriptor is authenticated only after this procedure returns successfully.
+pub proc open(commitment: types::Digest, dst: ptr<types::SecurityDescriptor>)
     adv.push_mapvaln adv_push
     eq.NUM_ELEMENTS assert.err="invalid security descriptor length"
-    padw
-    adv_loadw loc_storew_le.0
-    adv_loadw loc_storew_le.4
-    adv_loadw loc_storew_le.8 dropw
-    push.0.0.0 adv_push loc_storew_le.12 dropw
-    # locals[12..16] = [layout, 0, 0, 0]
-
-    dupw locaddr.0 exec.hash_descriptor
+    movup.4 push.DESCRIPTOR_INIT_CV padw padw
+    repeat.4 adv_pipe compress end
+    exec.eidos::digest
+    # => [DIGEST, end, commitment, ...]
+    movup.4 drop
     assert_eqw.err="security descriptor commitment mismatch"
-    # Replace the commitment's stack slot with the last word of fields.
-    loc_loadw_le.8
-    padw loc_loadw_le.4
-    padw loc_loadw_le.0
-    loc_load.12
 end

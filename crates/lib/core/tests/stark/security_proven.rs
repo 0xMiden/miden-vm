@@ -2,7 +2,10 @@
 
 use miden_air::vm::{config, security::COMMITMENT_ALIGNMENT};
 use miden_core::proof::HashFunction;
+use miden_stark::recursive::SecurityDescriptor;
 use miden_vm_stark::security;
+
+use crate::{helpers::masm_push_word, support::security::descriptor_entry};
 
 fn vm_parameters(height: u32) -> security::ProofSecurityParameters {
     security::proof_security_parameters(
@@ -15,7 +18,8 @@ fn vm_parameters(height: u32) -> security::ProofSecurityParameters {
     )
 }
 
-fn descriptor(parameters: &security::ProofSecurityParameters) -> [u64; 12] {
+// The arithmetic sweep includes query counts below the recursive verifier's minimum.
+fn raw_estimator_inputs(parameters: &security::ProofSecurityParameters) -> [u64; 12] {
     let protocol = &parameters.protocol_params;
     let air = &parameters.air_shape;
     let lookup = air.lookup.unwrap();
@@ -35,28 +39,25 @@ fn descriptor(parameters: &security::ProofSecurityParameters) -> [u64; 12] {
     ]
 }
 
-fn run_estimator(parameters: &security::ProofSecurityParameters) -> u64 {
-    let source = "
-        use miden::core::stark::security
-        use miden::core::stark::security_descriptor
-        begin
-            push.0 exec.security_descriptor::commit
-            exec.security::compute_proven_security_level
-        end
-    ";
-    let (output, _) = build_test!(source, &descriptor(parameters))
-        .execute_for_output()
-        .expect("proven estimator execution failed");
-    output.stack.get_num_elements(1)[0].as_canonical_u64()
-}
-
 /// The deployed preset is list-decoding limited. Reusing the conjectured estimator or selecting
 /// only unique decoding would respectively overstate or lose this 57-bit bound.
 #[test]
 fn deployed_preset_selects_the_complete_list_decoding_bound() {
     let parameters = vm_parameters(20);
     assert_eq!(parameters.proven_security_level().unwrap(), 57);
-    assert_eq!(run_estimator(&parameters), 57);
+
+    let descriptor = SecurityDescriptor::try_from(&parameters).unwrap();
+    let digest = descriptor.commitment();
+    let source = "
+        use miden::core::stark::security
+        begin
+            exec.security::compute_proven_security_level
+        end
+    ";
+    let mut test = build_test!(source, &<[u64; 4]>::from(digest));
+    test.advice_inputs = test.advice_inputs.with_map([(digest, descriptor.to_elements().to_vec())]);
+    let (output, _) = test.execute_for_output().expect("proven estimator execution failed");
+    assert_eq!(output.stack.get_num_elements(1)[0].as_canonical_u64(), 57);
 }
 
 fn pvm_parameters(height: u32) -> security::ProofSecurityParameters {
@@ -71,10 +72,18 @@ fn pvm_parameters(height: u32) -> security::ProofSecurityParameters {
 
 /// Batch calls into one execution so the matrix checks arithmetic and search boundaries without
 /// recompiling a separate VM program at every cell. Every descriptor comes from a native builder.
-fn run_estimators(parameters: &[security::ProofSecurityParameters]) -> Vec<u64> {
+fn check_estimators(
+    parameters: &[security::ProofSecurityParameters],
+    check_level: impl Fn(&security::ProofSecurityParameters, u64),
+) {
     // Limit each program to stay within the assembler's block size. Collect every cycle count
     // before checking the budget so a regression reports the worst case, not the first one.
     let results: Vec<_> = parameters.chunks(256).flat_map(run_estimator_batch).collect();
+    // Check all bounds even if the separate cycle budget needs attention.
+    assert_eq!(results.len(), parameters.len());
+    for (params, &(level, _)) in parameters.iter().zip(&results) {
+        check_level(params, level);
+    }
     let (index, &(_, peak)) = results
         .iter()
         .enumerate()
@@ -82,7 +91,6 @@ fn run_estimators(parameters: &[security::ProofSecurityParameters]) -> Vec<u64> 
         .expect("the matrix must contain cases");
     println!("proven estimator peak: {peak} cycles for {:?}", parameters[index]);
     assert!(peak < 2_250, "estimation took {peak} cycles: {:?}", parameters[index]);
-    results.into_iter().map(|(level, _)| level).collect()
 }
 
 fn run_estimator_batch(parameters: &[security::ProofSecurityParameters]) -> Vec<(u64, u64)> {
@@ -91,14 +99,12 @@ fn run_estimator_batch(parameters: &[security::ProofSecurityParameters]) -> Vec<
     use miden_core::Felt;
     use miden_processor::ContextId;
 
-    let mut source = String::from(
-        "use miden::core::stark::security\nuse miden::core::stark::security_descriptor\nbegin\n",
-    );
+    let mut source = String::from("use miden::core::stark::security\nbegin\n");
+    let mut entries = Vec::with_capacity(parameters.len());
     for (index, parameters) in parameters.iter().enumerate() {
-        for value in descriptor(parameters).into_iter().rev() {
-            writeln!(source, "push.{value}").unwrap();
-        }
-        writeln!(source, "push.0 exec.security_descriptor::commit").unwrap();
+        let (digest, preimage) = descriptor_entry(raw_estimator_inputs(parameters), 0);
+        entries.push((digest, preimage));
+        writeln!(source, "{}", masm_push_word(&digest)).unwrap();
         let address = 3 * index;
         writeln!(source, "clk mem_store.{}", address + 1).unwrap();
         writeln!(source, "exec.security::compute_proven_security_level mem_store.{address}")
@@ -106,9 +112,9 @@ fn run_estimator_batch(parameters: &[security::ProofSecurityParameters]) -> Vec<
         writeln!(source, "clk mem_store.{}", address + 2).unwrap();
     }
     source.push_str("end");
-    let (output, _) = build_test!(source.as_str(), &[])
-        .execute_for_output()
-        .expect("proven estimator matrix execution failed");
+    let mut test = build_test!(source.as_str(), &[]);
+    test.advice_inputs = test.advice_inputs.with_map(entries);
+    let (output, _) = test.execute_for_output().expect("proven estimator matrix execution failed");
     (0..parameters.len())
         .map(|index| {
             let read = |address| {
@@ -218,7 +224,7 @@ fn deployed_shapes_are_conservative_and_track_exhaustive_search() {
             }
         }
     }
-    for (parameters, actual) in cases.iter().zip(run_estimators(&cases)) {
+    check_estimators(&cases, |parameters, actual| {
         let native = u64::from(parameters.proven_security_level().unwrap());
         let exhaustive = exhaustive_level(parameters);
         assert!(actual <= native, "overstated native {native}: actual {actual}, {parameters:?}");
@@ -231,7 +237,7 @@ fn deployed_shapes_are_conservative_and_track_exhaustive_search() {
             exhaustive - actual <= 1,
             "missed exhaustive {exhaustive}: {actual}, {parameters:?}"
         );
-    }
+    });
 }
 
 /// n=1 removes the batching challenge, while low-degree descriptors can lose additional bits
@@ -260,14 +266,14 @@ fn envelope_without_batching_remains_conservative() {
             cases.push(parameters);
         }
     }
-    for (parameters, actual) in cases.iter().zip(run_estimators(&cases)) {
+    check_estimators(&cases, |parameters, actual| {
         assert!(
             actual <= u64::from(parameters.proven_security_level().unwrap()),
             "{parameters:?}"
         );
         let exhaustive = exhaustive_level(parameters);
         assert!(actual <= exhaustive && exhaustive - actual <= 1, "{parameters:?}");
-    }
+    });
 }
 
 /// The largest accepted lookup coefficient and boundary correction leave the least room for
@@ -286,12 +292,12 @@ fn list_scaled_lookup_stays_in_range_at_the_envelope_corner() {
             parameters
         })
         .collect();
-    for (parameters, actual) in cases.iter().zip(run_estimators(&cases)) {
+    check_estimators(&cases, |parameters, actual| {
         assert!(
             actual <= u64::from(parameters.proven_security_level().unwrap()),
             "{parameters:?}"
         );
         let exhaustive = exhaustive_level(parameters);
         assert!(actual <= exhaustive && exhaustive - actual <= 1, "{parameters:?}");
-    }
+    });
 }

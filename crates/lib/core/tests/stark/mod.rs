@@ -9,6 +9,10 @@ use miden_core::{
 };
 use miden_mast_package::Package;
 use miden_processor::{DefaultHost, Processor, Program, WitnessOutput};
+use miden_stark::{
+    pcs::PcsParams,
+    recursive::{SecurityDescriptor, advice::security_parameter_words},
+};
 use miden_utils_testing::{
     Prover, Test,
     recursive_verifier::{VerifierData, generate_advice_inputs},
@@ -47,6 +51,15 @@ const PROOF_LAYOUT_OFFSET: usize = 4;
 const DEFERRED_ROOT_OFFSET: usize = PROOF_LAYOUT_OFFSET + 1;
 const FIRST_LOG_HEIGHT: usize = DEFERRED_ROOT_OFFSET + WORD_SIZE;
 const ADVICE_SUPPLIED_HEIGHTS: usize = MIDEN_AIR_COUNT - 1;
+
+/// Advice consumed by the shared parameter loader and the VM layout check.
+fn vm_security_header(params: PcsParams, layout: u64) -> Vec<u64> {
+    let header =
+        security_parameter_words(&params, &config::grinding()).expect("valid VM parameters");
+    let mut advice = header.map(|felt| felt.as_canonical_u64()).to_vec();
+    advice.push(layout);
+    advice
+}
 
 pub(crate) fn pvm_layout_const(name: &str) -> u32 {
     let source = include_str!("../../asm/sys/pvm/layout.masm");
@@ -105,6 +118,7 @@ fn stark_verifier_e2f4_blinded() {
     assert_eq!(honest.proof_stream[PROOF_LAYOUT_OFFSET], 2);
 
     let native = miden_verifier::Verifier::new().verify(&claim, &proof).unwrap();
+    let descriptor = SecurityDescriptor::try_from(native.vm_security_parameters()).unwrap();
     let expected_bits = native.vm_security_parameters().conjectured_security_level();
     let consumer = "
         use miden::core::sys
@@ -112,6 +126,7 @@ fn stark_verifier_e2f4_blinded() {
         use miden::core::stark::security
         begin
             exec.vm::verify_proof
+            mem_storew_le.0
             exec.security::compute_conjectured_security_level
             exec.sys::truncate_stack
         end
@@ -124,6 +139,7 @@ fn stark_verifier_e2f4_blinded() {
         honest.advice_map.clone()
     );
     let (output, _) = test.execute_for_output().expect("valid blinded proof must verify and grade");
+    assert_eq!(crate::helpers::read_memory_word(&output, 0), descriptor.commitment());
     assert_eq!(output.stack[0], Felt::from_u32(expected_bits));
     assert_eq!(output.stack.get_num_elements(5)[1..], [Felt::ZERO; WORD_SIZE]);
 
@@ -167,57 +183,31 @@ fn stark_verifier_e2f4_large() {
 #[case::odd(KERNEL_ODD_NUM_PROC)]
 #[case::single(KERNEL_SINGLE_PROC)]
 fn stark_verifier_e2f4_with_kernel(#[case] kernel: &str) {
-    let data = generate_recursive_verifier_data(
-        EXAMPLE_FIB_KERNEL_SMALL,
-        fib_stack_inputs(),
-        Some(kernel),
-    );
-    run_recursive_verifier(&data);
+    check_vm_execution(EXAMPLE_FIB_KERNEL_SMALL, fib_stack_inputs(), Some(kernel));
 }
 
 #[test]
 fn stark_verifier_e2f4_with_max_kernel() {
     let kernel = max_kernel_source();
-    let data = generate_recursive_verifier_data(
-        EXAMPLE_FIB_KERNEL_SMALL,
-        fib_stack_inputs(),
-        Some(&kernel),
-    );
-    run_recursive_verifier(&data);
+    check_vm_execution(EXAMPLE_FIB_KERNEL_SMALL, fib_stack_inputs(), Some(&kernel));
 }
 
 #[test]
 fn stark_verifier_e2f4_with_deferred_root() {
-    let data =
-        generate_recursive_verifier_data(EXAMPLE_LOG_DEFERRED, log_deferred_stack_inputs(), None);
-    run_recursive_verifier(&data);
+    check_vm_execution(EXAMPLE_LOG_DEFERRED, log_deferred_stack_inputs(), None);
 }
 
 #[test]
 fn stark_verifier_e2f4_with_kernel_flipped_order() {
-    let inputs = fib_stack_inputs();
-    let data = generate_recursive_verifier_data(
-        EXAMPLE_FIB_KERNEL_LARGE,
-        inputs,
-        Some(KERNEL_SINGLE_PROC),
-    );
-    let order = run_recursive_verifier(&data);
-    let expected = expected_order_from_shape(&data);
-
-    assert_eq!(order, expected);
+    let order =
+        check_vm_execution(EXAMPLE_FIB_KERNEL_LARGE, fib_stack_inputs(), Some(KERNEL_SINGLE_PROC));
     assert_ne!(order, (0..MIDEN_AIR_COUNT).collect::<Vec<_>>());
 }
 
 #[test]
 fn stark_verifier_e2f4_derives_the_shape_proof_order_for_small_proofs() {
-    let equal_height = generate_recursive_verifier_data(EXAMPLE_EQUAL_HEIGHTS, vec![], None);
-    let core_heavy = generate_recursive_verifier_data(EXAMPLE_FIB_LARGE, fib_stack_inputs(), None);
-
-    let equal_height_order = run_recursive_verifier(&equal_height);
-    let core_heavy_order = run_recursive_verifier(&core_heavy);
-
-    assert_eq!(equal_height_order, expected_order_from_shape(&equal_height));
-    assert_eq!(core_heavy_order, expected_order_from_shape(&core_heavy));
+    check_vm_execution(EXAMPLE_EQUAL_HEIGHTS, vec![], None);
+    check_vm_execution(EXAMPLE_FIB_LARGE, fib_stack_inputs(), None);
 }
 
 #[test]
@@ -690,8 +680,20 @@ fn vm_verify_proof_program() -> String {
     )
 }
 
-fn run_recursive_verifier(data: &VerifierData) -> Vec<usize> {
-    use miden_air::vm::security;
+fn check_vm_execution(source: &str, stack_inputs: Vec<u64>, kernel: Option<&str>) -> Vec<usize> {
+    let (proof, claim) = generate_recursive_proof(source, stack_inputs, kernel);
+    let data = generate_advice_inputs(vm_verify_proof_root(), &proof, &claim).unwrap();
+    run_recursive_verifier(&data, &proof, &claim)
+}
+
+fn run_recursive_verifier(
+    data: &VerifierData,
+    proof: &ExecutionProof,
+    claim: &ExecutionClaim,
+) -> Vec<usize> {
+    let parameters = miden_vm_stark::verifier::verify(claim, proof.vm())
+        .expect("native VM verifier rejected a valid proof");
+    let descriptor = SecurityDescriptor::try_from(&parameters).unwrap();
 
     let source = vm_verify_proof_program();
     let mut initial_stack = data.initial_stack().to_vec();
@@ -706,45 +708,9 @@ fn run_recursive_verifier(data: &VerifierData) -> Vec<usize> {
     )
     .with_trace_handler(VERIFIER_RETURN, verifier_stack.clone());
     let order = ace_read_check::execute_and_check(&test, &data.proof_stream, &data.claim_advice);
+    assert_eq!(order, expected_order_from_shape(data));
 
-    // Pin the full common descriptor and deferred root so any value or ordering drift is caught
-    // across every end-to-end configuration.
-    let params = config::pcs_params();
-    let grinding = config::grinding();
-    let log_max_height = data.proof_stream
-        [FIRST_LOG_HEIGHT..FIRST_LOG_HEIGHT + ADVICE_SUPPLIED_HEIGHTS]
-        .iter()
-        .copied()
-        .chain([u64::from(AND8_LOOKUP_LOG_HEIGHT)])
-        .max()
-        .expect("the MVM relation has AIR instances");
-    let kernel_commitment = claim_kernel_commitment(data);
-    let num_kernel_procedures = data
-        .advice_map
-        .iter()
-        .find(|(key, _)| *key == kernel_commitment)
-        .map(|(_, values)| values.len() / WORD_SIZE)
-        .expect("the authenticated kernel witness must be present");
-
-    let descriptor = [
-        u64::from(security::LOOKUP_POW_BITS),
-        u64::from(security::AIR_SHAPE.num_composed_constraints),
-        u64::from(security::AIR_SHAPE.max_constraint_degree),
-        u64::from(security::AIR_SHAPE.num_deep_terms.unwrap()),
-        u64::from(security::LOOKUP_SHAPE.max_message_width),
-        u64::from(security::FIXED_LOOKUP_ERROR_TERMS) + num_kernel_procedures as u64,
-        u64::from(security::LOOKUP_SHAPE.fractions_per_row),
-        log_max_height,
-        params.num_queries() as u64,
-        grinding.pcs().query() as u64,
-        grinding.pcs().deep() as u64,
-        grinding.pcs().folding().uniform_bits().expect("uniform FRI grinding") as u64,
-    ];
-    let commitment = crate::support::security::descriptor_commitment(
-        descriptor,
-        data.proof_stream[PROOF_LAYOUT_OFFSET],
-    );
-    let mut expected = <[u64; 4]>::from(commitment).to_vec();
+    let mut expected = <[u64; 4]>::from(descriptor.commitment()).to_vec();
     expected.extend_from_slice(&data.proof_stream[DEFERRED_ROOT_OFFSET..FIRST_LOG_HEIGHT]);
     verifier_stack.assert_outputs_and_caller(&expected);
     order
