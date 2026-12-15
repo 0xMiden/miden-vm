@@ -8,6 +8,7 @@ pub mod constraints_regen;
 pub mod dsa;
 pub mod ecdh;
 pub mod handlers;
+pub mod kem;
 
 extern crate alloc;
 

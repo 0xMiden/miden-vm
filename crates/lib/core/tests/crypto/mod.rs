@@ -13,4 +13,5 @@ mod eidos_hashes;
 mod eidos_xof;
 mod hashes;
 mod ml_dsa;
+mod ml_kem;
 mod sha256;

@@ -1,0 +1,56 @@
+#! Computes G and PRF in the VM with EIDOS-XOF in the ML_KEM_G and ML_KEM_PRF domains.
+#!
+#! Both procedures use the same buffer layout as `fips_hashes`. The core writes each input
+#! as little-endian u32 limbs and leaves the rest of the last chunk zero. EIDOS-XOF absorbs
+#! those limbs and writes the output starting at the next chunk.
+
+use miden::core::crypto::hashes::eidos_xof
+
+# A separate commitment domain prevents a FIPS key opening from being used with the Eidos suite.
+pub const ML_KEM_EIDOS_PUBLIC_KEY = 0x00002001
+
+# The tags of the two domains, each registered for EIDOS-XOF: local IDs 0x001b and 0x001e,
+# version 1, in the namespace of `miden-crypto`.
+const ML_KEM_G = 0x00001b01
+const ML_KEM_PRF = 0x00001e01
+
+# The input of G is m || H(ek), 64 bytes, and its output K || r is 64 bytes: one output block.
+const G_INPUT_BYTES = 64
+const G_OUTPUT_BLOCKS = 1
+# The PRF input is the 32 bytes of r and the nonce byte.
+const PRF_INPUT_BYTES = 33
+# Both inputs occupy two chunks of eight limbs after padding.
+const INPUT_LIMBS = 16
+# The bytes of one output block of EIDOS-XOF.
+const OUTPUT_BLOCK_BYTES = 64
+
+#! Reads m || H(ek) at `input_ptr` and writes the 64 bytes of K || r immediately after it.
+#!
+#! Input:  [input_ptr, ...]
+#! Output: [...]
+pub proc g(input_ptr: ptr<u32>)
+    push.G_OUTPUT_BLOCKS dup.1 add.INPUT_LIMBS push.0
+    # => [0, output_ptr, blocks, input_ptr, ...]
+    push.G_INPUT_BYTES movup.4 push.ML_KEM_G
+    exec.eidos_xof::absorb
+    # => [SEED(4), 0, output_ptr, blocks, ...]
+    exec.eidos_xof::squeeze
+    dropw drop
+end
+
+#! Reads r || nonce at `input_ptr` and writes `output_bytes` bytes of PRF output after
+#! the two input chunks. The unused bytes in the second input chunk must be zero.
+#!
+#! Requires a whole number of 64-byte output blocks. Each stream has 64 eta bytes.
+#!
+#! Input:  [input_ptr, output_bytes, ...]
+#! Output: [...]
+pub proc prf(input_ptr: ptr<u32>, output_bytes: u32)
+    swap u32div.OUTPUT_BLOCK_BYTES dup.1 add.INPUT_LIMBS push.0
+    # => [0, output_ptr, blocks, input_ptr, ...]
+    push.PRF_INPUT_BYTES movup.4 push.ML_KEM_PRF
+    exec.eidos_xof::absorb
+    # => [SEED(4), 0, output_ptr, blocks, ...]
+    exec.eidos_xof::squeeze
+    dropw drop
+end
