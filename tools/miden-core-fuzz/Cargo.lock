@@ -1699,6 +1699,7 @@ dependencies = [
  "miden-core",
  "miden-crypto",
  "ruint",
+ "sha3",
  "shake",
 ]
 

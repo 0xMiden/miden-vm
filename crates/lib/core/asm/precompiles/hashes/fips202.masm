@@ -5,9 +5,40 @@ use miden::core::precompiles
 const DOMAIN_TAG = 0x01000d01
 const SHAKE256_OP = 1
 const SHAKE256_EVENT = event("miden::precompiles::hashes::fips202::shake256")
+const SHA3_512_OP = 2
+const SHA3_512_EVENT = event("miden::precompiles::hashes::fips202::sha3_512")
 const CHUNK_BYTES = 32
 const CHUNK_LIMBS = 8
 const CHUNK_ROUND_UP = CHUNK_BYTES - 1
+const SHA3_512_DIGEST_BYTES = 64
+const SHA3_512_DIGEST_CHUNKS = SHA3_512_DIGEST_BYTES // CHUNK_BYTES
+
+#! Writes the host-supplied SHA3-512 digest and returns the claim root without logging it.
+#!
+#! The word-aligned buffer starts with max(1, ceil(input_len / 32)) chunks of eight
+#! little-endian u32 limbs. The caller must zero-pad the input to the end of those chunks.
+#! The 64-byte digest occupies the next two chunks.
+#!
+#! The input is limited to 2 MiB. Execution and native verification charge the unpadded
+#! input length plus 64 bytes against the configured hash work limit.
+#!
+#! For settlement, log the returned root directly or include it in a logged statement
+#! that contributes to the final deferred root.
+pub proc sha3_512_with_root(ptr: ptr<u32>, input_len: u32) -> precompiles::Digest
+    emit.SHA3_512_EVENT
+    dup.1 u32assert add.CHUNK_ROUND_UP u32div.CHUNK_BYTES dup eq.0 add
+    dup mul.CHUNK_LIMBS dup.2 add
+    padw padw padw
+    # => [pad(12), digest_ptr, input_chunks, ptr, input_len, ...]
+    adv_pipe adv_pipe
+    dropw dropw dropw drop
+
+    add.SHA3_512_DIGEST_CHUNKS swap
+    push.SHA3_512_DIGEST_BYTES movup.3 push.SHA3_512_OP.DOMAIN_TAG
+    # => [domain, op, input_len, digest_len, ptr, total_chunks, ...]
+    exec.eidos::init_chaining_word_with_params
+    exec.precompiles::register_mem
+end
 
 #! Writes the host-supplied SHAKE256 prefix and returns the claim root without logging it.
 #!

@@ -59,6 +59,37 @@ pub fn run_precompile_program_with_stack(
     output
 }
 
+/// The SHA3-512 wrapper and the ML-KEM claim graph both start with the same FIPS 202
+/// operation. Check that the prover rejects that entry before reaching any SHAKE256 claims.
+pub fn assert_sha3_512_unsupported(witness: miden_core::deferred::PrecompileWitness) {
+    use miden_core::deferred::PrecompileWitnessEntry;
+    use miden_precompiles::fips202::Fips202Request;
+    use miden_precompiles_stark::prover::{
+        HashFunction, PrecompileProvingError, SessionInputError, WitnessLocation, prove_precompiles,
+    };
+
+    let Some(PrecompileWitnessEntry::Data { frame, .. }) = witness.entries().first() else {
+        panic!("expected the SHA3-512 claim as the first witness entry");
+    };
+    assert!(matches!(
+        Fips202Request::from_frame(*frame),
+        Some(Fips202Request::Sha3_512 { .. })
+    ));
+
+    let err = prove_precompiles(vec![witness], HashFunction::Eidos)
+        .expect_err("the precompile STARK has no SHA3-512 AIR");
+    assert!(
+        matches!(
+            err,
+            PrecompileProvingError::Input(SessionInputError::Invalid {
+                location: WitnessLocation::Entry { witness: 0, entry: 1 },
+                reason: "deferred operation is not supported by the precompile STARK",
+            })
+        ),
+        "{err:?}"
+    );
+}
+
 #[test]
 fn log_deferred_wrapper_consumes_digest_and_preserves_tail() {
     let tail = [
