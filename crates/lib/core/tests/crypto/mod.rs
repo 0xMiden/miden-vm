@@ -10,6 +10,7 @@ mod circuit_evaluation;
 mod eidos;
 mod eidos_domain_constants;
 mod eidos_hashes;
+mod eidos_xof;
 mod hashes;
 mod ml_dsa;
 mod sha256;
