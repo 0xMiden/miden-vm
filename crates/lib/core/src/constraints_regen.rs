@@ -249,10 +249,13 @@ fn render_fri_parameters(
             "VM and PVM must share the MASM FRI remainder bound",
         ));
     }
-    if vm.rate_slack().0 != 0 || pvm.rate_slack().0 != 0 || zk_vm.rate_slack().0 == 0 {
+    if vm.extra_final_coefficients() != 0
+        || pvm.extra_final_coefficients() != 0
+        || zk_vm.extra_final_coefficients() == 0
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "only the blinded VM must have FRI rate slack",
+            "only the blinded VM must admit extra final coefficients",
         ));
     }
     if log_final_degree < 3 || usize::from(log_final_degree) >= Felt::TWO_ADICITY {
@@ -267,9 +270,6 @@ fn render_fri_parameters(
     let blinded_max_coefficients = zk_vm.coefficient_bound(log_final_degree).ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidData, "invalid blinded FRI remainder bound")
     })?;
-    // The first felt of the blinded transcript suffix packs the numerator and denominator.
-    let (num, den) = zk_vm.rate_slack();
-    let packed_slack = u16::from_be_bytes([num, den]);
     let limbs = <QuadFelt as BasedVectorSpace<Felt>>::DIMENSION;
     if !(blinded_max_coefficients * limbs).is_multiple_of(2 * ADV_PIPE_BLOCK_FELTS) {
         return Err(io::Error::new(
@@ -300,8 +300,7 @@ fn render_fri_parameters(
          pub const FRI_FOLD_ARITY = 4\n\
          pub const LOG_FINAL_DEGREE = {log_final_degree}\n\
          pub const REMAINDER_MAX_COEFFICIENTS = {max_coefficients}\n\
-         pub const BLINDED_REMAINDER_MAX_COEFFICIENTS = {blinded_max_coefficients}\n\
-         pub const BLINDED_RATE_SLACK = {packed_slack}\n"
+         pub const BLINDED_REMAINDER_MAX_COEFFICIENTS = {blinded_max_coefficients}\n"
     ))
 }
 
@@ -1154,7 +1153,7 @@ mod tests {
                 "blowup must not affect FRI coefficient parameters"
             );
         }
-        let unaligned = vm.with_rate_slack(5, 64).unwrap();
+        let unaligned = vm.with_extra_final_coefficients(10).unwrap();
         assert!(render_fri_parameters(vm, unaligned, vm, 512).is_err());
         assert!(render_fri_parameters(vm, vm, vm, 512).is_err());
         assert!(render_fri_parameters(vm, zk, zk, 512).is_err());
@@ -1162,19 +1161,19 @@ mod tests {
             let other = params(3, unsupported_fold, 7);
             assert!(render_fri_parameters(vm, zk, other, 512).is_err());
             assert!(render_fri_parameters(other, zk, vm, 512).is_err());
-            let other_zk = other.with_rate_slack(1, 8).unwrap();
+            let other_zk = other.with_extra_final_coefficients(16).unwrap();
             assert!(render_fri_parameters(vm, other_zk, vm, 512).is_err());
         }
         let smaller = params(3, 2, 6);
-        let smaller_zk = smaller.with_rate_slack(1, 8).unwrap();
+        let smaller_zk = smaller.with_extra_final_coefficients(8).unwrap();
         assert!(render_fri_parameters(vm, zk, smaller, 512).is_err());
         assert!(render_fri_parameters(vm, smaller_zk, vm, 512).is_err());
         // Twelve layer records and at most 72 quadratic extension coefficients.
         assert!(render_fri_parameters(smaller, smaller_zk, smaller, 240).is_ok());
         assert!(render_fri_parameters(smaller, smaller_zk, smaller, 239).is_err());
-        for unsupported_degree in [2, 8, 32] {
+        for (unsupported_degree, extra) in [(2, 1), (8, 32), (32, 1 << 29)] {
             let other = params(3, 2, unsupported_degree);
-            let other_zk = other.with_rate_slack(1, 8).unwrap();
+            let other_zk = other.with_extra_final_coefficients(extra).unwrap();
             assert!(render_fri_parameters(other, other_zk, other, 512).is_err());
         }
     }

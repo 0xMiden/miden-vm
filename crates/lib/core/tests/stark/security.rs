@@ -355,17 +355,16 @@ fn descriptor_round_trip_preserves_the_variable_schedule_and_slack() {
     use crate::helpers::{masm_store_felts, read_memory_felt, read_memory_word};
 
     // The codec can carry an explicit schedule even while the estimators require uniform
-    // grinding. Exercise both sides of the block boundary and the final available slack slot.
+    // grinding. Exercise both sides of the block boundary and the final slot for the extra count.
     for (n, layout) in [(0, 0), (0, 2), (3, 2), (4, 2), (11, 0), (11, 2)] {
         let fields = vm_security_descriptor(29, 16, 12, 0, 16, 3);
         let (_, mut record) = descriptor_entry(fields, layout);
         record[7] = Felt::from_u8(1);
         record[11] = Felt::from_u8(n as u8);
+        // Move the extra coefficient count past the new schedule.
+        record[12 + n] = record[12];
         for (round, entry) in record[12..12 + n].iter_mut().enumerate() {
             *entry = Felt::from_u8(1 + round as u8);
-        }
-        if layout == 2 {
-            record[12 + n] = Felt::from_u16(0x0108);
         }
         let source = format!(
             "

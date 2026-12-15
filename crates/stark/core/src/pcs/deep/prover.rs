@@ -93,10 +93,11 @@ impl<EF> DeepPoly<EF> {
         assert!(matrices.iter().any(|m| m.height() == height), "no full-height matrix");
         let coset_points = domain.lde_coset().bit_reversed_points();
         let quotient = PointQuotients::new(FieldArray::from(eval_points), &coset_points);
-        // A generic PCS caller can supply only the LDE. In that case a positive
-        // rate slack needs a doubled interpolation prefix to avoid aliasing.
-        let high = tails.filter(|_| pcs.rate_slack().0 != 0).unwrap_or_default();
-        let extra = u8::from(pcs.rate_slack().0 != 0 && high.is_empty());
+        // When a generic PCS caller supplies only the LDE, extra coefficients
+        // need a doubled interpolation prefix to avoid aliasing.
+        let extended = pcs.extra_final_coefficients() != 0;
+        let high = tails.filter(|_| extended).unwrap_or_default();
+        let extra = u8::from(extended && high.is_empty());
         let evals =
             quotient.batch_eval_lifted(&matrices, &coset_points, domain.log_blowup() - extra, high);
         // DEEP assembly reads only the point quotients, not the domain points themselves.

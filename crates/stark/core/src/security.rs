@@ -20,7 +20,7 @@ use p3_security::{
 
 use crate::{
     grinding::{FoldingGrinding, GrindingSchedule},
-    pcs::{PcsParams, fri::fold::FriFold},
+    pcs::{PcsParams, fri::FriParams},
 };
 
 /// Protocol parameters bound by the transcript and used to grade a verified proof.
@@ -30,8 +30,11 @@ pub struct ProtocolParams {
     pub log_blowup: u32,
     /// Log2 of the fixed FRI folding arity.
     pub log_folding_arity: u32,
-    /// Log2 of the maximum number of final polynomial coefficients.
+    /// Log2 of the ordinary final polynomial coefficient cap.
     pub log_final_degree: u32,
+    /// Extra coefficients at the full cap. A shorter remainder scales this count down,
+    /// rounding up to the next whole coefficient.
+    pub extra_final_coefficients: u32,
     /// Number of FRI query repetitions.
     pub num_queries: u32,
     /// Grinding before sampling query positions.
@@ -46,8 +49,6 @@ pub struct ProtocolParams {
     pub deep_pow_bits: u32,
     /// Grinding before each FRI folding challenge, starting with the first fold.
     pub folding_grinding: FoldingGrinding,
-    /// Exact rate-slack numerator and denominator absorbed before FRI rounding.
-    pub rate_slack: (u8, u8),
 }
 
 impl ProtocolParams {
@@ -57,9 +58,8 @@ impl ProtocolParams {
     /// schedule sets the uniform difficulty to zero and appends all configured entries,
     /// including unused rounds. Its flag distinguishes an empty schedule from uniform grinding.
     ///
-    /// Ordinary proofs end after the schedule. Blinded proofs append the packed rate slack
-    /// and enough zeros to complete its eight-felt Eidos block. The exact fraction matters
-    /// even when two fractions give the same rounded coefficient bound.
+    /// Ordinary proofs end after the schedule. Blinded proofs append the extra coefficient
+    /// count at the full cap and enough zeros to complete its eight-felt Eidos block.
     pub fn to_elements(&self) -> impl Iterator<Item = Felt> + '_ {
         use miden_crypto::hash::eidos::BLOCK_LEN;
 
@@ -79,12 +79,11 @@ impl ProtocolParams {
             Felt::from_u32(self.ood_pow_bits),
             Felt::from_u32(entries.len() as u32),
         ];
-        let (num, den) = self.rate_slack;
         let mut suffix = [Felt::ZERO; BLOCK_LEN];
-        let suffix_len = if num == 0 {
+        let suffix_len = if self.extra_final_coefficients == 0 {
             0
         } else {
-            suffix[0] = Felt::from_u16(u16::from_be_bytes([num, den]));
+            suffix[0] = Felt::from_u32(self.extra_final_coefficients);
             BLOCK_LEN - (header.len() + entries.len()) % BLOCK_LEN
         };
         header
@@ -93,9 +92,17 @@ impl ProtocolParams {
             .chain(suffix.into_iter().take(suffix_len))
     }
 
+    fn fri_params(&self) -> Option<FriParams> {
+        FriParams::new(
+            self.log_folding_arity.try_into().ok()?,
+            self.log_final_degree.try_into().ok()?,
+            self.extra_final_coefficients,
+        )
+        .ok()
+    }
+
     fn num_rounds(&self, log_height: u32) -> Option<usize> {
-        let fold = FriFold::new(u8::try_from(self.log_folding_arity).ok()?)?;
-        fold.num_rounds(log_height, self.log_final_degree)
+        self.fri_params()?.try_num_rounds(log_height.try_into().ok()?).ok()
     }
 
     fn budget_params(&self, folding_pow_bits: u32) -> p3_security::budget::ProtocolParams {
@@ -219,9 +226,6 @@ pub struct ProofSecurityParameters {
     pub blinded: bool,
     /// Protocol parameters bound by the proof transcript.
     pub protocol_params: ProtocolParams,
-    /// Extra coefficients above the row count admitted by the actual FRI terminal length,
-    /// including rounding to a whole number of folding blocks.
-    pub fri_degree_slack: u64,
     /// Instance shape derived from the proof and its commitment scheme.
     pub instance_shape: InstanceShape,
     /// Verified proof-hash configuration, which also selects the Fiat-Shamir challenger.
@@ -250,8 +254,9 @@ pub const EIDOS_CHALLENGE_SAMPLE_BITS: u64 = fixed::from_bits(63 * EXTENSION_DEG
 
 /// Computes conjectured security bounds for the proof's hash and challenger configuration.
 ///
-/// This entry point assumes an ordinary, zero-slack PCS. For blinded proofs use
-/// [`ProofSecurityParameters::conjectured_security_report`] after verification.
+/// The FRI bound includes the extra coefficients admitted by the actual remainder length.
+/// For verified proofs, [`ProofSecurityParameters::conjectured_security_report`] also accounts
+/// for the DEEP mask and lookup boundary terms.
 ///
 /// Eidos root-counting bounds use its 126-bit sampling support. The FRI query rate still uses
 /// `instance.field_bits`, and the commitment cap uses `instance.collision_resistance`.
@@ -260,16 +265,6 @@ pub fn security_report_with_hash(
     instance: &InstanceShape,
     air: &AirShape,
     hash_fn: HashFunction,
-) -> SecurityReport {
-    security_report_with_slack(params, instance, air, hash_fn, 0)
-}
-
-fn security_report_with_slack(
-    params: &ProtocolParams,
-    instance: &InstanceShape,
-    air: &AirShape,
-    hash_fn: HashFunction,
-    slack: u64,
 ) -> SecurityReport {
     let sampling_instance = InstanceShape {
         field_bits: if hash_fn == HashFunction::Eidos {
@@ -287,12 +282,21 @@ fn security_report_with_slack(
     // Enlarging polynomial capacity from H to K increases the first term by at most
     // d(K - H) and the second by K - H (the selector and vanishing degrees still use H).
     // Both therefore grow by at most K/H. Round up the loss in bits.
-    let (ood_loss, per_query) = if slack == 0 || cap == 0 {
+    let (ood_loss, per_query) = if params.extra_final_coefficients == 0 || cap == 0 {
         (0, fixed::bits_per_query(params.log_blowup, instance.field_bits))
     } else {
         let log_rows = instance.log_max_height;
-        let rows = 1u64 << log_rows;
-        let k = rows + slack;
+        // The last fold can undershoot the cap. Charge every coefficient admitted by
+        // the resulting wire length, including the effect of rounding at that fold.
+        let Some(bound) = params
+            .fri_params()
+            .and_then(|fri| fri.coefficient_bound(log_rows.try_into().ok()?))
+        else {
+            return SecurityReport::new(
+                (*report.terms()).map(|term| SecurityTerm::new(term.label, 0)),
+            );
+        };
+        let k = bound as u64;
         let loss = fixed::ceil_log2(k) - fixed::from_bits(log_rows);
         // Plonky3's random-words bound uses b = log2(|LDE| / K). Round b down for
         // the positive term and up inside the subtracted log2(1 + (log2(e) + b)/field_bits).
@@ -383,27 +387,14 @@ fn conjectured_folding_bits(
     bound
 }
 
-/// Extra coefficients accepted after rounding the terminal polynomial to an integer length.
-/// The row height and PCS configuration must come from successful verification.
-pub fn fri_degree_slack(params: &PcsParams, log_rows: u32) -> u64 {
-    if params.rate_slack().0 == 0 {
-        return 0;
-    }
-    let log = u8::try_from(log_rows).expect("verified row height");
-    let bound = params.coefficient_bound(log).expect("verified FRI geometry");
-    bound as u64 - (1u64 << log_rows)
-}
-
 /// Builds security metadata from the PCS geometry and grinding schedule used to verify the proof.
-///
-/// The transcript binds the PCS geometry and grinding schedule. The additional coefficient count
-/// depends on the verified height and is recorded in [`ProofSecurityParameters::fri_degree_slack`].
 pub fn protocol_params(params: &PcsParams, grinding: &GrindingSchedule) -> ProtocolParams {
     let pcs = grinding.pcs();
     ProtocolParams {
         log_blowup: u32::from(params.log_blowup()),
         log_folding_arity: u32::from(params.log_folding_arity()),
         log_final_degree: u32::from(params.log_final_degree()),
+        extra_final_coefficients: params.extra_final_coefficients(),
         num_queries: params.num_queries,
         query_pow_bits: pcs.query() as u32,
         lookup_pow_bits: grinding.auxiliary() as u32,
@@ -411,7 +402,6 @@ pub fn protocol_params(params: &PcsParams, grinding: &GrindingSchedule) -> Proto
         ood_pow_bits: grinding.ood() as u32,
         deep_pow_bits: pcs.deep() as u32,
         folding_grinding: *pcs.folding(),
-        rate_slack: params.rate_slack(),
     }
 }
 
@@ -467,12 +457,11 @@ impl ProofSecurityParameters {
             // S = R + gamma * d introduces one further degree-one batching challenge.
             air.num_deep_terms = air.num_deep_terms.map(|n| n + 1);
         }
-        let report = security_report_with_slack(
+        let report = security_report_with_hash(
             &self.protocol_params,
             &self.instance_shape,
             &air,
             self.hash_fn,
-            self.fri_degree_slack,
         );
         let correction = lookup_boundary_correction(
             self.num_lookup_boundary_terms,
@@ -488,7 +477,7 @@ impl ProofSecurityParameters {
     }
 
     /// Computes proven round-by-round security bounds in both decoding regimes.
-    /// Returns `None` for blinded proofs or nonzero FRI degree slack.
+    /// Returns `None` for blinded proofs or FRI configurations with extra coefficients.
     ///
     /// Each list-decoding candidate is graded with the configured grinding at every grinding site
     /// before selecting the strongest complete bound. The report retains both decoding regimes
@@ -500,7 +489,7 @@ impl ProofSecurityParameters {
     /// base-field OOD points. Lookup challenges follow the main-trace commitment, so each
     /// list-decoding candidate is composed with the lookup term charged its own list size.
     pub fn proven_security_report(&self) -> Option<ProvenSecurityReport> {
-        if self.blinded || self.fri_degree_slack != 0 {
+        if self.blinded || self.protocol_params.extra_final_coefficients != 0 {
             return None;
         }
         use p3_security::{
@@ -736,7 +725,6 @@ mod tests {
     fn parameters() -> ProofSecurityParameters {
         ProofSecurityParameters {
             blinded: false,
-            fri_degree_slack: 0,
             protocol_params: protocol_params(
                 &PcsParams::new(3, 2, 7, 150).unwrap(),
                 &GrindingSchedule::new(
@@ -770,11 +758,14 @@ mod tests {
     }
 
     #[test]
-    fn protocol_elements_preserve_long_schedules_and_exact_slack() {
+    fn protocol_elements_bind_long_schedules_and_the_full_cap_count() {
         let pcs = PcsParams::new(3, 2, 7, 29).unwrap();
-        let first = pcs.with_rate_slack(1, 8).unwrap();
-        let second = pcs.with_rate_slack(2, 16).unwrap();
-        assert_eq!(fri_degree_slack(&first, 16), fri_degree_slack(&second, 16));
+        let first = pcs.with_extra_final_coefficients(15).unwrap();
+        let second = pcs.with_extra_final_coefficients(16).unwrap();
+        // At height 2^16 both remainders have 72 coefficients. The transcript still
+        // distinguishes their respective full lengths of 143 and 144.
+        assert_eq!(first.coefficient_bound(16), second.coefficient_bound(16));
+        assert_ne!(first.coefficient_bound(17), second.coefficient_bound(17));
 
         // Eleven entries fit the recursive record. Native transcripts bind up to 63.
         for (entries, padded_len) in [(&[3; 11][..], 24), (&[7; 63][..], 80)] {
@@ -789,13 +780,21 @@ mod tests {
             };
             assert_eq!(elements(&pcs), expected);
 
-            for (params, packed) in [(first, 0x0108), (second, 0x0210)] {
+            for (params, extra) in [(first, 15), (second, 16)] {
                 let mut blinded = expected.clone();
-                blinded.push(Felt::from_u16(packed));
+                blinded.push(Felt::from_u32(extra));
                 blinded.resize(padded_len, Felt::ZERO);
                 assert_eq!(elements(&params), blinded);
             }
         }
+    }
+
+    #[test]
+    fn invalid_extra_coefficient_counts_cannot_be_graded_as_ordinary() {
+        let mut parameters = parameters();
+        parameters.protocol_params.extra_final_coefficients = 128;
+        assert_eq!(parameters.conjectured_security_level(), 0);
+        assert!(parameters.proven_security_report().is_none());
     }
 
     #[test]

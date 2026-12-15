@@ -152,7 +152,7 @@ fn run_roundtrip_case(case: &FriRoundtripCase, seed: u64) -> Result<(), FriError
     let lmcs = test_lmcs();
 
     let params = FriParams {
-        rate_slack: (0, 1),
+        extra_final_coefficients: 0,
         fold: case.fold,
         log_final_degree: case.log_final_degree,
     };
@@ -215,11 +215,14 @@ fn test_fri_roundtrip_cases() {
 /// Exercise the final permitted monomial on both terminal domains. For log_rows 8
 /// and 9 the ordinary schedule performs exactly one four-way fold.
 #[test]
-fn rate_slack_roundtrips_non_power_of_two_final_lengths() {
+fn extra_coefficients_roundtrip_non_power_of_two_final_lengths() {
     let lmcs = test_lmcs();
-    let pcs = crate::pcs::PcsParams::new(3, 2, 7, 3).unwrap().with_rate_slack(5, 64).unwrap();
+    let pcs = crate::pcs::PcsParams::new(3, 2, 7, 3)
+        .unwrap()
+        .with_extra_final_coefficients(9)
+        .unwrap();
     let folding = FoldingGrinding::uniform(0);
-    for (log_rows, expected) in [(8, 69), (9, 138)] {
+    for (log_rows, expected) in [(8, 69), (9, 137)] {
         let domain = canonical_domain::<Felt>(log_rows, pcs.log_blowup());
         let len = domain.lde_height();
         let count = pcs.coefficient_bound(log_rows).unwrap();
@@ -261,7 +264,7 @@ fn test_fri_verify_wrong_eval() {
     let log_final_degree: u8 = 2;
 
     let params = FriParams {
-        rate_slack: (0, 1),
+        extra_final_coefficients: 0,
         fold: FRI_FOLD_ARITY_2,
         log_final_degree,
     };
@@ -319,7 +322,7 @@ fn test_fri_verify_wrong_beta() {
     let log_final_degree: u8 = 2;
 
     let params = FriParams {
-        rate_slack: (0, 1),
+        extra_final_coefficients: 0,
         fold: FRI_FOLD_ARITY_2,
         log_final_degree,
     };
@@ -393,7 +396,7 @@ fn test_fri_zero_rounds_final_poly_only() {
     let log_final_degree: u8 = log_poly_degree; // final degree >= domain size => zero rounds
 
     let params = FriParams {
-        rate_slack: (0, 1),
+        extra_final_coefficients: 0,
         fold: FRI_FOLD_ARITY_2,
         log_final_degree,
     };
@@ -448,7 +451,7 @@ fn test_final_polynomial_correctness() {
     let log_final_degree: u8 = 3;
 
     let params = FriParams {
-        rate_slack: (0, 1),
+        extra_final_coefficients: 0,
         fold: FRI_FOLD_ARITY_2,
         log_final_degree,
     };

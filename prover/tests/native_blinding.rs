@@ -30,12 +30,14 @@ fn native_eidos_blinded_execution() {
     let proof = prover.prove_zk(first, &mut rng).unwrap();
     assert_eq!(proof.vm().proof.bytes()[0], 2);
     let outcome = verifier.verify(&claim, &proof).unwrap();
+    let params = outcome.vm_security_parameters();
     assert!(outcome.is_complete());
-    assert!(outcome.vm_security_parameters().blinded);
-    assert_eq!(outcome.vm_security_parameters().protocol_params.num_queries, 29);
-    assert_eq!(outcome.vm_security_parameters().fri_degree_slack, 1 << 13);
-    assert!(outcome.vm_security_parameters().conjectured_security_level() >= 96);
-    assert_eq!(outcome.vm_security_parameters().proven_security_level(), None);
+    assert!(params.blinded);
+    assert_eq!(params.protocol_params.num_queries, 29);
+    assert_eq!(params.protocol_params.extra_final_coefficients, 16);
+    assert_eq!(params.instance_shape.log_max_height, 16);
+    assert!(params.conjectured_security_level() >= 96);
+    assert_eq!(params.proven_security_level(), None);
 
     let altered = |bytes| {
         ExecutionProof::new(
@@ -101,7 +103,8 @@ fn native_blinding_with_byte_hashes() {
         assert!(params.blinded);
         assert_eq!(params.hash_fn, hash);
         assert_eq!(params.protocol_params.num_queries, 29);
-        assert_eq!(params.fri_degree_slack, 1 << 13);
+        assert_eq!(params.protocol_params.extra_final_coefficients, 16);
+        assert_eq!(params.instance_shape.log_max_height, 16);
         assert!(params.conjectured_security_level() >= 96);
         assert_eq!(params.proven_security_level(), None);
     }

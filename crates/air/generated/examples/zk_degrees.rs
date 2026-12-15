@@ -2,7 +2,7 @@
 //! Run with `cargo run -p miden-air --example zk_degrees [-- QUERIES]`.
 //! B/E identify zero-based base/extension indices. Parentheses give the global assertion index.
 //! Each height shows the unrepeated bound and, if needed, the first encoding that fits
-//! the configured relative slack under the graph-specific bound. The prover uses a conservative
+//! the coefficient budget under the graph-specific bound. The prover uses a conservative
 //! degree envelope and can choose a larger encoding. Only a divisible constraint numerator has the
 //! stated quotient bound. The graph walk bounds sums by their largest term, so a specific witness
 //! can have lower degree.
@@ -79,7 +79,8 @@ fn main() {
         .map_or_else(|| pcs.num_queries(), |s| s.parse().expect("expected a query count"));
     assert!(queries > 0, "expected a positive query count");
     let extension = <QuadFelt as BasedVectorSpace<Felt>>::DIMENSION;
-    let (num_slack, den_slack) = pcs.rate_slack();
+    let extra = u64::from(pcs.extra_final_coefficients());
+    let cap = 1u64 << pcs.log_final_degree();
     let h = miden_air::vm::PcsParams::new(
         pcs.log_blowup(),
         pcs.log_folding_arity(),
@@ -94,9 +95,11 @@ fn main() {
     let chunk_counts =
         AIRS.map(|air| 1usize << miden_stark::log_quotient_degree::<Felt, QuadFelt, _>(&air));
     let chunks = *chunk_counts.iter().max().unwrap();
-    println!("queries={queries} extension={extension} h={h} chunks={chunks}");
     println!(
-        "n | m | numerator | quotient | extra coefficients above the global chunk budget | fits {num_slack}/{den_slack} | binding roots"
+        "queries={queries} extension={extension} h={h} chunks={chunks} cap={cap} extra={extra}"
+    );
+    println!(
+        "n | m | numerator | quotient | extra coefficients above the global chunk budget | fits | binding roots"
     );
     for (air, native) in AIRS.into_iter().zip(chunk_counts) {
         let (graph, roots) = capture(&air);
@@ -119,7 +122,7 @@ fn main() {
             if air == MidenAir::And8Lookup && n != AND8_LOOKUP_TRACE_HEIGHT {
                 continue;
             }
-            // Show the original height, then the first encoding meeting the configured slack.
+            // Show the original height, then the first encoding that fits the coefficient budget.
             for encoded in log..=max_log {
                 let m = 1usize << encoded;
                 let degrees = masked_degrees(&graph, &periodic, &public, n, m, h);
@@ -132,9 +135,9 @@ fn main() {
                     .unwrap();
                 let q = num.checked_sub(m).unwrap();
                 let excess = (q + 1).saturating_sub(chunks * m);
+                let room = (extra * m as u64 / cap) as usize;
                 // Lower-degree AIRs must also fit their own full native interpolation grid.
-                let fits = h.max(excess) <= usize::from(num_slack) * m / usize::from(den_slack)
-                    && q < 2 * native * m;
+                let fits = h.max(excess) <= room && q < 2 * native * m;
                 if n == m || fits {
                     let mut ids = Vec::new();
                     for (kind, nodes, indices) in [

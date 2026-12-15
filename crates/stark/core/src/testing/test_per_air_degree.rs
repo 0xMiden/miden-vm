@@ -17,7 +17,9 @@ use crate::{
         ProverStatement, Statement, WindowAccess,
     },
     domain::log_quotient_degree,
-    testing::configs::goldilocks_poseidon2::{Felt, QuadFelt, prove_and_verify_statement},
+    testing::configs::goldilocks_poseidon2::{
+        Felt, QuadFelt, TestConfig, prove_and_verify_statement,
+    },
 };
 
 // ---------------------------------------------------------------------------
@@ -269,14 +271,26 @@ fn mixed_degrees_with_periodic_columns() {
     prove_and_verify_statement(prover_statement);
 }
 
+/// At a cap of 16, four extras scale exactly to a half-length remainder while five round up.
+fn blinded_configs() -> [TestConfig; 2] {
+    use crate::testing::configs::goldilocks_poseidon2::test_config;
+
+    [4, 5].map(|extra| {
+        let mut config = test_config();
+        config.pcs.fri.log_final_degree = 4;
+        config.pcs = config.pcs.with_extra_final_coefficients(extra).unwrap();
+        config.lmcs = config.lmcs.with_salt_width(4);
+        config
+    })
+}
+
 #[test]
 fn blinded_mixed_height_proof_verifies_and_replays() {
     use rand::{SeedableRng, rngs::StdRng};
 
     use crate::{
-        VerifierInstance,
-        proof::StarkProof,
-        testing::configs::goldilocks_poseidon2::{test_challenger, test_config},
+        VerifierInstance, proof::StarkProof,
+        testing::configs::goldilocks_poseidon2::test_challenger,
     };
 
     let make_witness = || {
@@ -291,11 +305,7 @@ fn blinded_mixed_height_proof_verifies_and_replays() {
         )
         .unwrap()
     };
-    for slack in [(1, 4), (1, 3)] {
-        let mut config = test_config();
-        config.pcs = config.pcs.with_rate_slack(slack.0, slack.1).unwrap();
-        config.lmcs = config.lmcs.with_salt_width(4);
-
+    for config in blinded_configs() {
         let run = |seed| {
             let mut rng = StdRng::seed_from_u64(seed);
             let (output, statement) =
@@ -341,15 +351,10 @@ fn blinded_prover_rejects_invalid_traces_at_both_quotient_degrees() {
     use rand::{SeedableRng, rngs::StdRng};
 
     use crate::{
-        ProverError, VerifierError,
-        testing::configs::goldilocks_poseidon2::{test_challenger, test_config},
+        ProverError, VerifierError, testing::configs::goldilocks_poseidon2::test_challenger,
     };
 
-    for slack in [(1, 4), (1, 3)] {
-        let mut config = test_config();
-        config.pcs = config.pcs.with_rate_slack(slack.0, slack.1).unwrap();
-        config.lmcs = config.lmcs.with_salt_width(4);
-
+    for config in blinded_configs() {
         let prove = |corrupt: usize| {
             let airs = TwoTraceMultiAir::new(vec![PowerAir { power: 9 }, PowerAir { power: 2 }]);
             let statement = Statement::new(airs, vec![], vec![]).unwrap();

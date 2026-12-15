@@ -13,7 +13,10 @@ use {
     SECURITY_DESCRIPTOR_PTR,
     SELECTOR_ORDER_IDS_PTR,
 } from miden::core::stark::constants
-use {BLINDED_RATE_SLACK} from miden::core::pcs::fri::parameters
+use {
+    BLINDED_REMAINDER_MAX_COEFFICIENTS,
+    REMAINDER_MAX_COEFFICIENTS,
+} from miden::core::pcs::fri::parameters
 use miden::core::stark::security_descriptor
 use miden::core::stark::types
 use {
@@ -64,6 +67,9 @@ const LOG_HEIGHT_MAX = 29
 # Blinded quotient evaluation needs a root of order 16 * capacity in Goldilocks.
 const BLINDED_LOG_HEIGHT_MAX = LOG_HEIGHT_MAX - 1
 
+# The transcript binds the extra count at the full cap, even for a half-length remainder.
+const BLINDED_EXTRA_FINAL_COEFFICIENTS = BLINDED_REMAINDER_MAX_COEFFICIENTS - REMAINDER_MAX_COEFFICIENTS
+
 # Domain tag for the kernel commitment:
 # (KERNEL_COMMITMENT_DOMAIN_ID << 8) | version = (0x010000 << 8) | 1.
 # Must match miden_core::program::KERNEL_DOMAIN_TAG.
@@ -74,8 +80,8 @@ const FELTS_PER_KERNEL_DIGEST = 4
 # Must match KernelDescriptor::MAX_NUM_PROCEDURES.
 const MAX_NUM_KERNEL_PROCEDURES = 255
 
-#! Reads the VM layout tag after the four security parameters. Only tag 2 uses rate slack.
-#! For uniform grinding the packed slack immediately follows the twelve-felt header.
+#! Reads the VM layout tag after the four security parameters. Only tag 2 adds coefficients.
+#! For uniform grinding the extra count immediately follows the twelve-felt header.
 #! The PVM has no layout field in its advice stream.
 pub proc load_proof_layout()
     adv_push
@@ -83,7 +89,7 @@ pub proc load_proof_layout()
     dup.1 eq.0 dup.1 or assert.err="unsupported VM proof layout"
     # => [blinded, layout, ...]
     dup mem_store.BLINDED_PTR
-    mul.BLINDED_RATE_SLACK mem_store.SCHEDULE_AND_SLACK_PTR
+    mul.BLINDED_EXTRA_FINAL_COEFFICIENTS mem_store.SCHEDULE_AND_SLACK_PTR
     mem_store.PROOF_LAYOUT_PTR
 end
 

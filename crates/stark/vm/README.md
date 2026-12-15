@@ -114,10 +114,12 @@ For up to 150 queries, `h <= 306`. With `D <= 8`, trying `m = N` gives
 padded height at or below `N`. The tallest AIR starts at `N`, so the maximum of
 the minimal padded heights is exactly `N`.
 
+The blinded VM binds 16 extra coefficients at the ordinary cap of 128.
 The verifier derives the ordinary terminal length from the public height and
-folding schedule, then multiplies by `9/8` and rounds up. The VM's 64 or 128
-coefficients become 72 or 144, filling 18 or 36 Eidos blocks. The independent DEEP mask fills the resulting
-capacity. The security estimate charges the accepted rate of `9/64` and
+folding schedule. A final fold down to 64 coefficients halves the extra count
+to eight. The resulting 72 or 144 coefficients fill 18 or 36 Eidos blocks.
+The independent DEEP mask fills the resulting capacity. The security estimate
+charges the accepted rate of `9/64` and
 the extra DEEP batching challenge. With 29 queries and 17 bits of grinding, the query
 term is about 97.7 bits. Other terms can lower the overall estimate.
 

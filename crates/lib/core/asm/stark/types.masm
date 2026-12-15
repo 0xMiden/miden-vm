@@ -41,8 +41,8 @@ pub type FriQuery = struct { point: felt, index: u32, evaluation: QuadFelt }
 #! Three Eidos blocks in transcript order, with one felt per scalar.
 #!
 #! The first `schedule_len` entries of `schedule_and_slack` hold explicit fold difficulties.
-#! Ordinary proofs stop there. Blinded proofs append the packed rate slack and absorb zeros
-#! to the next eight-felt boundary. Unused cells in the record are zero.
+#! Ordinary proofs stop there. Blinded proofs append the number of extra coefficients at the
+#! full remainder cap and absorb zeros to the next eight-felt boundary. Unused cells are zero.
 pub type ProofParameters = struct @align(32) {
     num_queries: u32,
     query_pow_bits: u32,

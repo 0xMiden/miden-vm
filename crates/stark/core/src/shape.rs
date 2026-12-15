@@ -16,14 +16,14 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Masking {
     pub h: usize,
-    slack: (u8, u8),
+    log_final_degree: u8,
+    extra_final_coefficients: u32,
     max_rows: usize,
 }
 
 impl Masking {
     pub fn new<F: TwoAdicField, EF: ExtensionField<F>>(params: &PcsParams) -> Option<Self> {
-        let slack = params.rate_slack();
-        if slack.0 == 0 {
+        if params.extra_final_coefficients() == 0 {
             return None;
         }
         // Reserve the root for the odd half of the doubled quotient domain.
@@ -32,7 +32,8 @@ impl Masking {
             .checked_sub(usize::from(params.log_blowup()) + 1)?;
         Some(Self {
             h: params.mask_coefficients(EF::DIMENSION)?,
-            slack,
+            log_final_degree: params.log_final_degree(),
+            extra_final_coefficients: params.extra_final_coefficients(),
             max_rows: 1 << log_max,
         })
     }
@@ -40,7 +41,7 @@ impl Masking {
     /// Return the smallest repeated height m and the unrounded quotient tail length.
     /// The AIR contract bounds a masked numerator by (D+1)(m+h-1) + m/n.
     /// Division removes m degrees. Smaller AIRs can use the next global chunk,
-    /// while a maximal-degree AIR must fit the overflow in the FRI slack.
+    /// while a maximal-degree AIR must fit the overflow in the extra coefficients.
     pub fn size(self, n: usize, log_d: u8, max_log_d: u8) -> Option<(usize, usize)> {
         if !n.is_power_of_two() || n < 2 {
             return None;
@@ -50,7 +51,10 @@ impl Masking {
         let mut m = n;
         while m <= self.max_rows {
             let tail = base.checked_add(m / n)?;
-            let room = (m as u128 * u128::from(self.slack.0) / u128::from(self.slack.1)) as usize;
+            // Round down at each AIR's height. Lifting multiplies the tail by the
+            // height ratio, so only the final FRI polynomial may round up.
+            let room = (m as u128 * u128::from(self.extra_final_coefficients))
+                .checked_shr(u32::from(self.log_final_degree))? as usize;
             // Full-degree scratch needs at most m/2 current/next pairs.
             let limit = if log_d == max_log_d { room.min(m / 2) } else { m };
             if self.h <= room && tail <= limit {
@@ -106,7 +110,8 @@ impl<F: TwoAdicField> ProofShape<F> {
             }
             .into());
         }
-        if blinded != (params.rate_slack().0 != 0) || (blinded && config.blinding_salt_width() == 0)
+        if blinded != (params.extra_final_coefficients() != 0)
+            || (blinded && config.blinding_salt_width() == 0)
         {
             return Err(ShapeError::UnsupportedBlinding);
         }
@@ -165,13 +170,23 @@ mod tests {
 
     #[test]
     fn masking_chooses_the_smallest_feasible_height() {
-        let mask = Masking { h: 64, slack: (1, 8), max_rows: 1 << 28 };
+        let mask = Masking {
+            h: 64,
+            log_final_degree: 7,
+            extra_final_coefficients: 16,
+            max_rows: 1 << 28,
+        };
         assert_eq!(mask.size(1 << 16, 3, 3), Some((1 << 16, 569)));
         assert_eq!(mask.size(16, 3, 3), Some((1 << 14, 1592)));
         assert_eq!(mask.size(8, 3, 3), None);
         assert_eq!(mask.size(256, 1, 3), Some((512, 192)));
         assert!(mask.size(1 << 28, 3, 3).is_some());
         assert_eq!(mask.size(1 << 29, 3, 3), None);
+
+        // At 64 rows the 10-coefficient mask has only floor(64 * 19 / 128) = 9 slots.
+        let pcs = PcsParams::new(3, 2, 7, 2).unwrap().with_extra_final_coefficients(19).unwrap();
+        let mask = Masking::new::<Felt, QuadFelt>(&pcs).unwrap();
+        assert_eq!(mask.size(64, 0, 1), Some((128, 21)));
     }
 
     #[test]
@@ -179,7 +194,10 @@ mod tests {
         // The recursive VM derives capacity from original heights, including its fixed And8 AIR.
         const AND8_ROWS: usize = 1 << 16;
         for queries in 7..=150 {
-            let pcs = PcsParams::new(3, 2, 7, queries).unwrap().with_rate_slack(1, 8).unwrap();
+            let pcs = PcsParams::new(3, 2, 7, queries)
+                .unwrap()
+                .with_extra_final_coefficients(16)
+                .unwrap();
             let mask = Masking::new::<Felt, QuadFelt>(&pcs).unwrap();
             for log_rows in 6..=28 {
                 let rows = 1 << log_rows;

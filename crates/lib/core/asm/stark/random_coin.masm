@@ -459,8 +459,8 @@ pub proc init_seed()
     padw mem_loadw_le.PROOF_PARAMETERS_PTR
     exec.eidos_absorb_block
 
-    # Uniform grinding ends at felt 12. Blinded proofs complete the block with rate slack
-    # and three zeros. Ordinary proofs share this block with the preprocessed commitment.
+    # Uniform grinding ends at felt 12. Blinded proofs complete the block with the extra
+    # coefficient count and three zeros. Ordinary proofs share it with the preprocessed commitment.
     padw mem_loadw_le.AUXILIARY_POW_BITS_PTR
     mem_load.BLINDED_PTR
     if.true

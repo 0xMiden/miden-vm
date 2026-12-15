@@ -23,7 +23,7 @@ const POW_BITS_MAX = 31
 const LOOKUP_POW_BITS = 0
 
 #! Initializes the descriptor's `ProofParameters` in transcript order for uniform FRI grinding.
-#! The VM wrapper writes the rate slack after validating the layout tag.
+#! The VM wrapper writes the extra coefficient count after validating the layout tag.
 #!
 #! Advice order: [num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits].
 #! Inputs:  [...]

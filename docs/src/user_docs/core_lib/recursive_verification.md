@@ -41,10 +41,12 @@ form a `ProofParameters` record in STARK transcript order.
 | 28–31 | `num_lookup_boundary_terms`, `lookup_fractions_per_row`, `log_max_height`, `layout` |
 
 The suffix starts with one difficulty per explicit folding round. Blinded proofs append
-the packed rate slack immediately after those entries and complete the Eidos block with zeros.
+`extra_final_coefficients` immediately after those entries and complete the Eidos block with zeros.
 The recursive verifiers currently support uniform folding only, so `explicit_schedule` and
 `schedule_len` are zero. Ordinary proofs absorb 12 parameter felts. Blinded proofs absorb
-16, including the suffix word `[0x0108, 0, 0, 0]` for a rate slack of 1/8.
+16, including the suffix word `[16, 0, 0, 0]`. The first felt allows 16 extra coefficients
+at the ordinary FRI remainder cap of 128. If folding leaves only 64 ordinary coefficients,
+the verifier allows eight extra coefficients.
 
 To inspect the fields directly, pass `[S, dst, ...]` to `stark::security_descriptor::open`.
 Reserve 32 writable felts at an address divisible by eight. The procedure authenticates the
@@ -66,7 +68,7 @@ parameters constructed independently of verification.
 
 Pass the returned `S` directly to the estimator. It authenticates all 32 felts and checks
 the supported layouts, grinding modes, and arithmetic bounds. It relies on the verifier to
-set the FRI geometry, uniform schedule length, rate slack, and padding. A caller-supplied
+set the FRI geometry, uniform schedule length, extra coefficient count, and padding. A caller-supplied
 digest alone cannot establish that a proof was verified.
 
 Layout 0 supports both estimators. For blinded MVM proofs (layout 2), use

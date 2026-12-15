@@ -24,7 +24,7 @@ pub struct SecurityDescriptor {
     layout: ProofLayout,
 }
 
-/// Wire tags used by the recursive verifier for ordinary and rate-slack proofs.
+/// Wire tags used by the recursive verifier for ordinary and blinded proofs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProofLayout {
     Ordinary = 0,
@@ -41,7 +41,7 @@ impl SecurityDescriptor {
     pub fn to_elements(&self) -> [Felt; Self::NUM_ELEMENTS] {
         let mut elements = [Felt::ZERO; Self::NUM_ELEMENTS];
         let (prefix, metadata) = elements.split_at_mut(24);
-        // The supported uniform schedule occupies 12 felts, or 16 with blinded rate slack.
+        // The uniform schedule occupies 12 felts, or 16 with the extra coefficient count.
         for (i, value) in self.params.to_elements().enumerate() {
             prefix[i] = value;
         }
@@ -74,7 +74,7 @@ pub enum SecurityDescriptorError {
     UnsupportedHashFunction(HashFunction),
     #[error("unsupported recursive PCS parameters or grinding schedule")]
     UnsupportedProtocol,
-    #[error("unsupported recursive proof layout or FRI degree slack")]
+    #[error("unsupported recursive proof layout or extra FRI coefficient count")]
     UnsupportedLayout,
     #[error("unsupported recursive instance or AIR shape")]
     UnsupportedShape,
@@ -106,12 +106,11 @@ impl TryFrom<&ProofSecurityParameters> for SecurityDescriptor {
             return Err(Self::Error::UnsupportedShape);
         }
 
-        // Fold-four leaves 64 or 128 ordinary coefficients at every supported height, so
-        // the 1/8 extension is exact. Check the transcript fraction as well as the effective
-        // count: equivalent fractions such as 2/16 would bind a different transcript.
-        let layout = match (proof.blinded, params.rate_slack, proof.fri_degree_slack) {
-            (false, (0, 1), 0) => ProofLayout::Ordinary,
-            (true, (1, 8), slack) if slack == (1_u64 << log_max_height) / 8 => ProofLayout::Blinded,
+        // The recursive verifier supports 128 ordinary or 144 blinded coefficients at
+        // the full cap. The transcript binds this choice even for a half-size remainder.
+        let layout = match (proof.blinded, params.extra_final_coefficients) {
+            (false, 0) => ProofLayout::Ordinary,
+            (true, 16) => ProofLayout::Blinded,
             _ => return Err(Self::Error::UnsupportedLayout),
         };
 
@@ -135,13 +134,13 @@ mod tests {
     use crate::{
         grinding::{FoldingGrinding, GrindingSchedule, PcsGrinding},
         pcs::PcsParams,
-        security::{AirShape, InstanceShape, fri_degree_slack, protocol_params},
+        security::{AirShape, InstanceShape, protocol_params},
     };
 
     fn parameters(blinded: bool, height: u32) -> ProofSecurityParameters {
         let pcs = PcsParams::new(3, 2, 7, 29).unwrap();
         let pcs = if blinded {
-            pcs.with_rate_slack(1, 8).unwrap()
+            pcs.with_extra_final_coefficients(16).unwrap()
         } else {
             pcs
         };
@@ -151,7 +150,6 @@ mod tests {
         ProofSecurityParameters {
             blinded,
             protocol_params: protocol_params(&pcs, &grinding),
-            fri_degree_slack: fri_degree_slack(&pcs, height),
             instance_shape: InstanceShape {
                 log_max_height: height,
                 field_bits: CHALLENGE_FIELD_BITS,
@@ -175,14 +173,14 @@ mod tests {
     }
 
     #[test]
-    fn descriptor_binds_the_unadjusted_air_shape_and_exact_slack_at_every_height() {
-        for (blinded, max_height, slack, layout) in [(false, 29, 0, 0), (true, 28, 0x0108, 2)] {
+    fn descriptor_binds_the_unadjusted_air_shape_and_full_cap_count_at_every_height() {
+        for (blinded, max_height, extra, layout) in [(false, 29, 0, 0), (true, 28, 16, 2)] {
             for height in 6..=max_height {
                 let proof = parameters(blinded, height);
                 let descriptor = SecurityDescriptor::try_from(&proof).unwrap();
                 let mut expected = [0; 32];
                 expected[..8].copy_from_slice(&[29, 16, 12, 4, 3, 7, 4, 0]);
-                expected[12] = slack;
+                expected[12] = extra;
                 expected[24..].copy_from_slice(&[512, 9, 300, 16, 3, 73, height, layout]);
                 let elements = expected.map(Felt::from_u32);
                 assert_eq!(descriptor.to_elements(), elements);
@@ -204,10 +202,13 @@ mod tests {
         proof.hash_fn = HashFunction::Keccak;
         check(proof, UnsupportedHashFunction(HashFunction::Keccak));
         let mut proof = base;
-        proof.protocol_params.rate_slack = (2, 16);
+        proof.protocol_params.extra_final_coefficients = 15;
         check(proof, UnsupportedLayout);
         check(ProofSecurityParameters { blinded: false, ..base }, UnsupportedLayout);
-        check(ProofSecurityParameters { fri_degree_slack: 0, ..base }, UnsupportedLayout);
+        check(
+            ProofSecurityParameters { blinded: true, ..parameters(false, 16) },
+            UnsupportedLayout,
+        );
         // Even schedules that fit in the record require an explicit-schedule verifier.
         for entries in [&[][..], &[4; 11], &[4; 12]] {
             let mut proof = base;

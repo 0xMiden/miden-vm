@@ -102,7 +102,7 @@ where
         self.layout != 0
     }
 
-    /// Log₂ of the power-of-two domain before LDE expansion. The rate-slack layout
+    /// Log₂ of the power-of-two domain before LDE expansion. The blinded layout
     /// derives the accepted coefficient count separately from its PCS parameters.
     pub fn log_capacity(&self) -> u8 {
         self.log_capacity

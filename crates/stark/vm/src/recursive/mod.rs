@@ -180,7 +180,7 @@ fn build_from_proof_bytes(
     claim_commitment: Word,
 ) -> Result<RecursiveVerifierInputs, RecursiveVerifierInputsError> {
     let proof = deserialize_proof(proof_bytes)?;
-    // Deserialization accepts only the ordinary and rate-slack layout tags.
+    // Deserialization accepts only the ordinary and blinded layout tags.
     let (layout, params) = if proof.is_blinded() {
         if pub_inputs.deferred_root() != miden_core::deferred::TRUE_DIGEST {
             return Err(RecursiveVerifierInputsError::InvalidProofShape(

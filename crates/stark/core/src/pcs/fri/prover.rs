@@ -215,7 +215,7 @@ where
         // Extract final polynomial coefficients
         // ─────────────────────────────────────────────────────────────────────────
         // The polynomial has degree < `final_poly_len`, so it is determined by that
-        // many evaluations. With rate slack this bound need not be a power of two.
+        // many evaluations. With extra coefficients this bound need not be a power of two.
         // In bit-reversed order, every power-of-two prefix forms a subgroup (the
         // "squaring prefix" property), so iDFT on it recovers the polynomial exactly.
         //

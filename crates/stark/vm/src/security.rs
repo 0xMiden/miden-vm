@@ -16,7 +16,7 @@ use miden_air_definitions::shared::geometry::NUM_OOD_POINTS;
 use miden_core::proof::HashFunction;
 #[cfg(test)]
 use miden_stark::security::security_report_with_hash;
-use miden_stark::security::{CHALLENGE_FIELD_BITS, fri_degree_slack, protocol_params};
+use miden_stark::security::{CHALLENGE_FIELD_BITS, protocol_params};
 pub use miden_stark::{
     grinding::GrindingSchedule,
     pcs::PcsParams,
@@ -70,7 +70,6 @@ pub fn proof_security_parameters(
 ) -> ProofSecurityParameters {
     mvm_security_parameters_from_protocol(
         protocol_params(pcs_params, grinding),
-        fri_degree_slack(pcs_params, log_max_height),
         log_max_height,
         num_kernel_procedures,
         alignment,
@@ -80,7 +79,6 @@ pub fn proof_security_parameters(
 
 fn mvm_security_parameters_from_protocol(
     protocol_params: ProtocolParams,
-    fri_degree_slack: u64,
     log_max_height: u32,
     num_kernel_procedures: u32,
     alignment: usize,
@@ -89,7 +87,6 @@ fn mvm_security_parameters_from_protocol(
     ProofSecurityParameters {
         blinded: false,
         protocol_params,
-        fri_degree_slack,
         instance_shape: InstanceShape {
             log_max_height,
             field_bits: CHALLENGE_FIELD_BITS,
@@ -160,31 +157,33 @@ mod tests {
         };
 
         let base = PcsParams::new(3, 2, 7, 28).unwrap();
-        // At even heights the terminal polynomial has 64 ordinary coefficients, so a
-        // requested 9/128 increase rounds up to 5/64. Odd heights can represent it exactly.
-        for (log_rows, numerator, denominator, accepted) in
-            [(16, 5, 64, 138u64), (17, 5, 64, 138), (16, 9, 128, 138), (17, 9, 128, 137)]
+        // Both heights take five arity-four folds. With a 64-coefficient remainder, nine
+        // and ten extra coefficients at the cap both round to five. At 128 they stay distinct.
+        for (log_rows, extra, terminal) in
+            [(16u8, 10, 69), (17, 10, 138), (16, 9, 69), (17, 9, 137)]
         {
             let params = |pcs: &PcsParams| {
                 proof_security_parameters(
                     pcs,
                     &config::grinding(),
-                    log_rows,
+                    u32::from(log_rows),
                     0,
                     COMMITMENT_ALIGNMENT,
                     HashFunction::Eidos,
                 )
             };
             let ordinary = params(&base).conjectured_security_report();
-            let mut masked = params(&base.with_rate_slack(numerator, denominator).unwrap());
+            let pcs = base.with_extra_final_coefficients(extra).unwrap();
+            let accepted = terminal * 4usize.pow(5);
+            assert_eq!(pcs.coefficient_bound(log_rows), Some(accepted));
+            let mut masked = params(&pcs);
             masked.blinded = true;
-            assert_eq!(masked.fri_degree_slack, (accepted - 128) << (log_rows - 7));
             assert!(masked.proven_security_report().is_none());
             let report = masked.conjectured_security_report();
             let bits = |r: &SecurityReport, label: &str| {
                 r.terms().iter().find(|term| term.label == label).unwrap().bits
             };
-            let rate = accepted as f64 / 1024.0;
+            let rate = accepted as f64 / (8usize << log_rows) as f64;
             let field_bits = CHALLENGE_FIELD_BITS as f64 / fixed::ONE as f64;
             let cutoff = rate * (1.0 + (core::f64::consts::E / rate).log2() / field_bits);
             let expected = 17.0 - 28.0 * cutoff.log2();

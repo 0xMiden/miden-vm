@@ -71,7 +71,7 @@ const RECURSIVE_QUERIES: core::ops::RangeInclusive<u32> = 7..=150;
 /// Returns the MASM security header `[queries, query grinding, DEEP grinding, fold grinding]`.
 ///
 /// The recursive verifier uses blowup 8, arity-four FRI and an ordinary remainder cap of 128
-/// coefficients. The layout selects the rate slack separately. The verifier accepts 7 to 150
+/// coefficients. The layout selects the extra coefficient count. The verifier accepts 7 to 150
 /// queries and uniform FRI grinding. The Rust proof parser checks that the auxiliary,
 /// constraint-composition and OOD grinding witnesses are zero, so advice omits them.
 ///

@@ -649,10 +649,8 @@ fn init_seed_matches_the_rust_transcript_seeding(
     let mut expected = [0; 24];
     expected[..4].copy_from_slice(&advice[..4]);
     expected[4..8].copy_from_slice(&[3, 7, 4, 0]);
-    if layout == 2 {
-        assert_eq!(params.rate_slack(), (1, 8));
-        expected[12] = 0x0108;
-    }
+    expected[12] = if layout == 2 { 16 } else { 0 };
+    assert_eq!(u64::from(params.extra_final_coefficients()), expected[12]);
     let base = stark_constant("PROOF_PARAMETERS_PTR");
     for (i, value) in expected.into_iter().enumerate() {
         assert_eq!(

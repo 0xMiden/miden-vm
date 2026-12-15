@@ -13,7 +13,7 @@ pub(crate) fn descriptor_entry(fields: [u64; 12], layout: u64) -> (Word, Vec<Fel
     record[4..8].copy_from_slice(&[3, 7, 4, 0]);
     record[8] = fields[0]; // auxiliary (lookup) grinding
     if layout == 2 {
-        record[12] = 0x0108; // 1/8 rate slack immediately after the empty schedule
+        record[12] = 16; // extra coefficients at the 128-coefficient cap, after the empty schedule
     }
     record[24..31].copy_from_slice(&fields[1..8]);
     record[31] = layout;

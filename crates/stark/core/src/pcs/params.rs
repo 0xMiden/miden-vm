@@ -2,11 +2,7 @@
 
 use thiserror::Error;
 
-use crate::{
-    domain::LiftedDomain,
-    grinding::PcsGrinding,
-    pcs::fri::{FriParams, fold::FriFold},
-};
+use crate::{domain::LiftedDomain, grinding::PcsGrinding, pcs::fri::FriParams};
 
 /// Invalid PCS parameters or challenge grinding settings.
 #[derive(Clone, Debug, Error)]
@@ -15,8 +11,8 @@ pub enum PcsParamsError {
     InvalidFoldingArity(u8),
     #[error("log_blowup must be > 0")]
     ZeroBlowup,
-    #[error("rate slack must be less than one and leave room for a full-arity final fold")]
-    InvalidRateSlack,
+    #[error("extra coefficients must be below the ordinary cap and allow a full-arity final fold")]
+    InvalidExtraFinalCoefficients,
     #[error("num_queries must be > 0")]
     ZeroQueries,
     #[error("num_queries {0} exceeds u32::MAX")]
@@ -75,8 +71,7 @@ impl PcsParams {
         log_final_degree: u8,
         num_queries: usize,
     ) -> Result<Self, PcsParamsError> {
-        let fold = FriFold::new(log_folding_arity)
-            .ok_or(PcsParamsError::InvalidFoldingArity(log_folding_arity))?;
+        let fri = FriParams::new(log_folding_arity, log_final_degree, 0)?;
         if log_blowup == 0 {
             return Err(PcsParamsError::ZeroBlowup);
         }
@@ -85,15 +80,7 @@ impl PcsParams {
         }
         let num_queries =
             u32::try_from(num_queries).map_err(|_| PcsParamsError::TooManyQueries(num_queries))?;
-        Ok(Self {
-            log_blowup,
-            fri: FriParams {
-                fold,
-                log_final_degree,
-                rate_slack: (0, 1),
-            },
-            num_queries,
-        })
+        Ok(Self { log_blowup, fri, num_queries })
     }
 
     /// Returns whether full folds reach the remainder cap at every trace height.
@@ -101,8 +88,7 @@ impl PcsParams {
     /// This holds exactly when `log_final_degree >= log_folding_arity - 1`. Otherwise some trace
     /// heights fail proof validation with [`PcsParamsError::FoldingExceedsDegree`].
     pub fn supports_every_trace_height(&self) -> bool {
-        // `FriFold` admits only log arities 1 to 3, so the subtraction cannot underflow.
-        self.fri.log_final_degree >= self.fri.fold.log_arity() - 1
+        self.fri.supports_every_trace_height()
     }
 
     /// Checks this proof's trace height and the PCS grinding schedule.
@@ -118,46 +104,30 @@ impl PcsParams {
         grinding.folding().validate_rounds(rounds)
     }
 
-    /// Permit a relative increase in the coefficient bound on the same evaluation grid.
+    /// Allow `count` extra coefficients at the ordinary FRI remainder cap.
     ///
-    /// The terminal coefficient count rounds up after folding. Restricting the slack to
-    /// less than one keeps a double-length interpolation prefix sufficient at every height.
+    /// At an ordinary terminal length `t` and cap `C = 2^log_final_degree`, FRI accepts
+    /// `t + ceil(t * count / C)` coefficients. The evaluation grid and fold schedule stay
+    /// unchanged. Zero selects the ordinary bound.
     ///
     /// # Errors
-    /// Returns [`PcsParamsError::InvalidRateSlack`] for an invalid fraction or if folding
-    /// can consume more bits than the ordinary coefficient count has before adding slack.
-    pub fn with_rate_slack(
-        mut self,
-        numerator: u8,
-        denominator: u8,
-    ) -> Result<Self, PcsParamsError> {
-        if numerator >= denominator || (numerator != 0 && !self.supports_every_trace_height()) {
-            return Err(PcsParamsError::InvalidRateSlack);
-        }
-        self.fri.rate_slack = if numerator == 0 {
-            (0, 1)
-        } else {
-            (numerator, denominator)
-        };
+    /// Returns [`PcsParamsError::InvalidExtraFinalCoefficients`] if `count >= C` or if
+    /// `count` is positive and full folds cannot reach the cap at every trace height.
+    pub fn with_extra_final_coefficients(mut self, count: u32) -> Result<Self, PcsParamsError> {
+        self.fri = FriParams::new(self.log_folding_arity(), self.log_final_degree(), count)?;
         Ok(self)
     }
 
-    /// Relative degree slack as a numerator and denominator, before FRI rounding.
-    pub fn rate_slack(&self) -> (u8, u8) {
-        self.fri.rate_slack
+    /// Configured extra coefficients at the ordinary FRI remainder cap, before rounding.
+    pub fn extra_final_coefficients(&self) -> u32 {
+        self.fri.extra_final_coefficients
     }
 
     /// Number of initial coefficients admitted by the terminal FRI polynomial.
     /// Returns `None` if the LDE or coefficient count cannot be represented.
     pub fn coefficient_bound(&self, log_rows: u8) -> Option<usize> {
         let domain_size = 1usize.checked_shl(u32::from(log_rows) + u32::from(self.log_blowup))?;
-        let log_fold =
-            self.fri.try_num_rounds(log_rows).ok()? * usize::from(self.log_folding_arity());
-        let stride = 1usize.checked_shl(log_fold as u32)?;
-        let count = self
-            .fri
-            .terminal_coefficients(usize::from(log_rows) - log_fold)?
-            .checked_mul(stride)?;
+        let count = self.fri.coefficient_bound(log_rows)?;
         (count <= domain_size).then_some(count)
     }
 
@@ -186,7 +156,7 @@ impl PcsParams {
         self.fri.fold.log_arity()
     }
 
-    /// Log₂ of the ordinary terminal coefficient cap, before applying rate slack.
+    /// Log₂ of the ordinary terminal coefficient cap, before extra coefficients.
     #[inline]
     pub fn log_final_degree(&self) -> u8 {
         self.fri.log_final_degree
@@ -217,16 +187,37 @@ mod tests {
     #[test]
     fn coefficient_bound_rounds_at_the_terminal_polynomial() {
         let ordinary = PcsParams::new(3, 2, 7, 28).unwrap();
-        assert_eq!(ordinary.rate_slack(), (0, 1));
+        assert_eq!(ordinary.extra_final_coefficients(), 0);
         assert_eq!(ordinary.coefficient_bound(17), Some(1 << 17));
-        let params = ordinary.with_rate_slack(5, 64).unwrap();
+        let params = ordinary.with_extra_final_coefficients(10).unwrap();
         assert_eq!(params.coefficient_bound(16), Some(69 * 1024));
         assert_eq!(params.coefficient_bound(17), Some(138 * 1024));
         assert_eq!(params.coefficient_bound(5), Some(35));
         assert_eq!(params.coefficient_bound(u8::MAX), None);
-        assert!(ordinary.with_rate_slack(1, 0).is_err());
-        assert!(ordinary.with_rate_slack(1, 1).is_err());
-        assert!(PcsParams::new(1, 3, 1, 2).unwrap().with_rate_slack(1, 2).is_err());
+
+        // Odd counts round up when the last fold halves the cap.
+        let odd = ordinary.with_extra_final_coefficients(9).unwrap();
+        assert_eq!(odd.coefficient_bound(16), Some(69 * 1024));
+        assert_eq!(odd.coefficient_bound(17), Some(137 * 1024));
+        assert_eq!(
+            odd.with_extra_final_coefficients(0).unwrap().coefficient_bound(16),
+            Some(1 << 16)
+        );
+    }
+
+    #[test]
+    fn extra_final_coefficients_respect_the_ordinary_cap() {
+        let ordinary = PcsParams::new(3, 2, 7, 28).unwrap();
+        assert!(ordinary.with_extra_final_coefficients(127).is_ok());
+        assert!(ordinary.with_extra_final_coefficients(128).is_err());
+        assert!(PcsParams::new(1, 3, 1, 2).unwrap().with_extra_final_coefficients(1).is_err());
+
+        // The cap itself need not fit a machine word. A positive request still rounds up.
+        let huge = PcsParams::new(3, 2, u8::MAX, 1)
+            .unwrap()
+            .with_extra_final_coefficients(u32::MAX)
+            .unwrap();
+        assert_eq!(huge.coefficient_bound(7), Some(129));
     }
 
     #[test]

@@ -14,7 +14,7 @@ pub use miden_stark::{config::RelationDigest, grinding::GrindingSchedule, pcs::P
 pub const LOG_BLOWUP: u8 = 3;
 /// Log2 of the FRI folding arity (arity = 4).
 pub const LOG_FOLDING_ARITY: u8 = 2;
-/// Log2 of the final polynomial degree (degree = 128).
+/// Log2 of the ordinary FRI remainder cap (128 coefficients).
 const LOG_FINAL_DEGREE: u8 = 7;
 /// Proof-of-work bits for FRI folding challenges.
 const FOLDING_POW_BITS: u8 = 4;
@@ -34,11 +34,14 @@ pub fn pcs_params() -> PcsParams {
     params_with_queries(NUM_QUERIES)
 }
 
-/// Native blinded proofs admit nine coefficients for every eight ordinary coefficients.
+/// Blinded proofs extend a 128-coefficient FRI remainder to 144. If folding leaves only
+/// 64 ordinary coefficients, the prover adds eight for a total of 72.
 /// With 29 queries and three quadratic-extension openings, each private column needs
 /// 2 × 29 + 3 × 2 = 64 random base-field coefficients.
 pub fn zk_pcs_params() -> PcsParams {
-    params_with_queries(29).with_rate_slack(1, 8).expect("valid VM rate slack")
+    params_with_queries(29)
+        .with_extra_final_coefficients(16)
+        .expect("valid blinded VM remainder bound")
 }
 
 fn params_with_queries(queries: usize) -> PcsParams {

@@ -214,14 +214,17 @@ mod tests {
             }
             assert_eq!(protocol_challenger(&config).finalize(), expected_challenger.finalize());
 
-            let blinded =
-                blake3_256_config(params.with_rate_slack(1, 8).unwrap(), grinding, [Felt::ONE; 4]);
+            let blinded = blake3_256_config(
+                params.with_extra_final_coefficients(8).unwrap(),
+                grinding,
+                [Felt::ONE; 4],
+            );
             let suffix: &[u64] = match length_and_entries.len() {
-                1 => &[0x0108, 0, 0, 0],
-                2 => &[0x0108, 0, 0],
-                3 => &[0x0108, 0],
-                4 => &[0x0108],
-                5 => &[0x0108, 0, 0, 0, 0, 0, 0, 0],
+                1 => &[8, 0, 0, 0],
+                2 => &[8, 0, 0],
+                3 => &[8, 0],
+                4 => &[8],
+                5 => &[8, 0, 0, 0, 0, 0, 0, 0],
                 _ => unreachable!(),
             };
             let mut expected = blinded.challenger();

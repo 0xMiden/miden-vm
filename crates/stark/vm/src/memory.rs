@@ -9,7 +9,7 @@ use miden_stark::{config::SALT_WIDTH, pcs::PcsParams};
 pub fn memory_model(params: &PcsParams) -> Option<ProverMemoryModel<MIDEN_AIR_COUNT>> {
     let model =
         ProverMemoryModel::from_multi_air::<Felt, QuadFelt, _>(&MidenMultiAir::new(), params)?;
-    if params.rate_slack().0 != 0 {
+    if params.extra_final_coefficients() != 0 {
         model.with_blinding::<Felt, QuadFelt>(params, SALT_WIDTH)
     } else {
         Some(model)

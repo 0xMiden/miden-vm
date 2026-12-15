@@ -125,12 +125,15 @@ fn deep_quotient_end_to_end() {
 /// Interpolating on just m points would turn X^m into the constant shift^m.
 /// Check the actual opening claims for both a short and a full-height column.
 #[test]
-fn rate_slack_preserves_high_coefficients_in_lifted_openings() {
+fn lifted_openings_preserve_extra_coefficients() {
     use p3_field::PrimeCharacteristicRing;
 
     use crate::domain::Coset;
 
-    let pcs = crate::pcs::PcsParams::new(3, 2, 7, 3).unwrap().with_rate_slack(5, 64).unwrap();
+    let pcs = crate::pcs::PcsParams::new(3, 2, 7, 3)
+        .unwrap()
+        .with_extra_final_coefficients(10)
+        .unwrap();
     let domain = canonical_domain::<Felt>(6, pcs.log_blowup());
     let matrices = [5, 6]
         .into_iter()

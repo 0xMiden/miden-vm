@@ -66,19 +66,22 @@ and the [VM argument](../vm/README.md#restricting-the-lifted-relation-to-origina
 ## Proving modes
 
 Call `miden_stark::prove(&config, witness, setup, challenger)` for an ordinary
-proof with zero PCS rate slack. For a blinded proof, configure positive PCS
-rate slack and a nonzero salt width, then call
+proof with no extra final coefficients. For a blinded proof, set a positive count with
+`PcsParams::with_extra_final_coefficients` and a nonzero salt width, then call
 `miden_stark::prove_zk(&config, witness, setup, challenger, &mut rng)`. The prover derives the
 per-column mask budget from the configured query count and the extension degree.
 It uses the original trace matrices to construct auxiliary rows in both modes.
 
 The payload carries a layout tag, the global log height before LDE expansion,
 original heights, and a private commitment permutation. Ordinary proofs use tag 0.
-Blinded proofs use tag 2. Both parties derive the coefficient bound from the height, fold
-schedule and transcript-bound slack. The final polynomial can have a
-non-power-of-two length. A blinded prover interpolates
-the original rows, spaces coefficients in the native polynomial, and adds a
-mask vanishing on the repeated-row subgroup. The constraint evaluator uses
+Blinded proofs use tag 2. Let `C = 2^log_final_degree` be the ordinary remainder cap and
+`E` the configured extra coefficient count at that cap. For a repeated trace of height
+`m`, the prover reserves up to `floor(m E / C)` extra coefficients. If folding leaves
+`t` ordinary coefficients, both parties compute the final length as `t + ceil(t E / C)`.
+For example, with `C = 128` and `E = 16`, a remainder of 64 becomes 72 and 128 becomes 144.
+
+A blinded prover interpolates the original rows, spaces coefficients in the native
+polynomial, and adds a mask vanishing on the repeated-row subgroup. The constraint evaluator uses
 the original heights for public columns and the repeated-row subgroup for
 vanishing and successor rotation. Correlated masks preserve quotient
 reconstruction. The PCS authenticates the private salts and a query-only
@@ -143,13 +146,13 @@ A `GrindingSchedule` sets the proof-of-work difficulty before the auxiliary chal
 constraint-composition challenges, the OOD point, the two DEEP challenges, each FRI fold, and
 query sampling. Each difficulty is in `0..=31`. For a Miden configuration, initialize the
 prover's and verifier's transcripts with `protocol_challenger(&config)`. It binds the PCS
-geometry and grinding schedule before the statement. Blinded configurations also bind the FRI rate slack.
+geometry and grinding schedule before the statement.
 
 FRI grinding can be uniform or use an explicit schedule of at most 63 entries, starting at the
 first fold. The schedule must cover the proof's fold count, derived from its trace height,
 folding arity, and remainder cap. The transcript binds whether the schedule is explicit, its
-length, and all entries. Blinded proofs apply their rate slack to the ordinary remainder length
-after these folds. Only active folds require work and contribute to the security estimate.
+length, and all entries. Blinded proofs also bind the configured extra coefficient count
+immediately after the schedule. Only active folds require work and contribute to the security estimate.
 For an initial LDE domain of size `N` and folding arity `a`, entry `i` applies to a domain of
 size `N / a^i`, starting at `i = 0`.
 

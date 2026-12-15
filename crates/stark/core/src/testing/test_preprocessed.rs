@@ -868,7 +868,7 @@ fn blinded_selected_cosets_use_projected_preprocessed_rows() {
         assert_eq!(crate::log_quotient_degree(&air), log_d);
         let witness = prover_statement(vec![air.clone()], vec![trace]);
         let mut config = test_config();
-        config.pcs = config.pcs.with_rate_slack(1, 4).unwrap();
+        config.pcs = config.pcs.with_extra_final_coefficients(1).unwrap();
         config.grinding = GrindingSchedule::new(1, 2, 3, PcsGrinding::NONE).unwrap();
         config.lmcs = config.lmcs.with_salt_width(4);
         let setup = Preprocessed::build(witness.statement(), &config).unwrap();
@@ -896,7 +896,7 @@ fn blinded_selected_cosets_use_projected_preprocessed_rows() {
 }
 
 #[test]
-fn blinded_proof_requires_positive_rate_slack() {
+fn blinded_proof_requires_extra_final_coefficients() {
     use rand::{SeedableRng, rngs::StdRng};
 
     let witness = row_counter_statement(vec![row_index_trace(32)]);
