@@ -28,6 +28,7 @@
 - Fixed RocksDB subtree writes to remove the cached root hash when a top-level subtree loses its root node ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
 - [BREAKING] Added `LargeSmtError::InconsistentStorage`. `LargeSmt::new` rejects nonzero counts in storage with no leaves. `load` and `load_with_root` check the stored counts against leaf presence and capacity, and require top-level subtree roots when leaves are present ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
 - Fixed `MemoryStorage` and `RocksDbStorage` to reject keys and leaves written at the wrong index and report misplaced leaves on reads ([#4294](https://github.com/0xMiden/miden-vm/pull/4294)).
+- Fixed `PartialMmr::inner_nodes` panicking on leaf positions invalid for the forest instead of silently ignoring them as documented, and `InOrderIndex::from_leaf_pos` wrapping to `usize::MAX` in release builds instead of panicking as documented. The input iterator is now filtered against the forest, and `from_leaf_pos` checks its bound explicitly ([#4343](https://github.com/0xMiden/miden-vm/pull/4343)).
 
 ## v1.0.0-rc.2 (2026-12-04)
 
