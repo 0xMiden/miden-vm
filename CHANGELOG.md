@@ -6,6 +6,7 @@
 
 - Added ML-DSA signing and verification for message words ([#4330](https://github.com/0xMiden/miden-vm/pull/4330)).
 - [BREAKING] Added SHAKE256 settlement to the precompile prover. The PVM verifier root changed ([#4335](https://github.com/0xMiden/miden-vm/pull/4335)).
+- [BREAKING] Added `Prover::prove_zk` for native VM executions with Eidos, Keccak or Blake3 and a caller-supplied cryptographic RNG. Deferred precompile witnesses remain public. Ordinary and blinded STARK proofs now encode a layout tag, original log heights and transcript. The verifier derives commitment order and capacity. Use `VerifierInstance::verify_with_log_capacity` in place of `StarkProofData::log_capacity` ([#4296](https://github.com/0xMiden/miden-vm/pull/4296)).
 - Added `RocksDbStorage::recompute_counts` to repair stored leaf and entry counts ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
 - Restored `ProgramExecutor` for custom execution engines. Implement `prepare` to consume a configured `Processor` and `run` to execute it with a host. `FastProcessor` provides the default implementation ([#4316](https://github.com/0xMiden/miden-vm/pull/4316)).
 
@@ -35,7 +36,6 @@
 
 #### Features
 
-- [BREAKING] Added `Prover::prove_zk` for native VM executions with Eidos, Keccak or Blake3. Deferred precompile witnesses remain public. It takes a caller-supplied cryptographic RNG. The STARK payload format changes for ordinary and blinded proofs.
 - Added `seal_and_commit` and `seal_preprocessed_and_commit` to encrypt with EcGFp5/Eidos and return the envelope commitment. Added `commit_envelope` to compute the same commitment from an envelope in memory. Rust callers use `Envelope::to_commitment` ([#4245](https://github.com/0xMiden/miden-vm/pull/4245)).
 - [BREAKING] Added sparse MAST extraction from local procedure roots with a predicate for known procedures. Dense conversion deduplicates local procedures by digest, represents unresolved digests as externals, and returns the source-to-dense node ID mapping. Exhaustive matches on `MastForestError` must handle the new `ExternalProcedureRoot` variant ([#4251](https://github.com/0xMiden/miden-vm/pull/4251)).
 - Added `Processor` for synchronous, asynchronous, and resumable VM execution. Record a witness for local or remote proving ([#4232](https://github.com/0xMiden/miden-vm/pull/4232)).

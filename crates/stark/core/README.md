@@ -73,9 +73,12 @@ proof with no extra final coefficients. For a blinded proof, set a positive coun
 per-column mask budget from the configured query count and the extension degree.
 It uses the original trace matrices to construct auxiliary rows in both modes.
 
-The payload carries a layout tag, the global log height before LDE expansion,
-original heights, and a private commitment permutation. Ordinary proofs use tag 0.
-Blinded proofs use tag 2. Let `C = 2^log_final_degree` be the ordinary remainder cap and
+The payload starts with a layout tag (0 for ordinary, 2 for blinded), followed by
+the original log heights in instance order and the transcript. The verifier derives
+the largest encoded height and private commitment order from these heights, the
+AIRs and the PCS parameters.
+
+Let `C = 2^log_final_degree` be the ordinary remainder cap and
 `E` the configured extra coefficient count at that cap. For a repeated trace of height
 `m`, the prover reserves up to `floor(m E / C)` extra coefficients. If folding leaves
 `t` ordinary coefficients, both parties compute the final length as `t + ceil(t E / C)`.
@@ -282,13 +285,14 @@ at `y_j`, and the opened trace values already correspond to `p_j(y_j)`.
 | `src/verifier/constraints.rs` | `ConstraintFolder` — OOD constraint evaluation |
 | `src/verifier/periodic.rs` | `PeriodicPolys` — polynomial coefficients for OOD evaluation |
 | `src/proof.rs` | `StarkProofData`, `StarkProof` — wire artifact and structured parse-only view |
-| `src/order.rs` | Public `ShapeError` and internal trace ordering. `TraceHeights` validates the original heights against the AIRs. After sizing, `TraceOrder` maps proof positions to AIRs by encoded height and AIR index. |
+| `src/order.rs` | `TraceHeights` validates original heights against the AIRs. `CommitmentOrder` maps private proof positions to AIRs by encoded height and AIR index. `PreprocessedOrder` maps fixed tables to AIRs using the heights declared by the AIRs. |
 | `src/debug.rs` | `check_constraints` (row-by-row), structural assertion (`assert_prover_setup`) over `miden_stark::air::debug::assert_multi_air_valid` |
 
 ## Conventions & Assumptions
 
 - **AIR ordering** — Private commitment order sorts by encoded height,
-  breaking ties by AIR index. Public setup keeps original-height order.
+  breaking ties by AIR index. Each statement derives the fixed table order once
+  from the declared preprocessing heights, breaking ties by AIR index.
   The caller binds the AIR list into the Fiat–Shamir challenger.
 - **Power-of-two heights** — All trace heights are powers of two and at least 2 rows.
 - **Bit-reversed storage** — Committed LDE matrices are in bit-reversed order.

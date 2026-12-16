@@ -45,7 +45,7 @@ use miden_stark::{
 };
 use serde_wincode::SerdeCompat;
 
-use self::ace::{proof_order_from_log_heights, shared_pvm_recursive_circuit};
+use self::ace::shared_pvm_recursive_circuit;
 use crate::setup::{
     commitments,
     config::{EidosConfig, eidos_config},
@@ -183,11 +183,6 @@ fn build_verifier_advice(
             "blinded inner proofs are unsupported",
         ));
     }
-    if Some(proof_data.log_capacity()) != proof_data.log_trace_heights().iter().max().copied() {
-        return Err(PvmRecursiveVerifierInputsError::InvalidProofShape(
-            "recursive PVM requires canonical capacity",
-        ));
-    }
     let public_root = claim.root();
     let statement = Statement::new(
         ChipletMultiAir::new(),
@@ -215,26 +210,15 @@ fn build_advice(
             "unexpected number of aux-final groups",
         ));
     }
-    // The MASM ingest scatters each chiplet's data from proof order to the canonical address read
-    // by the circuit. Validate each group width and the proof-carried permutation against the
-    // native stable (height, instance-index) order.
-    let proof_order = proof_order_from_log_heights(&log_heights);
+    // The parser derived the commitment order from the validated heights. Each aux group
+    // must match the chiplet whose canonical slot the MASM verifier fills.
     let airs = ChipletAir::all();
-    if stark.all_aux_values.iter().zip(proof_order).any(|(values, air_index)| {
-        values.len() != <ChipletAir as LiftedAir<Felt, Challenge>>::num_aux_values(&airs[air_index])
+    if stark.all_aux_values.iter().zip(stark.air_order()).any(|(values, id)| {
+        let air = &airs[usize::from(id)];
+        values.len() != <ChipletAir as LiftedAir<Felt, Challenge>>::num_aux_values(air)
     }) {
         return Err(PvmRecursiveVerifierInputsError::InvalidProofShape(
             "unexpected proof-ordered aux-final group width",
-        ));
-    }
-    if stark
-        .air_order()
-        .iter()
-        .map(|&index| usize::from(index))
-        .ne(proof_order.iter().copied())
-    {
-        return Err(PvmRecursiveVerifierInputsError::InvalidProofShape(
-            "proof ordering does not match the PVM height-sorted convention",
         ));
     }
 

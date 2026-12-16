@@ -13,9 +13,9 @@
 //!    [`debug::assert_prover_setup`].
 //!
 //! 2. **Runtime inputs = validated** — [`Statement::new`](air::Statement::new),
-//!    [`ProverStatement::new`](air::ProverStatement::new), internal trace-order reconstruction, and
-//!    domain checks validate caller/proof shape data and return typed [`ProverError`] /
-//!    [`VerifierError`] values.
+//!    [`ProverStatement::new`](air::ProverStatement::new), commitment order derivation, and domain
+//!    checks validate caller/proof shape data and return typed [`ProverError`] / [`VerifierError`]
+//!    values.
 //!
 //! 3. **Proof = untrusted** — Transcript data is verified cryptographically (PCS errors, constraint
 //!    mismatch, etc.).
@@ -24,7 +24,7 @@
 //!
 //! Checked before cryptographic work begins: [`Statement::new`](air::Statement::new) /
 //! [`ProverStatement::new`](air::ProverStatement::new) for caller inputs and prover trace shape,
-//! internal trace-order reconstruction for proof/caller heights, and domain checks for
+//! validation of original trace heights, and domain checks for
 //! `log_quotient_degree(air) ≤ log_blowup`:
 //!
 //! - **Shape well-formedness** — ≤ 256 instances, with the maximum LDE order `log_trace_height +

@@ -50,10 +50,9 @@ where
     }
 }
 
-/// The AIR list never varies across calls (the fixed twelve-chiplet stack), and
-/// `Preprocessed::build` reads only `statement.airs()` — never the public
-/// inputs — so a scratch statement with dummy public inputs builds the exact
-/// same bundle as the real per-proof statement would.
+/// The fixed twelve-chiplet AIR list determines both the tables and their setup order.
+/// A scratch statement with dummy public inputs therefore builds the same preprocessed
+/// bundle as the per-proof statement.
 fn scratch_statement() -> Statement<Felt, QuadFelt, ChipletMultiAir> {
     Statement::new(
         ChipletMultiAir::new(),

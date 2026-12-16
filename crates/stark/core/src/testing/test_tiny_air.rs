@@ -352,7 +352,6 @@ fn malformed_log_trace_heights_is_rejected() {
     // domain (33 > 32), rejected by `try_canonical` before any generator lookup.
     let mut bad_proof = output.proof;
     bad_proof.log_trace_heights = vec![30];
-    bad_proof.log_capacity = 30;
     let err = stark_statement
         .verify(&bad_proof, test_challenger())
         .expect_err("log_h + log_blowup exceeding two-adicity should fail verification");
@@ -568,10 +567,8 @@ fn air_order_reflects_caller_order() {
     crate::debug::check_constraints(&prover_statement, test_challenger());
     let (output, statement) =
         crate::prove(&config, prover_statement, None, test_challenger()).unwrap();
-    let digest = VerifierInstance::new(&config, &statement, None)
-        .unwrap()
-        .verify(&output.proof, test_challenger())
-        .unwrap();
+    let verifier = VerifierInstance::new(&config, &statement, None).unwrap();
+    let digest = verifier.verify(&output.proof, test_challenger()).unwrap();
     assert_eq!(digest, output.digest);
     let explicit_inputs = statement.air_inputs().iter().cloned().enumerate().collect();
     let explicit_statement =
@@ -583,8 +580,11 @@ fn air_order_reflects_caller_order() {
             .unwrap(),
         digest
     );
-    assert_eq!(output.proof.log_trace_heights.as_slice(), &[4, 3, 2]);
-    assert_eq!(output.proof.commitment_order, &[2, 1, 0]);
+    let (proof, replay) =
+        crate::proof::StarkProof::from_data(&verifier, &output.proof, test_challenger()).unwrap();
+    assert_eq!(digest, replay);
+    assert_eq!(proof.log_trace_heights(), &[4, 3, 2]);
+    assert_eq!(proof.air_order(), [2, 1, 0]);
     for bad_inputs in [
         vec![
             (0, vec![Felt::from_u64(3), Felt::from_u64(5)]),

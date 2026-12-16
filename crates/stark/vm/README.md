@@ -116,6 +116,17 @@ For up to 150 queries, `h <= 306`. With `D <= 8`, trying `m = N` gives
 padded height at or below `N`. The tallest AIR starts at `N`, so the maximum of
 the minimal padded heights is exactly `N`.
 
+Both verifiers derive commitment order by increasing `m`, breaking ties by AIR
+index. With 29 queries and original log heights `[10, 8, 12, 16]`, the encoded
+log heights are `[13, 13, 12, 16]`. Both verifiers absorb the resulting order
+`[2, 0, 1, 3]` into the blinded transcript. Neither the proof nor the recursive
+advice needs to carry those IDs.
+
+Selectors still use the original heights. The recursive verifier caches the
+lifted point and inverse generator for each log height, then reads them in
+AIR index order. In this example, Core and Chiplets share encoded log height
+13 but read selector inputs at log heights 10 and 8 respectively.
+
 The blinded VM binds 16 extra coefficients at the ordinary cap of 128.
 The verifier derives the ordinary terminal length from the public height and
 folding schedule. A final fold down to 64 coefficients halves the extra count

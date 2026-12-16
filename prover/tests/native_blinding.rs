@@ -54,8 +54,10 @@ fn native_eidos_blinded_execution() {
         assert!(verifier.verify(&claim, &altered(bytes.clone())).is_err());
     }
 
+    // The layout byte is followed by the height count and the four original log heights.
     let mut bytes = proof.vm().proof.bytes().to_vec();
-    bytes[1] += 1;
+    assert_eq!(&bytes[1..9], &4u64.to_le_bytes());
+    bytes[9] += 1;
     assert!(verifier.verify(&claim, &altered(bytes)).is_err());
 
     let preflight = |budget| {

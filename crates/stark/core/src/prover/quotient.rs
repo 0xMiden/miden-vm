@@ -55,15 +55,12 @@ where
     SC: StarkConfig<F, EF>,
     <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
 {
-    // Map each AIR to its preprocessed trace index. Only used when a preprocessed
-    // tree is present.
-    let setup_slots = shape.order.preprocessed_trace_index_for_air::<F, EF, _>(statement.airs());
     // The lifted tail of each maximal-degree AIR rounds up to a power of two.
     let grid = shape.reconstruction.size();
     let overflow = shape.degree_bound - grid;
     let padded = if overflow == 0 { 0 } else { overflow.next_power_of_two() };
     let mut aggregate = EF::zero_vec(grid + padded);
-    for position in shape.order.positions(&setup_slots) {
+    for position in shape.commitment_order.positions(statement.preprocessed_order()) {
         let j = position.private;
         let air = &statement.airs()[position.air];
         let evaluator = ConstraintEvaluator::new(

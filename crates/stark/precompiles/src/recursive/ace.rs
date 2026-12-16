@@ -13,10 +13,9 @@
 #[cfg(test)]
 use alloc::vec::Vec;
 
-#[cfg(test)]
-use miden_air::precompiles::ChipletAir;
-use miden_air::precompiles::NUM_CHIPLETS;
 pub use miden_air::precompiles::protocol::PvmRecursiveAceCircuit;
+#[cfg(test)]
+use miden_air::precompiles::{ChipletAir, NUM_CHIPLETS};
 #[cfg(test)]
 use miden_air_definitions::compiler::precompiles::{
     build_canonical_precompile_ace_circuit, build_pvm_recursive_verifier_ace_circuit,
@@ -26,13 +25,6 @@ use miden_air_definitions::compiler::precompiles::{
 pub fn shared_pvm_recursive_circuit() -> &'static PvmRecursiveAceCircuit {
     static CIRCUIT: std::sync::OnceLock<PvmRecursiveAceCircuit> = std::sync::OnceLock::new();
     CIRCUIT.get_or_init(miden_air::precompiles::protocol::recursive_circuit)
-}
-
-/// Returns [`miden_air::precompiles::ChipletAir::all`] instance indices in committed-trace order.
-pub fn proof_order_from_log_heights(log_heights: &[u8; NUM_CHIPLETS]) -> [usize; NUM_CHIPLETS] {
-    let mut order = core::array::from_fn(|index| index);
-    order.sort_by_key(|&index| (log_heights[index], index));
-    order
 }
 
 /// Orders used by semantic checks: identity, reversal, adjacent swaps, each chiplet
@@ -110,10 +102,6 @@ mod tests {
         concat!(env!("CARGO_MANIFEST_DIR"), "/../../lib/core/asm/stark/security.masm");
     const GENERIC_UTILS_PATH: &str =
         concat!(env!("CARGO_MANIFEST_DIR"), "/../../lib/core/asm/stark/utils.masm");
-
-    fn canonical_order() -> Vec<usize> {
-        (0..NUM_CHIPLETS).collect()
-    }
 
     /// Deterministic extension-field inputs.
     fn pseudo_random_inputs(len: usize) -> Vec<QuadFelt> {
@@ -759,20 +747,6 @@ mod tests {
             Felt::new(masm_const(EVALUATOR_PATH, "QUOTIENT_FIRST_WEIGHT")).unwrap(),
             expected.first_weight
         );
-    }
-
-    /// Proof ordering is stable for equal heights and sorts taller traces last.
-    #[test]
-    fn proof_order_sorts_by_height_then_instance_index() {
-        let mut log_heights = [10u8; NUM_CHIPLETS];
-        assert_eq!(proof_order_from_log_heights(&log_heights).to_vec(), canonical_order());
-
-        log_heights[0] = 12;
-        let order = proof_order_from_log_heights(&log_heights);
-        assert_eq!(*order.last().expect("nonempty"), 0, "tallest AIR sorts last");
-        let mut sorted = order;
-        sorted.sort_unstable();
-        assert_eq!(sorted.to_vec(), canonical_order(), "order is a permutation");
     }
 
     /// The circuit digest binds the generated circuit but not the external assertion, so each

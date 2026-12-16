@@ -10,7 +10,10 @@ use p3_field::{ExtensionField, Field};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 use thiserror::Error;
 
-use crate::air::{BaseAir, LiftedAir, MultiAir, ReductionError};
+use crate::{
+    air::{BaseAir, LiftedAir, MultiAir, ReductionError},
+    order::PreprocessedOrder,
+};
 
 // ============================================================================
 // Statement
@@ -29,6 +32,7 @@ where
     MA: MultiAir<F, EF>,
 {
     multi_air: MA,
+    preprocessed_order: PreprocessedOrder,
     air_inputs: Vec<Vec<F>>,
     aux_inputs: Vec<F>,
     _ef: PhantomData<EF>,
@@ -84,6 +88,7 @@ where
             return Err(InstanceError::AuxInputsTooLong { actual: aux_inputs.len(), max });
         }
         Ok(Self {
+            preprocessed_order: PreprocessedOrder::new::<F, EF, _>(airs),
             multi_air,
             air_inputs,
             aux_inputs,
@@ -93,6 +98,10 @@ where
 
     pub(crate) fn multi_air(&self) -> &MA {
         &self.multi_air
+    }
+
+    pub(crate) fn preprocessed_order(&self) -> &PreprocessedOrder {
+        &self.preprocessed_order
     }
 
     pub fn airs(&self) -> &[MA::Air] {
@@ -271,7 +280,7 @@ where
         statement: Statement<F, EF, MA>,
         traces: Vec<RowMajorMatrix<F>>,
     ) -> Result<Self, InstanceError> {
-        // TraceOrder stores instance indices as u8, so it can represent 256
+        // CommitmentOrder stores instance indices as u8, so it can represent 256
         // instances: indices 0 through u8::MAX.
         let max_instances = u8::MAX as usize + 1;
         if traces.len() > max_instances {

@@ -15,14 +15,17 @@ use miden_stark::{
     air::Statement,
     config::{blake3_256_config, keccak_config, protocol_challenger},
     lmcs::Lmcs,
-    proof::StarkProofData,
+    proof::{ProofLayout, StarkProofData},
     security::ProofSecurityParameters,
     verifier::VerifierError,
 };
 use serde::de::DeserializeOwned;
 use serde_wincode::{SerdeCompat, wincode};
 
-use crate::{security, setup::config::eidos_config};
+use crate::{
+    security,
+    setup::config::{eidos_config, pcs_params_for_layout},
+};
 
 type PreprocessedCommitment<SC> = <<SC as StarkConfig<Felt, QuadFelt>>::Lmcs as Lmcs>::Commitment;
 
@@ -57,11 +60,9 @@ pub fn verify(
     let proof_bytes = stark.bytes();
     // The tag only selects a candidate preset. Verification binds the layout, capacity and
     // protocol parameters to the transcript before we return any security information.
-    let pcs_params = match proof_bytes.first() {
-        Some(0) => config::pcs_params(),
-        Some(2) => config::zk_pcs_params(),
-        _ => return Err(VerificationError::InvalidLayout),
-    };
+    let tag = *proof_bytes.first().ok_or(VerificationError::InvalidLayout)?;
+    let layout = ProofLayout::try_from(tag).map_err(|_| VerificationError::InvalidLayout)?;
+    let pcs_params = pcs_params_for_layout(layout);
 
     // `air_inputs` are the public values read by the AIRs (stack i/o). `aux_inputs` are the
     // statement inputs read during observation/boundary correction. The lifted verifier absorbs
@@ -134,13 +135,14 @@ where
 
     let challenger = protocol_challenger(config);
 
-    VerifierInstance::new(config, statement, Some(preprocessed_commitment))?
-        .verify(&proof, challenger)?;
+    let (_, log_capacity) =
+        VerifierInstance::new(config, statement, Some(preprocessed_commitment))?
+            .verify_with_log_capacity(&proof, challenger)?;
 
     Ok(security::proof_security_parameters(
         config.pcs(),
         config.grinding(),
-        u32::from(proof.log_capacity()),
+        u32::from(log_capacity),
         num_kernel_procedures,
         config.lmcs().alignment(),
         hash_fn,

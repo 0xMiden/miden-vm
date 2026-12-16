@@ -28,7 +28,7 @@ use crate::{
     air::{BaseAir, LiftedAir, MultiAir},
     domain::Coset,
     lmcs::Lmcs,
-    order::{TraceHeights, TraceOrder},
+    order::{CommitmentOrder, TraceHeights},
     pcs::{proof::PcsProof, verifier::CommitmentGroup},
     shape::ProofShape,
     transcript::{Channel, VerifierChannel, VerifierTranscript},
@@ -38,40 +38,55 @@ use crate::{
 /// Commitment type alias for convenience.
 type Commitment<F, EF, SC> = <<SC as StarkConfig<F, EF>>::Lmcs as Lmcs>::Commitment;
 
-/// STARK proof: per-AIR log trace heights (instance order) plus the raw
-/// transcript data and the public proof layout.
+/// First byte of a native STARK proof and the layout tag used in recursive advice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(u8)]
+#[serde(try_from = "u8", into = "u8")]
+pub enum ProofLayout {
+    /// Commit the original traces.
+    Ordinary = 0,
+    /// Commit the repeated, masked traces.
+    Blinded = 2,
+}
+
+impl TryFrom<u8> for ProofLayout {
+    type Error = ShapeError;
+
+    fn try_from(tag: u8) -> Result<Self, Self::Error> {
+        match tag {
+            0 => Ok(Self::Ordinary),
+            2 => Ok(Self::Blinded),
+            _ => Err(ShapeError::InvalidLayout(tag)),
+        }
+    }
+}
+
+impl From<ProofLayout> for u8 {
+    fn from(layout: ProofLayout) -> Self {
+        layout as u8
+    }
+}
+
+/// STARK proof in wire order: layout tag, original log trace heights in instance order
+/// and transcript data.
 ///
-/// The first field on the wire is the layout tag, followed by the log₂ encoded
-/// height and private commitment order. Both sides reconstruct the order by
-/// sorting on `(log_encoded_height, instance_index)`, where `instance_index`
-/// is the AIR's position in [`crate::air::Statement::airs`]. The derived
-/// order then drives commitment grouping, aux-value layout, quotient accumulation, and PCS
-/// opening widths. The verifier rejects a different capacity or permutation. The
-/// preprocessed tree retains its setup order even when private traces repeat.
+/// Both sides derive the encoded heights from the AIRs, original heights and PCS parameters.
+/// Sorting by `(log_encoded_height, instance_index)` gives the private commitment order
+/// used for auxiliary values, quotient accumulation and PCS openings. The preprocessed
+/// tree retains its setup order even when private traces repeat.
 ///
-/// [`Self::log_trace_heights`] exposes the proof-supplied heights. Verification validates their
-/// shape against the AIRs and binds them into the Fiat-Shamir transcript.
+/// Verification checks the supplied heights against the AIRs and binds them into the
+/// Fiat-Shamir transcript.
 // Bounds target `Commitment` directly; `SC` itself isn't `Serialize`/`Debug`.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(bound(serialize = "TranscriptData<F, Commitment<F, EF, SC>>: Serialize"))]
 #[serde(bound(deserialize = "TranscriptData<F, Commitment<F, EF, SC>>: Deserialize<'de>"))]
 pub struct StarkProofData<F: TwoAdicField, EF: ExtensionField<F>, SC: StarkConfig<F, EF>> {
-    #[serde(deserialize_with = "read_layout")]
-    pub(crate) layout: u8,
-    pub(crate) log_capacity: u8,
-    pub(crate) commitment_order: Vec<u8>,
+    pub(crate) layout: ProofLayout,
     /// Per-AIR log₂ trace heights, in instance order. Matches
     /// [`crate::air::Statement::airs`] position-for-position.
     pub(crate) log_trace_heights: Vec<u8>,
     pub(crate) transcript: TranscriptData<F, Commitment<F, EF, SC>>,
-}
-
-fn read_layout<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
-    let tag = u8::deserialize(deserializer)?;
-    match tag {
-        0 | 2 => Ok(tag),
-        _ => Err(serde::de::Error::custom("unknown STARK proof layout")),
-    }
 }
 
 impl<F, EF, SC> core::fmt::Debug for StarkProofData<F, EF, SC>
@@ -84,8 +99,6 @@ where
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("StarkProofData")
             .field("layout", &self.layout)
-            .field("log_capacity", &self.log_capacity)
-            .field("commitment_order", &self.commitment_order)
             .field("log_trace_heights", &self.log_trace_heights)
             .field("transcript", &self.transcript)
             .finish()
@@ -98,15 +111,14 @@ where
     EF: ExtensionField<F>,
     SC: StarkConfig<F, EF>,
 {
-    /// Whether the proof uses blinded commitments. Verification authenticates this choice.
-    pub fn is_blinded(&self) -> bool {
-        self.layout != 0
+    /// The proof's layout tag. Verification authenticates this choice.
+    pub fn layout(&self) -> ProofLayout {
+        self.layout
     }
 
-    /// Log₂ of the power-of-two domain before LDE expansion. The blinded layout
-    /// derives the accepted coefficient count separately from its PCS parameters.
-    pub fn log_capacity(&self) -> u8 {
-        self.log_capacity
+    /// Whether the proof uses blinded commitments.
+    pub fn is_blinded(&self) -> bool {
+        self.layout == ProofLayout::Blinded
     }
 
     /// Number of traces (instances) the proof was produced for.
@@ -133,11 +145,9 @@ where
         self.transcript.commitments().len()
     }
 
-    /// Total byte size of the proof.
+    /// Size of the proof payload in bytes, excluding serialization framing.
     pub fn size_in_bytes(&self) -> usize {
-        2 + self.commitment_order.len()
-            + self.log_trace_heights.len()
-            + self.transcript.size_in_bytes()
+        1 + self.log_trace_heights.len() + self.transcript.size_in_bytes()
     }
 }
 
@@ -183,19 +193,17 @@ pub(crate) fn observe_trace_heights<F: Field, C: CanObserve<F>>(
     }
 }
 
-pub(crate) fn observe_shape<F: Field, C: CanObserve<F>>(
-    order: &TraceOrder,
-    layout: u8,
-    log_capacity: u8,
+pub(crate) fn observe_shape<F: TwoAdicField, C: CanObserve<F>>(
+    shape: &ProofShape<F>,
+    layout: ProofLayout,
     challenger: &mut C,
 ) {
-    observe_trace_heights::<F, _>(order.log_heights(), challenger);
-    // Preserve the recursive transcript for the canonical ordinary layout.
-    // Any other layout gets a distinct prefix before the first root.
-    if layout != 0 || log_capacity != order.max_log_height() {
-        challenger.observe(F::from_u8(layout));
-        challenger.observe(F::from_u8(log_capacity));
-        for &air in order.instance_indices() {
+    observe_trace_heights::<F, _>(shape.trace_heights.as_slice(), challenger);
+    // Only the blinded transcript binds the derived capacity and private order explicitly.
+    if layout == ProofLayout::Blinded {
+        challenger.observe(F::from_u8(layout.into()));
+        challenger.observe(F::from_u8(shape.reconstruction.lifted().log_trace_height()));
+        for &air in shape.commitment_order.instance_indices() {
             challenger.observe(F::from_u8(air));
         }
     }
@@ -235,9 +243,6 @@ where
     let config = instance.config();
     let statement = instance.statement();
     let preprocessed = instance.preprocessed_commitment();
-    if !matches!(data.layout, 0 | 2) {
-        return Err(ShapeError::InvalidLayout(data.layout).into());
-    }
     let blinded = data.is_blinded();
     // `TraceHeights::from_log_heights` validates the (untrusted) proof heights
     // against the AIRs: it bounds `log_h` within the host's `usize` width
@@ -255,23 +260,13 @@ where
                 other => VerifierError::Shape(other),
             }
         })?;
-    let order = &shape.order;
     let pcs = shape.reconstruction.lifted();
     let grinding = config.grinding();
     config.pcs().validate_domain(pcs, grinding.pcs())?;
     grinding.validate_field::<F>()?;
-    if data.log_capacity != pcs.log_trace_height() {
-        return Err(ShapeError::InvalidCapacity {
-            capacity: data.log_capacity,
-            rows: pcs.log_trace_height(),
-        }
-        .into());
-    }
-    if data.commitment_order != order.instance_indices() {
-        return Err(ShapeError::InvalidCommitmentOrder.into());
-    }
 
-    let airs: Vec<_> = order
+    let airs: Vec<_> = shape
+        .commitment_order
         .instance_indices()
         .iter()
         .map(|&i| &statement.airs()[i as usize])
@@ -286,8 +281,8 @@ where
 
     // `Statement::observe` absorbs statement-owned inputs. The protocol then
     // binds the instance count and each log trace height in instance order.
-    statement.observe(&mut challenger, order.log_heights());
-    observe_shape::<F, _>(order, data.layout, data.log_capacity, &mut challenger);
+    statement.observe(&mut challenger, shape.trace_heights.as_slice());
+    observe_shape(&shape, data.layout, &mut challenger);
     let mut channel = VerifierTranscript::from_data(challenger, &data.transcript);
 
     // 1. Receive main trace commitment
@@ -328,16 +323,13 @@ where
     // widths are in committed preprocessed trace order, while main/aux are in proof order.
     let mut groups = Vec::with_capacity(4);
     if let Some(root) = preprocessed {
-        let slots = order.preprocessed_air_for_trace_index::<F, EF, _>(statement.airs());
+        let tables = statement.preprocessed_order().tables();
         // The preprocessed tree is committed at its own setup-fixed depth, determined by the
         // tallest preprocessed trace. The PCS virtually lifts it to the max when shorter.
-        let table_log = order.log_heights()[*slots.last().expect("setup AIR") as usize];
+        let &(table_log, _) = tables.last().expect("setup AIR");
         groups.push(CommitmentGroup {
             root: root.clone(),
-            widths: slots
-                .iter()
-                .map(|&i| statement.airs()[i as usize].preprocessed_width())
-                .collect(),
+            widths: tables.iter().map(|&(_, i)| statement.airs()[i].preprocessed_width()).collect(),
             log_height: table_log + log_blowup,
             mask: false,
             salt_width: 0,
@@ -397,12 +389,10 @@ where
     L::F: Field,
     EF: ExtensionField<L::F>,
 {
-    /// AIR ordering reconstructed from the proof's log trace heights.
-    /// Validated and observed into the challenger by
-    /// [`from_data`](Self::from_data). Read its data through
-    /// [`log_trace_heights`](Self::log_trace_heights) and
-    /// [`air_order`](Self::air_order).
-    trace_order: TraceOrder,
+    /// Validated original heights in instance order.
+    trace_heights: TraceHeights,
+    /// Private commitment positions mapped to AIRs by encoded height and AIR index.
+    commitment_order: CommitmentOrder,
     /// Main trace commitment.
     pub(crate) main_commit: L::Commitment,
     /// Auxiliary trace commitment.
@@ -426,13 +416,13 @@ where
     /// Per-AIR log₂ trace heights in instance order (matches
     /// [`crate::air::Statement::airs`] position-for-position).
     pub fn log_trace_heights(&self) -> &[u8] {
-        self.trace_order.log_heights()
+        self.trace_heights.as_slice()
     }
 
     /// The proof's AIR ordering: position `j` holds the instance index of the
     /// AIR at proof position `j`. Derived from the heights, AIR degrees and PCS parameters.
     pub fn air_order(&self) -> Vec<u8> {
-        self.trace_order.instance_indices().to_vec()
+        self.commitment_order.instance_indices().to_vec()
     }
 
     /// Parse a STARK transcript from a verifier instance, proof data, and a challenger.
@@ -470,8 +460,16 @@ where
         SC: StarkConfig<L::F, EF, Lmcs = L>,
     {
         let config = instance.config();
-        let (ProofShape { order: trace_order, reconstruction, .. }, header, mut channel) =
-            read_header(instance, data, challenger)?;
+        let (
+            ProofShape {
+                trace_heights,
+                commitment_order,
+                reconstruction,
+                ..
+            },
+            header,
+            mut channel,
+        ) = read_header(instance, data, challenger)?;
 
         // The structured parser consumes the transcript directly, so widths here are
         // the aligned widths stored in LMCS committed matrices. Each group also carries its tree
@@ -504,7 +502,8 @@ where
 
         Ok((
             Self {
-                trace_order,
+                trace_heights,
+                commitment_order,
                 main_commit,
                 aux_commit,
                 all_aux_values,

@@ -11,6 +11,7 @@ Protocol-level overview lives in `miden-stark/README.md`.
 | Item | Purpose |
 |------|---------|
 | `VerifierInstance::verify` | Verify a proof against a `Statement` |
+| `VerifierInstance::verify_with_log_capacity` | Also return the verified log₂ of the largest encoded height for security reporting |
 | `Statement` | A `MultiAir` plus the per-proof inputs (`air_inputs`, optional `aux_inputs`) |
 | `MultiAir` | Trusted statement definition: AIR instances, cross-AIR assertions, and a Fiat-Shamir `observe` hook |
 | `StarkProofData` | Proof layout, log trace heights and raw transcript data |
@@ -41,7 +42,7 @@ bundle extra data in the same transcript, you must manage boundaries yourself.
 
 ## Protocol flow
 
-0. Reconstruct `TraceOrder` from the original heights, AIRs and PCS parameters. Check the encoded height and private commitment order against the proof.
+0. Validate the original heights against the AIRs. Derive the encoded heights and private commitment order from the validated heights, AIRs and PCS parameters.
 1. Observe the trusted preprocessed commitment when present. Absorb statement-owned inputs via `Statement::observe`, then absorb the instance count and per-instance log trace heights into the challenger. Blinded proofs also bind the layout, encoded height and private commitment order.
 2. Receive main trace commitment.
 3. Check the grinding witness, then sample aux randomness.

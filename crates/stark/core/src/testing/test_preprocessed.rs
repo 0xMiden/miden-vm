@@ -323,21 +323,23 @@ fn verify_and_reparse<MA>(
     statement: &Statement<Felt, QuadFelt, MA>,
     output: &TestOutput,
     preprocessed: &TestPreprocessed,
-) where
+) -> (u8, StarkProof<QuadFelt, Lmcs>)
+where
     MA: MultiAir<Felt, QuadFelt>,
 {
     let verifier_instance =
         VerifierInstance::new(config, statement, Some(preprocessed.commitment()))
             .expect("valid preprocessed setup");
-    let digest = verifier_instance
-        .verify(&output.proof, test_challenger())
+    let (digest, log_capacity) = verifier_instance
+        .verify_with_log_capacity(&output.proof, test_challenger())
         .expect("verify succeeds");
     assert_eq!(output.digest, digest);
 
-    let (_, reparse_digest) =
+    let (parsed, reparse_digest) =
         StarkProof::from_data(&verifier_instance, &output.proof, test_challenger())
             .expect("preprocessed transcript re-parse should succeed");
     assert_eq!(output.digest, reparse_digest);
+    (log_capacity, parsed)
 }
 
 fn prove_verify_reparse<MA>(ps: ProverStatement<Felt, QuadFelt, MA>)
@@ -561,6 +563,32 @@ fn reuses_setup_with_equal_table_heights_and_variable_main_height() {
             crate::prove(&config, ps, Some(&setup), test_challenger()).expect("prove succeeds");
         verify_and_reparse(&config, &statement, &output, &setup);
     }
+}
+
+#[test]
+fn blinding_changes_private_order_but_reuses_fixed_tables() {
+    use rand::{SeedableRng, rngs::StdRng};
+
+    let witness = || row_counter_statement(vec![row_index_trace(16), shifted_row_index_trace(8)]);
+    let mut config = test_config();
+    let (ordinary, setup, statement) = prove_with_preprocessed(&config, witness());
+    let (_, parsed) = verify_and_reparse(&config, &statement, &ordinary, &setup);
+    assert_eq!(parsed.air_order(), [1, 0]);
+
+    // Repetition puts AIR 0 first in the private tree. AIR 1 still owns setup slot 0.
+    config.pcs = config.pcs.with_extra_final_coefficients(1).unwrap();
+    config.lmcs = config.lmcs.with_salt_width(4);
+    let (blinded, statement) = crate::prove_zk(
+        &config,
+        witness(),
+        Some(&setup),
+        test_challenger(),
+        &mut StdRng::seed_from_u64(12),
+    )
+    .unwrap();
+    let (_, parsed) = verify_and_reparse(&config, &statement, &blinded, &setup);
+    assert_eq!(parsed.air_order(), [0, 1]);
+    assert_eq!(statement.preprocessed_order().tables(), &[(3, 1), (4, 0)]);
 }
 
 #[test]
@@ -871,8 +899,8 @@ fn blinded_selected_cosets_use_projected_preprocessed_rows() {
             &mut StdRng::seed_from_u64(12),
         )
         .unwrap();
-        assert!(output.proof.log_capacity() > output.proof.log_trace_heights()[0]);
-        verify_and_reparse(&config, &statement, &output, &setup);
+        let (log_capacity, _) = verify_and_reparse(&config, &statement, &output, &setup);
+        assert!(log_capacity > output.proof.log_trace_heights()[0]);
 
         config.grinding = GrindingSchedule::NONE;
         let verifier =
@@ -881,7 +909,7 @@ fn blinded_selected_cosets_use_projected_preprocessed_rows() {
 
         // This single AIR fills the proof domain. A shared preparation sees all
         // native packs plus the additional packs used to recover the masked tail.
-        let native_rows = 1usize << (output.proof.log_capacity() + log_d);
+        let native_rows = 1usize << (log_capacity + log_d);
         let native_packs = native_rows.div_ceil(<Felt as Field>::Packing::WIDTH);
         assert!(air.max_batch_evaluations.load(Ordering::Relaxed) > native_packs);
     }

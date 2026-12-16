@@ -8,7 +8,7 @@ use crate::{
     DomainError, ShapeError, StarkConfig,
     air::{LiftedAir, log2_strict_u8},
     domain::{Coset, EvaluationDomain, LiftedDomain, log_quotient_degree},
-    order::{TraceHeights, TraceOrder},
+    order::{CommitmentOrder, TraceHeights},
     pcs::PcsParams,
 };
 
@@ -90,7 +90,9 @@ impl<F: TwoAdicField> AirDomain<F> {
 }
 
 pub(crate) struct ProofShape<F: TwoAdicField> {
-    pub order: TraceOrder,
+    /// Original row heights in statement order, independent of private trace repetition.
+    pub trace_heights: TraceHeights,
+    pub commitment_order: CommitmentOrder,
     /// Native domains in private commitment order.
     pub airs: Vec<AirDomain<F>>,
     pub reconstruction: EvaluationDomain<F>,
@@ -124,11 +126,11 @@ impl<F: TwoAdicField> ProofShape<F> {
         {
             return Err(ShapeError::UnsupportedBlinding);
         }
-        let mut heights = trace_heights.as_slice().to_vec();
+        let mut encoded_heights = trace_heights.as_slice().to_vec();
         let mut tails = alloc::vec![0; airs.len()];
         if blinded {
             let mask = Masking::new::<F, EF>(params).ok_or(ShapeError::BlindingCapacity)?;
-            for (i, log) in heights.iter_mut().enumerate() {
+            for (i, log) in encoded_heights.iter_mut().enumerate() {
                 let (m, tail) = mask
                     .size(1 << *log, degrees[i], max_degree)
                     .ok_or(ShapeError::BlindingCapacity)?;
@@ -136,32 +138,34 @@ impl<F: TwoAdicField> ProofShape<F> {
                 tails[i] = tail;
             }
         }
-        let order = trace_heights.into_order(&heights);
-        let &last = order.instance_indices().last().expect("validated nonempty AIR list");
-        let log_rows = heights[last as usize];
+        let commitment_order = trace_heights.commitment_order(&encoded_heights);
+        let &last =
+            commitment_order.instance_indices().last().expect("validated nonempty AIR list");
+        let log_rows = encoded_heights[last as usize];
         let domain = LiftedDomain::try_canonical(log_rows, blowup)?;
         // Pair the max LDE domain with the constraint degree for the constraint layer.
         let reconstruction = domain.evaluation_domain(max_degree);
         let mut degree_bound = reconstruction.size();
         let mut native = Vec::with_capacity(airs.len());
-        for &index in order.instance_indices() {
+        for &index in commitment_order.instance_indices() {
             let i = index as usize;
             let log_degree = degrees[i];
             let tail = tails[i];
             if log_degree == max_degree && tail != 0 {
                 // X -> X^(L/m) multiplies the highest index, not the coefficient count.
-                let overflow = 1 + ((tail - 1) << (log_rows - heights[i]));
+                let overflow = 1 + ((tail - 1) << (log_rows - encoded_heights[i]));
                 degree_bound = degree_bound.max(reconstruction.size() + overflow);
             }
             native.push(AirDomain {
-                domain: domain.try_sub_domain(heights[i])?,
-                log_repeat: heights[i] - order.log_heights()[i],
+                domain: domain.try_sub_domain(encoded_heights[i])?,
+                log_repeat: encoded_heights[i] - trace_heights.as_slice()[i],
                 log_degree,
                 samples: if tail == 0 { 0 } else { tail.next_power_of_two() },
             });
         }
         Ok(Self {
-            order,
+            trace_heights,
+            commitment_order,
             airs: native,
             reconstruction,
             degree_bound,

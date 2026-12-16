@@ -2,9 +2,12 @@ use miden_core::{Felt, Word, program::domain::SECURITY_DESCRIPTOR, proof::HashFu
 use miden_crypto::hash::eidos::Eidos;
 
 use super::advice::check_protocol;
-use crate::security::{
-    CHALLENGE_FIELD_BITS, COLLISION_RESISTANCE, LookupShape, ProofSecurityParameters,
-    ProtocolParams,
+use crate::{
+    proof::ProofLayout,
+    security::{
+        CHALLENGE_FIELD_BITS, COLLISION_RESISTANCE, LookupShape, ProofSecurityParameters,
+        ProtocolParams,
+    },
 };
 
 /// Security inputs committed by the MVM and PVM recursive verifiers.
@@ -22,13 +25,6 @@ pub struct SecurityDescriptor {
     num_lookup_boundary_terms: u32,
     log_max_height: u32,
     layout: ProofLayout,
-}
-
-/// Wire tags used by the recursive verifier for ordinary and blinded proofs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ProofLayout {
-    Ordinary = 0,
-    Blinded = 2,
 }
 
 impl SecurityDescriptor {

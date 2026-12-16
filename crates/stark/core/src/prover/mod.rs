@@ -90,7 +90,7 @@ use crate::{
     order::TraceHeights,
     pcs::prover::open_with_channel,
     preprocessed::{Preprocessed, PreprocessedValidationError, validate_preprocessed},
-    proof::{StarkOutput, StarkProofData, observe_shape},
+    proof::{ProofLayout, StarkOutput, StarkProofData, observe_shape},
     shape::{AirDomain, ProofShape},
     transcript::{Channel, ProverChannel, ProverTranscript},
 };
@@ -221,7 +221,7 @@ where
         .map_err(PreprocessedValidationError::from)?;
     let shape = ProofShape::new::<EF, _>(config, airs, trace_heights, blinding.is_some())?;
     if let Some(setup) = preprocessed {
-        validate_preprocessed(config, &witness, setup, &shape.order)?;
+        validate_preprocessed(config, &witness, setup)?;
     }
     let (statement, traces) = witness.into_parts();
     let airs = statement.airs();
@@ -230,8 +230,11 @@ where
     let grinding = config.grinding();
     config.pcs().validate_domain(domain, grinding.pcs())?;
     grinding.validate_field::<F>()?;
-    let layout = if blinding.is_some() { 2 } else { 0 };
-    let log_capacity = domain.log_trace_height();
+    let layout = if blinding.is_some() {
+        ProofLayout::Blinded
+    } else {
+        ProofLayout::Ordinary
+    };
     // Local verification replays every observation, including the trusted setup root.
     let replay = blinding.as_ref().map(|_| challenger.clone());
     // Observe the preprocessed commitment first (when present); it is part of
@@ -241,14 +244,14 @@ where
     }
     // `Statement::observe` absorbs statement-owned inputs. The protocol then
     // binds the instance count and each log trace height in instance order.
-    statement.observe(&mut challenger, shape.order.log_heights());
-    observe_shape::<F, _>(&shape.order, layout, log_capacity, &mut challenger);
+    statement.observe(&mut challenger, shape.trace_heights.as_slice());
+    observe_shape(&shape, layout, &mut challenger);
     let mut channel = ProverTranscript::new(challenger);
 
     // 1. Commit all main traces in ascending encoded height order.
     // Keep original rows for auxiliary generation. Only the private LDE is repeated.
     let ordered = shape
-        .order
+        .commitment_order
         .instance_indices()
         .iter()
         .map(|&i| traces[i as usize].clone())
@@ -308,7 +311,7 @@ where
     // still in instance order. This is cheap and catches malformed statements early.
     let aux_views: Vec<&[EF]> = all_aux_values.iter().map(Vec::as_slice).collect();
     let assertions = statement
-        .eval_external(&randomness, &aux_views, shape.order.log_heights())
+        .eval_external(&randomness, &aux_views, shape.trace_heights.as_slice())
         .map_err(ProverError::Reduction)?;
     for (k, assertion) in assertions.iter().enumerate() {
         if *assertion != EF::ZERO {
@@ -322,8 +325,8 @@ where
 
     // External assertions are defined in instance-order terms; now reorder aux
     // traces and aux values to proof order for commitment and the prover loop.
-    shape.order.reorder_to_proof_in_place(&mut aux_traces_ef);
-    shape.order.reorder_to_proof_in_place(&mut all_aux_values);
+    shape.commitment_order.reorder_to_proof_in_place(&mut aux_traces_ef);
+    shape.commitment_order.reorder_to_proof_in_place(&mut all_aux_values);
 
     // Flatten EF -> F and commit aux traces
     let aux_traces: Vec<RowMajorMatrix<F>> = aux_traces_ef
@@ -417,9 +420,7 @@ where
     let (digest, transcript) = channel.finalize();
     let proof = StarkProofData {
         layout,
-        log_capacity,
-        commitment_order: shape.order.instance_indices().to_vec(),
-        log_trace_heights: shape.order.log_heights().to_vec(),
+        log_trace_heights: shape.trace_heights.into_vec(),
         transcript,
     };
     // A sparse interpolant can fit the degree bound even when division has a remainder.

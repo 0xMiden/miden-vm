@@ -41,7 +41,7 @@ use miden_stark::{
     PreprocessedValidationError, StarkConfig, VerifierInstance,
     air::Statement,
     config::protocol_challenger,
-    proof::{StarkProof, StarkProofData},
+    proof::{ProofLayout, StarkProof, StarkProofData},
     recursive::advice::{
         AdviceError, MerkleAdvice, append_proof_payload, build_merkle_advice, package_for_request,
         security_parameter_words,
@@ -50,7 +50,7 @@ use miden_stark::{
 };
 use serde_wincode::{SerdeCompat, wincode};
 
-use crate::setup::config::eidos_config;
+use crate::setup::config::{eidos_config, pcs_params_for_layout};
 
 // TYPES
 // ================================================================================================
@@ -180,17 +180,12 @@ fn build_from_proof_bytes(
     claim_commitment: Word,
 ) -> Result<RecursiveVerifierInputs, RecursiveVerifierInputsError> {
     let proof = deserialize_proof(proof_bytes)?;
-    // Deserialization accepts only the ordinary and blinded layout tags.
-    let (layout, params) = if proof.is_blinded() {
-        if pub_inputs.deferred_root() != miden_core::deferred::TRUE_DIGEST {
-            return Err(RecursiveVerifierInputsError::InvalidProofShape(
-                "blinded proofs require an empty deferred root",
-            ));
-        }
-        (2, config::zk_pcs_params())
-    } else {
-        (0, config::pcs_params())
-    };
+    if proof.is_blinded() && pub_inputs.deferred_root() != miden_core::deferred::TRUE_DIGEST {
+        return Err(RecursiveVerifierInputsError::InvalidProofShape(
+            "blinded proofs require an empty deferred root",
+        ));
+    }
+    let params = pcs_params_for_layout(proof.layout());
     let config = eidos_config(params, config::grinding(), config::RELATION_DIGEST);
 
     let (public_values, aux_inputs) = pub_inputs.to_air_inputs();
@@ -207,7 +202,7 @@ fn build_from_proof_bytes(
 
     let (stark, _digest) = StarkProof::from_data(&verifier_instance, &proof, challenger)?;
 
-    build_advice(&config, &stark, layout, pub_inputs, claim_commitment)
+    build_advice(&config, &stark, proof.layout(), pub_inputs, claim_commitment)
 }
 
 /// Deserializes a wincode-encoded Eidos STARK proof, enforcing the total byte limit,
@@ -232,7 +227,7 @@ fn deserialize_proof(
 fn build_advice(
     config: &RecursiveConfig,
     stark: &StarkProof<Challenge, RecursiveLmcs>,
-    layout: u8,
+    layout: ProofLayout,
     pub_inputs: &PublicInputs,
     claim_commitment: Word,
 ) -> Result<RecursiveVerifierInputs, RecursiveVerifierInputsError> {
@@ -250,7 +245,7 @@ fn build_advice(
     // pinned against the MASM verifier by the stark e2e differential tests.
 
     let mut advice_stack = security_parameter_words(config.pcs(), config.grinding())?.to_vec();
-    advice_stack.push(Felt::from_u8(layout));
+    advice_stack.push(Felt::from_u8(layout.into()));
 
     // Final deferred root, loaded by `public_inputs::stage_boundary_inputs`.
     advice_stack.extend_from_slice(pub_inputs.deferred_root().as_ref());
@@ -366,6 +361,23 @@ mod tests {
 
         let fixed = config::EIDOS_PREPROCESSED_COMMITMENT;
         assert_eq!(commitment, fixed);
+    }
+
+    #[test]
+    fn proof_deserialization_rejects_unknown_layouts() {
+        use miden_core::serde::Deserializable;
+
+        let proof =
+            VmProof::read_from_bytes(include_bytes!("../../tests/fixtures/vm_eidos_v1_0.bin"))
+                .unwrap();
+        let mut bytes = proof.proof.bytes().to_vec();
+        for tag in [1, 3, u8::MAX] {
+            bytes[0] = tag;
+            assert!(matches!(
+                deserialize_proof(&bytes),
+                Err(RecursiveVerifierInputsError::ProofDeserialization(_))
+            ));
+        }
     }
 
     #[test]

@@ -117,14 +117,13 @@ where
 
     let challenger = protocol_challenger(config);
 
-    VerifierInstance::new(config, &statement, Some(preprocessed_commitment))?
-        .verify(&proof, challenger)?;
+    let verifier = VerifierInstance::new(config, &statement, Some(preprocessed_commitment))?;
+    let (_, log_capacity) = verifier.verify_with_log_capacity(&proof, challenger)?;
 
-    let log_max_height = u32::from(proof.log_capacity());
     Ok(security::proof_security_parameters(
         config.pcs(),
         config.grinding(),
-        log_max_height,
+        u32::from(log_capacity),
         config.lmcs().alignment(),
         hash_fn,
     ))

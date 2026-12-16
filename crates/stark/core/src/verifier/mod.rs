@@ -129,6 +129,17 @@ where
         proof: &StarkProofData<F, EF, SC>,
         challenger: SC::Challenger,
     ) -> Result<StarkDigest<F, EF, SC>, VerifierError> {
+        self.verify_with_log_capacity(proof, challenger).map(|(digest, _)| digest)
+    }
+
+    /// Verify as in [`Self::verify`] and return the digest and log₂ of the encoded height
+    /// before LDE expansion. Security estimates use this height, which can exceed every
+    /// original trace height when blinding requires repetition.
+    pub fn verify_with_log_capacity(
+        &self,
+        proof: &StarkProofData<F, EF, SC>,
+        challenger: SC::Challenger,
+    ) -> Result<(StarkDigest<F, EF, SC>, u8), VerifierError> {
         verify(self, proof, challenger)
     }
 
@@ -182,13 +193,12 @@ pub enum VerifierError {
 
 /// Verify a [`Statement`].
 ///
-/// The verifier reads per-AIR log trace heights from the proof (in caller
-/// order, matching [`Statement::airs`]) and reconstructs the proof's AIR
-/// ordering deterministically from those heights. The caller's challenger
-/// must already be bound to protocol parameters and AIR configurations —
-/// see the prover module-level docs. The statement's inputs are absorbed via
-/// [`Statement::observe`], then the instance count and proof's log trace heights
-/// are observed in instance order.
+/// The verifier derives the encoded heights and private commitment order from
+/// the original log trace heights, AIRs and PCS parameters. The caller must
+/// first bind the protocol parameters and AIR configurations to the challenger.
+/// After [`Statement::observe`], both layouts absorb the instance count and
+/// original log heights in [`Statement::airs`] order. Blinded proofs also absorb
+/// the layout tag, derived log capacity and commitment order.
 ///
 /// The verifier mirrors the prover's protocol:
 ///
@@ -220,7 +230,7 @@ pub enum VerifierError {
 /// ## Validated
 /// - Same statement checks as [`prove`](crate::prove) minus trace shape (no traces here)
 /// - Same `log_quotient_degree <= log_blowup` compat check
-/// - Proof shape via the internal trace-order reconstruction from log heights
+/// - Proof shape and private commitment order derived from validated heights
 /// - Proof byte parsing (transcript channel)
 /// - PCS / FRI / DEEP / LMCS / transcript / constraint identity
 /// - External assertions from [`Statement::eval_external`]
@@ -232,7 +242,7 @@ fn verify<F, EF, MA, SC>(
     instance: &VerifierInstance<'_, F, EF, MA, SC>,
     proof: &StarkProofData<F, EF, SC>,
     challenger: SC::Challenger,
-) -> Result<StarkDigest<F, EF, SC>, VerifierError>
+) -> Result<(StarkDigest<F, EF, SC>, u8), VerifierError>
 where
     F: TwoAdicField,
     EF: ExtensionField<F>,
@@ -251,11 +261,6 @@ where
         points: [z, z_next],
     } = header;
 
-    // Preprocessed trace↔AIR mappings (instance order), reconstructed from the
-    // heights — the same ones the prover used.
-    let trace_order = &shape.order;
-    let air_to_preprocessed_trace =
-        trace_order.preprocessed_trace_index_for_air::<F, EF, _>(statement.airs());
     let air_inputs = statement.air_inputs();
 
     let row_domain = shape.reconstruction.lifted();
@@ -290,7 +295,7 @@ where
     debug_assert_eq!(opened[aux_g].len(), statement.airs().len());
     let mut accumulated = EF::ZERO;
 
-    for position in trace_order.positions(&air_to_preprocessed_trace) {
+    for position in shape.commitment_order.positions(statement.preprocessed_order()) {
         let j = position.private;
         let air = &statement.airs()[position.air];
 
@@ -321,11 +326,8 @@ where
         let aux_values_j = &all_aux_values[j];
         let num_rand = air.num_randomness();
 
-        // Extract the opened preprocessed window when this AIR declares
-        // preprocessed columns. The preprocessed trace index comes from the inverse
-        // `air_to_preprocessed_trace` mapping; the opened matrix is a 2-row
-        // `RowMajorMatrix` already truncated to the declared width by `verify_aligned`, so this
-        // is a zero-copy view (mirrors the main window above).
+        // The fixed setup slot selects the preprocessed opening for this AIR.
+        // `verify_aligned` already truncated both rows to the declared width.
         let instance_idx = position.air;
         let preprocessed_window = match position.setup {
             Some(preprocessed_trace_idx) => RowWindow::from_view(
@@ -367,10 +369,10 @@ where
     // 11. Evaluate the proof's external assertions. Aux values came off the
     // wire in proof order; reorder them back to instance order before handing
     // them to `eval_external`, which is defined in instance-order terms.
-    let aux_instance = trace_order.to_instance_order(&all_aux_values);
+    let aux_instance = shape.commitment_order.to_instance_order(&all_aux_values);
     let aux_views: Vec<&[EF]> = aux_instance.iter().map(Vec::as_slice).collect();
     let assertions = statement
-        .eval_external(&randomness, &aux_views, trace_order.log_heights())
+        .eval_external(&randomness, &aux_views, shape.trace_heights.as_slice())
         .map_err(VerifierError::Reduction)?;
     for (k, assertion) in assertions.iter().enumerate() {
         if *assertion != EF::ZERO {
@@ -392,5 +394,5 @@ where
     }
 
     // 13. Finalize transcript: check emptiness and return digest
-    Ok(channel.finalize()?)
+    Ok((channel.finalize()?, row_domain.log_trace_height()))
 }

@@ -363,7 +363,7 @@ pub fn render_proof_order_maps(num_airs: usize) -> Result<String, AceError> {
          #! `id_by_pos` (instance index at each proof position) and `pos_by_id` (proof position of \
          each\n\
          #! instance). Equal heights order by instance index, exactly like the native \
-         `TraceOrder`.\n\
+         `CommitmentOrder`.\n\
          #!\n\
          #! Must run after every height has been bounded; keys are compared as u32 values.\n\
          #!\n\

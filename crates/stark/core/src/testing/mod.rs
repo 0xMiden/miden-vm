@@ -81,7 +81,7 @@ where
 {
     let heights = crate::order::TraceHeights::from_log_heights::<F, EF, A>(airs, log_heights)?;
     let shape = crate::shape::ProofShape::new(config, airs, heights, true)?;
-    Ok(shape.order.instance_indices().to_vec())
+    Ok(shape.commitment_order.instance_indices().to_vec())
 }
 
 /// Number of FRI folding rounds the verifier expects for a codeword on `domain` under `params`.
