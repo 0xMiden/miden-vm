@@ -7,7 +7,7 @@
 - Added ML-DSA signing and verification for message words ([#4330](https://github.com/0xMiden/miden-vm/pull/4330)).
 - [BREAKING] Added SHAKE256 settlement to the precompile prover. The PVM verifier root changed ([#4335](https://github.com/0xMiden/miden-vm/pull/4335)).
 - [BREAKING] Added native ML-KEM and core-library encapsulation for ML-KEM-512, ML-KEM-768 and ML-KEM-1024 with FIPS 203 and Eidos hash suites. Added deferred SHA3-512 claims and renamed `fips202::Shake256Precompile` to `Fips202Precompile` ([#4339](https://github.com/0xMiden/miden-vm/pull/4339)).
-- [BREAKING] Added SHA3-512 settlement to the precompile prover. Replaced `KeccakSpongeMsg::is_shake` with `fips_op`. The PVM verifier root changed.
+- [BREAKING] Added SHA3-512 settlement to the precompile prover. Replaced `KeccakSpongeMsg::is_shake` with `fips_op`. The PVM verifier root changed ([#4340](https://github.com/0xMiden/miden-vm/pull/4340)).
 - Added `RocksDbStorage::recompute_counts` to repair stored leaf and entry counts ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
 - Restored `ProgramExecutor` for custom execution engines. Implement `prepare` to consume a configured `Processor` and `run` to execute it with a host. `FastProcessor` provides the default implementation ([#4316](https://github.com/0xMiden/miden-vm/pull/4316)).
 
