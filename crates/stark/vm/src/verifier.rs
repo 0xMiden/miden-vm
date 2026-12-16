@@ -58,8 +58,8 @@ pub fn verify(
 
     let stark = &proof.proof;
     let proof_bytes = stark.bytes();
-    // The tag only selects a candidate preset. Verification binds the layout, capacity and
-    // protocol parameters to the transcript before we return any security information.
+    // The tag selects a candidate PCS preset. Verification binds the preset and original
+    // heights to the transcript and derives the capacity before returning security information.
     let tag = *proof_bytes.first().ok_or(VerificationError::InvalidLayout)?;
     let layout = ProofLayout::try_from(tag).map_err(|_| VerificationError::InvalidLayout)?;
     let pcs_params = pcs_params_for_layout(layout);

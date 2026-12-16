@@ -118,9 +118,9 @@ the minimal padded heights is exactly `N`.
 
 Both verifiers derive commitment order by increasing `m`, breaking ties by AIR
 index. With 29 queries and original log heights `[10, 8, 12, 16]`, the encoded
-log heights are `[13, 13, 12, 16]`. Both verifiers absorb the resulting order
-`[2, 0, 1, 3]` into the blinded transcript. Neither the proof nor the recursive
-advice needs to carry those IDs.
+log heights are `[13, 13, 12, 16]`. The native and recursive verifiers absorb
+`[4, 10, 8, 12, 16]` in both layouts. For the blinded proof they derive the
+commitment order `[2, 0, 1, 3]` from those heights and the protocol parameters.
 
 Selectors still use the original heights. The recursive verifier caches the
 lifted point and inverse generator for each log height, then reads them in

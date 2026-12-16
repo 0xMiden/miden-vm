@@ -14,8 +14,8 @@
 //! [`prove`] or [`prove_zk`]. Both prover and verifier must produce
 //! identical challenger states. Concretely, the caller **MUST** observe:
 //!
-//! 1. **Protocol parameters** — Bind the PCS geometry, the complete grinding schedule, and the
-//!    application domain separator.
+//! 1. **Protocol parameters** — Bind the PCS geometry (including the extra final coefficient
+//!    count), the complete grinding schedule and the application domain separator.
 //!
 //! 2. **AIR configurations** — The framework does not commit to the [`MultiAir::airs`] list. The
 //!    caller MUST bind every AIR configuration into the challenger before calling [`prove`] or
@@ -28,8 +28,8 @@
 //! The statement's `air_inputs` and `aux_inputs` are absorbed automatically by
 //! [`Statement::observe`](crate::air::Statement::observe), followed by protocol-level
 //! absorption of the instance count and each AIR's log trace height in instance
-//! order. Blinded proofs also bind the layout, capacity and private commitment
-//! order. Callers do not bind these themselves.
+//! order. Both layouts derive capacity and private commitment order from these
+//! heights, the AIRs and the PCS parameters.
 //!
 //! ## Recommended pattern
 //!
@@ -90,7 +90,7 @@ use crate::{
     order::TraceHeights,
     pcs::prover::open_with_channel,
     preprocessed::{Preprocessed, PreprocessedValidationError, validate_preprocessed},
-    proof::{ProofLayout, StarkOutput, StarkProofData, observe_shape},
+    proof::{ProofLayout, StarkOutput, StarkProofData, observe_trace_heights},
     shape::{AirDomain, ProofShape},
     transcript::{Channel, ProverChannel, ProverTranscript},
 };
@@ -230,11 +230,6 @@ where
     let grinding = config.grinding();
     config.pcs().validate_domain(domain, grinding.pcs())?;
     grinding.validate_field::<F>()?;
-    let layout = if blinding.is_some() {
-        ProofLayout::Blinded
-    } else {
-        ProofLayout::Ordinary
-    };
     // Local verification replays every observation, including the trusted setup root.
     let replay = blinding.as_ref().map(|_| challenger.clone());
     // Observe the preprocessed commitment first (when present); it is part of
@@ -245,7 +240,7 @@ where
     // `Statement::observe` absorbs statement-owned inputs. The protocol then
     // binds the instance count and each log trace height in instance order.
     statement.observe(&mut challenger, shape.trace_heights.as_slice());
-    observe_shape(&shape, layout, &mut challenger);
+    observe_trace_heights::<F, _>(shape.trace_heights.as_slice(), &mut challenger);
     let mut channel = ProverTranscript::new(challenger);
 
     // 1. Commit all main traces in ascending encoded height order.
@@ -419,7 +414,11 @@ where
 
     let (digest, transcript) = channel.finalize();
     let proof = StarkProofData {
-        layout,
+        layout: if blinding.is_some() {
+            ProofLayout::Blinded
+        } else {
+            ProofLayout::Ordinary
+        },
         log_trace_heights: shape.trace_heights.into_vec(),
         transcript,
     };

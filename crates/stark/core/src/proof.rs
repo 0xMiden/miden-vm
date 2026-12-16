@@ -193,22 +193,6 @@ pub(crate) fn observe_trace_heights<F: Field, C: CanObserve<F>>(
     }
 }
 
-pub(crate) fn observe_shape<F: TwoAdicField, C: CanObserve<F>>(
-    shape: &ProofShape<F>,
-    layout: ProofLayout,
-    challenger: &mut C,
-) {
-    observe_trace_heights::<F, _>(shape.trace_heights.as_slice(), challenger);
-    // Only the blinded transcript binds the derived capacity and private order explicitly.
-    if layout == ProofLayout::Blinded {
-        challenger.observe(F::from_u8(layout.into()));
-        challenger.observe(F::from_u8(shape.reconstruction.lifted().log_trace_height()));
-        for &air in shape.commitment_order.instance_indices() {
-            challenger.observe(F::from_u8(air));
-        }
-    }
-}
-
 pub(crate) struct StarkHeader<EF, C> {
     pub(crate) groups: Vec<CommitmentGroup<C>>,
     pub(crate) aux_values: Vec<Vec<EF>>,
@@ -282,7 +266,7 @@ where
     // `Statement::observe` absorbs statement-owned inputs. The protocol then
     // binds the instance count and each log trace height in instance order.
     statement.observe(&mut challenger, shape.trace_heights.as_slice());
-    observe_shape(&shape, data.layout, &mut challenger);
+    observe_trace_heights::<F, _>(shape.trace_heights.as_slice(), &mut challenger);
     let mut channel = VerifierTranscript::from_data(challenger, &data.transcript);
 
     // 1. Receive main trace commitment

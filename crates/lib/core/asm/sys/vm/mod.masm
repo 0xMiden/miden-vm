@@ -255,10 +255,11 @@ end
 #! `proof_request_key(verifier_root, claim_commitment)` with `sys::build_proof_request_key`, and
 #! moves the registered proof package onto the advice stack before calling it.
 #!
-#! The four proof parameters and layout tag are loaded from advice, validated, and bound into the
-#! Fiat-Shamir transcript. The maximum trace height is likewise transcript-bound. The remaining
-#! descriptor fields are fixed by this verifier's relation, except for the boundary count derived
-#! from the kernel witness authenticated against the claim. The verifier publishes these fields
+#! The verifier validates the four proof parameters and layout tag from advice. The tag selects
+#! the extra coefficient count bound by the Fiat-Shamir protocol parameters. Both layouts bind
+#! the original AIR heights and derive the maximum trace height from them. The relation fixes
+#! the remaining descriptor fields, except for the boundary count derived from the kernel
+#! witness authenticated against the claim. The verifier publishes these fields
 #! in the advice map. The caller passes their commitment to `stark::security::compute_conjectured_security_level` or
 #! `stark::security::compute_proven_security_level`, then applies its own acceptance policy. The
 #! estimation formula and policy remain outside this procedure.

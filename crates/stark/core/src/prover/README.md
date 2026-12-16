@@ -53,10 +53,9 @@ The protocol then observes the instance count and original log trace heights
 in instance order.
 
 The verifier derives the private commitment order and maximum encoded height
-from the AIRs, original heights and PCS parameters. Blinded proofs also bind
-the layout tag, derived log capacity and commitment order before the first
-private root. Public tables stay in their
-original height order. See the [module docs](mod.rs) for the caller's contract.
+from the AIRs, original heights and PCS parameters in both layouts. Public
+tables stay in their original height order. See the [module docs](mod.rs)
+for the caller's contract.
 
 ## Protocol flow
 

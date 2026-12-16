@@ -300,11 +300,9 @@ at `y_j`, and the opened trace values already correspond to `p_j(y_j)`.
   (`log_quotient_degree`); the proof uses the max over AIRs. Degree-2 AIRs are
   valid and use the protocol's minimum quotient chunk count. Each AIR must
   satisfy `log_quotient_degree(air) ≤ log_blowup`.
-- **Transcript ordering** — `Statement::observe` absorbs statement-owned inputs;
-  prover and verifier then observe the instance count and original heights in
-  statement order. The canonical ordinary layout derives capacity and order
-  from those heights. Blinded proofs also absorb their
-  layout tag, capacity and commitment order before the first private root.
+- **Transcript ordering** — After `Statement::observe` absorbs statement-owned inputs,
+  both layouts bind the instance count and original log heights in statement order
+  before the first private commitment.
 - **Extension field discipline** — Main trace and preprocessed data stay in
   the base field. Auxiliary columns, challenges, alpha powers, quotient chunks
   and the accumulator use the extension field.

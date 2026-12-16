@@ -197,8 +197,7 @@ pub enum VerifierError {
 /// the original log trace heights, AIRs and PCS parameters. The caller must
 /// first bind the protocol parameters and AIR configurations to the challenger.
 /// After [`Statement::observe`], both layouts absorb the instance count and
-/// original log heights in [`Statement::airs`] order. Blinded proofs also absorb
-/// the layout tag, derived log capacity and commitment order.
+/// original log heights in [`Statement::airs`] order.
 ///
 /// The verifier mirrors the prover's protocol:
 ///

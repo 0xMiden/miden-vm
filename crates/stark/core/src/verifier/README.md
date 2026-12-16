@@ -43,7 +43,7 @@ bundle extra data in the same transcript, you must manage boundaries yourself.
 ## Protocol flow
 
 0. Validate the original heights against the AIRs. Derive the encoded heights and private commitment order from the validated heights, AIRs and PCS parameters.
-1. Observe the trusted preprocessed commitment when present. Absorb statement-owned inputs via `Statement::observe`, then absorb the instance count and per-instance log trace heights into the challenger. Blinded proofs also bind the layout, encoded height and private commitment order.
+1. Observe the trusted preprocessed commitment when present. Absorb statement-owned inputs via `Statement::observe`, then absorb the instance count and original log trace heights in instance order.
 2. Receive main trace commitment.
 3. Check the grinding witness, then sample aux randomness.
 4. Receive aux trace commitment and per-AIR auxiliary values in proof order.

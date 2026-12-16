@@ -35,16 +35,16 @@ fn and8_preprocessed_commitment() -> [Felt; WORD_SIZE] {
 }
 
 /// Step-I transcript parity: the MASM Fiat-Shamir schedule (relation digest + PCS params via
-/// `init_seed`, preprocessed commitment, `[CLAIM_HASH | D]`, layout-dependent AIR shape,
+/// `init_seed`, preprocessed commitment, `[CLAIM_HASH | D]`, AIR count and original log heights,
 /// main-trace commitment) squeezes the same word as the Rust Eidos challenger fed the identical
 /// observation stream.
 #[rstest]
-#[case::ordinary([10, 11, 12], None)]
-#[case::blinded_and8_tallest([10, 11, 12], Some([2, 0, 1, 3]))]
-#[case::blinded_chiplets_tallest([10, 18, 12], Some([2, 0, 3, 1]))]
+#[case::ordinary([10, 11, 12], false)]
+#[case::blinded_and8_tallest([10, 11, 12], true)]
+#[case::blinded_chiplets_tallest([10, 18, 12], true)]
 fn public_input_transcript_matches_rust_challenger(
     #[case] log_heights: [u64; MIDEN_AIR_COUNT - 1],
-    #[case] commitment_order: Option<[u64; MIDEN_AIR_COUNT]>,
+    #[case] blinded: bool,
 ) {
     const SQUEEZED_WORD_PTR: u32 = 1000;
 
@@ -55,18 +55,13 @@ fn public_input_transcript_matches_rust_challenger(
     // staged for `stage_boundary_inputs`/`load_public_inputs` to read.
     let claim: [u64; NUM_CLAIM_ELEMENTS] = array::from_fn(|_| rng.next_u32() as u64);
     let claim_hash: [u64; WORD_SIZE] = array::from_fn(|_| rng.next_u32() as u64);
-    let deferred_root = if commitment_order.is_some() {
-        [0; WORD_SIZE]
+    let (params, layout, deferred_root) = if blinded {
+        (config::zk_pcs_params(), 2, [0; WORD_SIZE])
     } else {
-        array::from_fn(|_| rng.next_u32() as u64)
+        (config::pcs_params(), 0, array::from_fn(|_| rng.next_u32() as u64))
     };
     let main_trace_commitment: [u64; WORD_SIZE] = array::from_fn(|_| rng.next_u32() as u64);
 
-    let (params, layout) = if commitment_order.is_some() {
-        (config::zk_pcs_params(), 2)
-    } else {
-        (config::pcs_params(), 0)
-    };
     let mut advice_stack = vm_security_header(params, layout);
     advice_stack.extend(log_heights);
     advice_stack.extend_from_slice(&claim);
@@ -98,7 +93,7 @@ fn public_input_transcript_matches_rust_challenger(
             exec.random_coin::init_seed
             exec.public_inputs::process_public_inputs
 
-            # The blinded prefix leaves seven buffered felts, so this word spans two blocks.
+            # The main commitment crosses a block boundary only in the ordinary layout.
             padw adv_loadw
             mem_storew_le.MAIN_TRACE_COM_PTR
             exec.random_coin::observe_word_and_flush_buffer
@@ -127,23 +122,10 @@ fn public_input_transcript_matches_rust_challenger(
         challenger.observe(Felt::new_unchecked(element));
     }
     challenger.observe(Felt::new_unchecked(MIDEN_AIR_COUNT as u64));
-    let all_heights = [
-        log_heights[0],
-        log_heights[1],
-        log_heights[2],
-        u64::from(AND8_LOOKUP_LOG_HEIGHT),
-    ];
-    for log_height in all_heights {
+    for log_height in log_heights {
         challenger.observe(Felt::new_unchecked(log_height));
     }
-    if let Some(order) = commitment_order {
-        let log_capacity = all_heights.into_iter().max().unwrap();
-        challenger.observe(Felt::new_unchecked(2));
-        challenger.observe(Felt::new_unchecked(log_capacity));
-        for id in order {
-            challenger.observe(Felt::new_unchecked(id));
-        }
-    }
+    challenger.observe(Felt::from_u8(AND8_LOOKUP_LOG_HEIGHT));
     for &element in &main_trace_commitment {
         challenger.observe(Felt::new_unchecked(element));
     }
