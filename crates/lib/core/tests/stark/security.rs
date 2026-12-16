@@ -5,26 +5,25 @@ use miden_stark::grinding::FoldingGrinding;
 use miden_vm_stark::security::ProofSecurityParameters;
 
 use crate::support::security::{
-    LOG_HEIGHT_MAX, MVM_LOG_HEIGHT_MIN, NUM_QUERIES_MAX, POW_BITS_MAX, PVM_LOG_HEIGHT_MIN,
-    ProofParameters,
+    ESTIMATOR_LOG_HEIGHT_MIN, LOG_HEIGHT_MAX, MVM_LOG_HEIGHT_MIN, NUM_QUERIES_MAX, POW_BITS_MAX,
+    PVM_LOG_HEIGHT_MIN, ProofParameters,
 };
 
-/// The MVM lookup round must agree with the native estimator at every supported trace height and
-/// kernel size. Query inputs and DEEP grinding are maximized so lookup determines the returned
-/// minimum at every cell. The common query calculation is covered separately over its complete
-/// input domain.
+/// Check the MVM lookup formula at every height the estimator accepts and every kernel size.
+/// Maximize the query count and the query and DEEP grinding difficulties so the lookup round
+/// determines the minimum.
 #[test]
 fn vm_lookup_round_matches_native_exhaustively() {
     use miden_air::vm::config;
     use miden_core::program::KernelDescriptor;
 
-    let heights = LOG_HEIGHT_MAX - MVM_LOG_HEIGHT_MIN + 1;
+    let heights = LOG_HEIGHT_MAX - ESTIMATOR_LOG_HEIGHT_MIN + 1;
     let kernel_sizes = KernelDescriptor::MAX_NUM_PROCEDURES as u64 + 1;
     let cell = |height: u64, kernel_procedures: u64| {
         let mut parameters = miden_vm_stark::security::proof_security_parameters(
             &config::pcs_params(),
             &config::grinding(),
-            (MVM_LOG_HEIGHT_MIN + height) as u32,
+            (ESTIMATOR_LOG_HEIGHT_MIN + height) as u32,
             kernel_procedures as u32,
             vm_metadata::COMMITMENT_ALIGNMENT,
             miden_core::proof::HashFunction::Eidos,
@@ -723,7 +722,7 @@ fn estimators_reject_descriptors_outside_the_envelope() {
         ),
         (
             "trace height floor".to_string(),
-            outside(baseline, |d| d.log_max_height = 5),
+            outside(baseline, |d| d.log_max_height = ESTIMATOR_LOG_HEIGHT_MIN - 1),
             Assertion("log trace height below the estimator envelope"),
         ),
         (
@@ -891,9 +890,13 @@ fn correction_fp(boundary: u64, frac: u64, h: u64) -> u64 {
 #[test]
 fn recursive_verifier_ranges_fit_security_estimator_envelope() {
     use miden_air::vm::security as vm;
-    use miden_air_definitions::precompiles::primitives::byte_pair_lut::TRACE_HEIGHT;
+    use miden_air_definitions::{
+        precompiles::primitives::byte_pair_lut::TRACE_HEIGHT,
+        vm::trace::and8_lookup::LOG_AND8_LOOKUP_TRACE_HEIGHT,
+    };
     use miden_precompiles_stark::setup::security as pvm;
 
+    assert_eq!(MVM_LOG_HEIGHT_MIN, u64::from(LOG_AND8_LOOKUP_TRACE_HEIGHT));
     assert_eq!(PVM_LOG_HEIGHT_MIN, TRACE_HEIGHT.ilog2() as u64);
     assert_eq!(vm::FIXED_POINT_FRACTIONAL_BITS, pvm::testing::FIXED_POINT_FRACTIONAL_BITS);
     assert_eq!(vm::FIXED_POINT_ONE, pvm::testing::FIXED_POINT_ONE);
@@ -1091,16 +1094,18 @@ fn proven_security_estimator_cycles_and_caller_state() {
     use miden_processor::ContextId;
 
     let caller_values = [91001, 91002, 91003, 91004];
-    for (queries, query_pow, deep_pow, folding_pow, height) in [
-        (27, 17, 12, 4, 20),
-        (150, 31, 0, 0, 29),
-        (27, 17, 12, 4, 6),
-        (150, 31, 31, 31, 29),
+    // These uniform schedules take the UDR or M-endpoint shortcut. The budgets include the
+    // clock reads. The proven matrix covers the full search and explicit fold schedules.
+    for (queries, query_pow, deep_pow, folding_pow, height, proven_budget) in [
+        (27, 17, 12, 4, 20, 1_650),
+        (150, 31, 0, 0, 29, 1_325),
+        (27, 17, 12, 4, 6, 1_750),
+        (150, 31, 31, 31, 29, 1_325),
     ] {
         let mut inputs =
             vm_security_descriptor(queries, query_pow, deep_pow, folding_pow, height, 255).to_vec();
         inputs.extend(caller_values);
-        for estimator in ["compute_conjectured_security_level", "compute_proven_security_level"] {
+        for (estimator, budget) in [(CONJECTURED, 600), (PROVEN, proven_budget)] {
             let source = format!(
                 "
                 use miden::core::stark::security
@@ -1127,9 +1132,7 @@ fn proven_security_estimator_cycles_and_caller_state() {
             };
             assert_eq!(read(1024), 123456);
             let cycles = read(1) - read(0);
-            // Includes clock overhead. These descriptors take the UDR or M-endpoint shortcut;
-            // the proven matrix bounds the full search.
-            assert!(cycles < 2_400, "{estimator} consumed {cycles} cycles");
+            assert!(cycles < budget, "{estimator} consumed {cycles} cycles at height {height}");
             println!(
                 "{estimator}: h={height}, queries={queries}, pow=({query_pow},{deep_pow},{folding_pow}), level={}, cycles={cycles}",
                 actual[0]

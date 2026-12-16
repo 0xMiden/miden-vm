@@ -63,15 +63,16 @@ pub fn generate_advice_inputs(
 /// Builds [`VerifierData`] for a direct verifier call from a request package that the caller
 /// built, for example for a proof made with another grinding schedule.
 ///
-/// `inputs` must be the package built for `verifier_root` and `claim`. The proof stream is looked
-/// up under the request key of `verifier_root` and the package's claim commitment, and this
-/// function panics if the package holds no stream under that key. The claim advice is taken from
-/// `claim` as given, so a different claim would be paired with the package's commitment.
+/// # Panics
+///
+/// Panics if `claim` does not match the package's claim commitment or if the package lacks
+/// the proof stream for `verifier_root` and that commitment.
 pub fn direct_verifier_data(
     verifier_root: Word,
     inputs: RecursiveVerifierInputs,
     claim: &ExecutionClaim,
 ) -> VerifierData {
+    assert_eq!(inputs.claim_commitment(), claim.commitment(), "claim does not match request");
     let mut data = verifier_data(inputs, claim);
     let request_key = proof_request_key(verifier_root, data.claim_commitment);
     let request_index = data

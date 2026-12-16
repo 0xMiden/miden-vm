@@ -99,7 +99,8 @@ impl RecursiveVerifierInputs {
     ///
     /// # Errors
     ///
-    /// Returns an error if the proof cannot be converted into verifier advice.
+    /// Returns an error if the explicit FRI schedule exceeds 11 entries or if the proof
+    /// cannot be converted into verifier advice.
     #[cfg(feature = "testing")]
     pub fn for_request_with_grinding(
         verifier_root: Word,
@@ -177,6 +178,9 @@ pub enum RecursiveVerifierInputsError {
     ProofTooLarge { size: usize, max: usize },
     #[error("invalid proof shape: {0}")]
     InvalidProofShape(&'static str),
+    /// The supplied FRI schedule exceeds the recursive verifier's encoding capacity.
+    #[error(transparent)]
+    InvalidGrindingSchedule(AdviceError),
     #[error("statement assembly error: {0}")]
     StatementAssembly(String),
     #[error("preprocessed-trace validation failed: {0}")]
@@ -189,7 +193,10 @@ pub enum RecursiveVerifierInputsError {
 
 impl From<AdviceError> for RecursiveVerifierInputsError {
     fn from(error: AdviceError) -> Self {
-        Self::InvalidProofShape(error.message())
+        match error {
+            AdviceError::UnsupportedGrinding { .. } => Self::InvalidGrindingSchedule(error),
+            _ => Self::InvalidProofShape(error.message()),
+        }
     }
 }
 

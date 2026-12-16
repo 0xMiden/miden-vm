@@ -7,7 +7,8 @@ use rstest::rstest;
 use crate::{
     helpers::{read_memory_felt, stark_constant},
     support::security::{
-        LOG_HEIGHT_MAX, MVM_LOG_HEIGHT_MIN, NUM_QUERIES_MAX, NUM_QUERIES_MIN, POW_BITS_MAX,
+        LOG_HEIGHT_MAX, MVM_AIR_LOG_HEIGHT_MIN, MVM_LOG_HEIGHT_MIN, NUM_QUERIES_MAX,
+        NUM_QUERIES_MIN, POW_BITS_MAX,
     },
 };
 
@@ -41,11 +42,11 @@ fn execute_load_air_context(
 
 #[rstest]
 #[case::core_upper([LOG_HEIGHT_MAX + 1, 10, 10])]
-#[case::core_lower([MVM_LOG_HEIGHT_MIN - 1, 10, 10])]
+#[case::core_lower([MVM_AIR_LOG_HEIGHT_MIN - 1, 10, 10])]
 #[case::chiplets_upper([10, LOG_HEIGHT_MAX + 1, 10])]
-#[case::chiplets_lower([10, MVM_LOG_HEIGHT_MIN - 1, 10])]
+#[case::chiplets_lower([10, MVM_AIR_LOG_HEIGHT_MIN - 1, 10])]
 #[case::eidos_compression_upper([10, 10, LOG_HEIGHT_MAX + 1])]
-#[case::eidos_compression_lower([10, 10, MVM_LOG_HEIGHT_MIN - 1])]
+#[case::eidos_compression_lower([10, 10, MVM_AIR_LOG_HEIGHT_MIN - 1])]
 fn load_air_context_rejects_out_of_range_height(#[case] heights: [u64; 3]) {
     let test = build_test!(LOAD_AIR_CONTEXT, &[], &heights);
     expect_assert_error_message!(test);
@@ -53,8 +54,12 @@ fn load_air_context_rejects_out_of_range_height(#[case] heights: [u64; 3]) {
 
 #[test]
 fn load_air_context_accepts_trace_length_boundaries() {
-    execute_load_air_context(MVM_LOG_HEIGHT_MIN, MVM_LOG_HEIGHT_MIN, MVM_LOG_HEIGHT_MIN);
-    execute_load_air_context(LOG_HEIGHT_MAX, LOG_HEIGHT_MAX, LOG_HEIGHT_MAX);
+    for (height, expected_max) in
+        [(MVM_AIR_LOG_HEIGHT_MIN, MVM_LOG_HEIGHT_MIN), (LOG_HEIGHT_MAX, LOG_HEIGHT_MAX)]
+    {
+        let output = execute_load_air_context(height, height, height);
+        assert_eq!(read_memory(&output, stark_constant("LOG_TRACE_LENGTH_PTR")), expected_max);
+    }
 }
 
 #[test]

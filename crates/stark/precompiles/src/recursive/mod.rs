@@ -89,7 +89,8 @@ impl PvmRecursiveVerifierInputs {
     ///
     /// # Errors
     ///
-    /// Returns an error if the proof cannot be converted into verifier advice.
+    /// Returns an error if the explicit FRI schedule exceeds 11 entries or if the proof
+    /// cannot be converted into verifier advice.
     #[cfg(feature = "testing")]
     pub fn for_request_with_grinding(
         verifier_root: Word,
@@ -163,16 +164,19 @@ pub enum PvmRecursiveVerifierInputsError {
     /// The parsed proof does not have the fixed twelve-chiplet shape expected by the wrapper.
     #[error("invalid proof shape: {0}")]
     InvalidProofShape(&'static str),
+    /// The supplied FRI schedule exceeds the recursive verifier's encoding capacity.
+    #[error(transparent)]
+    InvalidGrindingSchedule(AdviceError),
 }
 
 impl From<AdviceError> for PvmRecursiveVerifierInputsError {
     fn from(error: AdviceError) -> Self {
-        let message = match error {
+        match error {
+            AdviceError::UnsupportedGrinding { .. } => Self::InvalidGrindingSchedule(error),
             // Preserve the PVM adapter's existing public error description.
-            AdviceError::InvalidMerklePaths => "invalid Merkle paths",
-            error => error.message(),
-        };
-        Self::InvalidProofShape(message)
+            AdviceError::InvalidMerklePaths => Self::InvalidProofShape("invalid Merkle paths"),
+            _ => Self::InvalidProofShape(error.message()),
+        }
     }
 }
 

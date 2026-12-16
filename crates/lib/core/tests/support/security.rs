@@ -12,10 +12,13 @@ pub(crate) const NUM_QUERIES_MIN: u64 = 7;
 pub(crate) const NUM_QUERIES_MAX: u64 = 150;
 pub(crate) const POW_BITS_MAX: u64 = 31;
 
-// Every MVM AIR has this lower bound, so it is also the smallest possible maximum height.
-pub(crate) const MVM_LOG_HEIGHT_MIN: u64 = 6;
-// The fixed BytePairLut AIR makes this the smallest possible PVM maximum height.
+// Lower bound on each of the three MVM AIR log heights supplied through advice.
+pub(crate) const MVM_AIR_LOG_HEIGHT_MIN: u64 = 6;
+// The maximum in each proof descriptor includes the fixed And8 (MVM) or BytePairLut (PVM) AIR.
+pub(crate) const MVM_LOG_HEIGHT_MIN: u64 = 16;
 pub(crate) const PVM_LOG_HEIGHT_MIN: u64 = 16;
+// The common estimators also accept synthetic descriptors with log heights 6 through 15.
+pub(crate) const ESTIMATOR_LOG_HEIGHT_MIN: u64 = 6;
 // Common inclusive upper bound for every AIR and for the descriptor's maximum height.
 pub(crate) const LOG_HEIGHT_MAX: u64 = 29;
 

@@ -152,7 +152,7 @@ fn ood_and_composition_whole_bit_formulas_match_native_rounding() {
         let k = u64::from(32 - (degree.max(1).max(chunks) + 1).leading_zeros());
         // The MASM estimator evaluates k in this closed form.
         assert_eq!(k, 2 + u64::from(degree >= 3) + u64::from(degree >= 6), "degree {degree}");
-        for composed in [1, 2, 3, 4, 5, 4096, 4097, 8191, 8192] {
+        for composed in (1..=8192u32).filter(|&n| (n - 1..=n + 1).any(u32::is_power_of_two)) {
             let air_shape = AirShape {
                 num_composed_constraints: composed,
                 max_constraint_degree: degree,

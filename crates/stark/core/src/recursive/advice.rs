@@ -27,7 +27,11 @@ use crate::{
 #[error("{}", self.message())]
 pub enum AdviceError {
     UnsupportedParameters,
-    UnsupportedGrinding,
+    #[error("FRI grinding schedule has {provided} entries, but the recursive limit is {max}")]
+    UnsupportedGrinding {
+        provided: usize,
+        max: usize,
+    },
     InvalidOodMatrix,
     MissingOpening,
     MissingMerklePath,
@@ -38,13 +42,13 @@ pub enum AdviceError {
 }
 
 impl AdviceError {
-    /// Returns the malformed component's description for relation-specific error adapters.
+    /// Returns a static description. Use `Display` to include the schedule length and limit.
     pub fn message(self) -> &'static str {
         match self {
             Self::UnsupportedParameters => {
                 "PCS geometry or query count is unsupported by the MASM verifier"
             },
-            Self::UnsupportedGrinding => "grinding settings are unsupported by the MASM verifier",
+            Self::UnsupportedGrinding { .. } => "FRI grinding schedule exceeds the recursive limit",
             Self::InvalidOodMatrix => "OOD matrix must hold exactly one or two rows",
             Self::MissingOpening => "missing opening for query index",
             Self::MissingMerklePath => "missing Merkle path for query index",
@@ -95,7 +99,10 @@ pub fn packed_proof_parameters(
     let (tag, folds) = match pcs.folding().per_round_bits() {
         Some(entries) => {
             if entries.len() > FOLD_SLOTS {
-                return Err(AdviceError::UnsupportedGrinding);
+                return Err(AdviceError::UnsupportedGrinding {
+                    provided: entries.len(),
+                    max: FOLD_SLOTS,
+                });
             }
             let folds = entries
                 .iter()
@@ -274,7 +281,7 @@ fn validate_non_hiding_lmcs_salt(salt: Option<&[Felt]>) -> Result<(), AdviceErro
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
+    use alloc::{string::ToString, vec};
 
     use p3_matrix::dense::RowMajorMatrix;
 
@@ -312,9 +319,11 @@ mod tests {
             pack(FoldingGrinding::per_round(&bits).unwrap()),
             Ok([0x0c04_0302_0100_9603, (31 << 55) | (29 << 50) | 17])
         );
+        let error = pack(FoldingGrinding::per_round(&[0; 12]).unwrap()).unwrap_err();
+        assert_eq!(error, AdviceError::UnsupportedGrinding { provided: 12, max: 11 });
         assert_eq!(
-            pack(FoldingGrinding::per_round(&[0; 12]).unwrap()),
-            Err(AdviceError::UnsupportedGrinding)
+            error.to_string(),
+            "FRI grinding schedule has 12 entries, but the recursive limit is 11"
         );
         for (log_blowup, log_arity, log_final_degree, queries) in
             [(4, 2, 7, 19), (3, 3, 7, 19), (3, 2, 6, 19), (3, 2, 7, 6), (3, 2, 7, 151)]
