@@ -111,7 +111,7 @@ where
         }
 
         // Sort by (native height, AIR index), independently of private trace repetition.
-        // TraceOrder requires each preprocessed AIR's main trace height to equal the declared
+        // TraceHeights requires each preprocessed AIR's main trace height to equal the declared
         // height checked above. AIRs without preprocessing can vary in height without changing
         // this subset's order.
         let mut pairs: Vec<(usize, &RowMajorMatrix<F>)> = traces
@@ -221,7 +221,7 @@ where
         });
     }
 
-    // TraceOrder validated fixed preprocessing heights before this table-to-AIR mapping.
+    // TraceHeights validated fixed preprocessing heights before this table-to-AIR mapping.
     let preprocessed_trace_to_air = trace_order.preprocessed_air_for_trace_index::<F, EF, _>(airs);
     let air_to_preprocessed_trace = trace_order.preprocessed_trace_index_for_air::<F, EF, _>(airs);
 

@@ -57,7 +57,7 @@ fn bench_deep_quotient(c: &mut Criterion) {
         let coset_points = domain.lde_coset().bit_reversed_points();
 
         // Get matrix references from trees (stored as BitReversedMatrixView after build_tree)
-        let matrices: Vec<_> = trees.iter().flat_map(|tree| tree.leaves()).collect();
+        let matrices: Vec<_> = trees.iter().flat_map(LmcsTree::leaves).collect();
 
         // Benchmark: batch_eval_lifted with 1 point
         group.bench_function(BenchmarkId::from_parameter("batch_eval/N1"), |b| {

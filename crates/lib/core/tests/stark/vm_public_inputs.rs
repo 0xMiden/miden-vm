@@ -40,7 +40,7 @@ fn and8_preprocessed_commitment() -> [Felt; WORD_SIZE] {
 /// observation stream.
 #[rstest]
 #[case::ordinary([10, 11, 12], None)]
-#[case::blinded_and8_tallest([10, 11, 12], Some([1, 2, 0, 3]))]
+#[case::blinded_and8_tallest([10, 11, 12], Some([2, 0, 1, 3]))]
 #[case::blinded_chiplets_tallest([10, 18, 12], Some([2, 0, 3, 1]))]
 fn public_input_transcript_matches_rust_challenger(
     #[case] log_heights: [u64; MIDEN_AIR_COUNT - 1],
@@ -69,9 +69,6 @@ fn public_input_transcript_matches_rust_challenger(
     };
     let mut advice_stack = vm_security_header(params, layout);
     advice_stack.extend(log_heights);
-    if let Some(order) = commitment_order {
-        advice_stack.extend(order);
-    }
     advice_stack.extend_from_slice(&claim);
     advice_stack.extend_from_slice(&deferred_root);
     advice_stack.extend_from_slice(&main_trace_commitment);

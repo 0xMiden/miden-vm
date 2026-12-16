@@ -13,7 +13,7 @@ use crate::{
         ProverStatement, Statement, WindowAccess,
     },
     domain::DomainError,
-    order::{ShapeError, TraceOrder},
+    order::ShapeError,
     proof::{TranscriptData, TranscriptError},
     testing::configs::goldilocks_poseidon2::{
         Felt, QuadFelt, TestMultiAir, generate_pow4_trace, prove_and_verify, test_challenger,
@@ -336,7 +336,7 @@ fn malformed_log_trace_heights_is_rejected() {
     // malformed shapes that bypass `ProverStatement` construction — the cases
     // that would otherwise panic or overflow rather than return a clean error.
 
-    // log_h = 200 trips the `usize` overflow guard in `TraceOrder::from_log_heights`,
+    // log_h = 200 trips the `usize` overflow guard in `TraceHeights::from_log_heights`,
     // before `1usize << log_h` could overflow.
     let mut bad_proof = output.proof.clone();
     bad_proof.log_trace_heights = vec![200];
@@ -584,12 +584,7 @@ fn air_order_reflects_caller_order() {
         digest
     );
     assert_eq!(output.proof.log_trace_heights.as_slice(), &[4, 3, 2]);
-    let trace_order = TraceOrder::from_log_heights::<Felt, QuadFelt, _>(
-        statement.airs(),
-        output.proof.log_trace_heights.clone(),
-    )
-    .unwrap();
-    assert_eq!(trace_order.instance_indices(), &[2, 1, 0]);
+    assert_eq!(output.proof.commitment_order, &[2, 1, 0]);
     for bad_inputs in [
         vec![
             (0, vec![Felt::from_u64(3), Felt::from_u64(5)]),

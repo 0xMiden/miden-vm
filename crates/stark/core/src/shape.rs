@@ -8,7 +8,7 @@ use crate::{
     DomainError, ShapeError, StarkConfig,
     air::{LiftedAir, log2_strict_u8},
     domain::{Coset, EvaluationDomain, LiftedDomain, log_quotient_degree},
-    order::TraceOrder,
+    order::{TraceHeights, TraceOrder},
     pcs::PcsParams,
 };
 
@@ -67,13 +67,22 @@ impl Masking {
 }
 
 pub(crate) struct AirDomain<F: TwoAdicField> {
+    /// Private commitment domain at encoded height `m`.
     pub domain: LiftedDomain<F>,
+    /// Log₂ of the repetition factor `m/n` for the original `n` rows.
+    pub log_repeat: u8,
     pub log_degree: u8,
     /// Additional evaluations required beyond the ordinary quotient grid.
     pub samples: usize,
 }
 
 impl<F: TwoAdicField> AirDomain<F> {
+    /// Selectors and preprocessed rows use the original height. Projecting the encoded
+    /// domain composes the lifts from the common height `L` as `(L/m) · (m/n) = L/n`.
+    pub(crate) fn original_domain(&self) -> LiftedDomain<F> {
+        self.domain.project_rows(self.log_repeat)
+    }
+
     /// At full blowup the native quotient grid exhausts the committed LDE.
     pub(crate) fn needs_scratch(&self) -> bool {
         self.samples > 0 && self.log_degree == self.domain.log_blowup()
@@ -93,7 +102,7 @@ impl<F: TwoAdicField> ProofShape<F> {
     pub fn new<EF: ExtensionField<F>, A: LiftedAir<F, EF>>(
         config: &impl StarkConfig<F, EF>,
         airs: &[A],
-        mut order: TraceOrder,
+        trace_heights: TraceHeights,
         blinded: bool,
     ) -> Result<Self, ShapeError> {
         let params = config.pcs();
@@ -102,7 +111,7 @@ impl<F: TwoAdicField> ProofShape<F> {
         // evaluation and may panic if the AIR is invalid. The AIR is trusted (see
         // `crate::air::debug::assert_multi_air_valid` for the structural check).
         let degrees: Vec<_> = airs.iter().map(log_quotient_degree::<F, EF, A>).collect();
-        let max_degree = *degrees.iter().max().expect("validated nonempty trace order");
+        let max_degree = *degrees.iter().max().expect("validated nonempty AIR list");
         if max_degree > blowup {
             return Err(DomainError::ConstraintDegreeTooHigh {
                 log_quotient: max_degree,
@@ -115,7 +124,7 @@ impl<F: TwoAdicField> ProofShape<F> {
         {
             return Err(ShapeError::UnsupportedBlinding);
         }
-        let mut heights = order.log_heights().to_vec();
+        let mut heights = trace_heights.as_slice().to_vec();
         let mut tails = alloc::vec![0; airs.len()];
         if blinded {
             let mask = Masking::new::<F, EF>(params).ok_or(ShapeError::BlindingCapacity)?;
@@ -126,9 +135,10 @@ impl<F: TwoAdicField> ProofShape<F> {
                 *log = log2_strict_u8(m);
                 tails[i] = tail;
             }
-            order.sort_by_capacity(&heights);
         }
-        let log_rows = *heights.iter().max().expect("validated nonempty trace order");
+        let order = trace_heights.into_order(&heights);
+        let &last = order.instance_indices().last().expect("validated nonempty AIR list");
+        let log_rows = heights[last as usize];
         let domain = LiftedDomain::try_canonical(log_rows, blowup)?;
         // Pair the max LDE domain with the constraint degree for the constraint layer.
         let reconstruction = domain.evaluation_domain(max_degree);
@@ -145,6 +155,7 @@ impl<F: TwoAdicField> ProofShape<F> {
             }
             native.push(AirDomain {
                 domain: domain.try_sub_domain(heights[i])?,
+                log_repeat: heights[i] - order.log_heights()[i],
                 log_degree,
                 samples: if tail == 0 { 0 } else { tail.next_power_of_two() },
             });

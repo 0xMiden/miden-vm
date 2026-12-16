@@ -77,7 +77,7 @@ where
         );
         let spec = &shape.airs[j];
         let m = spec.domain.trace_height();
-        let repeat = spec.domain.log_trace_height() - shape.order.log_heights()[position.air];
+        let original = spec.original_domain();
         // Per-AIR native quotient evaluation domain `gJ_j` (size m_j · D_j).
         let native = spec.domain.evaluation_domain(spec.log_degree);
         let eval_span = |native_height: usize, samples: usize| {
@@ -92,8 +92,7 @@ where
         // preserves the logical index modulo the public grid size.
         let committed = |grid: EvaluationDomain<F>, rows, count| {
             let _span = eval_span(grid.size(), count);
-            let projected =
-                spec.domain.project_rows(repeat).evaluation_domain(grid.log_quotient_degree());
+            let projected = original.evaluation_domain(grid.log_quotient_degree());
             // Preprocessed view: fetched only when this AIR declares preprocessed
             // columns. Resolve the committed trace via the inverse mapping in
             // `position.setup` and truncate it to the projected grid at its original height.
@@ -124,7 +123,7 @@ where
             let (shift, extra) = if spec.needs_scratch() {
                 let _span = eval_span(m, k);
                 let odd = spec.domain.odd_lde_coset();
-                let projected = odd.project_rows(repeat).evaluation_domain(0);
+                let projected = odd.project_rows(spec.log_repeat).evaluation_domain(0);
                 // The setup commitment only covers the even coset. Evaluate the
                 // original public polynomial on the odd coset at its own height.
                 let setup =

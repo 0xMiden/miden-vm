@@ -25,7 +25,12 @@ fn repeated_trace_and_scratch_match_polynomial_evaluation() {
     }
     let domain = LiftedDomain::<Felt>::try_canonical(4, 2).unwrap();
     for samples in [1, 2, 8] {
-        let air = AirDomain { domain, log_degree: 2, samples };
+        let air = AirDomain {
+            domain,
+            log_repeat: 2,
+            log_degree: 2,
+            samples,
+        };
         let result = commit_traces(
             &config,
             &[air],

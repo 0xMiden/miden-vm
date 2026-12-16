@@ -233,7 +233,7 @@ where
             .in_scope(|| Radix2DFTSmallBatch::default().idft_algebra(folded_evals));
 
         assert!(
-            final_poly[final_poly_len..].iter().all(|c| c.is_zero()),
+            final_poly[final_poly_len..].iter().all(EF::is_zero),
             "folded polynomial exceeds the configured degree bound"
         );
         final_poly.truncate(final_poly_len);

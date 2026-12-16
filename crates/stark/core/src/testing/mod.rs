@@ -68,6 +68,22 @@ pub fn canonical_domain<F: TwoAdicField>(log_trace_height: u8, log_blowup: u8) -
         .expect("canonical domain parameters out of range")
 }
 
+/// Derive the native blinded proof order for recursive verifier fixtures without building a trace.
+pub fn blinded_commitment_order<F, EF, A>(
+    config: &impl crate::StarkConfig<F, EF>,
+    airs: &[A],
+    log_heights: Vec<u8>,
+) -> Result<Vec<u8>, crate::ShapeError>
+where
+    F: TwoAdicField,
+    EF: ExtensionField<F>,
+    A: crate::air::LiftedAir<F, EF>,
+{
+    let heights = crate::order::TraceHeights::from_log_heights::<F, EF, A>(airs, log_heights)?;
+    let shape = crate::shape::ProofShape::new(config, airs, heights, true)?;
+    Ok(shape.order.instance_indices().to_vec())
+}
+
 /// Number of FRI folding rounds the verifier expects for a codeword on `domain` under `params`.
 ///
 /// # Panics

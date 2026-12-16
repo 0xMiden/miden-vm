@@ -1,17 +1,16 @@
 use {
     BLINDED_PTR,
+    LOG_AIR_TRACE_LENGTHS_PTR,
     LOG_TRACE_LENGTH_PTR,
     LOOKUP_FRACTIONS_PER_ROW_PTR,
     NUM_COMPOSED_CONSTRAINTS_PTR,
     NUM_LOOKUP_BOUNDARY_TERMS_PTR,
+    NUM_QUERIES_PTR,
     PREPROCESSED_TRACE_COM_PTR,
     PROOF_LAYOUT_PTR,
-    PROOF_ORDER_IDS_PTR,
-    PROOF_ORDER_POSITIONS_PTR,
     RELATION_DIGEST_PTR,
     SCHEDULE_AND_SLACK_PTR,
     SECURITY_DESCRIPTOR_PTR,
-    SELECTOR_ORDER_IDS_PTR,
 } from miden::core::stark::constants
 use {
     BLINDED_REMAINDER_MAX_COEFFICIENTS,
@@ -20,7 +19,6 @@ use {
 use miden::core::stark::security_descriptor
 use miden::core::stark::types
 use {
-    AND8_LOOKUP_LOG_HEIGHT,
     AND8_PREPROCESSED_TRACE_COM_0,
     AND8_PREPROCESSED_TRACE_COM_1,
     AND8_PREPROCESSED_TRACE_COM_2,
@@ -98,8 +96,9 @@ end
 #! Advice supplies log heights in fixed instance order:
 #!   [log_core, log_chiplets, log_eidos_compression]
 #!
-#! The And8 lookup height is fixed verifier setup. Blinded proofs then supply four AIR IDs
-#! in commitment order.
+#! Setup fixes the And8 lookup height. Both layouts derive commitment order from the
+#! encoded heights. For blinded proofs, encoding also depends on the query count
+#! staged by `utils::load_security_params`.
 #!
 #! Writes the trace shape, proof-order routing, and relation commitments to verifier memory.
 pub proc load_air_context()
@@ -117,28 +116,18 @@ pub proc load_air_context()
 
     exec.layout::init_and8_lookup_trace_length_log
 
-    exec.layout::get_core_trace_length_log
-    exec.layout::get_chiplets_trace_length_log
-    u32max
-    exec.layout::get_eidos_compression_trace_length_log
-    u32max
-    push.AND8_LOOKUP_LOG_HEIGHT
-    u32max
     # The tallest original AIR sets the common capacity. Within the VM's query and height
     # bounds, the fixed And8 height leaves enough room for every smaller AIR's masking tail.
-    # => [log_capacity, ...]
-
-    # The selector walk squares from the largest height down. Preserve its order even
-    # when the proof commits the AIRs in a different order.
-    exec.ood_frames::stage_proof_order_maps
-    padw mem_loadw_le.PROOF_ORDER_IDS_PTR
-    mem_storew_le.SELECTOR_ORDER_IDS_PTR dropw
+    padw mem_loadw_le.LOG_AIR_TRACE_LENGTHS_PTR
+    dup.3 dup.3 u32max dup.2 u32max dup.1 u32max movdn.4
+    # => [core, chiplets, eidos, and8, log_capacity, ...]
 
     mem_load.BLINDED_PTR
     if.true
-        dup u32lte.BLINDED_LOG_HEIGHT_MAX assert.err="blinded capacity exceeds maximum"
-        exec.load_commitment_order
+        dup.4 u32lte.BLINDED_LOG_HEIGHT_MAX assert.err="blinded capacity exceeds maximum"
+        exec.compute_encoded_heights
     end
+    exec.ood_frames::stage_proof_order_maps
     mem_store.LOG_TRACE_LENGTH_PTR
 
     exec.ood_frames::stage_ood_scatter_table
@@ -147,22 +136,39 @@ pub proc load_air_context()
     exec.store_and8_preprocessed_trace_commitment
 end
 
-#! Reads four IDs in proof order and constructs the inverse map. Validate each ID before
-#! using it as a memory offset. With four entries, all four bits set proves uniqueness.
-#! Inputs and outputs: [...]
-proc load_commitment_order()
-    padw adv_loadw mem_storew_le.PROOF_ORDER_IDS_PTR
-    push.0.0
-    # => [position, seen, id0, id1, id2, id3, ...]
-    repeat.4
-        movup.2 u32assert.err="AIR ID must be u32"
-        dup u32lt.4 assert.err="AIR ID out of range"
-        # => [id, position, seen, remaining IDs, ...]
-        dup.1 dup.1 add.PROOF_ORDER_POSITIONS_PTR mem_store
-        pow2 movup.2 u32or swap add.1
-        # => [position + 1, seen | (1 << id), remaining IDs, ...]
-    end
-    drop eq.15 assert.err="duplicate AIR ID in commitment order"
+#! Specializes Masking::size to the VM's quotient degrees [8, 8, 2, 2] and 16/128
+#! remainder slack. The smallest admissible power of two m must cover the original
+#! height n and have room m/8 for h = 2q + 6 mask coefficients.
+#! Input:  [core, chiplets, eidos, and8, ...] (original log heights)
+#! Output: [encoded_core, encoded_chiplets, encoded_eidos, and8, ...]
+proc compute_encoded_heights(heights: word) -> word
+    # Sizing uses q before the generic verifier runs its own parameter checks.
+    exec.utils::validate_inputs
+
+    # For degree two, m >= 8h suffices since the tail 3(h-1) + 1 + m/n fits in m
+    # for n >= 64. And8 already has 65536 rows, and h <= 306.
+    mem_load.NUM_QUERIES_PTR mul.2 add.6
+    dup sub.1 u32clz push.35 swap sub
+    # => [3 + ceil_log2(h), h, core, chiplets, eidos, and8, ...]
+    movup.4 u32max
+    swap mul.9 sub.8
+    # => [base = 9(h-1) + 1, encoded_eidos, core, chiplets, and8, ...]
+    movup.3 exec.full_degree_log_height
+    swap movup.3 exec.full_degree_log_height
+    swap drop
+end
+
+#! Core and Chiplets need base + m/n <= m/8, which also implies h <= m/8.
+#! Equivalently m/8 >= base + 8*base/(n-8). Subtract one before integer division
+#! to get the last inadmissible integer, including when the division is exact.
+#! Input:  [log_n, base, ...] with 6 <= log_n <= 28 and 172 <= base <= 2746.
+#! Output: [log_m, base, ...]
+proc full_degree_log_height(log_n: u8, base: u32) -> (u8, u32)
+    dup pow2 sub.8
+    dup.2 mul.8 sub.1 swap u32div
+    dup.2 add
+    # => [base + floor((8*base-1)/(n-8)), log_n, base, ...]
+    u32clz push.35 swap sub u32max
 end
 
 proc assert_shape_log(height: felt) -> u8

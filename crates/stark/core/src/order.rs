@@ -1,53 +1,25 @@
-//! Internal instance↔proof ordering helper: the crate-internal [`TraceOrder`]
-//! plus the public [`ShapeError`].
-//!
-//! The air crate's [`MultiAir`](crate::air::MultiAir) trait is order-agnostic — every list it
-//! exposes is in **instance order** (the position returned by
-//! [`MultiAir::airs`](crate::air::MultiAir::airs)). [`TraceOrder`] carries the permutation
-//! between instance order and the proof's wire-format **proof order**, and validates the
-//! proof-supplied log heights against the AIRs at construction. The preprocessed tree
-//! retains its fixed setup order.
+//! [`TraceHeights`] validates the original heights in
+//! [`MultiAir::airs`](crate::air::MultiAir::airs) order. Once the encoded heights are known,
+//! [`TraceOrder`] maps AIRs to private commitments. The preprocessed tree retains its fixed setup
+//! order.
 
 extern crate alloc;
 
 use alloc::vec::Vec;
 
-use p3_challenger::CanObserve;
 use p3_field::Field;
 use thiserror::Error;
 
 use crate::air::{LiftedAir, log2_strict_u8};
 
 // ============================================================================
-// TraceOrder
+// Trace heights and commitment order
 // ============================================================================
 
-/// The permutation between **instance order** (AIR positions from
-/// [`MultiAir::airs`](crate::air::MultiAir::airs)) and **proof order**, the wire-format
-/// ordering used inside the prover/verifier.
-///
-/// Proof order is the stable sort of instance indices by `(log_encoded_height,
-/// instance_index)`. For ordinary commitments the encoded height is the original
-/// trace height. For blinded commitments it includes any private trace repetition.
-/// Use [`Self::reorder_to_proof_in_place`] and [`Self::to_instance_order`] to move
-/// data between the two views.
-#[derive(Clone, Debug)]
-pub(crate) struct TraceOrder {
-    /// Log trace heights in instance order.
-    log_heights: Vec<u8>,
-    /// `instance_indices[j]` = instance index at proof position `j`. Length
-    /// matches `log_heights`.
-    instance_indices: Vec<u8>,
-}
+/// Validated original log trace heights in instance order, before any masking or repetition.
+pub(crate) struct TraceHeights(Vec<u8>);
 
-/// The three indices used to evaluate an AIR's constraints.
-pub(crate) struct AirPosition {
-    pub(crate) air: usize,
-    pub(crate) private: usize,
-    pub(crate) setup: Option<usize>,
-}
-
-impl TraceOrder {
+impl TraceHeights {
     /// Build from raw (non-log) trace heights in instance order, validated
     /// against `airs`.
     ///
@@ -89,8 +61,6 @@ impl TraceOrder {
     /// host-`usize` bound, the u8 instance-count limit, `airs.len()` matches the
     /// height count, per AIR `(1 << log_h) >= air.max_periodic_length()`, and equality with
     /// the AIR-declared preprocessing height where present.
-    /// Holding a `TraceOrder` thus guarantees the proof's heights are feasible
-    /// for the AIRs.
     pub(crate) fn from_log_heights<F, EF, A>(
         airs: &[A],
         log_heights: Vec<u8>,
@@ -150,19 +120,42 @@ impl TraceOrder {
                 });
             }
         }
-        let n = log_heights.len();
-        // `0..n as u8` would wrap to an empty range at the boundary n == 256
-        // (`256 as u8 == 0`), which the `TooManyInstances` guard above permits.
-        let mut instance_indices: Vec<u8> = (0..n).map(|i| i as u8).collect();
-        instance_indices.sort_by_key(|&i| (log_heights[i as usize], i));
-        Ok(Self { log_heights, instance_indices })
+        Ok(Self(log_heights))
     }
 
-    /// Repeated traces are committed in native height order, with AIR index breaking ties.
-    pub(crate) fn sort_by_capacity(&mut self, heights: &[u8]) {
-        self.instance_indices.sort_unstable_by_key(|&i| (heights[i as usize], i));
+    pub(crate) fn as_slice(&self) -> &[u8] {
+        &self.0
     }
 
+    /// Sort once after sizing. Repetition can tie AIRs with different original heights.
+    /// The AIR index breaks these ties.
+    pub(crate) fn into_order(self, encoded_log_heights: &[u8]) -> TraceOrder {
+        debug_assert_eq!(self.0.len(), encoded_log_heights.len());
+        // Cast each index individually so the 256-instance case includes index 255.
+        let mut instance_indices: Vec<u8> = (0..self.0.len()).map(|i| i as u8).collect();
+        instance_indices.sort_unstable_by_key(|&i| (encoded_log_heights[i as usize], i));
+        TraceOrder { log_heights: self.0, instance_indices }
+    }
+}
+
+/// Permutation from proof positions to AIR instances, ordered by encoded height and AIR index.
+/// For ordinary commitments the encoded height equals the original trace height.
+#[derive(Clone, Debug)]
+pub(crate) struct TraceOrder {
+    /// Original log trace heights in instance order.
+    log_heights: Vec<u8>,
+    /// `instance_indices[j]` is the AIR at proof position `j`.
+    instance_indices: Vec<u8>,
+}
+
+/// The three indices used to evaluate an AIR's constraints.
+pub(crate) struct AirPosition {
+    pub(crate) air: usize,
+    pub(crate) private: usize,
+    pub(crate) setup: Option<usize>,
+}
+
+impl TraceOrder {
     /// Number of AIR instances.
     fn len(&self) -> usize {
         self.log_heights.len()
@@ -188,27 +181,6 @@ impl TraceOrder {
             let air = air as usize;
             AirPosition { air, private, setup: setup_slots[air] }
         })
-    }
-
-    /// Bind protocol-owned instance shape into Fiat-Shamir.
-    ///
-    /// The instance count is observed first, followed by log trace heights in
-    /// instance order. This is the common prefix for both layouts. The blinded
-    /// layout also binds the private commitment order in `proof::observe_shape`.
-    pub(crate) fn observe_shape<F, C>(&self, challenger: &mut C)
-    where
-        F: Field,
-        C: CanObserve<F>,
-    {
-        challenger.observe(F::from_usize(self.len()));
-        for &log_h in self.log_heights() {
-            challenger.observe(F::from_u8(log_h));
-        }
-    }
-
-    /// Original log trace heights in private commitment order.
-    pub(crate) fn log_heights_proof(&self) -> Vec<u8> {
-        self.instance_indices.iter().map(|&i| self.log_heights[i as usize]).collect()
     }
 
     /// The largest original log trace height.
@@ -433,6 +405,13 @@ mod tests {
         vec![OrderTestAir::default(); n]
     }
 
+    fn ordinary_order(heights: &[usize]) -> TraceOrder {
+        let original =
+            TraceHeights::from_trace_heights::<TF, TF, _>(&airs(heights.len()), heights).unwrap();
+        let encoded = original.as_slice().to_vec();
+        original.into_order(&encoded)
+    }
+
     #[test]
     fn rejects_invalid_preprocessed_dimensions() {
         for (width, log_height) in [(1, None), (0, Some(2))] {
@@ -441,7 +420,7 @@ mod tests {
                 log_preprocessed_height: log_height,
             };
             assert!(matches!(
-                TraceOrder::from_log_heights::<TF, TF, _>(&[air], vec![2]),
+                TraceHeights::from_log_heights::<TF, TF, _>(&[air], vec![2]),
                 Err(ShapeError::InvalidPreprocessedDimensions { air: 0, .. })
             ));
         }
@@ -458,7 +437,7 @@ mod tests {
                 },
             ];
             assert!(matches!(
-                TraceOrder::from_trace_heights::<TF, TF, _>(&airs, &[4, 1usize << log_trace_height]),
+                TraceHeights::from_trace_heights::<TF, TF, _>(&airs, &[4, 1usize << log_trace_height]),
                 Err(ShapeError::PreprocessedHeightMismatch {
                     air: 1,
                     log_trace_height: actual_trace,
@@ -472,16 +451,30 @@ mod tests {
     fn trace_order_canonical_ordering() {
         // Instance order: heights [8, 2, 8, 4]. Sort by (log_h, idx) →
         // [1 (log=1), 3 (log=2), 0 (log=3), 2 (log=3)].
-        let order = TraceOrder::from_trace_heights::<TF, TF, _>(&airs(4), &[8, 2, 8, 4]).unwrap();
+        let order = ordinary_order(&[8, 2, 8, 4]);
         assert_eq!(order.instance_indices(), &[1, 3, 0, 2]);
         assert_eq!(order.log_heights(), &[3, 1, 3, 2]);
-        assert_eq!(order.log_heights_proof(), vec![1, 2, 3, 3]);
+        assert_eq!(order.to_proof_order(order.log_heights()), [1, 2, 3, 3]);
         assert_eq!(order.max_log_height(), 3);
     }
 
     #[test]
+    fn encoded_height_ties_use_air_index_and_preserve_setup_order() {
+        let logs = [10, 8, 12, 16];
+        let airs = logs.map(|h| OrderTestAir {
+            preprocessed_width: 1,
+            log_preprocessed_height: Some(h),
+        });
+        let heights = TraceHeights::from_log_heights::<TF, TF, _>(&airs, logs.to_vec()).unwrap();
+        let order = heights.into_order(&[13, 13, 12, 16]);
+        assert_eq!(order.instance_indices(), &[2, 0, 1, 3]);
+        assert_eq!(order.to_proof_order(order.log_heights()), [12, 10, 8, 16]);
+        assert_eq!(order.preprocessed_air_for_trace_index::<TF, TF, _>(&airs), [1, 0, 2, 3]);
+    }
+
+    #[test]
     fn trace_order_roundtrip() {
-        let order = TraceOrder::from_trace_heights::<TF, TF, _>(&airs(4), &[8, 2, 8, 4]).unwrap();
+        let order = ordinary_order(&[8, 2, 8, 4]);
         let instance_data = vec!["a", "b", "c", "d"];
         let proof_data = order.to_proof_order(&instance_data);
         assert_eq!(proof_data, vec!["b", "d", "a", "c"]);
@@ -501,8 +494,7 @@ mod tests {
             &[8, 2, 4, 16, 4], // mixed
         ];
         for &heights in cases {
-            let order =
-                TraceOrder::from_trace_heights::<TF, TF, _>(&airs(heights.len()), heights).unwrap();
+            let order = ordinary_order(heights);
             let instance_data: Vec<usize> = (0..heights.len()).collect();
             let expected = order.to_proof_order(&instance_data);
             let mut data = instance_data;
@@ -515,9 +507,9 @@ mod tests {
     fn trace_order_accepts_max_instances() {
         // The boundary n == 256 (= u8::MAX + 1) is the largest accepted count;
         // index construction must not wrap `256 as u8` to an empty range.
-        let n = 256;
-        let order = TraceOrder::from_log_heights::<TF, TF, _>(&airs(n), vec![1; n]).unwrap();
-        assert_eq!(order.instance_indices().len(), n);
+        const N: usize = 256;
+        let order = ordinary_order(&[2; N]);
+        assert_eq!(order.instance_indices().len(), N);
         let mut seen = order.instance_indices().to_vec();
         seen.sort_unstable();
         assert!(seen.iter().copied().eq(0..=u8::MAX), "indices must be a permutation of 0..=255");

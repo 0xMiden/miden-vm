@@ -19,11 +19,10 @@
 //!
 //! 2. **AIR configurations** — The framework does not commit to the [`MultiAir::airs`] list. The
 //!    caller MUST bind every AIR configuration into the challenger before calling [`prove`] or
-//!    [`prove_zk`] and [`VerifierInstance::verify`](crate::VerifierInstance::verify). The ordinary
-//!    proof order is derived deterministically from the trace heights (stable sort on
-//!    `(log_trace_height, instance_index)`), so callers do not need to commit to it separately as
-//!    long as they commit to the AIR list and trace heights match. Blinded proofs sort private
-//!    traces by height after repetition, breaking ties by instance index.
+//!    [`prove_zk`] and [`VerifierInstance::verify`](crate::VerifierInstance::verify). Both layouts
+//!    order private commitments by `(log_encoded_height, instance_index)`. The encoded height
+//!    equals the original height in ordinary proofs and includes any private trace repetition in
+//!    blinded proofs.
 //!
 //! The protocol observes the trusted preprocessed commitment first, when present.
 //! The statement's `air_inputs` and `aux_inputs` are absorbed automatically by
@@ -88,7 +87,7 @@ use crate::{
         BaseAir, InstanceError, LiftedAir, MultiAir, ProverStatement, ReductionError, Statement,
     },
     domain::{Coset, DomainError},
-    order::TraceOrder,
+    order::TraceHeights,
     pcs::prover::open_with_channel,
     preprocessed::{Preprocessed, PreprocessedValidationError, validate_preprocessed},
     proof::{StarkOutput, StarkProofData, observe_shape},
@@ -218,9 +217,9 @@ where
         .into());
     }
     let heights: Vec<_> = witness.traces().iter().map(Matrix::height).collect();
-    let order = TraceOrder::from_trace_heights::<F, EF, _>(airs, &heights)
+    let trace_heights = TraceHeights::from_trace_heights::<F, EF, _>(airs, &heights)
         .map_err(PreprocessedValidationError::from)?;
-    let shape = ProofShape::new::<EF, _>(config, airs, order, blinding.is_some())?;
+    let shape = ProofShape::new::<EF, _>(config, airs, trace_heights, blinding.is_some())?;
     if let Some(setup) = preprocessed {
         validate_preprocessed(config, &witness, setup, &shape.order)?;
     }
@@ -246,7 +245,7 @@ where
     observe_shape::<F, _>(&shape.order, layout, log_capacity, &mut challenger);
     let mut channel = ProverTranscript::new(challenger);
 
-    // 1. Commit all main traces (ascending native height).
+    // 1. Commit all main traces in ascending encoded height order.
     // Keep original rows for auxiliary generation. Only the private LDE is repeated.
     let ordered = shape
         .order
@@ -353,7 +352,7 @@ where
 
     // 4. Evaluate constraints and accumulate quotient coefficients with beta folding.
     //
-    // Per AIR (ascending native height):
+    // Per AIR in commitment order:
     //   1. Evaluate Q_j = (alpha-folded constraints) / Z_{H_j} on the native quotient domain
     //      (divide fused into the eval write).
     //   2. Interpolate Q_j, recovering any masked tail from extra evaluations.

@@ -299,18 +299,17 @@ fn fri_verifier_matches_rust(#[case] height_offset: i8, #[values(3, 4, 5)] log_b
 
     let source = t.source.replace("use miden::core::pcs::fri::frie2f4", "use test::frie2f4");
     let module = include_str!("../../../asm/pcs/fri/frie2f4.masm");
-    // Observe [poe_final, index_final, e0, e1] before either remainder check consumes it.
+    // Observe [poe_final, index_final, e0, e1] in the shared fold before Horner evaluation.
     let marker = "    sub\n    movup.2 drop";
-    assert_eq!(module.matches(marker).count(), 4, "all remainder paths must be observed");
+    assert_eq!(module.matches(marker).count(), 1, "expected one shared query fold");
     let observed_module =
         module.replace(marker, &format!("    trace.event(\"test::fri_final_query\")\n{marker}"));
     for repeat_first in [false, true] {
         let module = if repeat_first {
             // Keep advancing the loop cursor, but verify the first query on every iteration.
-            let load = "        movup.4\n        mem_loadw_le";
-            assert_eq!(observed_module.matches(load).count(), 4);
-            observed_module.replace(load,
-                "        movup.4 drop\n        mem_load.FRI_QUERIES_ADDRESS_PTR\n        mem_loadw_le")
+            let load = "    movup.3 dup.1 dup dup";
+            assert_eq!(observed_module.matches(load).count(), 1, "expected one query loader");
+            observed_module.replace(load, "    movup.3 dup.1 dup mem_load.FRI_QUERIES_ADDRESS_PTR")
         } else {
             observed_module.clone()
         };

@@ -59,6 +59,7 @@ pub proc compute_deep_composition_polynomial_queries(
     queries_start: ptr<word>,
 )
     # The verifier checks earlier that there is at least one query.
+    # Select the row format once for the entire proof.
     mem_load.BLINDED_PTR
     if.true
         push.1

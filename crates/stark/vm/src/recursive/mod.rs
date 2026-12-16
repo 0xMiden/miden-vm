@@ -10,7 +10,7 @@
 //! stack:
 //!
 //!   security params (nq, query_pow, deep_pow, folding_pow) -> layout tag ->
-//!   authenticated precompile root -> Miden AIR heights -> [blinded AIR IDs in commitment order] ->
+//!   authenticated precompile root -> Miden AIR heights ->
 //!   main commit -> aux commit ->
 //!   aux finals -> quotient commit -> deep alpha -> OOD evals ->
 //!   DEEP PoW witness -> FRI rounds -> FRI remainder -> query PoW witness
@@ -265,12 +265,8 @@ fn build_advice(
             "unexpected And8Lookup log height",
         ));
     }
-    // MASM fixes And8's height. Only blinded proofs can commit the AIRs in an order
-    // that differs from the order derived from the original heights.
+    // MASM fixes And8's height and derives the commitment order for both layouts.
     advice_stack.extend([core, chiplets, eidos].map(Felt::from_u8));
-    if layout == 2 {
-        advice_stack.extend(stark.air_order().into_iter().map(Felt::from_u8));
-    }
 
     append_proof_payload(&mut advice_stack, stark)?;
 

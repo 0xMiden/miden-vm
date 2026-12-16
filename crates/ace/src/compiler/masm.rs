@@ -13,8 +13,8 @@ use crate::AceError;
 pub struct MasmConstraintsEvalConfig<'a> {
     /// Command responsible for regenerating the artifact, shown in its header.
     pub generated_by: &'a str,
-    /// Module exporting this relation's `PUBLIC_INPUTS_PTR`, `AUXILIARY_ACE_INPUTS_PTR`, and
-    /// `ACE_CIRCUIT_STREAM_PTR` constants.
+    /// Module exporting this relation's `PUBLIC_INPUTS_PTR`, `AUXILIARY_ACE_INPUTS_PTR`,
+    /// and `ACE_CIRCUIT_STREAM_PTR`.
     pub layout_module: &'a str,
     /// Number of READ variables in the encoded ACE circuit.
     pub num_inputs: usize,
@@ -26,8 +26,6 @@ pub struct MasmConstraintsEvalConfig<'a> {
     pub max_cycle_len_log: u32,
     /// Number of AIR instances in the relation.
     pub num_airs: usize,
-    /// Use a separate height-sorted AIR permutation when commitments may be in another order.
-    pub separate_selector_order: bool,
     /// Felt offset of AIR 0's fold coefficient from `AUXILIARY_ACE_INPUTS_PTR`.
     /// AIR k's slot is `2k` felts further, in canonical AIR order.
     pub fold_coefficient_offset: usize,
@@ -67,7 +65,7 @@ fn render_fold_coefficient_staging(config: &MasmConstraintsEvalConfig<'_>) -> St
     format!(
         "#! Stages AIR k's multi-AIR fold coefficient `beta^(NUM_AIRS - 1 - pos_k)` in its READ slot.\n\
          #!\n\
-         #! The native verifier folds the per-AIR constraint evaluations in {order}\n\
+         #! The native verifier folds the per-AIR constraint evaluations in commitment\n\
          #! order, so the AIR opened last carries `beta^0` and the one opened first\n\
          #! `beta^(NUM_AIRS - 1)`. Walking `id_by_pos` from the last proof position to the first\n\
          #! produces every power with one multiplication between consecutive positions; each is written\n\
@@ -85,11 +83,6 @@ fn render_fold_coefficient_staging(config: &MasmConstraintsEvalConfig<'_>) -> St
          {steps}\n    \
          drop drop drop drop drop drop\n\
          end\n",
-        order = if config.separate_selector_order {
-            "commitment"
-        } else {
-            "height-sorted proof"
-        },
         offset = config.fold_coefficient_offset,
         steps = steps.join("\n"),
     )
@@ -117,15 +110,6 @@ pub fn render_masm_constraints_eval(
     let stream_init_cv = Eidos::init_chaining_word(GENERIC_FELT_SEQUENCE, stream_felts);
     let circuit_digest = config.circuit_digest;
     let quotient = config.quotient_inputs;
-    let (selector_import, selector_ids, order_requirement) = if config.separate_selector_order {
-        (
-            "    SELECTOR_ORDER_IDS_PTR,\n",
-            "SELECTOR_ORDER_IDS_PTR",
-            "height-sorted selector IDs and commitment-order IDs",
-        )
-    } else {
-        ("", "PROOF_ORDER_IDS_PTR", "a complete height-sorted proof-order map")
-    };
 
     Ok(format!(
         concat!(
@@ -135,7 +119,6 @@ pub fn render_masm_constraints_eval(
             "    CONSTRAINT_COMPOSITION_COEFS_PTR,\n",
             "    LOG_AIR_TRACE_LENGTHS_PTR,\n",
             "    PROOF_ORDER_IDS_PTR,\n",
-            "{selector_import}",
             "}} from miden::core::stark::constants\n",
             "use miden::core::stark::constraints_eval_inputs\n",
             "use {{\n",
@@ -181,14 +164,13 @@ pub fn render_masm_constraints_eval(
             "#! Prepares selector and fold-coefficient inputs, authenticates the ACE circuit, and\n",
             "#! checks that the circuit evaluates to zero.\n",
             "#!\n",
-            "#! Requires bounded AIR heights, {order_requirement}, and the\n",
-            "#! relation's public, lookup-boundary, and OOD values in ACE READ order. The transcript\n",
-            "#! must have stored the OOD point and constraint-composition challenges.\n",
+            "#! Requires bounded original AIR heights, commitment-order IDs, and the relation's public,\n",
+            "#! lookup-boundary, and OOD values in ACE READ order. The transcript must have stored the\n",
+            "#! lifted domain powers and constraint-composition challenges.\n",
             "#!\n",
             "#! Inputs:  [...]\n",
             "#! Outputs: [...]\n",
             "pub proc execute_constraint_evaluation_check()\n",
-            "    push.{selector_ids}\n",
             "    push.QUOTIENT_SHIFT_RATIO\n",
             "    push.QUOTIENT_FIRST_SHIFT\n",
             "    push.QUOTIENT_FIRST_WEIGHT\n",
@@ -231,9 +213,6 @@ pub fn render_masm_constraints_eval(
         ),
         generated_by = config.generated_by,
         layout_module = config.layout_module,
-        selector_import = selector_import,
-        selector_ids = selector_ids,
-        order_requirement = order_requirement,
         num_inputs = config.num_inputs,
         num_eval_gates = config.num_eval_gates,
         max_cycle_len_log = config.max_cycle_len_log,
@@ -270,7 +249,6 @@ mod tests {
             stream_len: 64,
             max_cycle_len_log: 5,
             num_airs: 4,
-            separate_selector_order: false,
             fold_coefficient_offset: 44,
             quotient_inputs: QuotientRecompositionInputs {
                 shift_ratio: Felt::new_unchecked(2),
@@ -282,20 +260,12 @@ mod tests {
     }
 
     #[test]
-    fn only_selector_setup_uses_the_separate_height_order() {
-        let mut config = config();
-        for separate in [false, true] {
-            config.separate_selector_order = separate;
-            let masm = render_masm_constraints_eval(&config).unwrap();
-            let (setup, folding) = masm.split_once("proc stage_air_fold_coefficients").unwrap();
-            let ids = if separate {
-                "SELECTOR_ORDER_IDS_PTR"
-            } else {
-                "PROOF_ORDER_IDS_PTR"
-            };
-            assert!(setup.contains(&std::format!("push.{ids}")));
-            assert!(folding.contains("push.PROOF_ORDER_IDS_PTR"));
-        }
+    fn only_fold_coefficients_use_commitment_order() {
+        let masm = render_masm_constraints_eval(&config()).unwrap();
+        let (setup, folding) = masm.split_once("proc stage_air_fold_coefficients").unwrap();
+        assert!(setup.contains("push.LOG_AIR_TRACE_LENGTHS_PTR"));
+        assert!(!setup.contains("push.PROOF_ORDER_IDS_PTR"));
+        assert!(folding.contains("push.PROOF_ORDER_IDS_PTR"));
     }
 
     /// The single authenticated segment must be a whole number of `adv_pipe` blocks.

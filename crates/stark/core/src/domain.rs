@@ -419,16 +419,7 @@ impl<F: TwoAdicField> LiftedDomain<F> {
                 parent: log_trace,
             });
         }
-        let log_blowup = self.log_blowup();
-        let log_lift_ratio_inc = log_trace - smaller_log_trace_height;
-        let new_log_lift_ratio = self.log_lift_ratio + log_lift_ratio_inc;
-        let new_log_lde = smaller_log_trace_height + log_blowup;
-        let shift = self.lde_shift().exp_power_of_2(log_lift_ratio_inc.into());
-        Ok(Self {
-            trace_subgroup: TwoAdicSubgroup::new(smaller_log_trace_height),
-            lde_coset: TwoAdicCoset::new(TwoAdicSubgroup::new(new_log_lde), shift),
-            log_lift_ratio: new_log_lift_ratio,
-        })
+        Ok(self.project_rows(log_trace - smaller_log_trace_height))
     }
 
     /// Move to the odd half of the doubled LDE, preserving the row subgroup and lift.
@@ -442,8 +433,11 @@ impl<F: TwoAdicField> LiftedDomain<F> {
         }
     }
 
-    /// Project a native constraint grid to original row coordinates by X -> X^(2^log_repeat).
+    /// Project to a shorter row domain by `X -> X^(2^log_repeat)`, preserving the blowup.
     pub(crate) fn project_rows(self, log_repeat: u8) -> Self {
+        if log_repeat == 0 {
+            return self;
+        }
         Self {
             trace_subgroup: self.trace_subgroup.shrink(log_repeat),
             lde_coset: TwoAdicCoset::new(

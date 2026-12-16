@@ -29,6 +29,7 @@ use {
     DEEP_POW_BITS_PTR,
     DOMAIN_OFFSET_INV_PTR,
     DOMAIN_OFFSET_PTR,
+    DOMAIN_POWERS_PTR,
     FOLDING_POW_BITS_PTR,
     FRI_QUERIES_ADDRESS_PTR,
     LDE_DOMAIN_INFO_PTR,
@@ -764,7 +765,9 @@ end
 #! candidates in transcript order. Store `[z^N_0, z^N_1, z0, z1]` at `OOD_POINT_PTR`, where
 #! N is the trace length.
 #!
-#! Requires the domain parameters set by `init_seed`, with a positive log trace length.
+#! For each original log height h, cache the lifted point and inverse generator for the
+#! constraint evaluator. Requires the domain parameters set by `init_seed` and a validated
+#! log trace length H in 1..=29.
 #!
 #! Input: [...]
 #! Output: [...]
@@ -793,24 +796,23 @@ pub proc generate_z_zN()
         # => [check_base_field_candidate, z0, z1, ...]
     end
 
-    mem_load.LOG_TRACE_LENGTH_PTR
-    # => [log(trace_len), z_0, z_1, ...]
-
-    dup.2 dup.2
-    # => [z_0, z_1, log(trace_len), z_0, z_1, ...]
-
-    # Start with acc = z and square it log2(N) times. The positive loop count is established
-    # by the relation's trace-height bounds before init_seed.
+    # At height h, t = z^(2^(H-h)) and g_inv is the inverse generator of order 2^h.
+    # Store both before each squaring. The cursor fills the unused lane of the word.
+    mem_load.LOG_TRACE_LENGTH_PTR mul.4 add.DOMAIN_POWERS_PTR
+    mem_load.TRACE_DOMAIN_GENERATOR_PTR inv
+    dup.3 dup.3
+    # => [t0, t1, g_inv, cursor, z0, z1, ...]
     push.1
     while.true
+        dup.3 mem_storew_le
         dup.1 dup.1 ext2mul
-        # => [acc_squared(2), i, z0, z1, ...]
-
-        movup.2 sub.1 dup movdn.3 neq.0
-        # => [i-1 != 0, acc_squared(2), i-1, z0, z1, ...]
+        movup.2 dup mul movdn.2
+        movup.3 sub.4 dup movdn.4 neq.DOMAIN_POWERS_PTR
+        # => [cursor != base, t0, t1, g_inv, cursor, z0, z1, ...]
     end
-
-    movup.2 drop
+    # The height-zero point is z^N, also used by a period-one column.
+    mem_storew_le.DOMAIN_POWERS_PTR
+    movup.2 drop movup.2 drop
     # => [zN0, zN1, z0, z1, ...]
 
     # Store z and z^N

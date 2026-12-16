@@ -350,7 +350,7 @@ end
 #! Observe the Miden AIR shape into the Fiat-Shamir transcript.
 #!
 #! Both layouts bind the original heights in instance order. The blinded layout also binds
-#! its tag, log capacity and validated AIR IDs in commitment order, matching Rust's observe_shape.
+#! its tag, log capacity and derived AIR IDs in commitment order, matching Rust's observe_shape.
 #!
 #! Input:  [...]
 #! Output: [...]

@@ -1,14 +1,17 @@
 //! Behavioral oracles for the generated proof-order pass of both relations.
 //!
-//! `stage_proof_order_maps` derives the height-sorted order and its inverse. The VM preserves
-//! this order for selector evaluation. Blinded proofs supply a separate commitment permutation
-//! for out-of-domain scatter, boundary placement and fold-coefficient staging.
+//! `stage_proof_order_maps` derives commitment order and its inverse from encoded heights.
 
 use miden_ace::{MAX_ORDER_AIRS, compiler::render_proof_order_maps};
-use miden_core::Felt;
+use miden_air::vm::{AIRS, config};
+use miden_core::{Felt, field::QuadFelt};
+use miden_stark::{pcs::PcsParams, testing::blinded_commitment_order};
+use miden_vm_stark::setup::config::eidos_config;
 
 use super::{
+    AND8_LOOKUP_LOG_HEIGHT,
     pvm_sigma_scatter::{heights_for_order as pvm_heights_for_order, structured_orders},
+    vm_security_header,
     vm_sigma_scatter::{heights_for_order, permutations},
 };
 use crate::helpers::{read_memory_felt, stark_constant};
@@ -24,18 +27,29 @@ const MAP_MEMORY_SENTINEL: u64 = 0xcafe_f00d;
 const GENERIC_HEIGHTS: [u64; MAX_ORDER_AIRS] = [12, 8, 12, 6, 9, 6, 10, 9, 11, 7, 11, 8];
 
 const LOAD_VM_SHAPE: &str = "
+    use miden::core::stark::utils
     use miden::core::sys::vm
     begin
+        exec.utils::load_security_params
         exec.vm::load_proof_layout
         exec.vm::load_air_context
     end
 ";
 
 #[test]
-fn vm_selector_order_is_independent_of_commitment_order() {
-    // Chiplets and Eidos tie below And8. Core is tallest in every case.
-    let selectors = [1, 2, 3, 0];
-    let check = |mut advice: Vec<u64>, capacity: u64, order: &[usize]| {
+fn vm_commitment_order_matches_native_and_preserves_original_heights() {
+    let check = |pcs: PcsParams, logs: [u8; 3], order: [u8; 4]| {
+        let heights = [logs[0], logs[1], logs[2], AND8_LOOKUP_LOG_HEIGHT];
+        let blinded = pcs.extra_final_coefficients() != 0;
+        let mut advice = vm_security_header(pcs, if blinded { 2 } else { 0 });
+        advice.extend(logs.map(u64::from));
+        if blinded {
+            let config = eidos_config(pcs, config::grinding(), config::RELATION_DIGEST);
+            let native =
+                blinded_commitment_order::<Felt, QuadFelt, _>(&config, &AIRS, heights.to_vec())
+                    .unwrap();
+            assert_eq!(native, order);
+        }
         advice.push(12345);
         let (output, _) = build_test!(LOAD_VM_SHAPE, &SENTINELS, &advice)
             .execute_for_output()
@@ -45,42 +59,50 @@ fn vm_selector_order_is_independent_of_commitment_order() {
         let read = |name, i: usize| {
             read_memory_felt(&output, stark_constant(name) + i as u32).as_canonical_u64()
         };
-        assert_eq!(read("LOG_TRACE_LENGTH_PTR", 0), capacity);
+        assert_eq!(read("LOG_TRACE_LENGTH_PTR", 0), u64::from(*heights.iter().max().unwrap()));
         for (position, &air) in order.iter().enumerate() {
-            assert_eq!(read("SELECTOR_ORDER_IDS_PTR", position), selectors[position] as u64);
-            assert_eq!(read("PROOF_ORDER_IDS_PTR", position), air as u64);
-            assert_eq!(read("PROOF_ORDER_POSITIONS_PTR", air), position as u64);
+            assert_eq!(read("LOG_AIR_TRACE_LENGTHS_PTR", position), u64::from(heights[position]));
+            assert_eq!(read("PROOF_ORDER_IDS_PTR", position), u64::from(air));
+            assert_eq!(read("PROOF_ORDER_POSITIONS_PTR", usize::from(air)), position as u64);
         }
     };
-    check(vec![0, 29, 8, 8], 29, &selectors);
-    for order in permutations(4) {
-        let mut advice = vec![2, 28, 8, 8];
-        advice.extend(order.iter().map(|&id| id as u64));
-        check(advice, 28, &order);
+    check(config::pcs_params(), [29, 8, 8], [1, 2, 3, 0]);
+    check(config::zk_pcs_params(), [28, 8, 8], [2, 1, 3, 0]);
+    check(config::zk_pcs_params(), [10, 8, 12], [2, 0, 1, 3]);
+    check(config::zk_pcs_params(), [16; 3], [0, 1, 2, 3]);
+    for (queries, logs, order) in [
+        (7, [6, 11, 11], [0, 1, 2, 3]),
+        (150, [6, 11, 11], [2, 0, 1, 3]),
+        // At q=25, 256 rows fit the 4096-row encoding exactly (496 + 16 = 512).
+        // Halving n or adding one query forces the next power of two.
+        (25, [7, 8, 12], [1, 2, 0, 3]),
+        (26, [7, 8, 12], [2, 0, 1, 3]),
+    ] {
+        let pcs = PcsParams::new(3, 2, 7, queries)
+            .unwrap()
+            .with_extra_final_coefficients(16)
+            .unwrap();
+        check(pcs, logs, order);
     }
 }
 
 #[test]
-fn vm_rejects_invalid_blinded_capacity_and_commitment_order() {
-    use miden_processor::{ProcessorError, operation::OperationError};
-
-    let over_capacity = [2, 29, 8, 8, 0, 1, 2, 3];
+fn vm_rejects_invalid_blinded_capacity_and_query_count() {
+    let over_capacity = [29, 0, 0, 0, 2, 29, 8, 8];
     let test = build_test!(LOAD_VM_SHAPE, &[], &over_capacity);
     expect_assert_error_code_from_msg!(test, "blinded capacity exceeds maximum");
 
-    for advice in [
-        [2, 19, 8, 8, 0, 1, 2, 0], // repeated ID
-        [2, 19, 8, 8, 0, 1, 4, 3], // out-of-range ID
-        [2, 19, 8, 8, 0, (1u64 << 32) + 1, 2, 3],
-    ] {
+    // Reject q before using it to size any trace.
+    for (q, message) in
+        [(6, "num_queries must be at least 7"), (151, "num_queries must be at most 150")]
+    {
+        let advice = [q, 0, 0, 0, 2, 19, 8, 8];
         let test = build_test!(LOAD_VM_SHAPE, &[], &advice);
-        miden_utils_testing::expect_exec_error_matches!(
-            test,
-            ProcessorError::Operation(
-                OperationError::FailedAssertion { .. } | OperationError::U32AssertionFailed { .. }
-            )
-        );
+        expect_assert_error_code_from_msg!(test, message);
     }
+    let advice = [(1u64 << 32) + 29, 0, 0, 0, 2, 19, 8, 8];
+    let test = build_test!(LOAD_VM_SHAPE, &[], &advice);
+    assert!(test.execute().is_err());
 }
 
 struct Relation {
@@ -114,17 +136,22 @@ impl Relation {
         guards
     }
 
-    /// Stores the heights and runs the pass under the sentinels.
+    /// Passes four heights on the stack and other counts through memory, preserving sentinels.
     fn source(&self, heights: &[u64], prelude: &str, call: &str) -> String {
-        let stores = heights
-            .iter()
-            .enumerate()
-            .map(|(air, height)| {
-                let offset = if air == 0 { String::new() } else { format!(" add.{air}") };
-                format!("    push.{height} push.LOG_AIR_TRACE_LENGTHS_PTR{offset} mem_store")
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+        let (import, inputs) = if let [h0, h1, h2, h3] = heights {
+            ("", format!("push.{h3}.{h2}.{h1}.{h0}"))
+        } else {
+            let stores = heights
+                .iter()
+                .enumerate()
+                .map(|(air, height)| {
+                    let offset = if air == 0 { String::new() } else { format!(" add.{air}") };
+                    format!("push.{height} push.LOG_AIR_TRACE_LENGTHS_PTR{offset} mem_store")
+                })
+                .collect::<Vec<_>>()
+                .join("\n    ");
+            ("use {LOG_AIR_TRACE_LENGTHS_PTR} from miden::core::stark::constants", stores)
+        };
         let memory_guards = self
             .map_guard_addresses()
             .into_iter()
@@ -132,13 +159,13 @@ impl Relation {
             .collect::<Vec<_>>()
             .join("\n");
         format!(
-            "use {{LOG_AIR_TRACE_LENGTHS_PTR}} from miden::core::stark::constants
+            "{import}
 {prelude}
 
 begin
-{stores}
 {memory_guards}
     push.{s3}.{s2}.{s1}.{s0}
+    {inputs}
     {call}
     push.{SENTINEL_PTR} mem_storew_le dropw
 end",
@@ -201,7 +228,7 @@ end",
     }
 }
 
-/// Covers scalar tails as well as complete word loads and stores for every supported AIR count.
+/// Covers the four-height stack input, memory inputs and scalar tails for all supported counts.
 #[test]
 fn generic_renderer_executes_every_supported_count() {
     for num_airs in 2..=MAX_ORDER_AIRS {

@@ -1,6 +1,6 @@
 //! Authenticated DEEP query rows, specialized by each relation's generated parameters.
 
-use std::{fmt::Write as _, string::String};
+use std::string::String;
 
 /// Renders authenticated row ingestion and Horner reduction in commitment-group order.
 ///
@@ -45,30 +45,21 @@ pub fn render_masm_deep_queries(
         }
     }
 
-    let mut query_loop = String::new();
-    let append_loop = |prefix: &str, output: &mut String| {
-        let body = include_str!("templates/deep_query_loop.masm").replace("{{blinded}}", prefix);
-        for line in body.lines() {
-            if supports_blinding && !line.is_empty() {
-                output.push_str("    ");
-            }
-            writeln!(output, "{line}").unwrap();
-        }
-    };
-    let (constants, frames) = if supports_blinding {
+    let loop_template = include_str!("templates/deep_query_loop.masm");
+    let ordinary = loop_template.replace("{{blinded}}", "");
+    let (constants, frames, query_loop) = if supports_blinding {
         row_readers.push_str(include_str!("templates/deep_query_tails.masm"));
-        query_loop.push_str("    mem_load.BLINDED_PTR\n    if.true\n");
-        append_loop("blinded_", &mut query_loop);
-        query_loop.push_str("    else\n");
-        append_loop("", &mut query_loop);
-        query_loop.push_str("    end\n");
+        let blinded = loop_template.replace("{{blinded}}", "blinded_");
+        let dispatch = include_str!("templates/deep_query_dispatch.masm")
+            .replace("{{blinded_loop}}", &indent(&blinded))
+            .replace("{{ordinary_loop}}", &indent(&ordinary));
         (
             "    BLINDED_PTR,\n    DEEP_MASK_PTR,\n",
             "    BLINDED_AUX_LMCS_INIT_CV,\n    BLINDED_MAIN_LMCS_INIT_CV,\n    BLINDED_QUOTIENT_LMCS_INIT_CV,\n",
+            dispatch,
         )
     } else {
-        append_loop("", &mut query_loop);
-        ("", "")
+        ("", "", ordinary)
     };
 
     include_str!("templates/deep_queries.masm")
@@ -79,4 +70,37 @@ pub fn render_masm_deep_queries(
         .replace("{{query_loop}}", query_loop.trim_end())
         .replace("{{load_rows}}", load_rows.trim_end())
         .replace("{{row_readers}}", row_readers.trim_end())
+}
+
+fn indent(body: &str) -> String {
+    let mut out = String::new();
+    for line in body.lines() {
+        if !line.is_empty() {
+            out.push_str("    ");
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.pop();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::render_masm_deep_queries;
+
+    #[test]
+    fn only_blinding_capable_relations_dispatch_before_the_query_loop() {
+        let ordinary = render_masm_deep_queries("test", "test::parameters", false);
+        assert!(!ordinary.contains("BLINDED_PTR"));
+        assert!(!ordinary.contains("compute_blinded_deep_query"));
+
+        let both = render_masm_deep_queries("test", "test::parameters", true);
+        assert_eq!(both.matches("mem_load.BLINDED_PTR").count(), 1);
+        let (before, after) = both.split_once("mem_load.BLINDED_PTR").unwrap();
+        assert!(!before.contains("while.true"));
+        assert_eq!(after.matches("while.true").count(), 2);
+        assert!(after.contains("exec.deep_queries::compute_blinded_deep_query"));
+        assert!(after.contains("exec.deep_queries::compute_deep_query"));
+    }
 }

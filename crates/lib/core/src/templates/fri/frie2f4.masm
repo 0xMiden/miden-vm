@@ -4,7 +4,6 @@ use {
     FRI_COM_PTR,
     FRI_QUERIES_ADDRESS_PTR,
     FRI_VERIFY_STATE_PTR,
-    LDE_DOMAIN_GENERATOR_PTR,
     REMAINDER_POLY_ADDRESS_PTR,
     REMAINDER_POLY_SIZE_PTR,
     TMP1_PTR,
@@ -15,6 +14,25 @@ use miden::core::crypto::hashes::eidos
 use miden::core::pcs::fri::helper
 use {BLINDED_REMAINDER_HALF_COEFFICIENTS, REMAINDER_HALF_COEFFICIENTS} from miden::core::pcs::fri::helper
 use {BLINDED_REMAINDER_MAX_COEFFICIENTS, REMAINDER_MAX_COEFFICIENTS} from miden::core::pcs::fri::parameters
+
+# One word saved at FRI_VERIFY_STATE_PTR across each query.
+type QueryCursor = struct {
+    query_ptr: types::Address,
+    layer_ptr: types::Address,
+    rem_ptr: types::Address,
+    padding: felt,
+}
+
+# All sixteen registers used by one query. The first two pointers seed the layer loop.
+type QueryFrame = struct {
+    layer: types::Address,
+    remainder: types::Address,
+    query: types::FriQuery,
+    layer_ptr: types::Address,
+    rem_ptr: types::Address,
+    scratch0: word,
+    scratch1: word,
+}
 
 # Initial CV for the Eidos LMCS leaf hasher over one opened FRI row (8 Felts).
 const FRI_ROW_HASH_INIT_CV = [13503953893947607809, 11912009168875159560, 11170449401267093504, 6620516959492505600]
@@ -97,6 +115,76 @@ pub proc verify_query_layer(
     # => [is_not_last_layer, layer_ptr+8, layer_ptr+8, poe^4, f_pos, ne0, ne1, layer_ptr+8, rem_ptr, x, x, x, x, x, x, x, x, ...]
 end
 
+#! Authenticates and folds the query, then sets up Horner evaluation at its final point.
+#! TMP1_PTR holds [rem_ptr, TMP2_PTR, 0, 0]. The folded value stays below the coefficient block.
+#!
+#! Input:  [layer_ptr, rem_ptr, poe, p, e0, e1, layer_ptr, rem_ptr, scratch(8), ...]
+#! Output: [scratch(8), ne0, ne1, rem_ptr, rem_ptr, rem_ptr, TMP2_PTR, 0, 0, ...]
+proc fold_query(frame: QueryFrame) -> (word, word, word, types::HornerState)
+    dup
+    dup
+    movup.3
+    neq
+    # => [layer_ptr != rem_ptr, layer_ptr, layer_ptr, poe, p, e0, e1, layer_ptr, rem_ptr,
+    #     scratch(8), ...]
+
+    # Equal pointers on entry mean the query already lies on the remainder domain.
+    while.true
+        exec.verify_query_layer
+    end
+    # => [rem_ptr, rem_ptr, poe_final, f_pos, ne0, ne1, rem_ptr, rem_ptr, scratch(8), ...]
+
+    # The repeated remainder pointers subtract to zero, including with no query layers.
+    # Discard f_pos and reuse these slots for the Horner evaluation point.
+    sub
+    movup.2 drop
+    push.0.0 movup.3
+    # => [poe_final, 0, 0, 0, ne0, ne1, rem_ptr, rem_ptr, scratch(8), ...]
+    mem_storew_le.TMP2_PTR
+    mem_loadw_le.TMP1_PTR
+    # => [rem_ptr, TMP2_PTR, 0, 0, ne0, ne1, rem_ptr, rem_ptr, scratch(8), ...]
+
+    swapw swapdw
+    # => [scratch(8), ne0, ne1, rem_ptr, rem_ptr, rem_ptr, TMP2_PTR, 0, 0, ...]
+end
+
+#! Checks that the folded query value equals the remainder evaluation.
+#!
+#! Input:  [coeffs(8), ne0, ne1, rem_ptr, rem_ptr, end_ptr, TMP2_PTR, r0, r1, ...]
+#! Output: [scratch(12), ...]
+proc check_remainder(
+    coefficients0: word,
+    coefficients1: word,
+    folded: word,
+    horner: types::HornerState,
+) -> (word, word, word)
+    swapdw
+    # => [ne0, ne1, rem_ptr, rem_ptr, end_ptr, TMP2_PTR, r0, r1, coeffs(8), ...]
+    movup.6 assert_eq
+    movup.5 assert_eq
+end
+
+#! Reuses the previous query's scratch space for the next folding frame.
+#! Input:  [query_ptr, layer_ptr, rem_ptr, 0, scratch(8), ...]
+#! Output: [layer_ptr, rem_ptr, poe, p, e0, e1, layer_ptr, rem_ptr, scratch(8), ...]
+proc load_query(cursor: QueryCursor, scratch0: word, scratch1: word) -> QueryFrame
+    movup.3 dup.1 dup dup
+    # => [query_ptr, scratch(4), layer_ptr, rem_ptr, scratch(8), ...]
+    mem_loadw_le
+    dup.5 dup.5
+end
+
+#! Advances by one query word. The query region ends at the first layer commitment.
+#! Input:  [scratch(12), ...]
+#! Output: [more_queries, query_ptr + 4, layer_ptr, rem_ptr, 0, scratch(8), ...]
+proc advance_query(scratch0: word, scratch1: word, scratch2: word) -> (i1, QueryCursor, word, word)
+    mem_loadw_le.FRI_VERIFY_STATE_PTR
+    add.4
+    mem_storew_le.FRI_VERIFY_STATE_PTR
+    # => [query_ptr + 4, layer_ptr, rem_ptr, 0, scratch(8), ...]
+    dup dup.2 neq
+end
+
 {{specializations}}
 
 #! Verifies a FRI proof where the proof was generated over the quadratic extension of the base
@@ -115,21 +203,34 @@ end
 #! Input:  [...]
 #! Output: [...]
 pub proc verify()
-    # Get domain generator and pointer to the remainder polynomial.
-    mem_load.LDE_DOMAIN_GENERATOR_PTR
+    # Pad the three query pointers to a word for FRI_VERIFY_STATE_PTR.
+    push.0
     mem_load.REMAINDER_POLY_ADDRESS_PTR
-    # => [remainder_poly_ptr, g, ...]
+    # => [remainder_poly_ptr, 0, ...]
 
     # Get the pointer to the first layer commitment.
     push.FRI_COM_PTR
-    # => [fri_layer_ptr, remainder_poly_ptr, g, ...]
+    # => [fri_layer_ptr, remainder_poly_ptr, 0, ...]
 
     # Get the pointer to the first FRI query.
     mem_load.FRI_QUERIES_ADDRESS_PTR
-    # => [query_ptr, fri_layer_ptr, remainder_poly_ptr, g, ...]
+    # => [query_ptr, fri_layer_ptr, remainder_poly_ptr, 0, ...]
 
     dup dup.2 u32assert2 u32lt assert.err="fri query region must be non-empty"
 
+    # Save the cursor and initialize the Horner state reused by every query.
+    mem_storew_le.FRI_VERIFY_STATE_PTR
+    push.0.0.TMP2_PTR dup.5
+    # => [rem_ptr, TMP2_PTR, 0, 0, query_ptr, layer_ptr, rem_ptr, 0, ...]
+    mem_storew_le.TMP1_PTR
+
+    # Keep a copy of the cursor on top. The Horner word and old cursor become scratch
+    # for every query, leaving all caller words below the three-word frame.
+    dupw.1
+    # => [query_ptr, layer_ptr, rem_ptr, 0, scratch(8), ...]
+    # Select a fixed evaluator once for the entire nonempty query region.
 {{dispatch}}
+    # => [end_ptr, layer_ptr, rem_ptr, 0, scratch(8), ...]
+    dropw dropw dropw
     # => [...]
 end

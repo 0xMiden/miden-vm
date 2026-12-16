@@ -26,10 +26,11 @@ pub use crate::transcript::{TranscriptChallenger, TranscriptData, TranscriptErro
 use crate::{
     ShapeError, StarkConfig,
     air::{BaseAir, LiftedAir, MultiAir},
-    domain::{Coset, LiftedDomain},
+    domain::Coset,
     lmcs::Lmcs,
-    order::TraceOrder,
+    order::{TraceHeights, TraceOrder},
     pcs::{proof::PcsProof, verifier::CommitmentGroup},
+    shape::ProofShape,
     transcript::{Channel, VerifierChannel, VerifierTranscript},
     verifier::{VerifierError, VerifierInstance},
 };
@@ -41,8 +42,8 @@ type Commitment<F, EF, SC> = <<SC as StarkConfig<F, EF>>::Lmcs as Lmcs>::Commitm
 /// transcript data and the public proof layout.
 ///
 /// The first field on the wire is the layout tag, followed by the log₂ encoded
-/// height and private commitment order. Both sides reconstruct the order with a
-/// stable sort by `(log_encoded_height, instance_index)`, where `instance_index`
+/// height and private commitment order. Both sides reconstruct the order by
+/// sorting on `(log_encoded_height, instance_index)`, where `instance_index`
 /// is the AIR's position in [`crate::air::Statement::airs`]. The derived
 /// order then drives commitment grouping, aux-value layout, quotient accumulation, and PCS
 /// opening widths. The verifier rejects a different capacity or permutation. The
@@ -171,13 +172,24 @@ where
     }
 }
 
+/// Both layouts and the constraint debugger observe the original heights in instance order.
+pub(crate) fn observe_trace_heights<F: Field, C: CanObserve<F>>(
+    log_heights: &[u8],
+    challenger: &mut C,
+) {
+    challenger.observe(F::from_usize(log_heights.len()));
+    for &log_h in log_heights {
+        challenger.observe(F::from_u8(log_h));
+    }
+}
+
 pub(crate) fn observe_shape<F: Field, C: CanObserve<F>>(
     order: &TraceOrder,
     layout: u8,
     log_capacity: u8,
     challenger: &mut C,
 ) {
-    order.observe_shape::<F, _>(challenger);
+    observe_trace_heights::<F, _>(order.log_heights(), challenger);
     // Preserve the recursive transcript for the canonical ordinary layout.
     // Any other layout gets a distinct prefix before the first root.
     if layout != 0 || log_capacity != order.max_log_height() {
@@ -208,9 +220,7 @@ pub(crate) fn read_header<'p, F, EF, MA, SC>(
     mut challenger: SC::Challenger,
 ) -> Result<
     (
-        TraceOrder,
-        LiftedDomain<F>,
-        crate::domain::EvaluationDomain<F>,
+        ProofShape<F>,
         StarkHeader<EF, Commitment<F, EF, SC>>,
         VerifierTranscript<'p, F, Commitment<F, EF, SC>, SC::Challenger>,
     ),
@@ -229,23 +239,26 @@ where
         return Err(ShapeError::InvalidLayout(data.layout).into());
     }
     let blinded = data.is_blinded();
-    // `TraceOrder::from_log_heights` validates the (untrusted) proof heights
+    // `TraceHeights::from_log_heights` validates the (untrusted) proof heights
     // against the AIRs: it bounds `log_h` within the host's `usize` width
     // (later code dereferences `1usize << log_h` and would otherwise overflow on
     // a malicious proof) and checks per-AIR periodic lengths and fixed preprocessing heights.
     // Statement::new already enforced the input-side contracts before construction.
-    let order =
-        TraceOrder::from_log_heights::<F, EF, _>(statement.airs(), data.log_trace_heights.clone())?;
-    let shape = crate::shape::ProofShape::new::<EF, _>(config, statement.airs(), order, blinded)
-        .map_err(|err| match err {
-            ShapeError::Domain(domain) => VerifierError::Domain(domain),
-            other => VerifierError::Shape(other),
+    let heights = TraceHeights::from_log_heights::<F, EF, _>(
+        statement.airs(),
+        data.log_trace_heights.clone(),
+    )?;
+    let shape =
+        ProofShape::new::<EF, _>(config, statement.airs(), heights, blinded).map_err(|err| {
+            match err {
+                ShapeError::Domain(domain) => VerifierError::Domain(domain),
+                other => VerifierError::Shape(other),
+            }
         })?;
-    let order = shape.order;
-    let reconstruction = shape.reconstruction;
-    let pcs = *reconstruction.lifted();
+    let order = &shape.order;
+    let pcs = shape.reconstruction.lifted();
     let grinding = config.grinding();
-    config.pcs().validate_domain(&pcs, grinding.pcs())?;
+    config.pcs().validate_domain(pcs, grinding.pcs())?;
     grinding.validate_field::<F>()?;
     if data.log_capacity != pcs.log_trace_height() {
         return Err(ShapeError::InvalidCapacity {
@@ -274,7 +287,7 @@ where
     // `Statement::observe` absorbs statement-owned inputs. The protocol then
     // binds the instance count and each log trace height in instance order.
     statement.observe(&mut challenger, order.log_heights());
-    observe_shape::<F, _>(&order, data.layout, data.log_capacity, &mut challenger);
+    observe_shape::<F, _>(order, data.layout, data.log_capacity, &mut challenger);
     let mut channel = VerifierTranscript::from_data(challenger, &data.transcript);
 
     // 1. Receive main trace commitment
@@ -348,7 +361,7 @@ where
         },
         CommitmentGroup {
             root: quotient,
-            widths: vec![reconstruction.quotient_degree() * EF::DIMENSION],
+            widths: vec![shape.reconstruction.quotient_degree() * EF::DIMENSION],
             log_height: pcs.log_lde_height(),
             mask: blinded,
             salt_width,
@@ -362,7 +375,7 @@ where
         beta,
         points,
     };
-    Ok((order, pcs, reconstruction, header, channel))
+    Ok((shape, header, channel))
 }
 
 /// Structured transcript view for the full lifted STARK protocol.
@@ -457,7 +470,8 @@ where
         SC: StarkConfig<L::F, EF, Lmcs = L>,
     {
         let config = instance.config();
-        let (trace_order, pcs, _, header, mut channel) = read_header(instance, data, challenger)?;
+        let (ProofShape { order: trace_order, reconstruction, .. }, header, mut channel) =
+            read_header(instance, data, challenger)?;
 
         // The structured parser consumes the transcript directly, so widths here are
         // the aligned widths stored in LMCS committed matrices. Each group also carries its tree
@@ -474,7 +488,7 @@ where
             config.grinding().pcs(),
             config.lmcs(),
             &commitments,
-            &pcs,
+            reconstruction.lifted(),
             header.points,
             &mut channel,
         )?;

@@ -32,6 +32,7 @@ const FRI_FORWARD_REGION_SIZE: u64 = 512;
 const GENERIC_REGIONS: &[(&str, i64, u64)] = &[
     ("DOMAIN_OFFSET_PTR", 0, 1),
     ("DOMAIN_OFFSET_INV_PTR", 0, 1),
+    ("DOMAIN_POWERS_PTR", 0, 128),
     ("LDE_DOMAIN_INFO_PTR", 0, 4),
     ("LDE_DOMAIN_SIZE_PTR", 0, 1),
     ("LOG_LDE_DOMAIN_SIZE_PTR", 0, 1),
@@ -68,13 +69,12 @@ const GENERIC_REGIONS: &[(&str, i64, u64)] = &[
     ("RANDOM_COIN_OUTPUT_LENGTH_PTR", 0, 1),
     ("BLINDED_PTR", 0, 1),
     ("LOG_AIR_TRACE_LENGTHS_PTR", 0, 16),
-    ("SELECTOR_ORDER_IDS_PTR", 0, 4),
     ("RELATION_DIGEST_PTR", 0, 4),
     ("DEEP_MASK_PTR", 0, 4),
     ("PREPROCESSED_TRACE_COM_PTR", 0, 4),
     ("RANDOM_COIN_COUNTER_PTR", 0, 1),
     ("DEEP_MASK_SCALE_PTR", 0, 2),
-    ("Alignment padding before the security descriptor", 0, 2),
+    ("Alignment padding before the security descriptor", 0, 6),
     ("SECURITY_DESCRIPTOR_PTR", 0, 32),
     ("PROOF_ORDER_POSITIONS_PTR", 0, 16),
     ("PROOF_ORDER_IDS_PTR", 0, 16),
@@ -92,7 +92,7 @@ const GENERIC_REGIONS: &[(&str, i64, u64)] = &[
 const GENERIC_ALIASES: &[&str] =
     &["LDE_DOMAIN_SIZE_PTR", "LOG_LDE_DOMAIN_SIZE_PTR", "LDE_DOMAIN_GENERATOR_PTR"];
 
-const GENERIC_FRAME_START: u64 = 3_223_322_624;
+const GENERIC_FRAME_START: u64 = 3_223_322_496;
 const VM_PUBLIC_INPUT_FELTS: u64 =
     (miden_air::vm::NUM_PUBLIC_VALUES * miden_ace::EXT_DEGREE) as u64;
 const MEMORY_ANCHORS: &[&str] =

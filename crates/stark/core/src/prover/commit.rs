@@ -148,8 +148,8 @@ pub(super) struct TraceCommitment<F: TwoAdicField, L: Lmcs<F = F>> {
 /// - `config`: STARK configuration containing PCS params, LMCS, and DFT
 /// - `domains`: One pre-validated [`AirDomain`] per trace, in the same order as `traces`. The last
 ///   entry is the batch's max-trace domain (heights are sorted ascending).
-/// - `traces`: Trace matrices, in the same order as `domains`. Each input height must divide its
-///   native height `domains[i].domain.trace_height()`. Ordinary proofs require equality.
+/// - `traces`: Trace matrices in the same order as `domains`. Each input must have the original
+///   height `domains[i].domain.trace_height() >> domains[i].log_repeat`.
 /// - `blinding`: Private randomness for masks and leaf salts. Blinded proofs can repeat the input
 ///   before masking.
 ///
@@ -185,13 +185,14 @@ where
         let len = domain.lde_height().checked_mul(width).ok_or(ProverError::BlindingCapacity)?;
         core::alloc::Layout::array::<F>(len).map_err(|_| ProverError::BlindingCapacity)?;
         let m = domain.trace_height();
-        let repeat = m / trace.height();
+        debug_assert_eq!(trace.height(), m >> air.log_repeat);
         let mut low = config.dft().idft_batch(trace);
         if let Some(blinding) = blinding.as_deref_mut() {
             debug_assert!(blinding.h <= m);
 
             // Repeating n rows to height m maps T(X) to T(X^(m/n)).
-            if repeat > 1 {
+            if air.log_repeat > 0 {
+                let repeat = 1usize << air.log_repeat;
                 let mut spaced = F::zero_vec(m * width);
                 for (src, dst) in
                     low.values.chunks_exact(width).zip(spaced.chunks_mut(repeat * width))

@@ -48,8 +48,13 @@ pub const OOD_EVALUATIONS_PTR = 3225419784
 pub const CURRENT_TRACE_ROW_PTR = 3238002688
 
 ## General
-## The generic frame reserves 512 felts at 3223322624..3223323136. Each verifier uses this
+## The generic frame reserves 640 felts at 3223322496..3223323136. Each verifier uses this
 ## frame together with its relation's allocations in the same execution context.
+
+### One word per log height h, indexed by the original height even for blinded proofs.
+### The first three lanes hold [z^(N/2^h)_0, z^(N/2^h)_1, g_h^(-1)]. The last is unused.
+### The 32 words cover h = 0..=H for every supported log capacity H <= 29.
+pub const DOMAIN_POWERS_PTR = 3223322496
 
 ### Addresses to store the LDE domain parameters
 ### The info word layout is [lde_size, log(lde_size), lde_g, 0]; log(lde_size) is also the depth
@@ -133,7 +138,7 @@ pub const TMP3_PTR = 3223322692
 pub const TMP4_PTR = 3223322696
 
 ### Scratch word used by the FRI verifier to persist loop state between queries.
-### Stores [query_ptr, layer_ptr, rem_ptr, g].
+### Stores [query_ptr, layer_ptr, rem_ptr, 0].
 pub const FRI_VERIFY_STATE_PTR = 3223322700
 
 ### Address of the composition challenges [alpha0, alpha1, beta0, beta1].
@@ -163,14 +168,11 @@ pub const PREPROCESSED_TRACE_COM_PTR = 3223322740
 ### miden_ace::MAX_ORDER_AIRS (u32 permutation tags).
 pub const LOG_AIR_TRACE_LENGTHS_PTR = 3223322744
 
-### VM AIR IDs sorted by original height, preserved when blinded commitments change order.
-pub const SELECTOR_ORDER_IDS_PTR = 3223322760
-
 ### Blinded DEEP challenge sampled after the column and point challenges.
-pub const DEEP_MASK_SCALE_PTR = 3223322764
+pub const DEEP_MASK_SCALE_PTR = 3223322760
 pub const DEEP_MASK_SCALE_HI_PTR = DEEP_MASK_SCALE_PTR + 1
 
-### Alignment padding before the security descriptor: 2 felts at 3223322766..3223322768.
+### Alignment padding before the security descriptor: 6 felts at 3223322762..3223322768.
 
 ### Felt offsets shared by the verifier and estimators opening a SecurityDescriptor in locals.
 pub const LOG_BLOWUP_OFFSET = 4
@@ -204,7 +206,7 @@ pub const PROOF_LAYOUT_PTR = SECURITY_DESCRIPTOR_PTR + PROOF_LAYOUT_OFFSET
 
 ### Proof-order maps, with sixteen scalar cells each.
 ### The positions map sends canonical AIR ids to proof positions; the ids map is its inverse.
-### Ordinary proofs use height order. Blinded VM proofs supply a checked permutation.
+### The verifier derives these maps from encoded heights, which include any trace repetition.
 pub const PROOF_ORDER_POSITIONS_PTR = 3223322800
 pub const PROOF_ORDER_IDS_PTR = 3223322816
 

@@ -537,15 +537,17 @@ fn ood_point_matches_the_rust_sampler_at_every_supported_height() {
         };
         let source = format!(
             "{RANDOM_COIN_IMPORTS}
-            use {{LOG_TRACE_LENGTH_PTR}} from miden::core::stark::constants
+            use {{LOG_TRACE_LENGTH_PTR, TRACE_DOMAIN_GENERATOR_PTR}} from miden::core::stark::constants
             begin
                 {store}
                 push.{log_height} mem_store.LOG_TRACE_LENGTH_PTR
+                push.{generator} mem_store.TRACE_DOMAIN_GENERATOR_PTR
                 exec.random_coin::generate_z_zN
                 {lookahead}
             end
             ",
             store = store_random_coin(&state, 4 - output_len),
+            generator = Felt::two_adic_generator(log_height as usize),
         );
         let (output, _) = build_test!(&source, &[])
             .execute_for_output()
@@ -577,6 +579,16 @@ fn ood_point_matches_the_rust_sampler_at_every_supported_height() {
             after_draw = after_next;
         }
         let z_n = z.exp_power_of_2(log_height as usize);
+
+        // Every cached power comes from the accepted challenge and the original subgroup.
+        let powers = stark_constant("DOMAIN_POWERS_PTR");
+        for h in 0..=log_height {
+            let point = z.exp_power_of_2((log_height - h) as usize);
+            let generator_inv = Felt::two_adic_generator(h as usize).inverse();
+            let word = read_memory_word(&output, powers + 4 * u32::from(h));
+            assert_eq!(QuadFelt::new([word[0], word[1]]), point);
+            assert_eq!(word[2], generator_inv);
+        }
 
         let ood_point = stark_constant("OOD_POINT_PTR");
         let expected: Vec<Felt> =

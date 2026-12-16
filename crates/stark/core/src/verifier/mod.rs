@@ -241,8 +241,7 @@ where
 {
     let config = instance.config();
     let statement = instance.statement();
-    let (trace_order, max_lde_domain, max_eval_domain, header, mut channel) =
-        crate::proof::read_header(instance, proof, challenger)?;
+    let (shape, header, mut channel) = crate::proof::read_header(instance, proof, challenger)?;
     let crate::proof::StarkHeader {
         groups: commitments,
         aux_values: all_aux_values,
@@ -254,17 +253,13 @@ where
 
     // Preprocessed trace↔AIR mappings (instance order), reconstructed from the
     // heights — the same ones the prover used.
+    let trace_order = &shape.order;
     let air_to_preprocessed_trace =
         trace_order.preprocessed_trace_index_for_air::<F, EF, _>(statement.airs());
     let air_inputs = statement.air_inputs();
 
-    let row_domain = max_eval_domain.lifted();
+    let row_domain = shape.reconstruction.lifted();
     let max_trace_height = row_domain.trace_height();
-    let instance_domains: Vec<_> = trace_order
-        .log_heights_proof()
-        .iter()
-        .map(|&log_h| row_domain.try_sub_domain(log_h))
-        .collect::<Result<_, _>>()?;
 
     // Group indices, in batch order `[preprocessed?, main, aux, quotient]`: the
     // preprocessed group occupies index 0 only when present, shifting the rest
@@ -278,7 +273,7 @@ where
         config.grinding().pcs(),
         config.lmcs(),
         &commitments,
-        &max_lde_domain,
+        row_domain,
         [z, z_next],
         &mut channel,
     )?;
@@ -298,7 +293,6 @@ where
     for position in trace_order.positions(&air_to_preprocessed_trace) {
         let j = position.private;
         let air = &statement.airs()[position.air];
-        let domain_j = instance_domains[j];
 
         // opened[main_g][j] is a 2-row RowMajorMatrix (local, next) already truncated.
         let main_window = RowWindow::from_view(&opened[main_g][j].as_view());
@@ -314,8 +308,8 @@ where
             .expect("aux row width should match: PCS verify_aligned validates this upstream");
         let aux_window = RowWindow::from_two_rows(&aux_local, &aux_next);
 
-        // Selectors at the lifted OOD point yⱼ = z^{rⱼ} (encapsulated in LiftedDomain).
-        let selectors = domain_j.selectors_at(z);
+        // Project to the original rows for selectors at yⱼ = z^(L/nⱼ).
+        let selectors = shape.airs[j].original_domain().selectors_at(z);
 
         // Periodic values: for a column with period p, eval_at computes z^{n/p}.
         // Using (max_trace_height, z) gives z^{max_n / p}, which equals
@@ -389,9 +383,9 @@ where
     let quot_row = opened[quot_g][0].row_slice(0).expect("quotient row 0");
     let quotient_chunks = row_to_packed_ext::<F, EF>(&quot_row)
         .expect("quotient row width should match: PCS verify_aligned validates this upstream");
-    let quotient_z = max_eval_domain.reconstruct_quotient::<EF>(z, &quotient_chunks);
+    let quotient_z = shape.reconstruction.reconstruct_quotient::<EF>(z, &quotient_chunks);
 
-    // `max_lde_domain` is the tallest (lift_ratio = 0), so lifted == unlifted here.
+    // The common row domain has lift ratio one.
     let vanishing = row_domain.trace_subgroup().vanishing_at(z);
     if accumulated != quotient_z * vanishing {
         return Err(VerifierError::ConstraintMismatch);
