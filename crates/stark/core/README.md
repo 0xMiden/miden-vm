@@ -100,9 +100,8 @@ The steps below describe the ordinary path and the shared round order.
 ### Prover (`prove`)
 
 1. **Validate and bind instance shape** — Validate runtime inputs,
-   absorb the optional trusted setup root, call
-   `Statement::observe`, then observe the instance count and log trace heights
-   in instance order.
+   absorb the optional trusted setup root, and call `Statement::observe` to bind
+   the public inputs, AIR count and original log heights in instance order.
 2. **Commit main traces** — Evaluate each trace on its lifted coset in bit-reversed
    order, build the LMCS tree and send its root.
 3. **Sample randomness** — Grind, then squeeze auxiliary randomness from the Fiat-Shamir
@@ -126,8 +125,8 @@ The steps below describe the ordinary path and the shared round order.
 
 1. **Validate and bind instance shape** — Validate proof heights against the
    AIRs, including their fixed preprocessing heights. Absorb the optional
-   trusted setup root, call `Statement::observe`, then
-   observe the instance count and log trace heights in instance order.
+   trusted setup root and call `Statement::observe` to bind the public inputs,
+   AIR count and original log heights in instance order.
 2. **Receive trace commitments** — Read the main root, check the grinding witness, sample auxiliary
    randomness, then read the auxiliary root and public auxiliary values.
 3. **Re-derive challenges** — Check the composition witness and sample `alpha` and
@@ -285,7 +284,7 @@ at `y_j`, and the opened trace values already correspond to `p_j(y_j)`.
 | `src/verifier/constraints.rs` | `ConstraintFolder` — OOD constraint evaluation |
 | `src/verifier/periodic.rs` | `PeriodicPolys` — polynomial coefficients for OOD evaluation |
 | `src/proof.rs` | `StarkProofData`, `StarkProof` — wire artifact and structured parse-only view |
-| `src/order.rs` | `TraceHeights` validates original heights against the AIRs. `CommitmentOrder` maps private proof positions to AIRs by encoded height and AIR index. `PreprocessedOrder` maps fixed tables to AIRs using the heights declared by the AIRs. |
+| `src/order.rs` | `TraceShape` validates original heights against the AIRs and exposes them in instance order to both `MultiAir` hooks. `CommitmentOrder` maps private proof positions to AIRs by encoded height and AIR index. `PreprocessedOrder` maps fixed tables to AIRs using the heights declared by the AIRs. |
 | `src/debug.rs` | `check_constraints` (row-by-row), structural assertion (`assert_prover_setup`) over `miden_stark::air::debug::assert_multi_air_valid` |
 
 ## Conventions & Assumptions
@@ -300,9 +299,9 @@ at `y_j`, and the opened trace values already correspond to `p_j(y_j)`.
   (`log_quotient_degree`); the proof uses the max over AIRs. Degree-2 AIRs are
   valid and use the protocol's minimum quotient chunk count. Each AIR must
   satisfy `log_quotient_degree(air) ≤ log_blowup`.
-- **Transcript ordering** — After `Statement::observe` absorbs statement-owned inputs,
-  both layouts bind the instance count and original log heights in statement order
-  before the first private commitment.
+- **Transcript ordering** — In both layouts, `Statement::observe` calls `MultiAir::observe`
+  for the public inputs and appends the AIR count and original log heights in instance
+  order before the first private commitment.
 - **Extension field discipline** — Main trace and preprocessed data stay in
   the base field. Auxiliary columns, challenges, alpha powers, quotient chunks
   and the accumulator use the extension field.

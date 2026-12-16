@@ -7,10 +7,13 @@ use p3_challenger::CanObserve;
 use p3_field::{Algebra, ExtensionField, Field};
 use p3_matrix::dense::RowMajorMatrix;
 
-use crate::air::{
-    BaseAir, LiftedAirBuilder,
-    symbolic::{
-        AirLayout, SymbolicAirBuilder, SymbolicExpression, SymbolicExpressionExt, eval_air,
+use crate::{
+    TraceShape,
+    air::{
+        BaseAir, LiftedAirBuilder,
+        symbolic::{
+            AirLayout, SymbolicAirBuilder, SymbolicExpression, SymbolicExpressionExt, eval_air,
+        },
     },
 };
 
@@ -361,10 +364,8 @@ where
     /// - `air_inputs`: public inputs per AIR in instance order, with lengths validated by
     ///   [`Statement::new`](crate::air::Statement::new).
     /// - `aux_inputs`: the extra inputs from the [`Statement`](crate::air::Statement).
-    /// - `aux_values`, `log_trace_heights`: parallel per-AIR slices in instance order.
-    ///   `aux_values[i]` and `log_trace_heights[i]` both describe `self.airs()[i]`. Private
-    ///   commitments sort by encoded height and then instance index. Public tables use original
-    ///   heights.
+    /// - `aux_values` and `shape` use instance order. For each `i`, `aux_values[i]` belongs to
+    ///   `self.airs()[i]` and `shape.height(i)` gives its original row count before repetition.
     ///
     /// Default: refuses to be called with non-empty `aux_inputs`; otherwise
     /// emits no assertions.
@@ -374,26 +375,24 @@ where
         air_inputs: &[Vec<F>],
         aux_inputs: &[F],
         aux_values: &[&[EF]],
-        log_trace_heights: &[u8],
+        shape: &TraceShape,
     ) -> Result<Vec<EF>, ReductionError> {
         if !aux_inputs.is_empty() {
             return Err("default `eval_external` received non-empty `aux_inputs` — override \
                  `eval_external` to consume them"
                 .into());
         }
-        let _ = (challenges, air_inputs, aux_values, log_trace_heights);
+        let _ = (challenges, air_inputs, aux_values, shape);
         Ok(Vec::new())
     }
 
     /// Absorb statement-owned public inputs into the Fiat-Shamir challenger.
     ///
     /// The default order is the total public-input count, public inputs flattened in instance
-    /// order, `max_aux_inputs()`, `aux_inputs.len()`, then `aux_inputs`. The protocol
-    /// observes the instance count and `log_trace_heights` separately after this
-    /// hook, but passes the heights here so custom bindings can include AIR
-    /// metadata that depends on the prover-chosen trace ordering or heights.
-    /// See [`Statement::observe`](crate::air::Statement::observe) for a runnable
-    /// example of the default binding sequence.
+    /// order, `max_aux_inputs()`, `aux_inputs.len()`, then `aux_inputs`. Custom implementations
+    /// may consult `shape` for height-dependent statement data. Leave the AIR count and
+    /// original log heights to [`Statement::observe`](crate::air::Statement::observe), which
+    /// appends them after this hook returns. Its example shows the complete binding sequence.
     ///
     /// # Soundness gap (TODO)
     ///
@@ -408,15 +407,14 @@ where
         challenger: &mut C,
         air_inputs: &[Vec<F>],
         aux_inputs: &[F],
-        log_trace_heights: &[u8],
+        shape: &TraceShape,
     ) {
         crate::air::StatementEncoding {
             num_public_values: air_inputs.iter().map(Vec::len).sum(),
             max_aux_inputs: self.max_aux_inputs(),
             num_aux_inputs: aux_inputs.len(),
-            num_airs: self.airs().len(),
+            num_airs: shape.num_airs(),
         }
         .observe(challenger, air_inputs.iter().flatten().copied(), aux_inputs);
-        let _ = log_trace_heights;
     }
 }

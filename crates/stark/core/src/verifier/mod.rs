@@ -28,6 +28,10 @@
 //! [`StarkProofData::log_trace_heights`] against that requirement alongside successful
 //! verification.
 //!
+//! Both proof layouts require [liftable AIRs](LiftedAir#liftability). Even a single AIR
+//! can be repeated for blinding. The AIR author must justify that the lifted constraints
+//! imply the original statement. Structural checks cannot establish this property.
+//!
 //! # Transcript boundaries (strict consumption)
 //!
 //! [`VerifierInstance::verify`](crate::VerifierInstance::verify) finalizes the
@@ -196,29 +200,20 @@ pub enum VerifierError {
 /// The verifier derives the encoded heights and private commitment order from
 /// the original log trace heights, AIRs and PCS parameters. The caller must
 /// first bind the protocol parameters and AIR configurations to the challenger.
-/// After [`Statement::observe`], both layouts absorb the instance count and
-/// original log heights in [`Statement::airs`] order.
 ///
-/// The verifier mirrors the prover's protocol:
+/// 1. Validate the proof shape and absorb the optional trusted setup commitment.
+/// 2. Bind the statement and original heights via [`Statement::observe`].
+/// 3. Receive commitments and sample challenges in the same order as the prover.
+/// 4. Evaluate each AIR in commitment order and accumulate its folded constraints with β.
+/// 5. Evaluate [`Statement::eval_external`] with auxiliary values in instance order.
+/// 6. Check the quotient identity `acc == Q(z) * Z_{H_max}(z)`.
 ///
-/// 1. Validate runtime statement/proof shape data, absorb statement-owned inputs, and observe the
-///    instance count plus log trace heights in instance order
-/// 2. Receive commitments and sample challenges in the same order as the prover
-/// 3. For each AIR (in proof order), evaluate constraints at the lifted OOD point yⱼ = z^{rⱼ}
-/// 4. Accumulate folded constraints with β: acc = acc·β + foldedⱼ
-/// 5. Check quotient identity: `acc == Q(z) * Z_{H_max}(z)`
-/// 6. Evaluate [`Statement::eval_external`] with aux values reordered back to instance order
+/// At common height `L`, a private polynomial of encoded height `m` opens at
+/// `z^(L/m)`. Selectors and fixed columns use the original height `n` and
+/// the projected point `z^(L/n)`. Repetition for blinding can make `m > n`.
 ///
-/// Lifting: for a trace of height nⱼ lifted by factor rⱼ, the committed
-/// codeword encodes `p_lift(X) = p(X^{rⱼ})`; opening at `[z, z · h_max]`
-/// yields the local/next row pair for the original trace domain.
-///
-/// **Statement-bound heights:** this function does not compare the proof's
-/// declared heights against any caller expectation. If your statement fixes
-/// trace dimensions, parse via
-/// [`StarkProof::from_data`](crate::proof::StarkProof::from_data) using this instance and check
-/// `proof.log_trace_heights()` before calling this. See the module-level docs for the full
-/// contract.
+/// Applications that require specific trace dimensions must check
+/// [`StarkProofData::log_trace_heights`] alongside successful verification.
 ///
 /// # Trust contract
 ///
@@ -237,6 +232,7 @@ pub enum VerifierError {
 ///
 /// ## Trusted (NOT validated)
 /// - AIR structural shape (same list as in [`prove`](crate::prove))
+/// - [Liftability](LiftedAir#liftability) of each AIR, including its auxiliary claims
 fn verify<F, EF, MA, SC>(
     instance: &VerifierInstance<'_, F, EF, MA, SC>,
     proof: &StarkProofData<F, EF, SC>,
@@ -293,6 +289,8 @@ where
     debug_assert_eq!(opened[main_g].len(), statement.airs().len());
     debug_assert_eq!(opened[aux_g].len(), statement.airs().len());
     let mut accumulated = EF::ZERO;
+    // Borrow each auxiliary group in instance order for the external assertions.
+    let mut aux_views: Vec<&[EF]> = alloc::vec![&[]; all_aux_values.len()];
 
     for position in shape.commitment_order.positions(statement.preprocessed_order()) {
         let j = position.private;
@@ -323,6 +321,7 @@ where
         let periodic_values = periodic_polys.eval_at::<EF>(max_trace_height, z);
 
         let aux_values_j = &all_aux_values[j];
+        aux_views[position.air] = aux_values_j;
         let num_rand = air.num_randomness();
 
         // The fixed setup slot selects the preprocessed opening for this AIR.
@@ -365,13 +364,9 @@ where
         accumulated = accumulated * beta + folder.accumulator;
     }
 
-    // 11. Evaluate the proof's external assertions. Aux values came off the
-    // wire in proof order; reorder them back to instance order before handing
-    // them to `eval_external`, which is defined in instance-order terms.
-    let aux_instance = shape.commitment_order.to_instance_order(&all_aux_values);
-    let aux_views: Vec<&[EF]> = aux_instance.iter().map(Vec::as_slice).collect();
+    // 11. Check the external assertions in instance order.
     let assertions = statement
-        .eval_external(&randomness, &aux_views, shape.trace_heights.as_slice())
+        .eval_external(&randomness, &aux_views, &shape.trace_shape)
         .map_err(VerifierError::Reduction)?;
     for (k, assertion) in assertions.iter().enumerate() {
         if *assertion != EF::ZERO {

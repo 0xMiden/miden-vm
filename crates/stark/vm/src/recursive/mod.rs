@@ -76,8 +76,8 @@ pub struct RecursiveVerifierInputs {
 impl RecursiveVerifierInputs {
     /// Builds a proof package addressed by the verifier and claim commitments.
     ///
-    /// The VM component must be an Eidos proof because the recursive verifier supports only
-    /// Eidos STARKs.
+    /// The VM component must be an Eidos proof. Blinded proofs require an empty
+    /// deferred root (`TRUE_DIGEST`). Use an ordinary proof for deferred execution.
     ///
     /// # Errors
     ///
@@ -348,13 +348,7 @@ mod tests {
     fn eidos_preprocessed_commitment_matches_recursive_verifier_constant() {
         let config =
             eidos_config(config::pcs_params(), config::grinding(), config::RELATION_DIGEST);
-        let statement = Statement::<Felt, Challenge, _>::new(
-            MidenMultiAir::new(),
-            vec![(0, vec![Felt::ZERO; miden_air_definitions::vm::NUM_PUBLIC_VALUES])],
-            vec![],
-        )
-        .expect("valid Miden statement shape");
-        let commitment: [u64; 4] = Preprocessed::build(&statement, &config)
+        let commitment: [u64; 4] = Preprocessed::build(&MidenMultiAir::new(), &config)
             .expect("And8 declares a preprocessed table")
             .commitment()
             .into();

@@ -25,11 +25,9 @@
 //!    blinded proofs.
 //!
 //! The protocol observes the trusted preprocessed commitment first, when present.
-//! The statement's `air_inputs` and `aux_inputs` are absorbed automatically by
-//! [`Statement::observe`](crate::air::Statement::observe), followed by protocol-level
-//! absorption of the instance count and each AIR's log trace height in instance
-//! order. Both layouts derive capacity and private commitment order from these
-//! heights, the AIRs and the PCS parameters.
+//! [`Statement::observe`](crate::air::Statement::observe) binds the public inputs, then
+//! the AIR count and original log heights in instance order. Both layouts derive capacity
+//! and private commitment order from these heights, the AIRs and the PCS parameters.
 //!
 //! ## Recommended pattern
 //!
@@ -82,15 +80,14 @@ use thiserror::Error;
 use tracing::{instrument, trace_span};
 
 use crate::{
-    StarkConfig, VerifierInstance,
+    StarkConfig, TraceShape, VerifierInstance,
     air::{
         BaseAir, InstanceError, LiftedAir, MultiAir, ProverStatement, ReductionError, Statement,
     },
     domain::{Coset, DomainError},
-    order::TraceHeights,
     pcs::prover::open_with_channel,
     preprocessed::{Preprocessed, PreprocessedValidationError, validate_preprocessed},
-    proof::{ProofLayout, StarkOutput, StarkProofData, observe_trace_heights},
+    proof::{ProofLayout, StarkOutput, StarkProofData},
     shape::{AirDomain, ProofShape},
     transcript::{Channel, ProverChannel, ProverTranscript},
 };
@@ -217,9 +214,9 @@ where
         .into());
     }
     let heights: Vec<_> = witness.traces().iter().map(Matrix::height).collect();
-    let trace_heights = TraceHeights::from_trace_heights::<F, EF, _>(airs, &heights)
+    let trace_shape = TraceShape::from_trace_heights::<F, EF, _>(airs, &heights)
         .map_err(PreprocessedValidationError::from)?;
-    let shape = ProofShape::new::<EF, _>(config, airs, trace_heights, blinding.is_some())?;
+    let shape = ProofShape::new::<EF, _>(config, airs, trace_shape, blinding.is_some())?;
     if let Some(setup) = preprocessed {
         validate_preprocessed(config, &witness, setup)?;
     }
@@ -237,10 +234,7 @@ where
     if let Some(setup) = preprocessed {
         challenger.observe(setup.commitment());
     }
-    // `Statement::observe` absorbs statement-owned inputs. The protocol then
-    // binds the instance count and each log trace height in instance order.
-    statement.observe(&mut challenger, shape.trace_heights.as_slice());
-    observe_trace_heights::<F, _>(shape.trace_heights.as_slice(), &mut challenger);
+    statement.observe(&mut challenger, &shape.trace_shape);
     let mut channel = ProverTranscript::new(challenger);
 
     // 1. Commit all main traces in ascending encoded height order.
@@ -306,7 +300,7 @@ where
     // still in instance order. This is cheap and catches malformed statements early.
     let aux_views: Vec<&[EF]> = all_aux_values.iter().map(Vec::as_slice).collect();
     let assertions = statement
-        .eval_external(&randomness, &aux_views, shape.trace_heights.as_slice())
+        .eval_external(&randomness, &aux_views, &shape.trace_shape)
         .map_err(ProverError::Reduction)?;
     for (k, assertion) in assertions.iter().enumerate() {
         if *assertion != EF::ZERO {
@@ -419,7 +413,7 @@ where
         } else {
             ProofLayout::Ordinary
         },
-        log_trace_heights: shape.trace_heights.into_vec(),
+        log_trace_heights: shape.trace_shape.into_log_heights(),
         transcript,
     };
     // A sparse interpolant can fit the degree bound even when division has a remainder.

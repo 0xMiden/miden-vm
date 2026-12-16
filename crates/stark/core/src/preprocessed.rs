@@ -23,10 +23,10 @@ use tracing::trace_span;
 
 use crate::{
     StarkConfig,
-    air::{BaseAir, MultiAir, ProverStatement, Statement, log2_strict_u8},
+    air::{BaseAir, MultiAir, ProverStatement, log2_strict_u8},
     domain::LiftedDomain,
     lmcs::{Lmcs, LmcsError, LmcsTree, tree_indices::TreeIndices},
-    order::ShapeError,
+    order::{PreprocessedOrder, ShapeError},
     prover::commit::Committed,
 };
 
@@ -65,27 +65,27 @@ where
     F: TwoAdicField,
     L: Lmcs<F = F>,
 {
-    /// Build the preprocessed bundle from a statement's AIRs, or `None` when no
-    /// AIR declares preprocessed columns.
+    /// Build the fixed tables for a [`MultiAir`] before supplying any per-proof inputs.
+    /// Returns `None` when no AIR declares preprocessed columns.
     ///
     /// Calls [`BaseAir::preprocessed_trace`] once per AIR, caches the raw matrices in
-    /// instance order and builds the aligned LDE tree in the statement's fixed table order.
+    /// instance order and builds the aligned LDE tree in ascending table height and AIR index.
     ///
     /// # Panics
     ///
     /// Panics if a preprocessed matrix's height is less than 2 or not a power of two,
     /// its presence or log height differs from [`crate::air::LiftedAir::log_preprocessed_height`],
     /// or its LDE order exceeds the field's two-adicity or the host's address space.
-    pub fn build<EF, MA, C>(statement: &Statement<F, EF, MA>, config: &C) -> Option<Self>
+    pub fn build<EF, MA, C>(multi_air: &MA, config: &C) -> Option<Self>
     where
         EF: ExtensionField<F>,
         MA: MultiAir<F, EF>,
         C: StarkConfig<F, EF, Lmcs = L>,
     {
-        let order = statement.preprocessed_order();
+        let airs = multi_air.airs();
+        let order = PreprocessedOrder::new::<F, EF, _>(airs);
         let tables = order.tables();
-        let traces: Vec<Option<RowMajorMatrix<F>>> = statement
-            .airs()
+        let traces: Vec<Option<RowMajorMatrix<F>>> = airs
             .iter()
             .enumerate()
             .map(|(air_idx, air)| {
@@ -259,7 +259,7 @@ where
         });
     }
 
-    // A cached setup may have been built for different AIRs or PCS parameters. TraceHeights
+    // A cached setup may have been built for different AIRs or PCS parameters. TraceShape
     // already checked each main trace against the current statement's declared table height.
     for (preprocessed_trace_idx, &(log_height, air_idx)) in tables.iter().enumerate() {
         let expected_width = airs[air_idx].preprocessed_width();

@@ -18,12 +18,11 @@ use p3_field::{ExtensionField, Field};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 
 use crate::{
+    TraceShape,
     air::{
         AirBuilder, BaseAir, ExtensionBuilder, LiftedAir, MultiAir, PermutationAirBuilder,
         ProverStatement, RowWindow, debug::assert_multi_air_valid,
     },
-    order::TraceHeights,
-    proof::observe_trace_heights,
 };
 
 // ============================================================================
@@ -95,10 +94,9 @@ pub fn check_constraints<F, EF, MA, Ch>(
     // Seed deterministic debug challenges from statement/height observations only.
     // Do not observe setup/trace commitments or replay the prover transcript here.
     let trace_heights: Vec<usize> = traces.iter().map(Matrix::height).collect();
-    let heights = TraceHeights::from_trace_heights::<F, EF, _>(airs, &trace_heights)
+    let shape = TraceShape::from_trace_heights::<F, EF, _>(airs, &trace_heights)
         .expect("trace heights must satisfy the AIR contracts");
-    statement.observe(&mut challenger, heights.as_slice());
-    observe_trace_heights::<F, _>(heights.as_slice(), &mut challenger);
+    statement.observe(&mut challenger, &shape);
     let max_num_randomness = airs.iter().map(LiftedAir::num_randomness).max().unwrap_or(0);
     let challenges: Vec<EF> = (0..max_num_randomness)
         .map(|_| EF::from_basis_coefficients_fn(|_| challenger.sample()))
@@ -137,7 +135,7 @@ pub fn check_constraints<F, EF, MA, Ch>(
     // assertion is a concrete value, so a zero-check is exact.
     let aux_views: Vec<&[EF]> = aux_values_per_air.iter().map(Vec::as_slice).collect();
     let assertions = statement
-        .eval_external(&challenges, &aux_views, heights.as_slice())
+        .eval_external(&challenges, &aux_views, &shape)
         .expect("eval_external failed during check_constraints");
     for (k, assertion) in assertions.iter().enumerate() {
         assert_eq!(*assertion, EF::ZERO, "external assertion {k} is non-zero");

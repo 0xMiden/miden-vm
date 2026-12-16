@@ -5,10 +5,10 @@ use alloc::vec::Vec;
 use p3_field::{ExtensionField, TwoAdicField};
 
 use crate::{
-    DomainError, ShapeError, StarkConfig,
+    DomainError, ShapeError, StarkConfig, TraceShape,
     air::{LiftedAir, log2_strict_u8},
     domain::{Coset, EvaluationDomain, LiftedDomain, log_quotient_degree},
-    order::{CommitmentOrder, TraceHeights},
+    order::CommitmentOrder,
     pcs::PcsParams,
 };
 
@@ -91,7 +91,7 @@ impl<F: TwoAdicField> AirDomain<F> {
 
 pub(crate) struct ProofShape<F: TwoAdicField> {
     /// Original row heights in statement order, independent of private trace repetition.
-    pub trace_heights: TraceHeights,
+    pub trace_shape: TraceShape,
     pub commitment_order: CommitmentOrder,
     /// Native domains in private commitment order.
     pub airs: Vec<AirDomain<F>>,
@@ -104,7 +104,7 @@ impl<F: TwoAdicField> ProofShape<F> {
     pub fn new<EF: ExtensionField<F>, A: LiftedAir<F, EF>>(
         config: &impl StarkConfig<F, EF>,
         airs: &[A],
-        trace_heights: TraceHeights,
+        trace_shape: TraceShape,
         blinded: bool,
     ) -> Result<Self, ShapeError> {
         let params = config.pcs();
@@ -126,19 +126,19 @@ impl<F: TwoAdicField> ProofShape<F> {
         {
             return Err(ShapeError::UnsupportedBlinding);
         }
-        let mut encoded_heights = trace_heights.as_slice().to_vec();
+        let mut encoded_heights = trace_shape.log_heights().to_vec();
         let mut tails = alloc::vec![0; airs.len()];
         if blinded {
             let mask = Masking::new::<F, EF>(params).ok_or(ShapeError::BlindingCapacity)?;
             for (i, log) in encoded_heights.iter_mut().enumerate() {
                 let (m, tail) = mask
-                    .size(1 << *log, degrees[i], max_degree)
+                    .size(trace_shape.height(i), degrees[i], max_degree)
                     .ok_or(ShapeError::BlindingCapacity)?;
                 *log = log2_strict_u8(m);
                 tails[i] = tail;
             }
         }
-        let commitment_order = trace_heights.commitment_order(&encoded_heights);
+        let commitment_order = trace_shape.commitment_order(&encoded_heights);
         let &last =
             commitment_order.instance_indices().last().expect("validated nonempty AIR list");
         let log_rows = encoded_heights[last as usize];
@@ -158,13 +158,13 @@ impl<F: TwoAdicField> ProofShape<F> {
             }
             native.push(AirDomain {
                 domain: domain.try_sub_domain(encoded_heights[i])?,
-                log_repeat: encoded_heights[i] - trace_heights.as_slice()[i],
+                log_repeat: encoded_heights[i] - trace_shape.log_heights()[i],
                 log_degree,
                 samples: if tail == 0 { 0 } else { tail.next_power_of_two() },
             });
         }
         Ok(Self {
-            trace_heights,
+            trace_shape,
             commitment_order,
             airs: native,
             reconstruction,

@@ -758,18 +758,20 @@ mod tests {
     fn external_assertion_matches_the_protocol_version() {
         use miden_air::precompiles::{ChipletAir, ChipletMultiAir};
         use miden_air_definitions::precompiles::logup::NUM_PUBLIC_VALUES;
-        use miden_stark::air::Statement;
+        use miden_stark::{TraceShape, air::Statement};
 
+        // Use the fixed byte-pair table height for every AIR. Normalize the pinned raw
+        // sums by that height so the external assertion recovers the same contributions.
+        const LOG_HEIGHT: u8 = 16;
         let challenges = [
             QuadFelt::new([Felt::from(3u32), Felt::from(5u32)]),
             QuadFelt::new([Felt::from(7u32), Felt::from(11u32)]),
         ];
         let aux_values: Vec<Vec<QuadFelt>> = (0..NUM_CHIPLETS)
             .map(|i| {
-                alloc::vec![QuadFelt::new([
-                    Felt::from((i + 1) as u32),
-                    Felt::from((2 * i + 1) as u32)
-                ])]
+                let sum =
+                    QuadFelt::new([Felt::from((i + 1) as u32), Felt::from((2 * i + 1) as u32)]);
+                alloc::vec![sum.div_2exp_u64(u64::from(LOG_HEIGHT))]
             })
             .collect();
         let aux_refs: Vec<&[QuadFelt]> = aux_values.iter().map(Vec::as_slice).collect();
@@ -783,8 +785,13 @@ mod tests {
             alloc::vec![],
         )
         .unwrap();
+        let shape = TraceShape::from_log_heights::<Felt, QuadFelt, _>(
+            statement.airs(),
+            alloc::vec![LOG_HEIGHT; NUM_CHIPLETS],
+        )
+        .unwrap();
         let actual = statement
-            .eval_external(&challenges, &aux_refs, &[0; NUM_CHIPLETS])
+            .eval_external(&challenges, &aux_refs, &shape)
             .expect("fixture denominators are non-zero");
         let expected = match crate::recursive::ace_constants::PVM_PROTOCOL_ID {
             // Fixed secp256k1, Ed25519 and P-256 boundary denominators plus one value per chiplet.

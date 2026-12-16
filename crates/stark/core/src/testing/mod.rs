@@ -79,7 +79,7 @@ where
     EF: ExtensionField<F>,
     A: crate::air::LiftedAir<F, EF>,
 {
-    let heights = crate::order::TraceHeights::from_log_heights::<F, EF, A>(airs, log_heights)?;
+    let heights = crate::TraceShape::from_log_heights::<F, EF, A>(airs, log_heights)?;
     let shape = crate::shape::ProofShape::new(config, airs, heights, true)?;
     Ok(shape.commitment_order.instance_indices().to_vec())
 }

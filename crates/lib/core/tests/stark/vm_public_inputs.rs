@@ -9,7 +9,7 @@ use miden_core::{
     field::{BasedVectorSpace, Field, PrimeCharacteristicRing, QuadFelt},
     program::{KernelDescriptor, NUM_CLAIM_ELEMENTS},
 };
-use miden_stark::{Preprocessed, StarkConfig, air::Statement};
+use miden_stark::{Preprocessed, StarkConfig};
 use miden_vm_stark::setup::config::eidos_config;
 use p3_challenger::{CanObserve, FieldChallenger};
 use rand::{Rng, SeedableRng};
@@ -21,13 +21,7 @@ use crate::helpers::{read_memory_felt, read_memory_word, stark_constant};
 
 fn and8_preprocessed_commitment() -> [Felt; WORD_SIZE] {
     let config = eidos_config(config::pcs_params(), config::grinding(), config::RELATION_DIGEST);
-    let statement = Statement::<Felt, QuadFelt, MidenMultiAir>::new(
-        MidenMultiAir::new(),
-        vec![(0, vec![Felt::ZERO; miden_air::vm::NUM_PUBLIC_VALUES])],
-        vec![],
-    )
-    .expect("zero public inputs satisfy the Miden statement shape");
-    let commitment: [u64; WORD_SIZE] = Preprocessed::build(&statement, &config)
+    let commitment: [u64; WORD_SIZE] = Preprocessed::build(&MidenMultiAir::new(), &config)
         .expect("the Miden relation declares the AND8 preprocessed table")
         .commitment()
         .into();

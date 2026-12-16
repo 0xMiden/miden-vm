@@ -11,6 +11,7 @@ use p3_matrix::{Matrix, dense::RowMajorMatrix};
 use thiserror::Error;
 
 use crate::{
+    TraceShape,
     air::{BaseAir, LiftedAir, MultiAir, ReductionError},
     order::PreprocessedOrder,
 };
@@ -96,7 +97,8 @@ where
         })
     }
 
-    pub(crate) fn multi_air(&self) -> &MA {
+    /// The trusted AIR definition used to build this statement and its preprocessed setup.
+    pub fn multi_air(&self) -> &MA {
         &self.multi_air
     }
 
@@ -118,38 +120,41 @@ where
     }
 
     /// Evaluate cross-AIR assertions via [`MultiAir::eval_external`].
+    ///
+    /// Build `shape` against [`Self::airs`] in the same order as `aux_values`.
     pub fn eval_external(
         &self,
         challenges: &[EF],
         aux_values: &[&[EF]],
-        log_trace_heights: &[u8],
+        shape: &TraceShape,
     ) -> Result<Vec<EF>, ReductionError> {
         self.multi_air.eval_external(
             challenges,
             &self.air_inputs,
             &self.aux_inputs,
             aux_values,
-            log_trace_heights,
+            shape,
         )
     }
 
-    /// Absorb statement-owned data into the Fiat-Shamir challenger via [`MultiAir::observe`].
+    /// Bind the public inputs and original trace shape to the Fiat-Shamir challenger.
     ///
-    /// The protocol separately observes the instance count and
-    /// `log_trace_heights` in instance order after this call. Heights are passed
-    /// here only so custom `MultiAir` bindings can include height-dependent
-    /// statement data.
+    /// Build `shape` against [`Self::airs`] in instance order. [`MultiAir::observe`] binds the
+    /// public inputs first. Its default encoding absorbs the total public-input count,
+    /// flattened public inputs, [`MultiAir::max_aux_inputs`], the auxiliary input count
+    /// and the auxiliary inputs.
     ///
-    /// The default [`MultiAir::observe`] implementation absorbs, in order, the
-    /// total public-input count, public inputs flattened in instance order,
-    /// [`MultiAir::max_aux_inputs`], the
-    /// `aux_inputs` length, and `aux_inputs`.
+    /// After the hook returns, this method always absorbs the AIR count and each original
+    /// log₂ height in instance order, including for blinded proofs.
     ///
     /// # Examples
     ///
     /// ```
     /// use miden_crypto::Felt;
-    /// use miden_stark::air::{BaseAir, LiftedAir, LiftedAirBuilder, MultiAir, Statement};
+    /// use miden_stark::{
+    ///     TraceShape,
+    ///     air::{BaseAir, LiftedAir, LiftedAirBuilder, MultiAir, Statement},
+    /// };
     /// use p3_challenger::CanObserve;
     /// use p3_matrix::{Matrix, dense::RowMajorMatrix};
     ///
@@ -227,7 +232,8 @@ where
     /// .unwrap();
     ///
     /// let mut challenger = RecordingChallenger::default();
-    /// statement.observe(&mut challenger, &[3]);
+    /// let shape = TraceShape::from_log_heights::<Felt, Felt, _>(statement.airs(), vec![3]).unwrap();
+    /// statement.observe(&mut challenger, &shape);
     ///
     /// assert_eq!(
     ///     challenger.0,
@@ -239,12 +245,14 @@ where
     ///         Felt::new_unchecked(2),
     ///         Felt::new_unchecked(20),
     ///         Felt::new_unchecked(21),
+    ///         Felt::new_unchecked(1), // AIR count
+    ///         Felt::new_unchecked(3), // log₂ of the original height
     ///     ],
     /// );
     /// ```
-    pub fn observe<C: CanObserve<F>>(&self, challenger: &mut C, log_trace_heights: &[u8]) {
-        self.multi_air
-            .observe(challenger, &self.air_inputs, &self.aux_inputs, log_trace_heights);
+    pub fn observe<C: CanObserve<F>>(&self, challenger: &mut C, shape: &TraceShape) {
+        self.multi_air.observe(challenger, &self.air_inputs, &self.aux_inputs, shape);
+        shape.observe::<F, _>(challenger);
     }
 }
 

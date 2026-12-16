@@ -24,11 +24,11 @@ use serde::{Deserialize, Serialize};
 // reach these via `proof::` alongside the proof types they parameterize.
 pub use crate::transcript::{TranscriptChallenger, TranscriptData, TranscriptError};
 use crate::{
-    ShapeError, StarkConfig,
+    ShapeError, StarkConfig, TraceShape,
     air::{BaseAir, LiftedAir, MultiAir},
     domain::Coset,
     lmcs::Lmcs,
-    order::{CommitmentOrder, TraceHeights},
+    order::CommitmentOrder,
     pcs::{proof::PcsProof, verifier::CommitmentGroup},
     shape::ProofShape,
     transcript::{Channel, VerifierChannel, VerifierTranscript},
@@ -128,9 +128,9 @@ where
 
     /// Per-AIR log₂ trace heights, in instance order.
     ///
-    /// Bound into the Fiat-Shamir transcript during verification, so a verified proof's heights
-    /// are the ones it was produced with. Security terms that scale with trace length read them
-    /// from here.
+    /// Verification binds these original heights to the transcript. For security estimates,
+    /// [`VerifierInstance::verify_with_log_capacity`] returns log₂ of the largest encoded
+    /// height, including any repetition needed for blinding.
     pub fn log_trace_heights(&self) -> &[u8] {
         &self.log_trace_heights
     }
@@ -182,17 +182,6 @@ where
     }
 }
 
-/// Both layouts and the constraint debugger observe the original heights in instance order.
-pub(crate) fn observe_trace_heights<F: Field, C: CanObserve<F>>(
-    log_heights: &[u8],
-    challenger: &mut C,
-) {
-    challenger.observe(F::from_usize(log_heights.len()));
-    for &log_h in log_heights {
-        challenger.observe(F::from_u8(log_h));
-    }
-}
-
 pub(crate) struct StarkHeader<EF, C> {
     pub(crate) groups: Vec<CommitmentGroup<C>>,
     pub(crate) aux_values: Vec<Vec<EF>>,
@@ -228,15 +217,13 @@ where
     let statement = instance.statement();
     let preprocessed = instance.preprocessed_commitment();
     let blinded = data.is_blinded();
-    // `TraceHeights::from_log_heights` validates the (untrusted) proof heights
+    // `TraceShape::from_log_heights` validates the (untrusted) proof heights
     // against the AIRs: it bounds `log_h` within the host's `usize` width
     // (later code dereferences `1usize << log_h` and would otherwise overflow on
     // a malicious proof) and checks per-AIR periodic lengths and fixed preprocessing heights.
     // Statement::new already enforced the input-side contracts before construction.
-    let heights = TraceHeights::from_log_heights::<F, EF, _>(
-        statement.airs(),
-        data.log_trace_heights.clone(),
-    )?;
+    let heights =
+        TraceShape::from_log_heights::<F, EF, _>(statement.airs(), data.log_trace_heights.clone())?;
     let shape =
         ProofShape::new::<EF, _>(config, statement.airs(), heights, blinded).map_err(|err| {
             match err {
@@ -263,10 +250,7 @@ where
         challenger.observe(root.clone());
     }
 
-    // `Statement::observe` absorbs statement-owned inputs. The protocol then
-    // binds the instance count and each log trace height in instance order.
-    statement.observe(&mut challenger, shape.trace_heights.as_slice());
-    observe_trace_heights::<F, _>(shape.trace_heights.as_slice(), &mut challenger);
+    statement.observe(&mut challenger, &shape.trace_shape);
     let mut channel = VerifierTranscript::from_data(challenger, &data.transcript);
 
     // 1. Receive main trace commitment
@@ -374,7 +358,7 @@ where
     EF: ExtensionField<L::F>,
 {
     /// Validated original heights in instance order.
-    trace_heights: TraceHeights,
+    trace_shape: TraceShape,
     /// Private commitment positions mapped to AIRs by encoded height and AIR index.
     commitment_order: CommitmentOrder,
     /// Main trace commitment.
@@ -397,10 +381,18 @@ where
     L::F: TwoAdicField,
     EF: ExtensionField<L::F>,
 {
+    /// The original trace shape validated against the AIRs during parsing.
+    ///
+    /// Use this with [`Statement::eval_external`](crate::air::Statement::eval_external)
+    /// on the same verifier instance, with the auxiliary values in instance order.
+    pub fn trace_shape(&self) -> &TraceShape {
+        &self.trace_shape
+    }
+
     /// Per-AIR log₂ trace heights in instance order (matches
     /// [`crate::air::Statement::airs`] position-for-position).
     pub fn log_trace_heights(&self) -> &[u8] {
-        self.trace_heights.as_slice()
+        self.trace_shape.log_heights()
     }
 
     /// The proof's AIR ordering: position `j` holds the instance index of the
@@ -446,7 +438,7 @@ where
         let config = instance.config();
         let (
             ProofShape {
-                trace_heights,
+                trace_shape,
                 commitment_order,
                 reconstruction,
                 ..
@@ -486,7 +478,7 @@ where
 
         Ok((
             Self {
-                trace_heights,
+                trace_shape,
                 commitment_order,
                 main_commit,
                 aux_commit,

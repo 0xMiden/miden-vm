@@ -35,7 +35,7 @@ use miden_core::{
 use miden_serde_utils::deserialize_schema_exact;
 use miden_stark::{
     StarkConfig, VerifierInstance,
-    air::{LiftedAir, Statement},
+    air::Statement,
     config::protocol_challenger,
     proof::{StarkProof, StarkProofData},
     recursive::advice::{
@@ -205,22 +205,6 @@ fn build_advice(
     let log_heights: [u8; NUM_CHIPLETS] = stark.log_trace_heights().try_into().map_err(|_| {
         PvmRecursiveVerifierInputsError::InvalidProofShape("unexpected AIR-height count")
     })?;
-    if stark.all_aux_values.len() != NUM_CHIPLETS {
-        return Err(PvmRecursiveVerifierInputsError::InvalidProofShape(
-            "unexpected number of aux-final groups",
-        ));
-    }
-    // The parser derived the commitment order from the validated heights. Each aux group
-    // must match the chiplet whose canonical slot the MASM verifier fills.
-    let airs = ChipletAir::all();
-    if stark.all_aux_values.iter().zip(stark.air_order()).any(|(values, id)| {
-        let air = &airs[usize::from(id)];
-        values.len() != <ChipletAir as LiftedAir<Felt, Challenge>>::num_aux_values(air)
-    }) {
-        return Err(PvmRecursiveVerifierInputsError::InvalidProofShape(
-            "unexpected proof-ordered aux-final group width",
-        ));
-    }
 
     let mut advice_stack = security_parameter_words(config.pcs(), config.grinding())?.to_vec();
     advice_stack.extend(log_heights.iter().copied().map(Felt::from_u8));

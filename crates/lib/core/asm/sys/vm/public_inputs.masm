@@ -107,7 +107,7 @@ pub proc process_public_inputs()
     # => [...]
 
     # Both layouts start this step on a word boundary. Observe the AIR count and original
-    # log heights in instance order, matching Rust's `observe_trace_heights`.
+    # log heights in instance order, matching Rust's `TraceShape::observe`.
     exec.layout::get_eidos_compression_trace_length_log
     exec.layout::get_chiplets_trace_length_log
     exec.layout::get_core_trace_length_log

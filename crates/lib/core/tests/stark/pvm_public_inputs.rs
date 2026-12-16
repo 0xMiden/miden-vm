@@ -3,6 +3,7 @@
 use miden_air::precompiles::{ChipletAir, ChipletMultiAir};
 use miden_core::{Felt, Word, field::QuadFelt};
 use miden_stark::{
+    TraceShape,
     air::Statement,
     config::protocol_challenger,
     grinding::{FoldingGrinding, GrindingSchedule, PcsGrinding},
@@ -16,7 +17,7 @@ use super::pvm_layout_const;
 use crate::helpers::{masm_push_word, masm_store_felts, read_memory_felt, stark_constant};
 
 const ROOT: [u64; 4] = [101, 102, 103, 104];
-const HEIGHTS: [u64; 12] = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
+const HEIGHTS: [u8; 12] = [6, 7, 8, 16, 10, 11, 12, 13, 14, 15, 9, 17];
 const MAIN_COMMITMENT: [u64; 4] = [201, 202, 203, 204];
 
 fn pvm_masm_const(name: &str) -> u64 {
@@ -43,10 +44,8 @@ fn precompile_grinding() -> GrindingSchedule {
 
 fn stage_statement_and_shape() -> String {
     let root = masm_push_word(&Word::new(ROOT.map(Felt::new_unchecked)));
-    let heights = masm_store_felts(
-        &HEIGHTS.map(Felt::new_unchecked),
-        stark_constant("LOG_AIR_TRACE_LENGTHS_PTR"),
-    );
+    let heights =
+        masm_store_felts(&HEIGHTS.map(Felt::from_u8), stark_constant("LOG_AIR_TRACE_LENGTHS_PTR"));
     format!(
         r#"
         # Both words must be overwritten, including every high extension coordinate.
@@ -86,7 +85,7 @@ fn transcript_source() -> String {
             mem_storew_le.PREPROCESSED_TRACE_COM_PTR dropw
 
             exec.utils::load_security_params
-            push.15 mem_store.LOG_TRACE_LENGTH_PTR
+            push.{max_height} mem_store.LOG_TRACE_LENGTH_PTR
             exec.random_coin::init_seed
 
             exec.public_inputs::process_public_inputs
@@ -97,6 +96,7 @@ fn transcript_source() -> String {
             swap drop
         end
         "#,
+        max_height = HEIGHTS.iter().max().unwrap(),
     )
 }
 
@@ -124,10 +124,10 @@ fn pvm_public_input_hook_matches_the_rust_challenger() {
         vec![],
     )
     .expect("PVM statement must match the native relation");
-    assert_eq!(statement.airs().len(), HEIGHTS.len());
-    statement.observe(&mut challenger, &HEIGHTS.map(|height| height as u8));
-    challenger.observe(Felt::from_u32(statement.airs().len() as u32));
-    challenger.observe_slice(&HEIGHTS.map(Felt::new_unchecked));
+    let shape =
+        TraceShape::from_log_heights::<Felt, QuadFelt, _>(statement.airs(), HEIGHTS.to_vec())
+            .unwrap();
+    statement.observe(&mut challenger, &shape);
     challenger.observe_slice(&MAIN_COMMITMENT.map(Felt::new_unchecked));
     let mut cv_oracle = challenger.clone();
     let expected_cv: [Felt; 4] = core::array::from_fn(|_| cv_oracle.sample_algebra_element());

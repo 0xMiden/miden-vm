@@ -23,9 +23,10 @@ verifier.verify(&proof, challenger)
 
 The `statement` carries its `MultiAir` (the AIRs and the cross-AIR assertions
 from `eval_external`) plus the statement-owned `air_inputs` and (if any)
-`aux_inputs`. The framework absorbs both `air_inputs` and `aux_inputs` into
-Fiat-Shamir automatically via `Statement::observe` — callers must pass a
-`Statement` carrying the same data on prover and verifier sides.
+`aux_inputs`. Prover and verifier must use the same statement. Both rely on the
+[liftability assumption](../../README.md#liftable-air-assumption), including for
+a single AIR when blinding requires repetition. AIR authors must justify this property
+for their constraints and public auxiliary claims.
 
 The proof is read from the provided transcript channel. This crate does not
 prescribe the *initial* challenger state used for Fiat-Shamir.
@@ -43,7 +44,7 @@ bundle extra data in the same transcript, you must manage boundaries yourself.
 ## Protocol flow
 
 0. Validate the original heights against the AIRs. Derive the encoded heights and private commitment order from the validated heights, AIRs and PCS parameters.
-1. Observe the trusted preprocessed commitment when present. Absorb statement-owned inputs via `Statement::observe`, then absorb the instance count and original log trace heights in instance order.
+1. Observe the trusted preprocessed commitment when present. Call `Statement::observe` to bind the public inputs, AIR count and original log heights in instance order.
 2. Receive main trace commitment.
 3. Check the grinding witness, then sample aux randomness.
 4. Receive aux trace commitment and per-AIR auxiliary values in proof order.
@@ -53,7 +54,7 @@ bundle extra data in the same transcript, you must manage boundaries yourself.
 8. Verify PCS openings at `[z, z_next]` for the optional preprocessed tree, main, aux, and quotient. The DEEP mask in a blinded proof opens only at queries.
 9. For each trace instance j, set `y_j = z^{r_j}` and evaluate folded constraints at `y_j`.
 10. Accumulate across traces with `beta`.
-11. Call `statement.eval_external(...)` once with the global view (challenges, all aux values in instance order, log heights in instance order) and check each returned EF value is zero.
+11. Call `statement.eval_external(...)` once with the global view (challenges, all aux values and the validated `TraceShape` in instance order) and check each returned EF value is zero.
 12. Reconstruct `Q(z)` from the opened quotient chunks.
 13. Check quotient identity: `accumulated == Q(z) * (z^N - 1)`.
 14. Ensure transcript is fully consumed.

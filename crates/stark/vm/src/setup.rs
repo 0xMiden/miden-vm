@@ -35,14 +35,10 @@ pub mod config {
 
     #[cfg(test)]
     mod tests {
-        use alloc::vec;
-
         use miden_air::vm::{MidenMultiAir, config};
-        use miden_air_definitions::vm::NUM_PUBLIC_VALUES;
         use miden_core::{Felt, field::QuadFelt};
         use miden_stark::{
             Preprocessed, StarkConfig,
-            air::Statement,
             config::{blake3_256_config, keccak_config},
             lmcs::Lmcs,
         };
@@ -54,13 +50,9 @@ pub mod config {
         fn canonical_setup_commitment<SC: StarkConfig<Felt, QuadFelt>>(
             config: &SC,
         ) -> <SC::Lmcs as Lmcs>::Commitment {
-            let statement = Statement::<Felt, QuadFelt, MidenMultiAir>::new(
-                MidenMultiAir::new(),
-                vec![(0, vec![Felt::ZERO; NUM_PUBLIC_VALUES])],
-                vec![],
-            )
-            .expect("canonical VM statement");
-            Preprocessed::build(&statement, config).expect("fixed And8 setup").commitment()
+            Preprocessed::build(&MidenMultiAir::new(), config)
+                .expect("fixed And8 setup")
+                .commitment()
         }
 
         /// Each pinned And8 setup commitment must be the one its configuration builds from the

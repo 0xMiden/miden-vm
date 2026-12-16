@@ -19,7 +19,8 @@ Each commitment and root occupies one word.
 | `stark::security::compute_conjectured_security_level` | `[S, ...]` | `[level, ...]` |
 | `stark::security::compute_proven_security_level` | `[S, ...]` | `[level, ...]` |
 
-Both verifiers consume their proof data from the advice stack.
+Both verifiers consume Eidos proof data from the advice stack. The VM verifier accepts
+blinded proofs only when `D = TRUE_DIGEST`. The PVM verifier accepts ordinary proofs only.
 
 `D = TRUE_DIGEST` (`[0, 0, 0, 0]`) means the execution left no deferred work,
 so no PVM proof is needed.
@@ -88,8 +89,8 @@ Remember that the weakest proof limits the security of the whole.
 
 ## Example: settle a deferred execution
 
-`proof` is a Miden VM `ExecutionProof` with a nonzero deferred root, and `claim` is its
-`ExecutionClaim`:
+This example uses an `ExecutionProof` named `proof` with an ordinary Eidos VM proof
+and a nonzero deferred root. The corresponding `ExecutionClaim` is named `claim`.
 
 ```rust
 use miden_core_lib::CoreLibrary;

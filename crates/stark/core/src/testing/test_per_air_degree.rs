@@ -283,7 +283,7 @@ fn blinded_configs() -> [TestConfig; 2] {
 #[test]
 fn original_domains_match_direct_lifting_in_commitment_order() {
     use crate::{
-        order::TraceHeights, shape::ProofShape, testing::configs::goldilocks_poseidon2::test_config,
+        TraceShape, shape::ProofShape, testing::configs::goldilocks_poseidon2::test_config,
     };
 
     // Repetition moves the first AIR past the second, which is itself repeated
@@ -291,8 +291,7 @@ fn original_domains_match_direct_lifting_in_commitment_order() {
     let airs = [PowerAir { power: 9 }, PowerAir { power: 2 }];
     let [blinded, _] = blinded_configs();
     for (config, masked, logs) in [(test_config(), false, [3, 4]), (blinded, true, [4, 3])] {
-        let heights =
-            TraceHeights::from_log_heights::<Felt, QuadFelt, _>(&airs, vec![3, 4]).unwrap();
+        let heights = TraceShape::from_log_heights::<Felt, QuadFelt, _>(&airs, vec![3, 4]).unwrap();
         let shape = ProofShape::new(&config, &airs, heights, masked).unwrap();
         let common = shape.reconstruction.lifted();
         for (air, log_n) in shape.airs.iter().zip(logs) {

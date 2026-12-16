@@ -279,8 +279,9 @@ end
 #! memory, and checks that it hashes to K. It binds the transcript to the claim commitment and
 #! checks the kernel-ROM boundary against this list.
 #!
-#! The returned deferred root is bound by the verified statement. The caller must settle it or
-#! include it in its own statement. `D == TRUE_DIGEST` means no deferred statements were logged.
+#! The verified statement binds the deferred root. Blinded proofs require `D == TRUE_DIGEST`,
+#! meaning no deferred statements were logged. For an ordinary proof with a nonempty root,
+#! the caller must settle it or include it in its own statement.
 #!
 #! Verification runs in an isolated execution context, preserving caller memory and stack elements
 #! below the claim commitment.

@@ -10,6 +10,7 @@ use miden_core::{
     field::{Field, PrimeCharacteristicRing, QuadFelt},
 };
 use miden_stark::{
+    TraceShape,
     air::{BaseAir, LiftedAir, ReductionError},
     lookup::{Challenges, LookupMessage},
 };
@@ -28,7 +29,7 @@ pub fn eval_external(
     air_inputs: &[Vec<Felt>],
     aux_inputs: &[Felt],
     aux_values: &[&[QuadFelt]],
-    log_trace_heights: &[u8],
+    shape: &TraceShape,
 ) -> Result<Vec<QuadFelt>, ReductionError> {
     if aux_values.len() != AIRS.len() {
         return Err(format!(
@@ -38,11 +39,11 @@ pub fn eval_external(
         )
         .into());
     }
-    if log_trace_heights.len() != AIRS.len() {
+    if shape.num_airs() != AIRS.len() {
         return Err(format!(
             "expected log heights for {} AIRs, got {}",
             AIRS.len(),
-            log_trace_heights.len()
+            shape.num_airs()
         )
         .into());
     }
@@ -67,9 +68,7 @@ pub fn eval_external(
     }
 
     let mut weighted_aux_sum = QuadFelt::ZERO;
-    for (index, ((air, values), &log_height)) in
-        AIRS.iter().zip(aux_values).zip(log_trace_heights).enumerate()
-    {
+    for (index, (air, values)) in AIRS.iter().zip(aux_values).enumerate() {
         let expected = air.num_aux_values();
         if values.len() != expected {
             return Err(format!(
@@ -78,12 +77,8 @@ pub fn eval_external(
             )
             .into());
         }
-        let length = 1u64.checked_shl(u32::from(log_height)).ok_or_else(|| {
-            ReductionError::from(format!(
-                "AIR {index} log trace height {log_height} does not fit in u64"
-            ))
-        })?;
-        weighted_aux_sum += values.iter().copied().sum::<QuadFelt>() * Felt::new_unchecked(length);
+        weighted_aux_sum +=
+            values.iter().copied().sum::<QuadFelt>() * Felt::from_usize(shape.height(index));
     }
     Ok(vec![weighted_aux_sum + fixed_boundary_correction(challenges)?])
 }
@@ -121,11 +116,13 @@ where
 
 #[cfg(test)]
 mod tests {
-    use miden_core::field::PrimeCharacteristicRing;
     use miden_stark::air::LiftedAir;
 
     use super::*;
     use crate::precompiles::{ChipletAir, NUM_CHIPLETS};
+
+    // BytePairLut is fixed at 2^16. Other heights exercise distinct LogUp weights.
+    const LOG_HEIGHTS: [u8; NUM_CHIPLETS] = [8, 16, 7, 16, 5, 9, 10, 11, 12, 13, 14, 15];
 
     #[test]
     fn declared_relation_preserves_order_and_height_rules() {
@@ -159,8 +156,8 @@ mod tests {
             .collect();
         let aux_refs: Vec<&[QuadFelt]> = aux_values.iter().map(Vec::as_slice).collect();
 
-        // BytePairLut is fixed at 2^16; every other entry satisfies its AIR's minimum height.
-        let log_heights: [u8; NUM_CHIPLETS] = [8, 16, 7, 16, 5, 9, 10, 11, 12, 13, 14, 15];
+        let shape =
+            TraceShape::from_log_heights::<Felt, QuadFelt, _>(&AIRS, LOG_HEIGHTS.to_vec()).unwrap();
         let assertions = eval_external(
             &challenges,
             &AIRS
@@ -169,14 +166,14 @@ mod tests {
                 .collect::<Vec<_>>(),
             &[],
             &aux_refs,
-            &log_heights,
+            &shape,
         )
         .expect("fixed boundary denominators are non-zero for the fixture");
 
         assert_eq!(assertions.len(), 1, "the relation exposes exactly one external assertion");
         let expected_weighted_sum = aux_values
             .iter()
-            .zip(log_heights)
+            .zip(LOG_HEIGHTS)
             .map(|(values, log_height)| {
                 values.iter().copied().sum::<QuadFelt>()
                     * Felt::new_unchecked(1_u64 << u32::from(log_height))
@@ -196,15 +193,16 @@ mod tests {
         let aux_values: Vec<Vec<QuadFelt>> =
             AIRS.iter().map(|air| vec![QuadFelt::ZERO; air.num_aux_values()]).collect();
         let aux_refs: Vec<&[QuadFelt]> = aux_values.iter().map(Vec::as_slice).collect();
-        let log_heights: [u8; NUM_CHIPLETS] = [8, 16, 7, 16, 5, 9, 10, 11, 12, 13, 14, 15];
+        let shape =
+            TraceShape::from_log_heights::<Felt, QuadFelt, _>(&AIRS, LOG_HEIGHTS.to_vec()).unwrap();
         let rejects = |case: &str,
                        challenges: &[QuadFelt],
                        air_inputs: &[Vec<Felt>],
                        aux_inputs: &[Felt],
                        aux_values: &[&[QuadFelt]],
-                       log_heights: &[u8]| {
+                       shape: &TraceShape| {
             assert!(
-                eval_external(challenges, air_inputs, aux_inputs, aux_values, log_heights).is_err(),
+                eval_external(challenges, air_inputs, aux_inputs, aux_values, shape).is_err(),
                 "{case} must be rejected",
             );
         };
@@ -215,23 +213,21 @@ mod tests {
             &air_inputs,
             &[],
             &aux_refs[..NUM_CHIPLETS - 1],
-            &log_heights,
+            &shape,
         );
-        rejects(
-            "missing log height",
-            &challenges,
-            &air_inputs,
-            &[],
-            &aux_refs,
-            &log_heights[..NUM_CHIPLETS - 1],
-        );
+        let short_shape = TraceShape::from_log_heights::<Felt, QuadFelt, _>(
+            &AIRS[..NUM_CHIPLETS - 1],
+            LOG_HEIGHTS[..NUM_CHIPLETS - 1].to_vec(),
+        )
+        .unwrap();
+        rejects("missing log height", &challenges, &air_inputs, &[], &aux_refs, &short_shape);
         rejects(
             "missing challenge",
             &challenges[..crate::precompiles::logup::NUM_RANDOMNESS - 1],
             &air_inputs,
             &[],
             &aux_refs,
-            &log_heights,
+            &shape,
         );
         let mut missing_public_value = air_inputs.clone();
         missing_public_value[ChipletAir::TRANSCRIPT_EVAL_INDEX].pop();
@@ -241,7 +237,7 @@ mod tests {
             &missing_public_value,
             &[],
             &aux_refs,
-            &log_heights,
+            &shape,
         );
         rejects(
             "unexpected auxiliary input",
@@ -249,31 +245,20 @@ mod tests {
             &air_inputs,
             &[Felt::ZERO],
             &aux_refs,
-            &log_heights,
+            &shape,
         );
 
         let mut malformed_values = aux_values.clone();
         malformed_values[0].push(QuadFelt::ZERO);
         let malformed_refs: Vec<&[QuadFelt]> = malformed_values.iter().map(Vec::as_slice).collect();
-        rejects(
-            "wrong AIR value width",
-            &challenges,
-            &air_inputs,
-            &[],
-            &malformed_refs,
-            &log_heights,
-        );
+        rejects("wrong AIR value width", &challenges, &air_inputs, &[], &malformed_refs, &shape);
 
-        let mut oversized_height = log_heights;
-        oversized_height[0] = u64::BITS as u8;
-        rejects(
-            "oversized log height",
-            &challenges,
-            &air_inputs,
-            &[],
-            &aux_refs,
-            &oversized_height,
-        );
+        let mut oversized_height = LOG_HEIGHTS.to_vec();
+        oversized_height[0] = usize::BITS as u8;
+        assert!(matches!(
+            TraceShape::from_log_heights::<Felt, QuadFelt, _>(&AIRS, oversized_height),
+            Err(miden_stark::ShapeError::LogTraceHeightTooLarge { .. })
+        ));
     }
 
     /// The chiplet instance order fixes proof-order tie-breaks and the relation digest.

@@ -336,7 +336,7 @@ fn malformed_log_trace_heights_is_rejected() {
     // malformed shapes that bypass `ProverStatement` construction — the cases
     // that would otherwise panic or overflow rather than return a clean error.
 
-    // log_h = 200 trips the `usize` overflow guard in `TraceHeights::from_log_heights`,
+    // log_h = 200 trips the `usize` overflow guard in `TraceShape::from_log_heights`,
     // before `1usize << log_h` could overflow.
     let mut bad_proof = output.proof.clone();
     bad_proof.log_trace_heights = vec![200];
@@ -583,7 +583,8 @@ fn air_order_reflects_caller_order() {
     let (proof, replay) =
         crate::proof::StarkProof::from_data(&verifier, &output.proof, test_challenger()).unwrap();
     assert_eq!(digest, replay);
-    assert_eq!(proof.log_trace_heights(), &[4, 3, 2]);
+    assert_eq!(proof.trace_shape().log_heights(), &[4, 3, 2]);
+    assert_eq!(proof.trace_shape().height(0), 16);
     assert_eq!(proof.air_order(), [2, 1, 0]);
     for bad_inputs in [
         vec![

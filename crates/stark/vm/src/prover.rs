@@ -150,11 +150,11 @@ where
     let challenger = protocol_challenger(config);
 
     #[cfg(feature = "std")]
-    let setup = cached_preprocessed_setup(witness.statement(), config);
+    let setup = cached_preprocessed_setup(config);
     #[cfg(feature = "std")]
     let setup = setup.as_deref();
     #[cfg(not(feature = "std"))]
-    let setup = Preprocessed::build(witness.statement(), config);
+    let setup = Preprocessed::build(&MidenMultiAir::new(), config);
     #[cfg(not(feature = "std"))]
     let setup = setup.as_ref();
 

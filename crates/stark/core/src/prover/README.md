@@ -25,8 +25,8 @@ A `MultiAir` impl exposes its AIRs via `type Air` + `fn airs() -> &[Self::Air]`
 and optionally overrides `max_aux_inputs()`, `eval_external(...)`, and
 `observe(challenger, ...)` (defaults: zero `aux_inputs` budget, no cross-AIR assertions,
 and framed observation of the total public-input count, flattened `air_inputs`, `max_aux_inputs()`,
-`aux_inputs.len()`, then `aux_inputs`; the protocol observes instance count and
-`log_heights` after that hook). Each AIR builds its auxiliary trace via
+`aux_inputs.len()`, then `aux_inputs`). Both hooks receive a shared `&TraceShape`
+with the original row counts in instance order. Each AIR builds its auxiliary trace via
 `LiftedAir::build_aux_trace_with_preprocessed`. The default delegates to
 `build_aux_trace` for AIRs that do not use the cached preprocessed trace.
 
@@ -47,10 +47,8 @@ the *initial* challenger state used for Fiat-Shamir.
 The caller must bind the PCS geometry, grinding schedule and AIR configurations into the
 challenger before calling `prove` or `prove_zk`. For Miden configurations, use
 `protocol_challenger(&config)` to bind the geometry and schedule. Both entry points absorb the
-optional trusted setup root first. The statement's `air_inputs` and `aux_inputs`
-are absorbed by `Statement::observe` using the `MultiAir::observe` framing.
-The protocol then observes the instance count and original log trace heights
-in instance order.
+optional trusted setup root first. `Statement::observe` delegates the public inputs to
+`MultiAir::observe` and appends the AIR count and original log heights in instance order.
 
 The verifier derives the private commitment order and maximum encoded height
 from the AIRs, original heights and PCS parameters in both layouts. Public
@@ -60,7 +58,7 @@ for the caller's contract.
 ## Protocol flow
 
 0. Validate trace dimensions against the AIR definitions and check the optional setup.
-1. Absorb the setup root if present, call `Statement::observe`, then bind the proof shape as above.
+1. Absorb the setup root if present and call `Statement::observe` to bind the inputs and shape.
 2. Commit main trace LDE on nested coset (bit-reversed), observe commitment.
 3. Grind, sample aux randomness, build aux traces from the original rows, check external assertions in instance order, commit aux LDE and send public aux values in commitment order.
 4. Grind, then sample constraint folding challenge `alpha` and cross-trace accumulator `beta`.
