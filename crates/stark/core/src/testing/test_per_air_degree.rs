@@ -40,11 +40,6 @@ impl BaseAir<Felt> for PowerAir {
 impl LiftedAir<Felt, QuadFelt> for PowerAir {
     type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
 
-    fn supports_trace_repetition(&self) -> bool {
-        // The only successor dependency is gated off at each original last row.
-        true
-    }
-
     fn num_randomness(&self) -> usize {
         1
     }

@@ -168,9 +168,8 @@ where
 /// seeded RNG and never replay its state across proofs. The prover verifies the resulting
 /// proof locally and returns [`ProverError::SelfVerification`] if that check fails.
 ///
-/// Every AIR must satisfy the [masked degree bound](LiftedAir#masked-degree-bound).
-/// AIRs whose original trace height is below the batch's maximum encoded trace height
-/// must also support block extraction as described in [`LiftedAir::supports_trace_repetition`].
+/// Every AIR must satisfy the [liftability assumption](LiftedAir#liftability)
+/// and the [masked degree bound](LiftedAir#masked-degree-bound).
 /// The relation's public auxiliary claims, including lookup sums, remain visible.
 pub fn prove_zk<F, EF, MA, SC>(
     config: &SC,
@@ -261,7 +260,7 @@ where
 
     // 2. Sample randomness, build aux traces, and commit them
     // The main commitment fixes the trace before the lookup challenges are sampled.
-    let max_num_randomness = airs.iter().map(|air| air.num_randomness()).max().unwrap_or(0);
+    let max_num_randomness = airs.iter().map(LiftedAir::num_randomness).max().unwrap_or(0);
 
     trace_span!(target: "miden::vm::prove", "auxiliary grind", bits = grinding.auxiliary())
         .in_scope(|| channel.grind(grinding.auxiliary()));

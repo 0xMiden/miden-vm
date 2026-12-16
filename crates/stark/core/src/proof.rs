@@ -171,24 +171,6 @@ where
     }
 }
 
-/// Validate the part of repetition that is visible from public shape. An AIR
-/// that cannot close a block onto itself must occupy all L constraint rows.
-pub(crate) fn check_repetition<F, EF, A: LiftedAir<F, EF>>(
-    airs: &[A],
-    order: &TraceOrder,
-    log_rows: u8,
-) -> Result<(), ShapeError>
-where
-    F: Field,
-{
-    for (air, (relation, &original)) in airs.iter().zip(order.log_heights()).enumerate() {
-        if original != log_rows && !relation.supports_trace_repetition() {
-            return Err(ShapeError::UnsupportedRepetition { air, original, lifted: log_rows });
-        }
-    }
-    Ok(())
-}
-
 pub(crate) fn observe_shape<F: Field, C: CanObserve<F>>(
     order: &TraceOrder,
     layout: u8,

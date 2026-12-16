@@ -74,11 +74,6 @@ impl BaseAir<Felt> for RowCounterAir {
 impl LiftedAir<Felt, QuadFelt> for RowCounterAir {
     type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
 
-    fn supports_trace_repetition(&self) -> bool {
-        // The only successor reads occur under the transition selector.
-        true
-    }
-
     fn log_preprocessed_height(&self) -> Option<u8> {
         self.declared_log_height
     }
@@ -702,10 +697,6 @@ impl BaseAir<Felt> for CountedAir {
 impl LiftedAir<Felt, QuadFelt> for CountedAir {
     type EvalData<B: Algebra<Felt>, E: Algebra<B>> = CountedEvalData<E>;
 
-    fn supports_trace_repetition(&self) -> bool {
-        matches!(&self.inner, MixedAir::RowCounter(air) if air.supports_trace_repetition())
-    }
-
     fn log_preprocessed_height(&self) -> Option<u8> {
         self.inner.log_preprocessed_height()
     }
@@ -880,6 +871,7 @@ fn blinded_selected_cosets_use_projected_preprocessed_rows() {
             &mut StdRng::seed_from_u64(12),
         )
         .unwrap();
+        assert!(output.proof.log_capacity() > output.proof.log_trace_heights()[0]);
         verify_and_reparse(&config, &statement, &output, &setup);
 
         config.grinding = GrindingSchedule::NONE;
@@ -907,6 +899,6 @@ fn blinded_proof_requires_extra_final_coefficients() {
     let result = crate::prove_zk(&config, witness, Some(&setup), test_challenger(), &mut rng);
     assert!(matches!(
         result,
-        Err(crate::ProverError::Shape(crate::ShapeError::UnsupportedBlinding)),
+        Err(crate::ProverError::Shape(ShapeError::UnsupportedBlinding)),
     ));
 }

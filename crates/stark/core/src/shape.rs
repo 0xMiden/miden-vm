@@ -129,9 +129,6 @@ impl<F: TwoAdicField> ProofShape<F> {
             order.sort_by_capacity(&heights);
         }
         let log_rows = *heights.iter().max().expect("validated nonempty trace order");
-        if blinded {
-            crate::proof::check_repetition::<F, EF, A>(airs, &order, log_rows)?;
-        }
         let domain = LiftedDomain::try_canonical(log_rows, blowup)?;
         // Pair the max LDE domain with the constraint degree for the constraint layer.
         let reconstruction = domain.evaluation_domain(max_degree);

@@ -45,7 +45,15 @@ pub fn prove(
 }
 
 /// Proves a completed VM trace using fresh private randomness for masks and leaf salts.
-/// The caller must never reuse the randomness across proofs.
+///
+/// Use a securely seeded RNG and never reuse randomness across proofs. In addition
+/// to public inputs and trace heights, the verifier learns each AIR's normalized
+/// LogUp sum at the sampled lookup challenges. These sums can reveal witness information.
+///
+/// # Panics
+///
+/// Building the auxiliary trace panics if an active lookup has a zero denominator.
+/// Whether this occurs can depend on the witness.
 pub fn prove_zk(
     trace: VmTrace,
     hash_fn: HashFunction,

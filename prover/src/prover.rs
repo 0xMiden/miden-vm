@@ -128,9 +128,14 @@ impl Prover {
     ///
     /// Supply a cryptographically secure RNG with fresh, secret randomness for every proof.
     /// Never reset it to a previously used state. Public inputs, trace heights and per-AIR
-    /// lookup sums remain visible, so blinding alone does not guarantee zero knowledge.
+    /// LogUp sums remain visible, so blinding alone does not guarantee zero knowledge.
     /// As in [`Self::prove`], any deferred precompile witness is included in the clear and
     /// remains an outstanding obligation.
+    ///
+    /// # Panics
+    ///
+    /// Building the auxiliary trace panics if an active lookup has a zero denominator.
+    /// Whether this occurs can depend on the witness.
     pub fn prove_zk(
         &self,
         witness: ExecutionWitness,

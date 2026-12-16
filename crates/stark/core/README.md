@@ -48,20 +48,21 @@ When referring to LMCS, a *tree index* means a bit-reversed leaf index.
 
 ## Liftable AIR Assumption
 
-LMCS makes shorter traces indistinguishable from explicit repetition at height
-`N`. This is safe only if the AIR constraints are compatible with that lifted
-view.
+Ordinary and blinded proofs both rely on liftability. LMCS makes shorter
+traces indistinguishable from explicit repetition at the common height.
+Satisfying the lifted relation must imply the statement at the original trace
+heights, including its public auxiliary claims.
 
-Informally, an AIR is "liftable" if transition constraints do not rely on the
-wrap-around row (last -> first) unless that behavior is explicitly constrained.
-See the mathematical background in the [prover](src/prover/README.md#mathematical-background)
+The obligation also applies to a single AIR when masking requires extra rows.
+One way to discharge it is to extract one original-height block and show that
+closing its last row onto its own first row preserves the constraints and
+public auxiliary claims. See the mathematical background in the [prover](src/prover/README.md#mathematical-background)
 and [verifier](src/verifier/README.md#mathematical-background) guides for the lifting argument.
 
-For blinded proofs, each AIR whose original height is below the global
-encoded height must declare `supports_trace_repetition()`. Replacing the next
-block's first row by the current block's first row must preserve all constraints
-and public auxiliary claims. See the [AIR contract](src/air/contracts.rs)
-and the [VM argument](../vm/README.md#restricting-the-lifted-relation-to-original-blocks).
+Every implementation of [`LiftedAir`](src/air/contracts.rs), including a custom
+AIR, must justify liftability. The verifier cannot infer it from the proof shape.
+The [VM argument](../vm/README.md#restricting-the-lifted-relation-to-original-blocks)
+shows how block extraction works for the VM AIRs.
 
 ## Proving modes
 

@@ -46,6 +46,14 @@ pub struct EvalInputs<'a, B, E> {
 /// declared dimensions. Use [`crate::air::debug::check_builder_shape`] to check that a concrete
 /// builder has matching dimensions before evaluation.
 ///
+/// # Liftability
+///
+/// Both ordinary and blinded proofs assume that satisfying the lifted relation implies
+/// the statement at the original trace heights, including its public auxiliary claims.
+/// This applies even to a single AIR if masking requires extra rows. AIR authors must
+/// justify the implication for their constraints, in particular for successor reads
+/// across original trace boundaries. Extracting one unchanged block is sufficient.
+///
 /// # Masked degree bound
 ///
 /// Blinded proving trusts this bound for every AIR, even when its trace is never repeated.
@@ -99,15 +107,6 @@ pub trait LiftedAir<F: Field, EF>: Sync + BaseAir<F> {
             })
             .max()
             .unwrap_or(0)
-    }
-
-    /// Whether a satisfying repeated-row assignment can be restricted to one block.
-    ///
-    /// At each block boundary, substituting the block's own initial row for the
-    /// following block's initial row must preserve all constraints and public
-    /// auxiliary claims. The claim includes cyclic lookup accumulators.
-    fn supports_trace_repetition(&self) -> bool {
-        false
     }
 
     /// Number of extension-field challenges required for the auxiliary trace.

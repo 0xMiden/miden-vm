@@ -335,8 +335,6 @@ pub enum ShapeError {
     InvalidCapacity { capacity: u8, rows: u8 },
     #[error("the configuration does not accept blinded proofs")]
     UnsupportedBlinding,
-    #[error("AIR {air} cannot be repeated from log height {original} to {lifted}")]
-    UnsupportedRepetition { air: usize, original: u8, lifted: u8 },
     #[error("no instances provided")]
     Empty,
     #[error("trace height {height} is not a power of two")]

@@ -57,8 +57,10 @@ extra DEEP batching term. Proven estimates are available only for the ordinary l
 
 ### Restricting the lifted relation to original blocks
 
-Let `L` be the largest repeated trace height in a blinded proof. An AIR at
-original height `n` uses selectors at `X^(L/n)` and rotates by the global
+Ordinary and blinded proofs share the [liftability assumption](../core/README.md#liftable-air-assumption).
+For the VM, we justify it by restricting a lifted assignment to original-height blocks.
+Let `L` be the largest trace height after any repetition for blinding. An AIR
+at original height `n` uses selectors at `X^(L/n)` and rotates by the global
 `L`-row generator. Public tables, periodic columns and first/last row constraints
 repeat with period `n`. Every block uses the same public inputs and auxiliary
 scalar claims. An interior transition is unchanged when a block is extracted.
@@ -85,11 +87,11 @@ same block's first row.
   the successor, including if the new denominator vanishes. Across the lifted
   Eidos trace the exceptional event is bounded by two possible alpha roots per
   block boundary under the challenger sampling bound. This is a lookup soundness
-  event. It does not require the verifier to see the private repetition factors.
+  event.
 
-The generated AIR dependency test specializes the terminal constraints using
-the boundary conditions above and identifies the one Eidos denominator that
-needs this cancellation.
+The [AIR dependency test](../../air/generated/tests/block_extraction.rs)
+specializes the terminal constraints using the boundary conditions above and
+identifies the Eidos lookup pair that needs this cancellation.
 
 ### Encoder sizing
 
@@ -149,9 +151,18 @@ without evaluating every constraint on every original trace row.
 
 ### Transcript hiding under the accepted Eidos model
 
-The hiding claim is relative to the public proof shape and the LogUp sums.
-The simulator receives the sums for the sampled lookup challenges. AIR-level
-LogUp privacy is deferred.
+The hiding claim is relative to the public proof shape and the normalized
+LogUp sum disclosed for each AIR. The simulator receives these sums for the
+sampled lookup challenges. They can reveal information about the witness.
+Fiat–Shamir derives the challenges after the blinded main trace commitment
+and auxiliary grinding, so fresh masks and salts can change the challenges
+even for the same trace.
+
+An observable proving failure can also leak information. If the challenges
+make an active lookup denominator zero (a LogUp pole), the prover panics
+while constructing the auxiliary trace. Which messages are active and what
+they encode can depend on the witness. The transcript hiding argument does
+not cover this failure channel.
 
 For 29 queries, forming quotient values requires masked witness rows at each
 query and its successor and at `z, zω, zω²`. That is at most 58 base points and
