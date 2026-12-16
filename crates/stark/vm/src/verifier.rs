@@ -137,16 +137,14 @@ where
     VerifierInstance::new(config, statement, Some(preprocessed_commitment))?
         .verify(&proof, challenger)?;
 
-    let mut parameters = security::proof_security_parameters(
+    Ok(security::proof_security_parameters(
         config.pcs(),
         config.grinding(),
         u32::from(proof.log_capacity()),
         num_kernel_procedures,
         config.lmcs().alignment(),
         hash_fn,
-    );
-    parameters.blinded = proof.is_blinded();
-    Ok(parameters)
+    ))
 }
 
 /// Errors that can occur during low-level STARK proof verification.

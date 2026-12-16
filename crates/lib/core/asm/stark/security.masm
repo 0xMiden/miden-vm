@@ -329,13 +329,18 @@ const PROVEN_AIR_BASE_FP = 8159232
 const PROVEN_LOOKUP_BASE_FP = 8224768
 const LOG2_THREE_LOWER_FP = 103872
 const LOG2_TEN_UPPER_FP = 217706
+const LOG2_89_OVER_8_UPPER_FP = 227786
 const LOG2_CHORD_GAP_FP = 5641
 const LOG2_CHORD_OFFSET_FP = FP_ONE - LOG2_CHORD_GAP_FP
 const UDR_QUERY_RATE_FP = 54399
+const BLINDED_UDR_QUERY_RATE_FP = 53095
 const UDR_QUERY_CORRECTION_FP = 21011
 const OOD_CORRECTION_FP = 75640
 const LDR_QUERY_NUMERATOR_FP = 189097
 const LDR_QUERY_LIMIT_FP = 98304
+# ceil(log2(9/8) * FP_ONE / 2) and ceil(8 * log2(e) * FP_ONE / 9).
+const BLINDED_LDR_RATE_LOSS_FP = 5569
+const BLINDED_LDR_CORRECTION_FP = 84044
 
 #! Monotone upper bound on `log2(x) * FP_ONE` for `1 <= x <= 65536`: the chord across each
 #! octave, raised by its largest gap below log2 (5641/FP_ONE, at most 0.086 bits excess).
@@ -349,8 +354,8 @@ end
 
 #! Monotone lower bound on the LDR query round, from log2(1+1/(2m)) <= 2*log2(e)*a/(a^2-1)
 #! with a=4m+1, rounded up; the numerator fits u32 for m<=1000.
-#! Inputs: [m, queries, query_grinding_fp, ...]. Outputs: [query_fp, ...].
-proc proven_ldr_query(m: u32, queries: u32, query_grinding_fp: u32) -> u32
+#! Inputs: [m, queries, query_offset_fp, ...]. Outputs: [query_fp, ...].
+proc proven_ldr_query(m: u32, queries: u32, query_offset_fp: felt) -> u32
     mul.4 add.1
     dup mul.LDR_QUERY_NUMERATOR_FP sub.1
     swap dup mul sub.1 u32div add.1
@@ -358,8 +363,8 @@ proc proven_ldr_query(m: u32, queries: u32, query_grinding_fp: u32) -> u32
 end
 
 #! Evaluates a fixed LDR probe using precomputed U(2m+1) and per-query rate.
-#! Inputs: [rate,U,Q_left,B_left,E,G,queries,grinding,cap,...].
-#! Outputs: [Q_right,B_right,U,Q_left,B_left,E,G,queries,grinding,cap,...].
+#! Inputs: [rate,U,Q_left,B_left,E,G,queries,offset,cap,...].
+#! Outputs: [Q_right,B_right,U,Q_left,B_left,E,G,queries,offset,cap,...].
 proc proven_ldr_probe
     dup.4 dup.2 sub
     dup.6 dup.3 mul.3 sub u32min dup.9 u32min
@@ -367,8 +372,8 @@ proc proven_ldr_probe
 end
 
 #! Evaluates M=min(1000,H/2). The six possible endpoints have fixed log/query bounds.
-#! Inputs: [h,Q_left,B_left,E,G,queries,grinding,cap,...].
-#! Outputs: [Q_M,B_M,U_M,Q_left,B_left,E,G,queries,grinding,cap,...].
+#! Inputs: [h,Q_left,B_left,E,G,queries,offset,cap,...].
+#! Outputs: [Q_M,B_M,U_M,Q_left,B_left,E,G,queries,offset,cap,...].
 proc proven_ldr_endpoint
     dup u32gte.11
     if.true
@@ -400,15 +405,20 @@ proc proven_ldr_endpoint
 end
 
 #! Computes the proven security level: the better of the unique-decoding (UDR) and
-#! list-decoding (LDR) bounds for an ordinary proof's verified descriptor commitment.
+#! list-decoding (LDR) bounds for an ordinary or blinded proof's verified descriptor commitment.
 #! It assumes log blowup 3, log folding arity 2, final degree log 7, two OOD points,
 #! and a 125-bit challenge support, as in the native proven report.
 #!
 #! The caller must supply a successful verifier's digest. The same verifier guarantees and
 #! arithmetic bounds apply as for conjectured security, which supplies a cap K on both regimes.
 #! Within the envelope K is below the UDR composition, OOD, and folding terms, so UDR needs only
-#! its query and batching terms; reaching K or that batching bound skips LDR. LDR evaluates
+#! its query and batching terms. Reaching K or that batching bound skips LDR. LDR evaluates
 #! every round. Its composition, OOD, and lookup terms pay the list size `L+=(2m+1)*sqrt(2)`.
+#!
+#! Blinded proofs admit 9H/8 coefficients at trace height H and add one mask challenge.
+#! Both query bounds account for the two OOD openings on top of that larger dimension.
+#! The ordinary list size and exceptional-line count upper-bound the corresponding blinded
+#! losses, so both layouts share the same LDR search.
 #!
 #! LDR queries increase with m and every other term decreases. If M=min(1000,H/2) is
 #! query-bound it attains the LDR optimum; otherwise fixed probes bracket the crossing and a
@@ -424,31 +434,35 @@ end
 pub proc compute_proven_security_level(commitment: types::Digest) -> u32
     # Scratch occupies locals 0..25. The aligned descriptor fits in locals 28..64.
     locaddr.32 exec.open_descriptor
-    assertz.err="proven security is unsupported for blinded proofs"
-    dup push.0 exec.grade_conjectured_descriptor mul.FP_ONE loc_store.12
+    dup.1 dup.1 exec.grade_conjectured_descriptor mul.FP_ONE loc_store.12
+    # Grading validated the public layout. Retain the blinded flag below the descriptor.
+    eq.2 swap
+    # => [descriptor, blinded, ...]
     padw dup.4 add.NUM_COMPOSED_CONSTRAINTS_OFFSET mem_loadw_le
-    loc_store.1 drop loc_store.3
-    # => [width, descriptor, ...]
+    loc_store.1 drop dup.3 add loc_store.3
+    # => [width, descriptor, blinded, ...]
     dup.1 exec.load_lookup_inputs
-    # => [width, boundary_terms, fractions_per_row, log_height, descriptor, ...]
+    # => [width, boundary_terms, fractions_per_row, log_height, descriptor, blinded, ...]
 
     # Lookup before its list-size loss: 125.5 - U(A) - h - R, with the half bit from L+. It
     # exceeds U(2M+1)+1/2 by over four bits, so the list-scaled subtractions cannot underflow.
     add.2 dup.2 mul exec.proven_log2_upper movdn.3
     exec.lookup_boundary_correction
-    # => [R, log_height, U(A), ...]
+    # => [R, log_height, U(A), descriptor, blinded, ...]
     movup.2 add dup.1 mul.FP_ONE add
     push.PROVEN_LOOKUP_BASE_FP swap sub loc_store.2
     loc_store.7
     padw movup.4 mem_loadw_le
-    # => [num_queries, query_pow, deep_pow, folding_pow, ...]
-    # Retain the last input as a result slot at minimum stack depth.
-    loc_store.15 mul.FP_ONE loc_store.16 loc_store.10 dup loc_store.11
+    # => [num_queries, query_pow, deep_pow, folding_pow, blinded, ...]
+    loc_store.15 mul.FP_ONE loc_store.16 loc_store.10 loc_store.11
+    # => [blinded, ...]  The flag doubles as the result slot at minimum stack depth.
     loc_load.7 pow2 loc_store.17
 
-    # UDR: log2(16/9)-log2(1+2/(9H)) >= 54399/FP_ONE - 21011/(H*FP_ONE).
+    # UDR agreement is (9H+2)/(16H) or (73H+16)/(128H). The rate constants round
+    # log2(16/9) and log2(128/73) down. Since 16/73 < 2/9 the same correction covers both.
+    push.UDR_QUERY_RATE_FP.BLINDED_UDR_QUERY_RATE_FP dup.2 cdrop
     push.UDR_QUERY_CORRECTION_FP sub.1 loc_load.17 u32div add.1
-    push.UDR_QUERY_RATE_FP swap sub
+    sub
     loc_load.15 mul loc_load.16 add loc_load.12 u32min loc_store.19
     loc_load.3 neq.1
     if.true
@@ -464,9 +478,25 @@ pub proc compute_proven_security_level(commitment: types::Digest) -> u32
     loc_load.19 loc_load.12 eq
     loc_load.3 neq.1 loc_load.19 loc_load.18 eq and or
     if.false
-        # E combines composition, OOD, and lookup before their common list-size loss
-        # U(2m+1)+1/2. OOD bounds log2(10H+8), allowing degree nine and eight quotient chunks.
-        loc_load.7 mul.FP_ONE add.LOG2_TEN_UPPER_FP
+        # LDR agreement for blinded proofs is (1+1/(2m))*sqrt((9H/8+2)/(8H)).
+        # Relative to the ordinary probes, subtract at most log2(9/8)/2 + 8*log2(e)/(9H)
+        # per query. Fold this loss into the grinding offset once. The offset can be negative
+        # in the field. Both query helpers add it before any u32 operation on the result:
+        # even at H=64 the loss is at most 6883 Q16 units, below the smallest rate (83671).
+        dup
+        if.true
+            push.BLINDED_LDR_CORRECTION_FP sub.1 loc_load.17 u32div add.1
+            add.BLINDED_LDR_RATE_LOSS_FP loc_load.15 mul
+            loc_load.16 swap sub loc_store.16
+            push.LOG2_89_OVER_8_UPPER_FP
+        else
+            push.LOG2_TEN_UPPER_FP
+        end
+        # => [log_ood_coefficient, blinded, ...]
+        # E combines composition, OOD, and lookup before their common list-size loss.
+        # Degree nine gives 9*(H+1)+H-1 = 10H+8, or 9*(9H/8+1)+H-1 = 89H/8+8.
+        # Both dominate eight quotient chunks. The correction for +8 covers both.
+        loc_load.7 mul.FP_ONE add
         push.OOD_CORRECTION_FP sub.1 loc_load.17 u32div add.1 add
         loc_load.1 sub.1 loc_load.17 u32div u32gte.8
         if.true
@@ -497,7 +527,7 @@ pub proc compute_proven_security_level(commitment: types::Digest) -> u32
         # Q(M)<=B(M) gives Q(m)<=Q(M)<=B(M)<=B(m) for every m<=M, so M attains the optimum.
         loc_load.12 loc_load.16 loc_load.15 loc_load.14 loc_load.13
         push.0.0 loc_load.7 exec.proven_ldr_endpoint
-        # => [Q(M), B(M), U(2M+1), 0, 0, E, G, queries, grinding, K, ...]
+        # => [Q(M), B(M), U(2M+1), 0, 0, E, G, queries, offset, K, ...]
         dup dup.2 u32lte
         if.true
             u32min loc_load.19 u32max loc_store.19
@@ -507,7 +537,7 @@ pub proc compute_proven_security_level(commitment: types::Digest) -> u32
             # constants for U(7) and its rational query rate.
             movdn.9 movdn.9 movdn.9
             push.185865.83671 exec.proven_ldr_probe
-            # => [Q(3), B(3), U(7), 0, 0, E, G, queries, grinding, K, Q(M), B(M), U(2M+1), ...]
+            # => [Q(3), B(3), U(7), 0, 0, E, G, queries, offset, K, Q(M), B(M), U(2M+1), ...]
             dup dup.2 u32gte
             if.true
                 # Query >= nonquery at m=3: every later m has a weaker nonquery bound.
@@ -552,14 +582,14 @@ pub proc compute_proven_security_level(commitment: types::Digest) -> u32
                 u32shr.FP_SHIFT loc_store.19
                 loc_load.22 loc_load.20 u32min u32shr.FP_SHIFT loc_store.20
 
-                # Keep [lower, upper, U(2R+1), E, G, queries, query grinding] on the stack.
+                # Keep [lower, upper, U(2R+1), E, G, queries, offset] on the stack.
                 # Upper<=floor(B(3)), so E-T and G-T are nonnegative and budget>=U(7).
                 loc_load.16 loc_load.15 loc_load.14 loc_load.13 loc_load.23
                 loc_load.20 loc_load.19
                 dup dup.2 add add.1 u32div.2
                 dup.1 dup.3 u32lt
                 while.true
-                    # => [target_bits, lower, upper, U(2R+1), E, G, queries, grinding, ...]
+                    # => [target_bits, lower, upper, U(2R+1), E, G, queries, offset, ...]
                     dup mul.FP_ONE dup.5 swap sub
                     dup.1 mul.FP_ONE dup.7 swap sub u32div.3 u32min
                     dup.4 u32min

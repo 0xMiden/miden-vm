@@ -310,7 +310,6 @@ fn native_level_for_layout(descriptor: &SecurityDescriptor, blinded: bool) -> u6
         vm_metadata::COMMITMENT_ALIGNMENT,
         miden_core::proof::HashFunction::Eidos,
     );
-    params.blinded = blinded;
     params.protocol_params.num_queries = descriptor.num_queries as u32;
     params.protocol_params.query_pow_bits = descriptor.query_pow_bits as u32;
     params.protocol_params.lookup_pow_bits = descriptor.lookup_pow_bits as u32;
@@ -486,15 +485,21 @@ fn blinded_layout_accounts_for_rate_and_deep_mask() {
 }
 
 #[test]
-fn proven_estimator_rejects_the_blinded_layout() {
+fn proven_estimator_checks_layout_and_blinded_height() {
     let source = "
         use miden::core::stark::security
         begin
             exec.security::compute_proven_security_level
         end
     ";
-    let test = estimator_test(source, vm_security_descriptor(29, 16, 12, 4, 16, 0), 2, &[]);
-    expect_assert_error_code_from_msg!(test, "proven security is unsupported for blinded proofs");
+    for (layout, height, message) in [
+        (1, 16, "unsupported security descriptor layout"),
+        (2, 29, "blinded log trace height exceeds the estimator envelope"),
+    ] {
+        let fields = vm_security_descriptor(29, 17, 12, 4, height, 0);
+        let test = estimator_test(source, fields, layout, &[]);
+        expect_assert_error_code_from_msg!(test, message);
+    }
 }
 
 /// Exercises each branch used to compute the query and lookup terms.
@@ -1207,12 +1212,14 @@ fn proven_security_estimator_cycles_and_caller_state() {
     use miden_processor::ContextId;
 
     let caller_values = [91001, 91002, 91003, 91004];
-    let mut peak = 0;
-    for (queries, query_pow, deep_pow, folding_pow, height) in [
-        (27, 17, 12, 4, 20),
-        (150, 31, 0, 0, 29),
-        (27, 17, 12, 4, 6),
-        (150, 31, 31, 31, 29),
+    for (layout, queries, query_pow, deep_pow, folding_pow, height) in [
+        (0, 27, 17, 12, 4, 20),
+        (0, 150, 31, 0, 0, 29),
+        (0, 27, 17, 12, 4, 6),
+        (0, 150, 31, 31, 31, 29),
+        (2, 29, 17, 12, 4, 16),
+        (2, 29, 17, 12, 4, 6),
+        (2, 150, 31, 0, 0, 28),
     ] {
         let descriptor =
             vm_security_descriptor(queries, query_pow, deep_pow, folding_pow, height, 255);
@@ -1228,7 +1235,7 @@ fn proven_security_estimator_cycles_and_caller_state() {
                 end
             "
             );
-            let (output, _) = estimator_test(&source, descriptor, 0, &caller_values)
+            let (output, _) = estimator_test(&source, descriptor, layout, &caller_values)
                 .execute_for_output()
                 .expect("the security estimator must execute");
             let actual: Vec<u64> =
@@ -1243,21 +1250,26 @@ fn proven_security_estimator_cycles_and_caller_state() {
             };
             assert_eq!(read(1024), 123456);
             let cycles = read(1) - read(0);
-            // Includes clock overhead. These descriptors take the UDR or M-endpoint shortcut;
-            // the proven matrix bounds the full search.
-            peak = peak.max(cycles);
+            // Includes descriptor authentication and clock overhead. These cases take the
+            // UDR or M-endpoint shortcut. The proven matrix bounds the full search.
+            let budget = if layout == 2 { 1_750 } else { 1_700 };
             println!(
-                "{estimator}: h={height}, queries={queries}, pow=({query_pow},{deep_pow},{folding_pow}), level={}, cycles={cycles}",
+                "{estimator}: layout={layout}, h={height}, queries={queries}, pow=({query_pow},{deep_pow},{folding_pow}), level={}, cycles={cycles}",
                 actual[0]
             );
+            assert!(cycles < budget, "{estimator} shortcut took {cycles} cycles, layout {layout}");
         }
     }
-    assert!(peak < 1_600, "estimator shortcut took {peak} cycles");
 }
 
 /// Hardcoded MASM coefficients must be revisited when either recursive protocol changes.
 #[test]
 fn proven_estimator_protocol_assumptions_match_both_verifiers() {
+    let blinded = miden_air::vm::config::zk_pcs_params();
+    assert_eq!(blinded.extra_final_coefficients(), 16);
+    for log_height in 6..=28 {
+        assert_eq!(blinded.coefficient_bound(log_height), Some(9 << (log_height - 3)));
+    }
     let vm = miden_vm_stark::security::proof_security_parameters(
         &miden_air::vm::config::pcs_params(),
         &miden_air::vm::config::grinding(),

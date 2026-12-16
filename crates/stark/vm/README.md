@@ -51,9 +51,9 @@ remain outstanding. The hiding argument below covers Eidos. For each hash,
 both layouts use the same And8 setup root and query its leaves directly.
 Recursive advice uses tag 0 for ordinary Eidos proofs and tag 2 for blinded
 Eidos proofs with an empty deferred root. The recursive verifier authenticates the salts
-and quotient mask and commits to the verified layout in its security descriptor. The
-recursive conjectured estimator opens this commitment and grades the blinded FRI rate and
-extra DEEP batching term. Proven estimates are available only for the ordinary layout.
+and quotient mask and commits to the verified layout in its security descriptor.
+Both recursive estimators open this commitment and account for the larger FRI remainder
+and the extra DEEP batching challenge.
 
 ### Restricting the lifted relation to original blocks
 
@@ -120,10 +120,9 @@ The blinded VM binds 16 extra coefficients at the ordinary cap of 128.
 The verifier derives the ordinary terminal length from the public height and
 folding schedule. A final fold down to 64 coefficients halves the extra count
 to eight. The resulting 72 or 144 coefficients fill 18 or 36 Eidos blocks.
-The independent DEEP mask fills the resulting capacity. The security estimate
-charges the accepted rate of `9/64` and
-the extra DEEP batching challenge. With 29 queries and 17 bits of grinding, the query
-term is about 97.7 bits. Other terms can lower the overall estimate.
+The independent DEEP mask fills the resulting capacity. With a rate of `9/64`,
+29 queries and 17 bits of grinding, the conjectured query term is about 97.7 bits.
+Other terms can lower the overall estimate.
 
 Each AIR uses its ordinary `Dm` quotient grid and a power-of-two subset of
 one additional coset large enough to recover the overflow. Lower-degree AIRs
@@ -148,6 +147,31 @@ numerator. Before returning a blinded proof, the prover runs the native verifier
 locally. This checks the quotient identity at the transcript's random
 out-of-domain point. It provides probabilistic rejection of invalid witnesses
 without evaluating every constraint on every original trace row.
+
+### Proven soundness estimates for blinded proofs
+
+The [native estimator](../core/src/security.rs) grades both decoding regimes and takes
+the stronger complete bound. Let `H` be the lifted trace height, `N = 8H` the LDE size
+and `K = 9H/8` the initial coefficient count implied by the FRI remainder length.
+Opening each column at two points gives an expanded rate `r = (K + 2)/N`.
+
+- Unique decoding uses agreement `(1 + r)/2`.
+- List decoding uses agreement `(1 + 1/(2m)) sqrt(r)` for each candidate
+  `3 <= m <= min(1000, H/2)`, following [Haböck, Theorem 8](https://eprint.iacr.org/2022/1216.pdf#page=18).
+
+Both regimes charge the query round `-log2(agreement)` bits per query plus query grinding.
+
+The list size `(m + 1/2)/sqrt(r)` is bounded above by its ordinary counterpart
+`(m + 1/2) sqrt(8)`. Likewise, Plonky3's exceptional-line count for batching and folding
+is proportional to `N²/(K - 1)` at fixed `m`. Using `H` in place of `K` gives an upper
+bound at each fold because full folds divide both dimensions by the same arity.
+The independent challenge in `mask + scale * DEEP` adds one to the batching degree.
+
+For constraint degree `d` and `c` quotient chunks, the out-of-domain identity has degree
+at most `max(d(K + 1) + H - 1, cH + K + 1)`. The selectors and vanishing polynomial
+still use the physical trace height. The recursive estimator allows `d = 9` and `c = 8`
+and rounds conservatively to whole bits. At height `2^16` the blinded preset gives
+58 proven bits under the same hash and Fiat-Shamir assumptions as ordinary proofs.
 
 ### Transcript hiding under the accepted Eidos model
 
@@ -226,5 +250,3 @@ prover, add the caller CSPRNG's distinguishing advantage and the advantage of
 distinguishing ChaCha12 streams from independent random bytes across all tree
 keys, stream IDs, and output bytes used in the proofs under consideration.
 [Domain ceiling](../core/src/shape.rs)
-
-The masked profile's soundness grade remains conjectured.

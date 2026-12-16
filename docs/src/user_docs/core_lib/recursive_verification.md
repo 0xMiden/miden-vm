@@ -71,11 +71,12 @@ the supported layouts, grinding modes, and arithmetic bounds. It relies on the v
 set the FRI geometry, uniform schedule length, extra coefficient count, and padding. A caller-supplied
 digest alone cannot establish that a proof was verified.
 
-Layout 0 supports both estimators. For blinded MVM proofs (layout 2), use
-`compute_conjectured_security_level`, which accounts for the larger FRI remainder and the
-extra DEEP batching term. Calling the proven estimator on this layout fails.
+Both estimators accept ordinary proofs (layout 0) and blinded MVM proofs (layout 2).
+For blinded proofs they charge the larger FRI remainder and the extra DEEP batching term.
+The proven estimator also accounts for both openings in the blinded query rates and
+the higher degree of the out-of-domain identity.
 Check the returned bit count against your required minimum security target for each proof.
-For ordinary proofs, the proven estimator selects the stronger complete
+The proven estimator selects the stronger complete
 unique- or list-decoding bound, rounded conservatively to whole bits. It retains the hash and
 Fiat-Shamir assumptions, including Eidos pseudorandomness. Because the descriptor omits the
 quotient-chunk count, the MASM estimate conservatively uses the verifier's maximum of eight

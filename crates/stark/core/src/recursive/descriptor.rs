@@ -90,12 +90,17 @@ impl TryFrom<&ProofSecurityParameters> for SecurityDescriptor {
         let params = proof.protocol_params;
         check_protocol(&params).map_err(|_| Self::Error::UnsupportedProtocol)?;
 
+        // The transcript binds the extra count at the full cap even for a half-size remainder.
+        // Blinded quotient evaluation needs one more bit of two-adicity than the LDE.
+        let (layout, max_height) = match params.extra_final_coefficients {
+            0 => (ProofLayout::Ordinary, 29),
+            16 => (ProofLayout::Blinded, 28),
+            _ => return Err(Self::Error::UnsupportedLayout),
+        };
         let instance = proof.instance_shape;
         let log_max_height = instance.log_max_height;
         let air = proof.air_shape;
         // These assumptions are implicit in the recursive estimators and omitted on the wire.
-        // Blinded quotient evaluation needs one more bit of two-adicity than the LDE.
-        let max_height = 29 - u32::from(proof.blinded);
         if !(6..=max_height).contains(&log_max_height)
             || instance.field_bits != CHALLENGE_FIELD_BITS
             || instance.collision_resistance != COLLISION_RESISTANCE
@@ -105,14 +110,6 @@ impl TryFrom<&ProofSecurityParameters> for SecurityDescriptor {
         {
             return Err(Self::Error::UnsupportedShape);
         }
-
-        // The recursive verifier supports 128 ordinary or 144 blinded coefficients at
-        // the full cap. The transcript binds this choice even for a half-size remainder.
-        let layout = match (proof.blinded, params.extra_final_coefficients) {
-            (false, 0) => ProofLayout::Ordinary,
-            (true, 16) => ProofLayout::Blinded,
-            _ => return Err(Self::Error::UnsupportedLayout),
-        };
 
         Ok(Self {
             params,
@@ -148,7 +145,6 @@ mod tests {
             PcsGrinding::new(12, FoldingGrinding::uniform(4), 16).unwrap(),
         );
         ProofSecurityParameters {
-            blinded,
             protocol_params: protocol_params(&pcs, &grinding),
             instance_shape: InstanceShape {
                 log_max_height: height,
@@ -204,11 +200,7 @@ mod tests {
         let mut proof = base;
         proof.protocol_params.extra_final_coefficients = 15;
         check(proof, UnsupportedLayout);
-        check(ProofSecurityParameters { blinded: false, ..base }, UnsupportedLayout);
-        check(
-            ProofSecurityParameters { blinded: true, ..parameters(false, 16) },
-            UnsupportedLayout,
-        );
+        check(parameters(true, 29), UnsupportedShape);
         // Even schedules that fit in the record require an explicit-schedule verifier.
         for entries in [&[][..], &[4; 11], &[4; 12]] {
             let mut proof = base;

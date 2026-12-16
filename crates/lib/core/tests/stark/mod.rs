@@ -118,8 +118,11 @@ fn stark_verifier_e2f4_blinded() {
     assert_eq!(honest.proof_stream[PROOF_LAYOUT_OFFSET], 2);
 
     let native = miden_verifier::Verifier::new().verify(&claim, &proof).unwrap();
-    let descriptor = SecurityDescriptor::try_from(native.vm_security_parameters()).unwrap();
-    let expected_bits = native.vm_security_parameters().conjectured_security_level();
+    let parameters = native.vm_security_parameters();
+    let descriptor = SecurityDescriptor::try_from(parameters).unwrap();
+    let expected_bits = parameters.conjectured_security_level();
+    let proven_bits = parameters.proven_security_level();
+    assert_eq!(proven_bits, 58);
     let consumer = "
         use miden::core::sys
         use miden::core::sys::vm
@@ -127,6 +130,9 @@ fn stark_verifier_e2f4_blinded() {
         begin
             exec.vm::verify_proof
             mem_storew_le.0
+            dupw
+            exec.security::compute_proven_security_level
+            mem_store.4
             exec.security::compute_conjectured_security_level
             exec.sys::truncate_stack
         end
@@ -140,6 +146,7 @@ fn stark_verifier_e2f4_blinded() {
     );
     let (output, _) = test.execute_for_output().expect("valid blinded proof must verify and grade");
     assert_eq!(crate::helpers::read_memory_word(&output, 0), descriptor.commitment());
+    assert_eq!(crate::helpers::read_memory_felt(&output, 4), Felt::from_u32(proven_bits));
     assert_eq!(output.stack[0], Felt::from_u32(expected_bits));
     assert_eq!(output.stack.get_num_elements(5)[1..], [Felt::ZERO; WORD_SIZE]);
 

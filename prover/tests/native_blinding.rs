@@ -32,12 +32,11 @@ fn native_eidos_blinded_execution() {
     let outcome = verifier.verify(&claim, &proof).unwrap();
     let params = outcome.vm_security_parameters();
     assert!(outcome.is_complete());
-    assert!(params.blinded);
     assert_eq!(params.protocol_params.num_queries, 29);
     assert_eq!(params.protocol_params.extra_final_coefficients, 16);
     assert_eq!(params.instance_shape.log_max_height, 16);
     assert!(params.conjectured_security_level() >= 96);
-    assert_eq!(params.proven_security_level(), None);
+    assert_eq!(params.proven_security_level(), 58);
 
     let altered = |bytes| {
         ExecutionProof::new(
@@ -100,13 +99,12 @@ fn native_blinding_with_byte_hashes() {
         let outcome = Verifier::new().verify(&claim, &proof).unwrap();
         let params = outcome.vm_security_parameters();
         assert!(outcome.is_complete());
-        assert!(params.blinded);
         assert_eq!(params.hash_fn, hash);
         assert_eq!(params.protocol_params.num_queries, 29);
         assert_eq!(params.protocol_params.extra_final_coefficients, 16);
         assert_eq!(params.instance_shape.log_max_height, 16);
         assert!(params.conjectured_security_level() >= 96);
-        assert_eq!(params.proven_security_level(), None);
+        assert_eq!(params.proven_security_level(), 58);
     }
 }
 
@@ -124,7 +122,7 @@ fn blinded_vm_keeps_deferred_precompile_obligations() {
     assert!(matches!(proof.precompile(), PrecompileStatus::Deferred(_)));
     let verifier = Verifier::new();
     let outcome = verifier.verify(&claim, &proof).unwrap();
-    assert!(outcome.vm_security_parameters().blinded);
+    assert!(outcome.vm_security_parameters().protocol_params.is_blinded());
     assert!(!outcome.is_complete());
     assert_eq!(outcome.outstanding_precompile_root(), Some(proof.vm().precompile_root));
 
