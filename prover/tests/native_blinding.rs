@@ -58,26 +58,52 @@ fn native_eidos_blinded_execution() {
     bytes[1] += 1;
     assert!(verifier.verify(&claim, &altered(bytes)).is_err());
 
-    let (ordinary, _) = witness(7).witness.into_parts();
-    let (blinded, _) = witness(7).witness.into_parts();
-    let budget = miden_vm_stark::memory::budget_for(u64::MAX, true);
-    let ordinary = ordinary.build_trace(&prover.trace_budget()).unwrap();
-    let blinded = blinded.build_trace(&budget).unwrap();
-    let heights = ordinary.trace_len_summary().padded_heights();
+    let preflight = |budget| {
+        let (vm, _) = witness(7).witness.into_parts();
+        vm.build_trace(&budget)
+    };
+    let heights = preflight(prover.trace_budget()).unwrap().trace_len_summary().padded_heights();
+    let ordinary_peak = prover.trace_budget().prover_peak_bytes(&heights).unwrap();
+    let zk_peak = prover.zk_trace_budget().prover_peak_bytes(&heights).unwrap();
+    assert!(ordinary_peak < zk_peak);
+
+    // Both budgets admit the same trace at their respective peaks.
+    let ordinary_prover = prover.clone().with_max_prover_memory_bytes(ordinary_peak);
+    let zk_prover = prover.clone().with_max_prover_memory_bytes(zk_peak);
+    let ordinary = preflight(ordinary_prover.trace_budget()).unwrap();
+    let blinded = preflight(zk_prover.zk_trace_budget()).unwrap();
     assert_eq!(heights, blinded.trace_len_summary().padded_heights());
     assert_eq!(ordinary.into_air_matrices(), blinded.into_air_matrices());
-    let estimate = budget.prover_peak_bytes(&heights).unwrap();
-    let err = prover
-        .clone()
-        .with_max_prover_memory_bytes(estimate - 1)
-        .prove_zk(witness(7).witness, &mut rng)
-        .unwrap_err();
-    assert!(matches!(err, ProverError::TraceGeneration(
-        TraceGenerationError::ProverMemoryExceeded { estimated_bytes, budget_bytes },
-    ) if estimated_bytes == estimate && budget_bytes == estimate - 1));
+    let ordinary_proof = ordinary_prover.prove(witness(7).witness).unwrap();
+    assert_eq!(ordinary_proof.vm().proof.bytes()[0], 0);
 
-    // The witness and claim are identical. Only the RNG state advances.
-    let second_proof = prover.prove_zk(witness(7).witness, &mut rng).unwrap();
+    // At one byte below each peak, diagnostics and proving must report the same shortfall.
+    for (blinded, peak) in [(false, ordinary_peak), (true, zk_peak)] {
+        let limited = prover.clone().with_max_prover_memory_bytes(peak - 1);
+        let budget = if blinded {
+            limited.zk_trace_budget()
+        } else {
+            limited.trace_budget()
+        };
+        let result = if blinded {
+            limited.prove_zk(witness(7).witness, &mut rng)
+        } else {
+            limited.prove(witness(7).witness)
+        };
+        let Err(ProverError::TraceGeneration(err)) = result else {
+            panic!("expected a trace generation error at one byte below {peak}");
+        };
+        for err in [preflight(budget).unwrap_err(), err] {
+            assert!(matches!(
+                err,
+                TraceGenerationError::ProverMemoryExceeded { estimated_bytes, budget_bytes }
+                    if estimated_bytes == peak && budget_bytes == peak - 1
+            ));
+        }
+    }
+
+    // At the exact blinded limit, the same witness and claim give a fresh proof.
+    let second_proof = zk_prover.prove_zk(witness(7).witness, &mut rng).unwrap();
     assert_ne!(proof.vm().proof.bytes(), second_proof.vm().proof.bytes());
     assert!(verifier.verify(&claim, &second_proof).unwrap().is_complete());
 }

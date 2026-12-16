@@ -91,12 +91,21 @@ impl Prover {
         self.max_prover_memory_bytes
     }
 
-    /// Returns the canonical VM trace-building budget with this prover's configured byte limit.
+    /// Returns the VM trace budget for [`Self::prove`], [`Self::prove_full`] and
+    /// [`Self::prove_vm_witness`].
     ///
-    /// Pass it to [`VmWitness::build_trace`] to use the same budget when materializing a trace
-    /// for diagnostics.
+    /// Pass it to [`VmWitness::build_trace`] for diagnostics. Use [`Self::zk_trace_budget`]
+    /// to check whether a blinded proof fits the same byte limit.
     pub fn trace_budget(&self) -> VmTraceBudget {
         miden_vm_stark::memory::canonical_budget(self.max_prover_memory_bytes)
+    }
+
+    /// Returns the VM trace budget for [`Self::prove_zk`].
+    ///
+    /// Pass it to [`VmWitness::build_trace`] to account for the extra memory used by
+    /// trace repetition, masking and leaf salts under this prover's configured byte limit.
+    pub fn zk_trace_budget(&self) -> VmTraceBudget {
+        miden_vm_stark::memory::budget_for(self.max_prover_memory_bytes, true)
     }
 
     /// Sets the maximum modelled peak memory, in bytes, for proving a precompile witness.
@@ -225,14 +234,15 @@ impl Prover {
         witness: VmWitness,
         rng: Option<&mut dyn CryptoRng>,
     ) -> Result<VmProof, ProverError> {
-        let budget =
-            miden_vm_stark::memory::budget_for(self.max_prover_memory_bytes, rng.is_some());
-        let trace = witness.build_trace(&budget)?;
         match rng {
             Some(rng) => {
+                let trace = witness.build_trace(&self.zk_trace_budget())?;
                 miden_vm_stark::prover::prove_zk(trace, self.hash_fn, self.hash_lde_blocks, rng)
             },
-            None => miden_vm_stark::prover::prove(trace, self.hash_fn, self.hash_lde_blocks),
+            None => {
+                let trace = witness.build_trace(&self.trace_budget())?;
+                miden_vm_stark::prover::prove(trace, self.hash_fn, self.hash_lde_blocks)
+            },
         }
         .map_err(ProverError::VmProofGeneration)
     }
@@ -281,10 +291,15 @@ mod tests {
         let prover = Prover::new();
         assert_eq!(prover.max_prover_memory_bytes(), Prover::DEFAULT_MAX_PROVER_MEMORY_BYTES);
         assert_eq!(prover.trace_budget(), miden_vm_stark::memory::default_budget());
+        assert_eq!(
+            prover.zk_trace_budget(),
+            miden_vm_stark::memory::budget_for(Prover::DEFAULT_MAX_PROVER_MEMORY_BYTES, true)
+        );
 
         let prover = prover.with_max_prover_memory_bytes(1 << 20);
         assert_eq!(prover.max_prover_memory_bytes(), 1 << 20);
         assert_eq!(prover.trace_budget(), miden_vm_stark::memory::canonical_budget(1 << 20));
+        assert_eq!(prover.zk_trace_budget(), miden_vm_stark::memory::budget_for(1 << 20, true));
     }
 
     #[test]
