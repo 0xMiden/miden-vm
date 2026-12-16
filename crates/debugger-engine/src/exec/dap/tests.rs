@@ -275,7 +275,8 @@ fn dap_config_recorder_is_shared_with_the_executor() {
         StackInputs::new(&[]).unwrap(),
         AdviceInputs::default(),
         ExecutionOptions::default(),
-    );
+    )
+    .unwrap();
     executor.record_event_mutations().record(vec![]);
 
     assert_eq!(
@@ -283,6 +284,21 @@ fn dap_config_recorder_is_shared_with_the_executor() {
         1,
         "recording through the executor must be visible through the config handle"
     );
+}
+
+#[test]
+fn dap_rejects_invalid_advice_before_attach() {
+    let result = DapExecutor::new(
+        StackInputs::default(),
+        AdviceInputs::default(),
+        ExecutionOptions::default().with_max_advice_size_bytes(0),
+    );
+    assert!(matches!(
+        result.map_err(ExecutionError::into_kind),
+        Err(ProcessorError::Advice(
+            miden_processor::advice::AdviceError::SizeBudgetExceeded { .. }
+        ))
+    ));
 }
 
 #[test]

@@ -55,7 +55,7 @@ fn run_on_listener(config: Box<DebuggerConfig>, listener: TcpListener) -> Result
         })?;
     }
 
-    let executor = DapExecutor::new(inputs.inputs, inputs.advice_inputs, inputs.options);
+    let executor = DapExecutor::new(inputs.inputs, inputs.advice_inputs, inputs.options)?;
     executor
         .execute_on_listener(program, &mut host, listener)
         .map(|_| ())

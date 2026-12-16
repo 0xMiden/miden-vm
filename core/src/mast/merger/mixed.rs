@@ -5,13 +5,14 @@ use alloc::{
     vec::Vec,
 };
 
+use super::MergeNodeKey;
 use crate::{
     Word,
     advice::AdviceMap,
     mast::{
         DenseMastForestBuilder, ExecutableMastForest, ExternalNodeBuilder, MastForest,
         MastForestError, MastForestRead, MastForestRootMap, MastNode, MastNodeExt, MastNodeId,
-        SparseMastForest, StoredContentKey,
+        SparseMastForest,
     },
 };
 
@@ -116,11 +117,9 @@ pub(crate) struct MixedMastForestMerger<'forest> {
     node_maps: Vec<BTreeMap<MastNodeId, MastNodeId>>,
     root_maps: Vec<BTreeMap<MastNodeId, MastNodeId>>,
     opaque_by_digest: BTreeMap<Word, MastNodeId>,
-    full_by_content: BTreeMap<StoredContentKey<MastNodeId>, MastNodeId>,
+    full_by_key: BTreeMap<MergeNodeKey, MastNodeId>,
     non_external_by_digest: BTreeMap<Word, (usize, MastNodeId)>,
     external_by_digest: BTreeMap<Word, (usize, MastNodeId)>,
-    full_ids_by_digest: BTreeMap<Word, BTreeSet<MastNodeId>>,
-    resolved_digests: BTreeSet<Word>,
     visiting: BTreeSet<(usize, MastNodeId)>,
 }
 
@@ -202,9 +201,9 @@ impl<'forest> MixedMastForestMerger<'forest> {
                 .map_err(|((key, _), _)| MastForestError::AdviceMapKeyCollisionOnMerge(key))?;
             for (node_id, node) in forest.node_entries() {
                 if node.is_external() {
-                    external_by_digest.insert(node.digest(), (forest_idx, node_id));
+                    external_by_digest.entry(node.digest()).or_insert((forest_idx, node_id));
                 } else {
-                    non_external_by_digest.insert(node.digest(), (forest_idx, node_id));
+                    non_external_by_digest.entry(node.digest()).or_insert((forest_idx, node_id));
                 }
             }
         }
@@ -220,11 +219,9 @@ impl<'forest> MixedMastForestMerger<'forest> {
             node_maps: vec![BTreeMap::new(); count],
             root_maps: vec![BTreeMap::new(); count],
             opaque_by_digest: BTreeMap::new(),
-            full_by_content: BTreeMap::new(),
+            full_by_key: BTreeMap::new(),
             non_external_by_digest,
             external_by_digest,
-            full_ids_by_digest: BTreeMap::new(),
-            resolved_digests: BTreeSet::new(),
             visiting: BTreeSet::new(),
         })
     }
@@ -312,7 +309,6 @@ impl<'forest> MixedMastForestMerger<'forest> {
                         && let Some(&(replacement_forest, replacement_id)) =
                             self.non_external_by_digest.get(&node.digest())
                     {
-                        self.resolved_digests.insert(node.digest());
                         tasks.push(MergeTask::FinishReplacement {
                             forest_idx,
                             node_id,
@@ -364,7 +360,6 @@ impl<'forest> MixedMastForestMerger<'forest> {
                     let (replacement_forest, replacement_id) = self
                         .digest_replacement(&digest)
                         .ok_or(MastForestError::MissingNodeOnDenseMerge(node_id))?;
-                    self.resolved_digests.insert(digest);
                     tasks.push(MergeTask::FinishReplacement {
                         forest_idx,
                         node_id,
@@ -399,27 +394,23 @@ impl<'forest> MixedMastForestMerger<'forest> {
         node_id: MastNodeId,
         node: MastNode,
     ) -> Result<(), MastForestError> {
-        let builder = super::super::build_node_with_remapped_ids(
-            node_id,
-            node.clone(),
-            &self.builder_source,
-            &self.node_maps[forest_idx],
-        );
-        let remapped_node = builder.build_linked()?;
-        let content_key = StoredContentKey::from_node(&remapped_node, Some)
-            .expect("remapped child IDs are always available");
-        let merged_id = if let Some(&merged_id) = self.full_by_content.get(&content_key) {
+        let merge_key = MergeNodeKey::from_node(&node);
+        let merged_id = if let Some(&merged_id) = self.full_by_key.get(&merge_key) {
             merged_id
         } else {
+            let builder = super::super::build_node_with_remapped_ids(
+                node_id,
+                node,
+                &self.builder_source,
+                &self.node_maps[forest_idx],
+            );
+            let remapped_node = builder.build_linked()?;
             let merged_id =
                 self.builder.push_node(remapped_node.clone().to_builder(&self.builder_source))?;
             self.nodes.insert(merged_id, remapped_node);
-            self.full_by_content.insert(content_key, merged_id);
+            self.full_by_key.insert(merge_key, merged_id);
             merged_id
         };
-        if !node.is_external() {
-            self.full_ids_by_digest.entry(node.digest()).or_default().insert(merged_id);
-        }
         self.node_maps[forest_idx].insert(node_id, merged_id);
         self.visiting.remove(&(forest_idx, node_id));
         Ok(())
@@ -446,11 +437,6 @@ impl<'forest> MixedMastForestMerger<'forest> {
                     self.roots.push(merged_root);
                     self.builder.mark_root(merged_root);
                 }
-            }
-        }
-        for digest in &self.resolved_digests {
-            if self.full_ids_by_digest.get(digest).is_some_and(|values| values.len() > 1) {
-                return Err(MastForestError::ConflictingNodeDigestOnMerge(*digest));
             }
         }
         Ok(())

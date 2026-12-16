@@ -870,7 +870,7 @@ fn test_insert_batch_large_dataset() {
 
 #[test]
 fn test_flat_layout_index_zero_unused_in_instance() {
-    use crate::merkle::Eidos;
+    use crate::hash::eidos::Eidos;
 
     let storage = MemoryStorage::new();
     let mut smt = LargeSmt::<_>::new(storage).unwrap();
@@ -899,7 +899,7 @@ fn test_flat_layout_index_zero_unused_in_instance() {
 
 #[test]
 fn test_flat_layout_after_insertion() {
-    use crate::merkle::{Eidos, EmptySubtreeRoots};
+    use crate::{hash::eidos::Eidos, merkle::EmptySubtreeRoots};
 
     // Insert a value and verify the flat layout is updated correctly
     let storage = MemoryStorage::new();
@@ -935,7 +935,10 @@ fn test_flat_layout_after_insertion() {
 
 #[test]
 fn test_flat_layout_children_relationship() {
-    use crate::merkle::{Eidos, EmptySubtreeRoots, NodeIndex};
+    use crate::{
+        hash::eidos::Eidos,
+        merkle::{EmptySubtreeRoots, NodeIndex},
+    };
 
     // Insert multiple values and verify parent-child relationships in the flat layout
     let storage = MemoryStorage::new();
@@ -994,6 +997,37 @@ fn test_flat_layout_children_relationship() {
             );
         }
     }
+}
+
+#[test]
+fn memory_storage_removes_leaves_written_empty() {
+    use super::StorageUpdates;
+
+    let mut storage = MemoryStorage::new();
+    let word = Word::new([ONE; 4]);
+    let leaf = SmtLeaf::new_single(word, word);
+    let position = leaf.index().position();
+    let empty = SmtLeaf::new_empty(leaf.index());
+
+    storage.set_leaves([(position, leaf.clone())].into()).unwrap();
+    storage.set_leaves([(position, empty.clone())].into()).unwrap();
+    assert!(!storage.has_leaves().unwrap());
+
+    storage.set_leaves([(position, leaf)].into()).unwrap();
+    storage
+        .apply(StorageUpdates::from_parts([(position, Some(empty))].into(), [], -1, -1))
+        .unwrap();
+    assert!(!storage.has_leaves().unwrap());
+}
+
+#[test]
+fn load_rejects_leaves_without_top_subtree_roots() {
+    let mut storage = MemoryStorage::new();
+    let word = Word::new([ONE; 4]);
+    let leaf = SmtLeaf::new_single(word, word);
+    storage.set_leaves([(leaf.index().position(), leaf)].into()).unwrap();
+
+    assert!(matches!(LargeSmt::load(storage), Err(LargeSmtError::InconsistentStorage(_))));
 }
 
 /// Verifies that a snapshot produced by `MemoryStorage::reader()` returns correct top subtree

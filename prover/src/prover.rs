@@ -2,14 +2,12 @@ use alloc::vec::Vec;
 
 use miden_core::{
     Word,
-    deferred::PrecompileLimits,
+    deferred::{PrecompileLimits, PrecompileWitness},
     proof::{
         CompleteProof, ExecutionProof, HashFunction, PrecompileProof, PrecompileStatus, VmProof,
     },
 };
-use miden_processor::{
-    ExecutionWitness, PrecompileWitness, TraceGenerationError, VmWitness, trace::VmTraceBudget,
-};
+use miden_processor::{ExecutionWitness, TraceGenerationError, VmWitness, trace::VmTraceBudget};
 use miden_utils_diagnostics::Diagnostic;
 
 use crate::{PrecompileProvingError, VmProvingError};

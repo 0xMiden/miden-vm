@@ -1,6 +1,8 @@
+use miden_core::Felt;
+
 use super::{DOUBLE_WORD_SIZE, WORD_SIZE_FELT};
 use crate::{
-    Felt, MemoryError, ProcessorError,
+    MemoryError, ProcessorError,
     advice::AdviceError,
     processor::{
         AdviceProviderInterface, MemoryInterface, Processor, StackInterface, SystemInterface,

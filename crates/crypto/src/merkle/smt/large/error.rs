@@ -1,3 +1,5 @@
+use alloc::string::String;
+
 use thiserror::Error;
 
 use super::{MerkleError, StorageError};
@@ -32,6 +34,10 @@ pub enum LargeSmtError {
     /// existing storage.
     #[error("storage is not empty")]
     StorageNotEmpty,
+
+    /// The records returned by storage are inconsistent with one another.
+    #[error("inconsistent storage: {0}")]
+    InconsistentStorage(String),
 }
 
 /// The result type for use within the large SMT portion of the library.

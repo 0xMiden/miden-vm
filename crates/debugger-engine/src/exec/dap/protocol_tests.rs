@@ -59,7 +59,8 @@ impl Session {
             StackInputs::default(),
             AdviceInputs::default(),
             ExecutionOptions::default(),
-        );
+        )
+        .unwrap();
         executor.config = config;
         executor.event_recorder = Some(EventMutationRecorder::new());
         executor.forest_recorder = Some(MastForestRecorder::new());

@@ -1,16 +1,14 @@
 use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
 
-use miden_formatting::{
-    hex::ToHex,
-    prettier::{Document, PrettyPrint, const_text, text},
-};
-
-use super::{MastForestContributor, MastNodeContext, MastNodeExt};
+use super::{MastForestContributor, MastNodeExt};
+#[cfg(any(test, feature = "arbitrary"))]
+use crate::mast::MastForestError;
 use crate::{
     Felt, Word,
-    mast::{MastForest, MastForestError, MastNodeId},
-    utils::LookupByIdx,
+    mast::{MastForest, MastNodeId},
+    prettier::{Document, PrettyPrint, const_text, text},
+    utils::{LookupByIdx, ToHex},
 };
 
 // EXTERNAL NODE
@@ -138,14 +136,6 @@ impl ExternalNodeBuilder {
 }
 
 impl MastForestContributor for ExternalNodeBuilder {
-    fn fingerprint_for_node(
-        &self,
-        _context: &impl MastNodeContext,
-        _hash_by_node_id: &impl LookupByIdx<MastNodeId, Word>,
-    ) -> Result<Word, MastForestError> {
-        Ok(self.digest)
-    }
-
     fn remap_children(self, _remapping: &impl LookupByIdx<MastNodeId, MastNodeId>) -> Self {
         // ExternalNode has no children to remap, so return self unchanged
         self

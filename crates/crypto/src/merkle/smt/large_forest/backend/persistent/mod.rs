@@ -40,7 +40,6 @@ use alloc::{string::ToString, sync::Arc, vec::Vec};
 use core::ffi::c_int;
 use std::{collections::HashMap, mem};
 
-use miden_serde_utils::{Deserializable, DeserializationError, Serializable};
 use num::Integer;
 use rayon::prelude::*;
 use rocksdb as db;
@@ -79,6 +78,7 @@ use crate::{
             sort_removals_first,
         },
     },
+    utils::{Deserializable, DeserializationError, Serializable},
 };
 
 // TYPE ALIASES

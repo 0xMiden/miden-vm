@@ -46,4 +46,5 @@ toml = { workspace = true, features = ["std", "serde", "parse"] }
 workspace = true
 
 [package.metadata.cargo-shear]
-ignored = ["proptest", "serde_json"]
+# Diagnostic derives expand to paths in miden-utils-diagnostics.
+ignored = ["miden-utils-diagnostics", "proptest", "serde_json"]

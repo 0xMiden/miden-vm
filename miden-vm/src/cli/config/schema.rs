@@ -4,7 +4,7 @@ use std::{
 };
 
 use miden_assembly::diagnostics::Report;
-use miden_vm::HashFunction;
+use miden_core::proof::HashFunction;
 use serde::Deserialize;
 use toml::de::{DeTable, DeValue};
 

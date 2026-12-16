@@ -2,7 +2,8 @@ use alloc::string::String;
 
 use thiserror::Error;
 
-use super::{NodeIndex, Word, smt::MAX_LEAF_ENTRIES};
+use super::{NodeIndex, smt::MAX_LEAF_ENTRIES};
+use crate::Word;
 
 #[derive(Debug, Error)]
 pub enum MerkleError {
@@ -58,8 +59,9 @@ impl From<crate::merkle::smt::LargeSmtError> for MerkleError {
                     actual_root: actual,
                 }
             },
-            crate::merkle::smt::LargeSmtError::StorageNotEmpty => {
-                MerkleError::InternalError("storage is not empty".into())
+            crate::merkle::smt::LargeSmtError::StorageNotEmpty
+            | crate::merkle::smt::LargeSmtError::InconsistentStorage(_) => {
+                MerkleError::InternalError(err.to_string())
             },
         }
     }

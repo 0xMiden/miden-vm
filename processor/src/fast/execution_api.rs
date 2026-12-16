@@ -11,16 +11,17 @@ use miden_mast_package::debug_info::{
 };
 
 use super::{
-    FastProcessor, NoopTracer,
+    NoopTracer,
     external::load_error_with_context,
     step::{BreakReason, NeverStopper, ResumeContext, ResumeOutcome, StepStopper},
 };
 use crate::{
-    ExecutionError, ExecutionOutput, Host, LoadedMastForest, ProcessorError, SourceContextError,
+    Continuation, ExecutionError, ExecutionOutput, FastProcessor, Host, LoadedMastForest,
+    PackageSourceDebugContext, ProcessorError, SourceContextError, SourceInlineCallContext,
     Stopper, SyncHost,
     advice::AdviceError,
-    continuation_stack::{Continuation, ContinuationStack, SourceInlineCallContext},
-    errors::{OperationError, PackageSourceDebugContext},
+    continuation_stack::ContinuationStack,
+    errors::OperationError,
     execution::{
         InternalBreakReason, ResolvedMastForest, callee_source_node_id, execute_impl,
         finish_emit_op_execution, finish_load_mast_forest_from_dyn_start,

@@ -9,8 +9,8 @@ use miden_core::{
 };
 
 use crate::{
-    AceError, ContextId, ProcessorError,
-    continuation_stack::{Continuation, ContinuationStack},
+    AceError, ContextId, Continuation, ProcessorError,
+    continuation_stack::ContinuationStack,
     trace::{chiplets::CircuitEvaluation, utils::split_u32_into_u16},
 };
 

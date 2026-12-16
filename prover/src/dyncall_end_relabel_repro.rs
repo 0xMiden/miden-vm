@@ -14,8 +14,8 @@
 use alloc::vec;
 
 use miden_air_definitions::vm::trace::RowIndex;
-use miden_core::{Felt, Word, operations::opcodes, utils::RowMajorMatrix};
-use miden_processor::{DefaultHost, Processor, StackInputs, WitnessOutput};
+use miden_core::{Felt, Word, operations::opcodes, program::StackInputs, utils::RowMajorMatrix};
+use miden_processor::{DefaultHost, Processor, WitnessOutput};
 
 use crate::repro_harness::{ReproTrace, core_row_mut};
 

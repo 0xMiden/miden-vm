@@ -353,15 +353,17 @@ impl Debug for TraceHandlerRegistry {
 mod tests {
     use alloc::{sync::Arc, vec::Vec};
 
-    use miden_core::events::{EventId, EventName, SystemEvent};
+    use miden_core::{
+        events::{EventId, EventName, SystemEvent},
+        program::StackInputs,
+    };
 
     use super::{
         EventError, EventHandler, EventHandlerRegistry, NoopEventHandler, TraceError, TraceHandler,
         TraceHandlerRegistry,
     };
     use crate::{
-        BaseHost, DefaultHost, FastProcessor, HostError, ProcessorState, StackInputs,
-        advice::AdviceMutation,
+        BaseHost, DefaultHost, FastProcessor, HostError, ProcessorState, advice::AdviceMutation,
     };
 
     #[derive(Debug, thiserror::Error)]
