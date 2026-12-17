@@ -1,7 +1,7 @@
 //! Deferred node model: frames, payloads, shapes, and content-addressed digests.
 
 use alloc::{sync::Arc, vec::Vec};
-use core::mem::size_of;
+use core::{fmt, mem::size_of};
 
 use miden_crypto::hash::eidos::{EidosDomain, EidosFrame};
 
@@ -39,10 +39,13 @@ pub const TRUE_DIGEST: Digest = Word::new([ZERO; 4]);
 ///
 /// The representation is private: external precompiles can inspect payloads through accessors, but
 /// cannot fabricate framework TRUE, empty data, or unchecked structural payloads.
+///
+/// `Debug` omits the contents of data chunks, which can include private hash inputs. It shows
+/// the chunk count for data and the child digests for joins and pair lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Payload(PayloadRepr);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum PayloadRepr {
     /// The framework TRUE sentinel; carries no data.
     True,
@@ -52,6 +55,19 @@ enum PayloadRepr {
     Join(DataChunk),
     /// Non-empty structural digest pairs, stored as chunks `lhs || rhs`.
     PairList(Arc<[DataChunk]>),
+}
+
+impl fmt::Debug for PayloadRepr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::True => f.write_str("True"),
+            Self::Data(chunks) => {
+                f.debug_tuple("Data").field(&format_args!("[..; {}]", chunks.len())).finish()
+            },
+            Self::Join(chunk) => f.debug_tuple("Join").field(chunk).finish(),
+            Self::PairList(chunks) => f.debug_tuple("PairList").field(chunks).finish(),
+        }
+    }
 }
 
 impl Payload {
