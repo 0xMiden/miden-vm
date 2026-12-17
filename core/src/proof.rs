@@ -28,17 +28,17 @@ const COMPLETE_PROOF_DISCRIMINANT: u8 = 1;
 
 /// The recursive VM verifier root declared by proofs from the current prover.
 pub const CURRENT_VM_VERIFIER_ROOT: Word = Word::new([
-    crate::Felt::new_unchecked(9133030617430510086),
-    crate::Felt::new_unchecked(2479914479789479265),
-    crate::Felt::new_unchecked(4046049116888243927),
-    crate::Felt::new_unchecked(3025444796954950540),
+    crate::Felt::new_unchecked(7938397565965117443),
+    crate::Felt::new_unchecked(5451418043932131489),
+    crate::Felt::new_unchecked(6835822015492855239),
+    crate::Felt::new_unchecked(1808585929638516983),
 ]);
 /// The recursive precompile verifier root declared by proofs from the current prover.
 pub const CURRENT_PVM_VERIFIER_ROOT: Word = Word::new([
-    crate::Felt::new_unchecked(7618469549229121467),
-    crate::Felt::new_unchecked(4527941346896491194),
-    crate::Felt::new_unchecked(2640794334024202917),
-    crate::Felt::new_unchecked(1787293374545982068),
+    crate::Felt::new_unchecked(6180199761635665615),
+    crate::Felt::new_unchecked(3829207580338407148),
+    crate::Felt::new_unchecked(1076779222886324118),
+    crate::Felt::new_unchecked(7992754693469781487),
 ]);
 
 // HASH FUNCTION
