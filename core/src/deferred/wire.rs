@@ -11,6 +11,7 @@ use alloc::{
     sync::Arc,
     vec::Vec,
 };
+use core::fmt;
 
 use miden_crypto::hash::eidos::{EidosDomain, EidosFrame};
 
@@ -67,7 +68,10 @@ fn reserve_wire_payload(
 /// Wire index 0 is implicit TRUE. `entries[i]` has wire index `i + 1`. Preparation requires
 /// structural children to reference `TRUE_INDEX` or an earlier entry. Pair-list pairs store
 /// structural child references in payload order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Debug` shows frames, child references and data chunk counts. It omits the contents of
+/// data chunks, which can include private hash inputs.
+#[derive(Clone, PartialEq, Eq)]
 pub enum WireEntry {
     /// Raw data payload interpreted by the frame's precompile.
     ///
@@ -84,6 +88,27 @@ pub enum WireEntry {
         frame: EidosFrame,
         pairs: Vec<(u32, u32)>,
     },
+}
+
+impl fmt::Debug for WireEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Data { frame, chunks } => f
+                .debug_struct("Data")
+                .field("frame", frame)
+                .field("chunks", &format_args!("[..; {}]", chunks.len()))
+                .finish(),
+            Self::Join { frame, lhs, rhs } => f
+                .debug_struct("Join")
+                .field("frame", frame)
+                .field("lhs", lhs)
+                .field("rhs", rhs)
+                .finish(),
+            Self::PairList { frame, pairs } => {
+                f.debug_struct("PairList").field("frame", frame).field("pairs", pairs).finish()
+            },
+        }
+    }
 }
 
 impl WireEntry {
@@ -924,6 +949,56 @@ mod tests {
                 max,
             })) if actual == expected_elements && max == expected_elements - 1
         ));
+    }
+
+    #[test]
+    fn debug_omits_data_in_nodes_and_both_witness_forms() {
+        let secret = felts(0x5ec2_e700_0000_0000);
+        let data = Node::chunks(alloc::vec![secret, secret]).unwrap();
+        let mut state = DeferredState::default();
+        let root = state.register(data.clone()).unwrap();
+        let portable = state.witness_for(root, &framework_limits()).unwrap();
+        let prepared = prepare_framework(portable.clone()).unwrap();
+
+        for output in [
+            format!("{data:?}"),
+            format!("{data:#?}"),
+            format!("{portable:?}"),
+            format!("{portable:#?}"),
+            format!("{prepared:?}"),
+            format!("{prepared:#?}"),
+        ] {
+            assert!(output.contains("[..; 2]"), "{output}");
+            assert!(secret.iter().all(|felt| !output.contains(&format!("{felt:?}"))), "{output}");
+        }
+    }
+
+    #[test]
+    fn debug_keeps_frames_and_child_references() {
+        let data = Node::value(frame(1), felts(10)).unwrap();
+        let join = Node::join(frame(2), data.digest(), TRUE_DIGEST).unwrap();
+        let join_output = format!("{join:?}");
+        assert!(data.digest().iter().all(|felt| join_output.contains(&format!("{felt:?}"))));
+        let portable = PrecompileWitness::from_entries(alloc::vec![
+            WireEntry::Data {
+                frame: frame(1),
+                chunks: alloc::vec![felts(10)]
+            },
+            WireEntry::Join { frame: frame(2), lhs: 1, rhs: 0 },
+            WireEntry::PairList {
+                frame: frame(3),
+                pairs: alloc::vec![(1, 2)]
+            },
+        ])
+        .unwrap();
+        let output = format!("{portable:?}");
+        for shown in [
+            format!("Data {{ frame: {:?}, chunks: [..; 1] }}", frame(1)),
+            format!("Join {{ frame: {:?}, lhs: 1, rhs: 0 }}", frame(2)),
+            format!("PairList {{ frame: {:?}, pairs: [(1, 2)] }}", frame(3)),
+        ] {
+            assert!(output.contains(&shown), "{output}");
+        }
     }
 
     #[test]
