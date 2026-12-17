@@ -20,6 +20,47 @@ The module exposes the following procedures:
 | --------- | ----------- |
 | `verify` | Verifies a signature against a public-key commitment and a message word. Signature advice supplies the expanded key, shifted signature polynomial, claimed product, and nonce.<br /><br />It checks the public-key commitment, a probabilistic polynomial-product identity, and the signature norm bound.<br /><br />Stack inputs: `[PK, MSG, ...]`<br />Advice stack inputs: `[SIGNATURE]`<br />Outputs: `[...]`<br /><br />`PK` is the Eidos Falcon public-key commitment returned by `PublicKey::to_commitment()`, and `MSG` is the message word. |
 
+## ML-DSA
+
+The modules `ml_dsa_44`, `ml_dsa_65` and `ml_dsa_87` verify FIPS 204 signatures over a
+message word with empty context. Encode each of the four field elements as eight little-endian
+bytes, then concatenate them in word order to form the message. The signature encoding and
+verification algorithm follow [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final).
+
+Rust wallets with access to system randomness can generate a key with
+`miden_crypto::dsa::ml_dsa::SigningKey::<MlDsa44>::new()` and sign a word with `sign(message)`.
+In browser and `no_std` builds, supply a cryptographic RNG through `with_rng` and
+`sign_with_rng`. A wallet that uses another signing provider can supply the raw FIPS 204
+public-key and signature encodings for the same parameter set.
+
+At key registration, the issuer calls `miden_core_lib::dsa::ml_dsa::PreparedPublicKey::new`
+with the parameter set and the public-key bytes from `public_key().to_bytes()`, then
+registers the resulting key's `to_commitment()`. The commitment binds the expanded coefficient
+rows and the public-key hash `tr = SHAKE256(pk, 64)`. The VM authenticates the advice against
+this commitment. It relies on the issuer to prepare the rows and `tr` from the intended public key.
+
+For either entry point, place `[PK_COMM, MSG, ...]` on the operand stack and use
+`PreparedPublicKey::encode_signature` with the message word and `signature.to_bytes()` to
+prepare the advice. The verifier checks the response bounds and polynomial row identities at
+an extension-field point derived from the Eidos transcript. It applies the hints and checks
+the resulting commitment against the challenge seed. It rejects the signature if SampleInBall
+needs more than 272 bytes of SHAKE256 output.
+
+| Procedure | Output | Hash obligations |
+|-----------|--------|------------------|
+| `verify` | `[...]` | Appends the signature's hash-claim root to the current deferred root. |
+| `verify_with_root` | `[ROOT, ...]` | Returns the hash-claim root without logging it. |
+
+The root joins three SHAKE256 claims in call order. They compute the message digest from
+`tr || 0x00 || 0x00 || MSG`, expand the signature's challenge seed for sampling, and hash the
+message digest together with the encoded high parts of the commitment. Anyone who receives
+the raw deferred witness can read `tr` and the signed message.
+
+With `verify_with_root`, log `ROOT` directly or include it in a logged statement that
+contributes to the final deferred root. Native verification of a deferred proof evaluates
+the claims reachable from that root and reports it as outstanding. Settling the three claims
+in a complete proof requires a precompile STARK with SHAKE256 support.
+
 ## Ed25519 SHA512
 
 Module `miden::core::crypto::dsa::eddsa_25519_sha512` verifies ordinary Ed25519 signatures. It proves

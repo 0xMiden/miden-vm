@@ -13,8 +13,8 @@ mod math;
 
 pub use codec::{chunks_to_bytes_exact, n_chunks};
 pub use hash::{
-    HashFunction, HashPrecompile, keccak256::Keccak256Precompile, sha256::Sha256Precompile,
-    sha512::Sha512Precompile,
+    HashFunction, HashPrecompile, fips202, keccak256::Keccak256Precompile,
+    sha256::Sha256Precompile, sha512::Sha512Precompile,
 };
 pub use math::{
     curve::{
@@ -67,8 +67,8 @@ const DEFAULT_MAX_ELEMENTS: u64 = 1_048_576;
 const DEFAULT_MAX_UINT_OPERATIONS: u64 = 4_096;
 const DEFAULT_MAX_CURVE_OPERATIONS: u64 = 512;
 const DEFAULT_MAX_HASH_CALLS: u64 = 256;
-const DEFAULT_MAX_HASH_INPUT_BYTES: u32 = 128 * 1024;
-const DEFAULT_MAX_TOTAL_HASH_INPUT_BYTES: u64 = 256 * 1024;
+const DEFAULT_MAX_HASH_WORK_BYTES: u32 = 128 * 1024;
+const DEFAULT_MAX_TOTAL_HASH_WORK_BYTES: u64 = 256 * 1024;
 const DEFAULT_MAX_MSM_CALLS: u64 = 64;
 
 // Uint and non-MSM curve operations each declare one unit of work.
@@ -112,8 +112,8 @@ fn default_precompile_limits() -> PrecompileLimits {
             HASH_WORK,
             WorkLimit {
                 max_count: DEFAULT_MAX_HASH_CALLS,
-                max_total_size: DEFAULT_MAX_TOTAL_HASH_INPUT_BYTES,
-                max_size: DEFAULT_MAX_HASH_INPUT_BYTES,
+                max_total_size: DEFAULT_MAX_TOTAL_HASH_WORK_BYTES,
+                max_size: DEFAULT_MAX_HASH_WORK_BYTES,
             },
         )
         .with_class(
@@ -135,6 +135,7 @@ fn default_precompile_limits() -> PrecompileLimits {
 /// cached/shared registry for default processor initialization.
 pub fn registry() -> PrecompileRegistry {
     PrecompileRegistry::new()
+        .with_precompile(fips202::Shake256Precompile)
         .with_precompile(Keccak256Precompile::default())
         .with_precompile(Sha512Precompile::default())
         .with_precompile(Sha256Precompile::default())
@@ -231,7 +232,7 @@ mod tests {
                         HASH_WORK,
                         WorkLimit {
                             max_count: DEFAULT_MAX_HASH_CALLS,
-                            max_total_size: DEFAULT_MAX_TOTAL_HASH_INPUT_BYTES,
+                            max_total_size: DEFAULT_MAX_TOTAL_HASH_WORK_BYTES,
                             max_size: size,
                         },
                     ))

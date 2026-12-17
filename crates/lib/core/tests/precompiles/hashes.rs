@@ -513,3 +513,99 @@ fn cycle_hash_mem_source(module: &str, proc: &str, input: &[u8]) -> String {
         proc = proc,
     )
 }
+
+#[test]
+fn shake256_wrapper_handles_empty_and_partial_segments() {
+    for (input_len, output_len) in [(0, 0), (0, 1), (31, 33), (32, 136), (137, 272)] {
+        let data: Vec<u8> = (0..input_len).map(|i| i as u8).collect();
+        let input = masm_store_felts(&bytes_to_packed_u32_elements(&data), IN_PTR);
+        let program = format!(
+            "begin {input} push.{output_len}.{input_len}.{IN_PTR}
+            exec.::miden::core::precompiles::hashes::fips202::shake256_with_root
+            exec.::miden::core::precompiles::log_deferred end"
+        );
+        let execution = run_precompile_program(&program).unwrap();
+        let out_ptr = IN_PTR + 8 * miden_precompiles::n_chunks(input_len).get();
+        let out_felts = 8 * miden_precompiles::n_chunks(output_len).get() as usize;
+        let digest = miden_precompiles::fips202::shake256(&data, output_len as usize);
+        let mut expected = bytes_to_packed_u32_elements(&digest);
+        expected.resize(out_felts, Felt::ZERO);
+        assert_eq!(read_memory_felts(&execution, out_ptr, out_felts), expected);
+        assert_precompile_witness_round_trips(&execution);
+    }
+}
+
+#[test]
+fn shake256_handler_rejects_invalid_buffers() {
+    use miden_precompiles::fips202::MAX_SEGMENT_BYTES;
+    use miden_processor::ExecutionOptions;
+
+    let last_aligned = u32::MAX - 3;
+    let too_long = MAX_SEGMENT_BYTES + 1;
+    let limit = ExecutionOptions::DEFAULT_MAX_HASH_LEN_BYTES as u32;
+    for (ptr, input, output, cause) in [
+        (1, 1, 1, "address 1 is not word-aligned"),
+        (last_aligned, 1, 1, &format!("start: {last_aligned}, padded length: 16 felts")),
+        (0, too_long, 0, "SHAKE256 segment length"),
+        (0, 0, too_long, "SHAKE256 segment length"),
+        (0, 1, limit, "SHAKE256 hash work limit"),
+    ] {
+        let program = format!(
+            "begin push.{output}.{input}.{ptr}
+            exec.::miden::core::precompiles::hashes::fips202::shake256_with_root dropw end"
+        );
+        let err = run_precompile_program(&program).expect_err("invalid SHAKE256 buffer");
+        assert_shake256_event_error(&err, cause);
+    }
+}
+
+#[test]
+fn shake256_limits_charge_the_requested_output_before_padding() {
+    use miden_core::deferred::{
+        PrecompileError, PrecompileLimitError, PreparationError, WorkLimit,
+    };
+    use miden_precompiles::{HASH_WORK, default_verification_precompile_limits, registry};
+    use miden_processor::ExecutionOptions;
+
+    // The ML-DSA-44 sampler absorbs 32 bytes and requests two 136-byte rate blocks.
+    let source = "begin push.272.32.128
+        exec.::miden::core::precompiles::hashes::fips202::shake256_with_root
+        exec.::miden::core::precompiles::log_deferred end";
+    let (program, ..) = build_test!(source, &[]).compile().unwrap();
+    let run = |limit| {
+        let options = ExecutionOptions::default().with_max_hash_len_bytes(limit);
+        let mut host = DefaultHost::default().with_library(&CoreLibrary::default()).unwrap();
+        Processor::new(&program).with_options(options).execute().run_sync(&mut host)
+    };
+    let err = run(303).expect_err("input and output require 304 bytes");
+    assert_shake256_event_error(
+        &err,
+        "hash work limit of 303 bytes exceeded (input: 32 B, output: 272 B)",
+    );
+    let witness = run(304).unwrap().precompile_witness.unwrap();
+    let limits = |max_size| {
+        let limit = WorkLimit {
+            max_count: 1,
+            max_total_size: 304,
+            max_size,
+        };
+        default_verification_precompile_limits().with_class(HASH_WORK, limit)
+    };
+    assert!(matches!(
+        witness.clone().prepare(Arc::new(registry()), &limits(303)),
+        Err(PreparationError::Precompile(PrecompileError::Limit(
+            PrecompileLimitError::ItemSize { actual: 304, max: 303, .. }
+        )))
+    ));
+    witness.prepare(Arc::new(registry()), &limits(304)).unwrap().evaluate().unwrap();
+}
+
+fn assert_shake256_event_error(err: &ExecutionError, cause: &str) {
+    use miden_core_lib::handlers::precompiles::fips202::SHAKE256_EVENT_NAME;
+
+    let ProcessorError::Event { event_id, source, .. } = err.kind() else {
+        panic!("expected a SHAKE256 event error, got {err:?}");
+    };
+    assert_eq!(*event_id, SHAKE256_EVENT_NAME.to_event_id());
+    assert!(source.to_string().contains(cause), "expected {cause:?}, got {source}");
+}

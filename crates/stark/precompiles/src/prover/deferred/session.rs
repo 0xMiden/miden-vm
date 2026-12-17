@@ -703,7 +703,7 @@ impl WitnessImporter {
                 },
             };
         }
-        unreachable!("preparation uses the built-in registry")
+        Err(self.invalid("deferred operation is not supported by the precompile STARK"))
     }
     fn msm_from_terms(
         &mut self,

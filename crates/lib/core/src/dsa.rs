@@ -11,6 +11,9 @@
 //! - [`ecdsa_p256_sha256`]: ECDSA over P-256 with SHA-256 hashing
 //! - [`eddsa_25519_sha512`]: Ed25519 with SHA-512 hashing
 //! - [`falcon512_eidos`]: Falcon-512 with the native VM hash
+//! - [`ml_dsa`]: prepared keys and verification advice for ML-DSA-44, ML-DSA-65 and ML-DSA-87
+
+pub mod ml_dsa;
 
 // ECDSA K256 KECCAK
 // ================================================================================================

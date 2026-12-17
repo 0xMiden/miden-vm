@@ -171,7 +171,7 @@ it sets a ceiling of zero. Missing fields inherit defaults. Unknown keys, unsupp
 | `execution.expected-cycles` | 64 | Expected cycle count. The processor rounds up to a power of two, with a minimum of 64. It validates the result against `max-cycles` and stores it in the serialized execution options. |
 | `execution.core-trace-fragment-size` | 4,096 | Cycles in each core trace fragment. Must be positive. |
 | `execution.max-advice-size-bytes` | 16 MiB | Combined logical size of the advice stack, advice map and Merkle store. |
-| `execution.max-hash-input-bytes` | 1 MiB | Input bytes for one guest hash invocation. Deferred hash work also obeys the precompile policy below. |
+| `execution.max-hash-input-bytes` | 1 MiB | Bytes per guest hash invocation. Fixed-output hashes count input bytes. SHAKE256 counts input plus requested output bytes. Deferred hash work also obeys the precompile policy below. |
 | `execution.max-num-continuations` | 65,536 | Entries on the execution continuation stack. |
 | `execution.max-stack-depth` | 6,615 | Operand-stack elements across the active and suspended contexts. Minimum 16. |
 | `execution.max-memory-elements` | 268,435,456 | Field elements in processor memory, rounded up to a whole number of four-element words. |
@@ -202,7 +202,7 @@ sizes fit in `u64`. Per-operation sizes fit in `u32`.
 
 | Class under each policy | Size unit | Default `max-count` | Default `max-total-size` | Default `max-size` |
 | --- | --- | ---: | ---: | ---: |
-| `hash` | Input bytes | 256 | 256 KiB | 128 KiB |
+| `hash` | Input bytes for fixed-output hashes, input plus output bytes for SHAKE256 | 256 | 256 KiB | 128 KiB |
 | `msm` | Terms | 64 | 256 | 32 |
 | `uint` | Fixed-size operation units | 4,096 | 4,096 | 1 |
 | `curve` | Fixed-size operation units | 512 | 512 | 1 |
