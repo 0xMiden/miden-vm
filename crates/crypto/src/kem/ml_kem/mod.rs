@@ -26,11 +26,9 @@ mod eidos;
 use alloc::vec::Vec;
 use core::fmt;
 
-#[cfg(any(test, feature = "testing"))]
-use ml_kem::B32;
-use ml_kem::{Decapsulate, KeyExport};
 #[cfg(any(test, feature = "testing", feature = "ml-kem-components"))]
-use ml_kem::{Fips202, HashSuite};
+use ml_kem::{B32, Fips202, HashSuite};
+use ml_kem::{Decapsulate, KeyExport};
 use rand::CryptoRng;
 use thiserror::Error;
 
@@ -158,7 +156,7 @@ impl Suite {
     ///
     /// Keep both outputs secret. With the public key and ciphertext, the PRF seed `r`
     /// suffices to recover `m` and derive `K`.
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(any(test, feature = "testing", feature = "ml-kem-components"))]
     pub fn g(
         self,
         message: &[u8; MESSAGE_LEN],
@@ -174,7 +172,7 @@ impl Suite {
 
     /// Fills `output` with the PRF stream for `seed || nonce`. For FIPS 203 sampling, pass a
     /// buffer of `64 * eta` bytes.
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(any(test, feature = "testing", feature = "ml-kem-components"))]
     pub fn prf(self, seed: &[u8; 32], nonce: u8, output: &mut [u8]) {
         let seed = Zeroizing::new(B32::from(*seed));
         match self {
@@ -365,10 +363,24 @@ impl EncapsulationKey {
     pub fn for_each_encryption_sample(
         &self,
         message: &[u8; MESSAGE_LEN],
-        visit: impl FnMut(&[u8], &[u16; 256]),
+        mut visit: impl FnMut(&[u8], &[u16; 256]),
     ) {
-        with_inner!(InnerEncapsulationKey, &self.inner, key =>
-            key.for_each_encryption_sample(message.into(), visit))
+        let set = self.parameter_set();
+        let suite = self.suite();
+        let key_hash = with_inner!(InnerEncapsulationKey, &self.inner, key => key.key_hash());
+        let (_, randomness) = suite.g(message, &key_hash.into());
+        // FIPS 203, Algorithm 14, steps 9 to 17: nonces 0 to k - 1 sample y with eta_1, and
+        // nonces k to 2k sample e1 and e2 with eta_2, each from 64 eta PRF bytes.
+        let k = set.k() as u8;
+        let mut stream = Zeroizing::new([0; 192]);
+        for nonce in 0..=2 * k {
+            let eta = if nonce < k { set.eta1() } else { set.eta2() };
+            let bytes = &mut stream[..64 * eta];
+            suite.prf(randomness.as_bytes(), nonce, bytes);
+            let coefficients =
+                Zeroizing::new(ml_kem::sample_poly_cbd(bytes).expect("eta is 2 or 3"));
+            visit(bytes, &coefficients);
+        }
     }
 
     /// Returns the encoding of the key, as [`EncapsulationKey::from_bytes`] reads it.

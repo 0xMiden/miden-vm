@@ -275,3 +275,27 @@ fn debug_output_omits_secrets() {
         assert_eq!(format!("{output:?}"), "(SharedSecret { .. }, SecretSeed { .. })");
     }
 }
+
+#[cfg(feature = "ml-kem-components")]
+#[test]
+fn encryption_samples_follow_the_prf_nonces_and_widths() {
+    // ML-KEM-512 is the only set whose y and noise widths differ: eta_1 = 3 gives 192 PRF bytes
+    // for nonces 0 and 1, and eta_2 = 2 gives 128 bytes for nonces 2 to 4.
+    const WIDTHS: [usize; 5] = [192, 192, 128, 128, 128];
+    let message = [0x3c; MESSAGE_LEN];
+    for suite in Suite::ALL {
+        let key = DecapsulationKey::from_seed(ParameterSet::MlKem512, suite, &[0xa5; SEED_LEN])
+            .encapsulation_key();
+        let (_, randomness) = suite.g(&message, &suite.h(&key.to_bytes()));
+        let mut nonce = 0;
+        key.for_each_encryption_sample(&message, |bytes, coefficients| {
+            let mut stream = [0; 192];
+            let expected = &mut stream[..WIDTHS[nonce]];
+            suite.prf(randomness.as_bytes(), nonce as u8, expected);
+            assert_eq!(bytes, expected, "{suite} nonce {nonce}");
+            assert_eq!(ml_kem::sample_poly_cbd(bytes).as_ref(), Some(coefficients));
+            nonce += 1;
+        });
+        assert_eq!(nonce, WIDTHS.len(), "{suite}");
+    }
+}
