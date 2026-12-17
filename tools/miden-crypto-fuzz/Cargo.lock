@@ -581,6 +581,7 @@ dependencies = [
  "serde",
  "sha2",
  "sha3",
+ "shake",
  "subtle",
  "thiserror",
  "x25519-dalek",
@@ -638,7 +639,7 @@ dependencies = [
  "crypto-common",
  "ctutils",
  "hybrid-array",
- "module-lattice 0.2.6",
+ "module-lattice",
  "pkcs8",
  "shake",
  "signature",
@@ -648,13 +649,14 @@ dependencies = [
 [[package]]
 name = "ml-kem"
 version = "0.3.8"
-source = "git+https://github.com/0xMiden/KEMs?rev=c7fbd6068dac1f81b92a94d2861a86b23a1e9af0#c7fbd6068dac1f81b92a94d2861a86b23a1e9af0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9925a4d0a6f32ee14147ecbc92a268e7caf4d763225c7c71241d2bae0ac61d4c"
 dependencies = [
  "cpufeatures",
  "hybrid-array",
  "keccak",
  "kem",
- "module-lattice 0.2.7",
+ "module-lattice",
  "pkcs8",
  "rand_core",
  "sha3",
@@ -664,20 +666,9 @@ dependencies = [
 
 [[package]]
 name = "module-lattice"
-version = "0.2.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd2d44726fa99101900dbaee1ee3821fecffe3eac435ac75ffa18be3a538e8aa"
-dependencies = [
- "ctutils",
- "hybrid-array",
- "num-traits",
- "zeroize",
-]
-
-[[package]]
-name = "module-lattice"
 version = "0.2.7"
-source = "git+https://github.com/0xMiden/KEMs?rev=c7fbd6068dac1f81b92a94d2861a86b23a1e9af0#c7fbd6068dac1f81b92a94d2861a86b23a1e9af0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c396ab437b035a3a853cb605424c527a62400ce0388cdd6391c2167b3e1e54b4"
 dependencies = [
  "ctutils",
  "hybrid-array",
