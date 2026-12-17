@@ -1,8 +1,8 @@
 //! Keccak sponge chiplet.
 //!
-//! Sponge AIR over the [round chiplet's](super::round) 25-round /
-//! 3200-IP permutation cycle. One row per state lane, period 32 →
-//! α = 100.
+//! Each 32-row sponge period covers one permutation. The [round chiplet](super::round)
+//! reserves 3,200 addresses per permutation for 24 active rounds and one idle period.
+//! Multiplying the first sponge row index by 100 gives the permutation's base address.
 
 pub mod message;
 pub mod program;
@@ -37,7 +37,7 @@ use crate::precompiles::{
 // MAIN COLUMN LAYOUT
 // ================================================================================================
 //
-// Forty columns bind the input tape, compact padding state, and Keccak permutation lanes:
+// The absorption columns are followed by hash-mode and output-control columns:
 //
 // - Structural (5):    sponge_seq_id, act, bytes_left, is_first_block_of_invocation, chunk_ptr.
 // - Padding state (9): is_zero, is_chunk_avail, pad block, three offset bits, their low-bit
@@ -45,59 +45,42 @@ use crate::precompiles::{
 // - Squeeze value (2): state_out as u32 lo/hi.
 // - Byte lanes (24): chunk, state_prev, state_new, each an 8-byte little-endian decomposition.
 //   Their u32 halves are reconstructed linearly where needed.
+// - Output control (6): hash mode, output phase, last block, output start, byte length, and end.
 //
 // Structural columns.
 // --------------------------------------------------------------------
 
-/// Global sponge row counter, +1 per row. Plays the role of the round
-/// chiplet's `ip`; every per-row address is a degree-1 expression in
-/// `sponge_seq_id` and the period-32 `p_idx`. Carried in the
-/// `KeccakSponge` request tuple so the transcript chiplet can derive
-/// the digest address in the round chiplet's IP space.
+/// Global sponge row index. The node's request identifies the first row of the invocation.
 pub const COL_SPONGE_SEQ_ID: usize = 0;
-/// Sticky-downward activity flag. Inactive rows are forced past absorption with no pad block,
-/// so all lookup multiplicities vanish on the trace tail.
+/// Activity can fall at the end of the final invocation. Inactive rows contribute no lookups.
 pub const COL_ACT: usize = 1;
-/// Bytes remaining to absorb at row `r`. Pinned to `len_bytes` at the
-/// first row of each invocation by the `KeccakSponge` bus require,
-/// decrements by 8 per rate XORin row, holds on non-absorb rows.
+/// Starts at the input length in bytes. Each active rate row subtracts eight in the field,
+/// including during squeezing. On the padding lane the counter gives the suffix byte offset.
 pub const COL_BYTES_LEFT: usize = 2;
 /// 1 throughout the first absorption period of an invocation, 0 on
 /// every other period within the invocation. Gates the prev-perm
 /// consume *off* on first-block state-lane rows, the capacity-init
 /// "provide 0" *on*, and the `state_prev = 0` local pin.
 pub const COL_IS_FIRST_BLOCK_OF_INVOCATION: usize = 3;
-/// Sponge-side cursor into the chunk chiplet's flat Memory64 tape.
-/// Pinned to the invocation's chunk-tape base by the `KeccakSponge`
-/// request at the first row of each invocation; increments by
-/// `(p_rate_block + p_extra · pad_block) · is_chunk_avail` within the
-/// invocation (rate rows on absorption blocks, plus the padded block's extra
-/// rows mopping up overshoot lanes); jumps freely at invocation seams
-/// (the chain is gated off there — see the `chunk_ptr` increment chain
-/// in `eval`). Used as the address
-/// offset in `chunk-consume-addr = CHUNK_ADDR_BASE + chunk_ptr`.
+/// Index of the next 64-bit input lane on the chunk tape. The sponge request sets the
+/// starting index. Each consumed lane advances the cursor by one.
 pub const COL_CHUNK_PTR: usize = 4;
 
 // Padding state machine columns.
 // --------------------------------------------------------------------
 
-/// One after this block's padding lane and on inactive rows.
+/// One after this block's padding lane, throughout squeeze blocks, and on inactive rows.
 /// Monotone non-decreasing within each 32-row period.
 pub const COL_IS_ZERO: usize = 5;
-/// Chunks-available indicator on rate XORin rows; monotone
-/// non-increasing within the period (once chunks run out, they stay
-/// out — a single contiguous prefix). A rate row (or, on the last block,
-/// an extra row) with `is_chunk_avail = 1` consumes a tape lane; the flag
-/// is forced to 1 on every rate row whose lane carries message bytes. On a
-/// last block that overshoots the rate, the prefix carries through the
-/// inert capacity / 0x80 rows so the rate rows and the extra rows [26,29)
-/// stay one prefix.
+/// Input availability forms a prefix of each period. Rate rows consume one available lane
+/// each. On the padded absorption block, slots 26 through 28 consume any remaining lanes
+/// of the final input chunk. When they do, availability stays set across the intervening slots.
 pub const COL_IS_CHUNK_AVAIL: usize = 6;
 /// One on the padded absorption block; zero elsewhere.
 pub const COL_IS_PAD_BLOCK: usize = 7;
 /// Three little-endian bits of the suffix byte offset, constant within a period.
 pub const OFFSET_BITS_RANGE: Range<usize> = 8..11;
-/// Product of the two low offset bits, reducing offset selectors to degree two.
+/// Product of the two low offset bits, keeping the mask constraints within degree five.
 pub const COL_OFFSET_PRODUCT: usize = 11;
 /// Delimited suffix shifted to its byte position, as two u32 limbs on the pad row.
 pub const COL_PAD_LO: usize = 12;
@@ -106,8 +89,9 @@ pub const COL_PAD_HI: usize = 13;
 // Squeeze-value columns.
 // --------------------------------------------------------------------
 
-/// Current permutation's output lane, as two u32 halves. The sponge consumes the round-output
-/// copies not used by the next permutation or the node's fixed Keccak digest read.
+/// Current permutation's output lane, as two u32 halves. The sponge consumes whichever of the
+/// two round-output copies are not used by the next permutation or the Keccak digest reader.
+/// SHAKE output rows share these limbs.
 pub const COL_STATE_OUT_LO: usize = 14;
 pub const COL_STATE_OUT_HI: usize = 15;
 
@@ -120,8 +104,19 @@ pub const CHUNK_BYTES_RANGE: Range<usize> = 16..24;
 pub const STATE_PREV_BYTES_RANGE: Range<usize> = 24..32;
 pub const STATE_NEW_BYTES_RANGE: Range<usize> = 32..40;
 
-/// Total number of main witness columns.
-pub const NUM_MAIN_COLS: usize = 40;
+/// SHAKE256 mode, constant throughout each invocation.
+pub const COL_IS_SHAKE: usize = 40;
+/// One on the padded absorption block and all subsequent squeeze blocks of SHAKE256.
+pub const COL_IS_OUTPUT: usize = 41;
+/// One on the padded absorption block for Keccak-256 or the final output block for SHAKE256.
+pub const COL_IS_LAST_BLOCK: usize = 42;
+/// First 64-bit lane of the SHAKE256 output segment.
+pub const COL_OUTPUT_PTR: usize = 43;
+/// Requested SHAKE256 output length in bytes.
+pub const COL_OUTPUT_LEN: usize = 44;
+/// Exclusive end of the padded SHAKE256 output segment in 64-bit lanes.
+pub const COL_OUTPUT_END: usize = 45;
+pub const NUM_MAIN_COLS: usize = 46;
 
 // AUX / PUBLIC LAYOUT
 // ================================================================================================
@@ -155,18 +150,6 @@ pub use program::{
 #[derive(Debug, Default, Clone, Copy)]
 pub struct KeccakSpongeAir;
 
-static PERIODIC_COLUMNS: LazyLock<[Vec<Felt>; NUM_PERIODIC_COLS]> = LazyLock::new(sponge_program);
-
-impl BaseAir<Felt> for KeccakSpongeAir {
-    fn width(&self) -> usize {
-        NUM_MAIN_COLS
-    }
-
-    fn periodic_columns(&self) -> Cow<'_, [Vec<Felt>]> {
-        Cow::Borrowed(PERIODIC_COLUMNS.as_slice())
-    }
-}
-
 /// Byte `i` (LSB-first) of the lane-16 trailing-`0x80` constant.
 pub const PAD_CONST_BYTES: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 0x80];
 
@@ -183,6 +166,18 @@ fn offset_selectors<E: Algebra<Felt>>([b0, b1, b2]: [E; 3], product: E) -> [E; 8
 
 // LIFTED AIR
 // ================================================================================================
+
+static PERIODIC_COLUMNS: LazyLock<[Vec<Felt>; NUM_PERIODIC_COLS]> = LazyLock::new(sponge_program);
+
+impl BaseAir<Felt> for KeccakSpongeAir {
+    fn width(&self) -> usize {
+        NUM_MAIN_COLS
+    }
+
+    fn periodic_columns(&self) -> Cow<'_, [Vec<Felt>]> {
+        Cow::Borrowed(PERIODIC_COLUMNS.as_slice())
+    }
+}
 
 impl LiftedAir<Felt, QuadFelt> for KeccakSpongeAir {
     type EvalData<B: Algebra<Felt>, E: Algebra<B>> = ();
@@ -274,7 +269,9 @@ fn eval_main_inner<AB: LiftedAirBuilder<F = Felt>>(
     let chunk_ptr_next: AB::Expr = next[COL_CHUNK_PTR].into();
     let is_first_block: AB::Expr = local[COL_IS_FIRST_BLOCK_OF_INVOCATION].into();
     let is_first_block_next: AB::Expr = next[COL_IS_FIRST_BLOCK_OF_INVOCATION].into();
-    let pad_block: AB::Expr = local[COL_IS_PAD_BLOCK].into();
+    let shake: AB::Expr = local[COL_IS_SHAKE].into();
+    let squeeze = AB::Expr::from(local[COL_IS_OUTPUT]) - shake.clone() * local[COL_IS_PAD_BLOCK];
+    let last_block: AB::Expr = local[COL_IS_LAST_BLOCK].into();
     let is_zero: AB::Expr = local[COL_IS_ZERO].into();
     let is_zero_next: AB::Expr = next[COL_IS_ZERO].into();
     let is_chunk_avail: AB::Expr = local[COL_IS_CHUNK_AVAIL].into();
@@ -289,6 +286,7 @@ fn eval_main_inner<AB: LiftedAirBuilder<F = Felt>>(
     let [state_prev_lo, state_prev_hi]: [AB::Expr; 2] = halves_le(&state_prev_bytes, 256);
     let [state_new_lo, state_new_hi]: [AB::Expr; 2] = halves_le(&state_new_bytes, 256);
 
+    let pad_block: AB::Expr = local[COL_IS_PAD_BLOCK].into();
     let bits: [AB::Expr; 3] = array::from_fn(|i| local[OFFSET_BITS_RANGE.start + i].into());
     let product: AB::Expr = local[COL_OFFSET_PRODUCT].into();
     builder.assert_eq(product.clone(), bits[0].clone() * bits[1].clone());
@@ -300,21 +298,25 @@ fn eval_main_inner<AB: LiftedAirBuilder<F = Felt>>(
     // The padded bytes contain only the suffix at and after the selected offset. The two
     // suffix limbs are subtracted for the input read, leaving canonical zero input padding.
     let pad_row = p_rate_block.clone() * (is_zero_next.clone() - is_zero.clone());
-    // Linear expansion of 256^(b0 + 2*b1) using the witnessed low-bit product.
+    let suffix = AB::Expr::ONE + AB::Expr::from(Felt::from(30u8)) * shake.clone();
+    // Linear expansion of 256^(b0 + 2*b1). The witnessed product keeps suffix ties at degree five.
     let shift = AB::Expr::ONE
         + AB::Expr::from(Felt::from(255u8)) * bits[0].clone()
         + AB::Expr::from(Felt::from(65535u32)) * bits[1].clone()
         + AB::Expr::from(Felt::from(16711425u32)) * product;
     builder.assert_eq(
         local[COL_PAD_LO],
-        pad_row.clone() * (AB::Expr::ONE - bits[2].clone()) * shift.clone(),
+        pad_row.clone() * suffix.clone() * (AB::Expr::ONE - bits[2].clone()) * shift.clone(),
     );
-    builder.assert_eq(local[COL_PAD_HI], pad_row.clone() * bits[2].clone() * shift);
+    builder
+        .assert_eq(local[COL_PAD_HI], pad_row.clone() * suffix.clone() * bits[2].clone() * shift);
     let mut past_suffix = AB::Expr::ZERO;
     for (i, selector) in selected.iter().enumerate() {
         let byte: AB::Expr = chunk_bytes[i].into();
         past_suffix += selector.clone();
-        builder.assert_zero(pad_row.clone() * (past_suffix.clone() * byte - selector.clone()));
+        builder.assert_zero(
+            pad_row.clone() * (past_suffix.clone() * byte - suffix.clone() * selector.clone()),
+        );
     }
     // On the active lane-16 padding row, BytePairLut checks chunk_bytes[7] + 128 as a byte
     // and the other seven bytes directly, so the top byte lies in [-128, 127]. Its lower
@@ -343,11 +345,11 @@ fn eval_main_inner<AB: LiftedAirBuilder<F = Felt>>(
         .assert_zero((AB::Expr::ONE - act.clone()) * act_next.clone());
     // Drop placement: the unique 1 → 0 transition must land at
     // slot 31 (where `p_last = 1`) of a last-block period
-    // (`pad_block = 1`). Equivalent to `act · (1 - act')` under the
+    // (`last_block = 1`). Equivalent to `act · (1 - act')` under the
     // sticky-down constraint above; the linear form costs one
     // fewer witness multiplication.
     builder.when_transition().assert_zero(
-        (act.clone() - act_next) * (AB::Expr::ONE - p_last.clone() * pad_block.clone()),
+        (act.clone() - act_next) * (AB::Expr::ONE - p_last.clone() * last_block.clone()),
     );
 
     // Row counter -------------------------------------------
@@ -367,16 +369,19 @@ fn eval_main_inner<AB: LiftedAirBuilder<F = Felt>>(
         (AB::Expr::ONE - p_last.clone()) * (is_first_block_next.clone() - is_first_block.clone()),
     );
 
-    // `bytes_left` decrement chain --------------------------
-    // Activity gating admits the zero-invocation trace. Counter transitions out of inactive
-    // rows are unconstrained; active rows can reset the counter only at invocation seams.
-    // Absorb row (`p_rate_block = 1`): decrements by 8.
     builder.assert_zero(
         act.clone()
             * p_rate_block.clone()
             * (bytes_left_next.clone() - bytes_left.clone() + AB::Expr::from(Felt::from(8u8))),
     );
-    // Non-absorb row + no invocation boundary at next row: holds steady.
+    // The input tape must end where the SHAKE output tape begins.
+    builder.assert_zero(
+        p_last.clone()
+            * shake.clone()
+            * pad_block.clone()
+            * (chunk_ptr.clone() - local[COL_OUTPUT_PTR]),
+    );
+    // Other active rows hold the byte count until the next invocation.
     let enters_new_invocation = p_last.clone() * is_first_block_next.clone();
     builder.assert_zero(
         act.clone()
@@ -385,20 +390,9 @@ fn eval_main_inner<AB: LiftedAirBuilder<F = Felt>>(
             * (bytes_left_next - bytes_left.clone()),
     );
 
-    // `chunk_ptr` increment chain ---------------------------
-    // Within an invocation: chunk_ptr' - chunk_ptr -
-    // (p_rate_block + p_extra · pad_block) · is_chunk_avail = 0 (advance
-    // by 1 per consumed chunk lane). Rate rows consume on every
-    // absorption block; the extra rows consume the padded block's overshoot
-    // lanes (gated by `pad_block`), so `chunk_ptr`
-    // walks all 4·num_chunks tape lanes contiguously. Gated off at
-    // invocation seams (`enters_new_invocation`), where the
-    // `KeccakSponge` request re-pins chunk_ptr to the next
-    // invocation's chunk-tape base. No global enumeration from 0 —
-    // per-invocation overlap/gap freedom is enforced by Memory64
-    // bus balance against the chunk chiplet's contiguous emissions,
-    // not by the chain. `when_transition` also keeps the cyclic
-    // wrap unconstrained.
+    // Each invocation starts at the lane specified by its sponge request. Within it, rate
+    // rows and the padded absorption block's extra rows consume consecutive input lanes.
+    // Across invocations, the Memory64 lookup balances these reads against the chunk tape.
     builder.when_transition().assert_zero(
         (AB::Expr::ONE - enters_new_invocation)
             * (chunk_ptr_next
@@ -456,30 +450,74 @@ fn eval_main_inner<AB: LiftedAirBuilder<F = Felt>>(
     );
     // `is_chunk_avail` non-increasing within period.
     builder.assert_zero(
-        (AB::Expr::ONE - p_last.clone()) * (AB::Expr::ONE - is_chunk_avail) * is_chunk_avail_next,
+        (AB::Expr::ONE - p_last.clone())
+            * (AB::Expr::ONE - is_chunk_avail.clone())
+            * is_chunk_avail_next,
     );
-    // Active blocks start before padding; inactive blocks start past it.
-    builder.assert_zero(p_first * (is_zero.clone() + act.clone() - AB::Expr::ONE));
+    // Active absorption blocks start before padding. Squeeze and inactive blocks start past it.
+    builder
+        .assert_zero(p_first * (is_zero.clone() + act.clone() - AB::Expr::ONE - squeeze.clone()));
     // Pad-block and offset bits are constant within a period.
     for col in COL_IS_PAD_BLOCK..OFFSET_BITS_RANGE.end {
         builder.assert_zero((AB::Expr::ONE - p_last.clone()) * (next[col] - local[col]));
     }
-    // At active capacity/slack rows, is_zero identifies the padded block; inactive rows use 1.
+    // At capacity/slack rows, active blocks are padded or squeezing.
     builder.assert_zero(
         (AB::Expr::ONE - p_rate_block.clone())
-            * (pad_block.clone() + AB::Expr::ONE - act.clone() - is_zero.clone()),
+            * (pad_block.clone() + squeeze.clone() + AB::Expr::ONE - act.clone() - is_zero.clone()),
     );
 
-    // An active first row starts an invocation; an active last row belongs to a padded block.
+    // An invocation can end only at a block selected by the digest/output boundary checks.
+    builder.assert_zero(
+        act.clone()
+            * p_last.clone()
+            * is_first_block_next.clone()
+            * (AB::Expr::ONE - last_block.clone()),
+    );
+
     builder
         .when_first_row()
         .assert_zero(act.clone() * (AB::Expr::ONE - is_first_block.clone()));
-    builder.when_last_row().assert_zero(act * (AB::Expr::ONE - pad_block.clone()));
-    // A new invocation follows exactly a padded block, preventing truncation. Check only active
-    // successors and non-wrapping transitions so inactive tails remain admissible.
+    builder
+        .when_last_row()
+        .assert_zero(act.clone() * (AB::Expr::ONE - last_block.clone()));
+    for col in [COL_IS_SHAKE, COL_IS_OUTPUT, COL_IS_LAST_BLOCK] {
+        builder.assert_bool(local[col]);
+        builder.assert_zero((AB::Expr::ONE - act.clone()) * local[col]);
+        builder.assert_zero((AB::Expr::ONE - p_last.clone()) * (next[col] - local[col]));
+    }
+    // Subtracting the padded absorption phase leaves exactly the squeeze-block flag.
+    builder.assert_bool(squeeze.clone());
+    builder.assert_zero(squeeze.clone() * (AB::Expr::ONE - shake.clone()));
+    builder.assert_zero(squeeze.clone() * is_chunk_avail);
+    builder.assert_zero(squeeze.clone() * pad_block.clone());
+    builder.assert_zero(is_first_block.clone() * squeeze.clone());
+    builder.assert_zero((AB::Expr::ONE - shake.clone()) * (last_block.clone() - pad_block.clone()));
+    builder.assert_zero(last_block.clone() * (AB::Expr::ONE - pad_block.clone() - squeeze.clone()));
+    // Keccak-256 invocations occupy the first spans on the shared chunk tape.
     builder
         .when_transition()
-        .assert_zero(p_last * next[COL_ACT] * (is_first_block_next - pad_block));
+        .assert_zero(shake * next[COL_ACT] * (AB::Expr::ONE - next[COL_IS_SHAKE]));
+    // After the padded absorption block, every continuation is a squeeze permutation.
+    builder.when_transition().assert_zero(
+        act * p_last.clone()
+            * (AB::Expr::ONE - last_block.clone())
+            * (AB::Expr::from(next[COL_IS_OUTPUT])
+                - AB::Expr::from(next[COL_IS_SHAKE]) * next[COL_IS_PAD_BLOCK]
+                - squeeze
+                - pad_block),
+    );
+    // The output checker selects the final permutation. A new invocation must follow it.
+    builder
+        .when_transition()
+        .assert_zero(p_last.clone() * next[COL_ACT] * (is_first_block_next.clone() - last_block));
+    for col in [COL_IS_SHAKE, COL_OUTPUT_PTR, COL_OUTPUT_LEN, COL_OUTPUT_END] {
+        builder.when_transition().assert_zero(
+            next[COL_ACT]
+                * (AB::Expr::ONE - p_last.clone() * is_first_block_next.clone())
+                * (next[col] - local[col]),
+        );
+    }
 
     // Pad-lane tie-down -------------------------------------
     // On the unique pad transition row (`p_rate_block = 1`,
@@ -596,14 +634,17 @@ where
         Felt::new(CHUNK_ADDR_BASE).expect("CHUNK_ADDR_BASE fits in canonical Goldilocks");
     let addr_chunk = LB::Expr::from(chunk_addr_base) + chunk_ptr.clone();
 
-    // Memory multiplicities vanish on inactive rows, where act and pad_block are zero.
+    // Per-message multiplicity factors, all gated by `act`.
     let mult_prev_perm: LB::Expr = act.clone() * is_intra;
     let mult_new_state: LB::Expr = LB::Expr::ZERO - LB::Expr::from(Felt::from(2u8)) * act.clone();
     let mult_rc: LB::Expr =
         LB::Expr::ZERO - LB::Expr::from(Felt::from(1u8)) * act.clone() * p_rc_active;
-    // Each round output has two copies. A continuation reads one; the final digest reader
-    // reads one of lanes 0..4. This band consumes the remaining copies.
-    let mult_squeeze = act.clone() * p_state_lane.clone() + pad_block.clone() * p_squeeze_active;
+    let shake: LB::Expr = local[COL_IS_SHAKE].into();
+    let last_block: LB::Expr = local[COL_IS_LAST_BLOCK].into();
+    // Each round output has multiplicity two. A continuation reads one copy and a Keccak digest
+    // reads one copy of its first four lanes. SHAKE output bytes use these locally bound limbs.
+    let mult_squeeze = (act.clone() + last_block.clone()) * p_state_lane.clone()
+        - last_block * (LB::Expr::ONE - shake.clone()) * (p_state_lane.clone() - p_squeeze_active);
     let mult_lane16_consume: LB::Expr =
         LB::Expr::from(Felt::from(2u8)) * act.clone() * pad_block.clone();
     let mult_lane16_provide: LB::Expr =
@@ -611,7 +652,7 @@ where
 
     let new_state_deg = Deg { v: 2, u: 1 };
     let selected_interaction_deg = Deg { v: 3, u: 1 };
-    let squeeze_interaction_deg = Deg { v: 2, u: 1 };
+    let squeeze_interaction_deg = Deg { v: 3, u: 1 };
     let chunk_interaction_deg = Deg { v: 4, u: 1 };
     // Direct product batching preserves each original fraction. Group and column hints encode the
     // per-entry multiplicity and denominator degrees listed below.
@@ -746,6 +787,10 @@ where
                 sponge_seq_id: sponge_seq_id.clone(),
                 chunk_ptr: chunk_ptr.clone(),
                 len_bytes: bytes_left.clone(),
+                is_shake: shake.clone(),
+                output_chunk_ptr: local[COL_OUTPUT_PTR].into(),
+                output_len: local[COL_OUTPUT_LEN].into(),
+                output_end: local[COL_OUTPUT_END].into(),
             },
             selected_interaction_deg
         ),

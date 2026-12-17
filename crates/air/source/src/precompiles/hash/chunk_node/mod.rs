@@ -8,7 +8,8 @@
 //! lanes and their Eidos block (19..21), input and digest hashes (21..23), then the node hash
 //! and truth binding (23). The eight-felt digest and node blocks read four local payload cells
 //! and four cells from the next phase. Hold equations keep metadata live through its last use;
-//! namespace heads advance only after their last consumer.
+//! the Keccak-256 node advances each head after its last use. A SHAKE256 invocation reserves its
+//! chunk span at the start of its first absorption block.
 
 use alloc::{vec, vec::Vec};
 use core::array;
@@ -27,6 +28,7 @@ use miden_stark::{
 use crate::precompiles::{
     hash::{
         chunk::ChunkChainMsg,
+        chunk_node_sponge::shake,
         keccak::{
             node,
             sponge::{self, KeccakSpongeMsg},
@@ -42,15 +44,15 @@ use crate::precompiles::{
     utils::{current_main, next_main},
 };
 
-pub const NUM_MAIN_COLS: usize = 47;
+pub const NUM_MAIN_COLS: usize = 53;
 pub const NUM_AUX_COLS: usize = 2;
 pub(crate) const COLUMN_SHAPE: [usize; NUM_AUX_COLS] = [3, 3];
-pub const COL_NODE_ACT: usize = 40;
-pub const COL_SPONGE_HEAD: usize = 41;
-pub const COL_CHUNK_HEAD: usize = 42;
-pub const COL_CHUNK_SEQ: usize = 43;
-pub const COL_CHUNK_ID: usize = 44;
-pub const COL_CHUNK_ACT: usize = 45;
+pub const COL_NODE_ACT: usize = 46;
+pub const COL_SPONGE_HEAD: usize = 47;
+pub const COL_CHUNK_HEAD: usize = 48;
+pub const COL_CHUNK_SEQ: usize = 49;
+pub const COL_CHUNK_ID: usize = 50;
+pub const COL_CHUNK_ACT: usize = 51;
 pub const COL_NODE_PERMS: usize = 16;
 pub const COL_NODE_ID: usize = COL_NODE_PERMS;
 pub const COL_NODE_CHUNKS: usize = 17;
@@ -58,13 +60,13 @@ pub const COL_INPUT_ID: usize = 18;
 pub const COL_OUT_MULT: usize = COL_INPUT_ID;
 pub const COL_LEN: usize = 19;
 pub const COL_DIGEST_ID: usize = 20;
-pub const PAYLOAD: [usize; 4] = [21, 22, 23, 46];
+pub const PAYLOAD: [usize; 4] = [21, 22, 23, 52];
 pub const COL_REMAINDER: usize = PAYLOAD[0];
 pub const COL_CHUNKS_INV: usize = PAYLOAD[1];
 /// ChunkAir's twelve logical columns on the capacity row.
-pub const CHUNK_CAPACITY_COLUMNS: [usize; 12] = [43, 44, 45, 16, 17, 18, 19, 20, 21, 22, 23, 46];
+pub const CHUNK_CAPACITY_COLUMNS: [usize; 12] = [49, 50, 51, 16, 17, 18, 19, 20, 21, 22, 23, 52];
 /// ChunkAir's twelve logical columns on rows 26 through 31.
-pub const CHUNK_LATE_COLUMNS: [usize; 12] = [43, 44, 45, 14, 15, 24, 25, 26, 27, 28, 29, 30];
+pub const CHUNK_LATE_COLUMNS: [usize; 12] = [49, 50, 51, 14, 15, 24, 25, 26, 27, 28, 29, 30];
 pub const NODE_ROW_START: usize = 17;
 pub const CHUNK_ROWS: [usize; 7] = [24, 26, 27, 28, 29, 30, 31];
 
@@ -72,7 +74,7 @@ const PERIODIC_OFFSET: usize = sponge::NUM_PERIODIC_COLS;
 const P_CHUNK_CAPACITY: usize = 7;
 const P_CHUNK_LATE: usize = 8;
 const P_NEXT_CHUNK: usize = 9;
-const _: () = assert!(sponge::NUM_MAIN_COLS == 40 && sponge::SPONGE_PERIOD == 32);
+const _: () = assert!(sponge::NUM_MAIN_COLS == 46 && sponge::SPONGE_PERIOD == 32);
 
 pub(crate) fn periodic_columns() -> Vec<Vec<Felt>> {
     let mut columns = vec![vec![Felt::ZERO; 32]; 10];
@@ -97,6 +99,12 @@ pub(crate) fn eval_main<AB: LiftedAirBuilder<F = Felt>>(builder: &mut AB) {
     let nv = |i: usize| -> AB::Expr { next[i].into() };
     let one = AB::Expr::ONE;
     let node_act = v(COL_NODE_ACT);
+    let shake: [AB::Var; shake::NUM_MAIN_COLS] = current_main(builder.main(), shake::COL_OFFSET);
+    let shake_chunks = AB::Expr::from(shake[shake::COL_ACTIVE])
+        * shake::chunks_between(v(sponge::COL_CHUNK_PTR), v(sponge::COL_OUTPUT_END));
+    builder.assert_zero(node_act.clone() * v(sponge::COL_IS_SHAKE));
+    builder.assert_zero(p[0].clone() * (one.clone() - node_act.clone()) * v(COL_NODE_PERMS));
+    builder.assert_zero(p[0].clone() * (one.clone() - node_act.clone()) * v(COL_NODE_CHUNKS));
     builder.assert_bool(local[COL_NODE_ACT]);
     builder
         .when_transition()
@@ -112,9 +120,9 @@ pub(crate) fn eval_main<AB: LiftedAirBuilder<F = Felt>>(builder: &mut AB) {
             - v(COL_SPONGE_HEAD)
             - p[3].clone() * v(COL_NODE_PERMS) * Felt::from_u8(32),
     );
-    builder
-        .when_transition()
-        .assert_zero(nv(COL_CHUNK_HEAD) - v(COL_CHUNK_HEAD) - p[6].clone() * v(COL_NODE_CHUNKS));
+    builder.when_transition().assert_zero(
+        nv(COL_CHUNK_HEAD) - v(COL_CHUNK_HEAD) - p[6].clone() * v(COL_NODE_CHUNKS) - shake_chunks,
+    );
 
     // Each value is held from its first authenticated use through its last consumer. These
     // intervals stop before the same cells take a new role or become chunk payload.
@@ -290,6 +298,10 @@ fn emit_node<B: LookupBatch, V: Copy + Into<B::Expr>>(
                     sponge_seq_id: v(COL_SPONGE_HEAD),
                     chunk_ptr: v(COL_CHUNK_HEAD) * B::Expr::from_u8(4),
                     len_bytes: v(COL_LEN),
+                    is_shake: B::Expr::ZERO,
+                    output_chunk_ptr: B::Expr::ZERO,
+                    output_len: B::Expr::ZERO,
+                    output_end: B::Expr::ZERO,
                 },
                 degree,
             );

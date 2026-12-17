@@ -11,9 +11,9 @@ use miden_air_definitions::precompiles::hash::keccak::node::{MAX_SPONGE_PERMS, S
 use miden_core::{
     Felt,
     deferred::{
-        DEFERRED_AND_FRAME, DataChunk, Digest, MAX_PRECOMPILE_ROOTS, PrecompileLimits,
-        PrecompileWitness, PreparationError, PreparedNode, PreparedWitness, TRUE_DIGEST,
-        fold_deferred_root,
+        DEFERRED_AND_FRAME, DataChunk, Digest, MAX_PRECOMPILE_ROOTS, PrecompileError,
+        PrecompileLimits, PrecompileWitness, PreparationError, PreparedNode, PreparedWitness,
+        TRUE_DIGEST, fold_deferred_root,
     },
     field::QuadFelt,
     program::domain::DeferredChunksDomain,
@@ -21,7 +21,8 @@ use miden_core::{
 use miden_crypto::hash::eidos::EidosDomain;
 use miden_precompiles::{
     CurveBinaryOp, CurveId, CurveOp, Keccak256Precompile, Sha256Precompile, Sha512Precompile,
-    UintBinaryOp, UintDomain, UintOp, UintPrecompile, chunks_to_bytes_exact, n_chunks,
+    UintBinaryOp, UintDomain, UintOp, UintPrecompile, chunks_to_bytes_exact,
+    fips202::shake256_frame_lengths, n_chunks,
 };
 use miden_stark::memory;
 
@@ -515,6 +516,17 @@ impl WitnessImporter {
             let lhs = self.truth(lhs)?;
             let rhs = self.truth(rhs)?;
             return Ok(Imported::Truth(self.session.assert_and(lhs, rhs)));
+        }
+        if let Some((input_len, output_len)) = shake256_frame_lengths(frame) {
+            let chunks = entry.payload().as_data().expect("prepared FIPS 202 assertion is data");
+            let claim =
+                self.session.record_shake256(input_len, output_len, chunks).map_err(|error| {
+                    self.invalid(match error {
+                        PrecompileError::AssertionFailed => "false SHAKE256 assertion",
+                        _ => "malformed SHAKE256 assertion",
+                    })
+                })?;
+            return Ok(Imported::Truth(claim));
         }
         if let Some(n_bytes) = Keccak256Precompile::decode_assert_frame(frame)
             .expect("preparation validates hash frames")

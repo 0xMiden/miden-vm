@@ -3,7 +3,10 @@
 use alloc::{vec, vec::Vec};
 
 use miden_core::{
-    deferred::{DeferredContext, Node, NodeType, Payload, Precompile, PrecompileError, WorkItem},
+    deferred::{
+        DataChunk, DeferredContext, EidosFrame, Node, NodeType, Payload, Precompile,
+        PrecompileError, WorkItem,
+    },
     program::domain::Fips202PrecompileDomain,
 };
 use miden_crypto::hash::eidos::{DomainTag, EidosDomain};
@@ -14,9 +17,10 @@ use shake::{
 
 use crate::{HASH_WORK, chunks_to_bytes_exact, n_chunks};
 
-/// Each segment is indexed by a zero-based 16-bit chunk index in the PQ-PVM frame.
+/// Each input or output segment holds at most 2^16 independently addressed 32-byte chunks.
 pub const MAX_SEGMENT_BYTES: u32 = 32 * (1 << 16);
-const SHAKE256_OP: u32 = 1;
+/// Operation identifier in the FIPS 202 claim frame.
+pub const SHAKE256_OP: u32 = 1;
 
 /// A data node committing to separately padded SHAKE256 input and output segments.
 pub struct Shake256Precompile;
@@ -31,8 +35,7 @@ impl Precompile for Shake256Precompile {
     }
 
     fn decode(&self, [op, input, output]: [u32; 3]) -> Option<NodeType> {
-        (op == SHAKE256_OP && input <= MAX_SEGMENT_BYTES && output <= MAX_SEGMENT_BYTES)
-            .then_some(NodeType::Data)
+        shake256_lengths([op, input, output]).map(|_| NodeType::Data)
     }
 
     fn validate_payload(&self, [_, input, output]: [u32; 3], payload: &Payload) -> bool {
@@ -53,19 +56,52 @@ impl Precompile for Shake256Precompile {
         payload: &Payload,
         _: &mut DeferredContext<'_>,
     ) -> Result<Node, PrecompileError> {
-        let input_chunks = n_chunks(input).get() as usize;
-        let (message, expected) = payload
-            .as_data()?
-            .split_at_checked(input_chunks)
-            .ok_or(PrecompileError::InvalidNode)?;
-        let message = chunks_to_bytes_exact(message, input_chunks, input as usize)?;
-        let expected =
-            chunks_to_bytes_exact(expected, n_chunks(output).get() as usize, output as usize)?;
+        let (message, expected) = decode_shake256(input, output, payload.as_data()?)?;
         if shake256(&message, expected.len()) != expected {
             return Err(PrecompileError::AssertionFailed);
         }
         Ok(Node::TRUE)
     }
+}
+
+fn shake256_lengths([op, input, output]: [u32; 3]) -> Option<(u32, u32)> {
+    (op == SHAKE256_OP && input <= MAX_SEGMENT_BYTES && output <= MAX_SEGMENT_BYTES)
+        .then_some((input, output))
+}
+
+/// Encodes the unpadded input and output byte lengths in a SHAKE256 claim frame.
+/// The precompile accepts lengths up to [`MAX_SEGMENT_BYTES`] per segment.
+pub fn shake256_frame(input: u32, output: u32) -> EidosFrame {
+    EidosFrame::for_domain(Fips202PrecompileDomain, [SHAKE256_OP, input, output])
+}
+
+/// Returns the input and requested output lengths of a supported SHAKE256 claim.
+pub fn shake256_frame_lengths(frame: EidosFrame) -> Option<(u32, u32)> {
+    if frame.domain() != Fips202PrecompileDomain::TAG {
+        return None;
+    }
+    shake256_lengths(frame.params())
+}
+
+/// Returns the supplied input and claimed output as bytes. Each segment has its own zero padding
+/// to a 32-byte chunk boundary. An empty segment occupies one all-zero chunk.
+///
+/// Returns [`PrecompileError::InvalidNode`] for an unsupported length, an incorrect chunk count,
+/// a limb outside the u32 range, or nonzero padding. To verify the claim, compare the returned
+/// output with the same number of bytes from [`shake256`].
+pub fn decode_shake256(
+    input: u32,
+    output: u32,
+    chunks: &[DataChunk],
+) -> Result<(Vec<u8>, Vec<u8>), PrecompileError> {
+    shake256_lengths([SHAKE256_OP, input, output]).ok_or(PrecompileError::InvalidNode)?;
+    let input_chunks = n_chunks(input).get() as usize;
+    let (message, expected) =
+        chunks.split_at_checked(input_chunks).ok_or(PrecompileError::InvalidNode)?;
+    Ok((
+        chunks_to_bytes_exact(message, input_chunks, input as usize)?,
+        chunks_to_bytes_exact(expected, n_chunks(output).get() as usize, output as usize)?,
+    ))
 }
 
 /// Returns the requested byte prefix of SHAKE256(input).
@@ -83,7 +119,7 @@ mod tests {
 
     use miden_core::{
         Felt,
-        deferred::{EidosFrame, PrecompileWitness, PrecompileWitnessEntry},
+        deferred::{PrecompileWitness, PrecompileWitnessEntry},
     };
 
     use super::*;
@@ -95,6 +131,19 @@ mod tests {
             chunks,
         }])
         .unwrap()
+    }
+
+    #[test]
+    fn shake256_frame_limits_each_segment_independently() {
+        let max = MAX_SEGMENT_BYTES;
+        for (input, output) in [(max, 0), (0, max), (max, max)] {
+            let frame = shake256_frame(input, output);
+            assert_eq!(shake256_frame_lengths(frame), Some((input, output)));
+        }
+        for (input, output) in [(max + 1, 0), (0, max + 1)] {
+            let frame = shake256_frame(input, output);
+            assert_eq!(shake256_frame_lengths(frame), None, "input={input}, output={output}");
+        }
     }
 
     #[test]

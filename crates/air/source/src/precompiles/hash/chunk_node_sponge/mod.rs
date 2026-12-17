@@ -1,7 +1,10 @@
 //! Composite AIR sharing idle sponge cells with chunk and Keccak-node records.
 //!
-//! Each sponge period carries one node and seven chunks. The component lookup messages
-//! retain their standalone meanings; periodic selectors separate the shared payloads.
+//! Each period reserves one slot for a Keccak-256 node and seven slots for chunks. A SHAKE256
+//! invocation binds its input and output chunks to the claim on its first row. The output
+//! columns check the bytes from the padded absorption block and any subsequent squeeze blocks.
+
+pub mod shake;
 
 use alloc::{borrow::Cow, vec::Vec};
 
@@ -16,7 +19,10 @@ use p3_field::Algebra;
 use crate::precompiles::{
     hash::{
         chunk_node,
-        keccak::sponge::{self, sponge_program},
+        keccak::{
+            output,
+            sponge::{self, sponge_program},
+        },
     },
     logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS},
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
@@ -25,20 +31,28 @@ use crate::precompiles::{
 /// First main-trace column of the sponge layout.
 pub const SPONGE_COL_OFFSET: usize = 0;
 
-pub const NUM_MAIN_COLS: usize = chunk_node::NUM_MAIN_COLS;
-pub const NUM_AUX_COLS: usize = chunk_node::NUM_AUX_COLS + sponge::NUM_AUX_COLS;
+pub const NUM_MAIN_COLS: usize = shake::COL_OFFSET + shake::NUM_MAIN_COLS;
+pub const NUM_AUX_COLS: usize =
+    chunk_node::NUM_AUX_COLS + sponge::NUM_AUX_COLS + output::NUM_AUX_COLS + shake::NUM_AUX_COLS;
 
 const fn column_shape() -> [usize; NUM_AUX_COLS] {
     let mut shape = [0usize; NUM_AUX_COLS];
+    let groups: &[&[usize]] = &[
+        &chunk_node::COLUMN_SHAPE,
+        &sponge::COLUMN_SHAPE,
+        &output::COLUMN_SHAPE,
+        &shake::COLUMN_SHAPE,
+    ];
     let mut i = 0;
-    while i < chunk_node::NUM_AUX_COLS {
-        shape[i] = chunk_node::COLUMN_SHAPE[i];
+    let mut offset = 0;
+    while i < groups.len() {
+        let mut j = 0;
+        while j < groups[i].len() {
+            shape[offset] = groups[i][j];
+            j += 1;
+            offset += 1;
+        }
         i += 1;
-    }
-    let mut j = 0;
-    while j < sponge::NUM_AUX_COLS {
-        shape[chunk_node::NUM_AUX_COLS + j] = sponge::COLUMN_SHAPE[j];
-        j += 1;
     }
     shape
 }
@@ -95,6 +109,8 @@ impl LiftedAir<Felt, QuadFelt> for ChunkNodeSpongeAir {
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         chunk_node::eval_main(builder);
         sponge::eval_main_with_shared_capacity(builder, SPONGE_COL_OFFSET);
+        output::eval_main(builder, shake::OUTPUT_OFFSET, SPONGE_COL_OFFSET);
+        shake::eval_main(builder);
 
         let mut lb = ConstraintLookupBuilder::new(builder, self);
         <Self as LookupAir<_>>::eval(self, &mut lb);
@@ -121,5 +137,7 @@ where
     fn eval(&self, builder: &mut LB) {
         chunk_node::eval_lookups(builder);
         sponge::eval_lookups(builder, SPONGE_COL_OFFSET);
+        output::eval_lookups(builder, shake::OUTPUT_OFFSET, SPONGE_COL_OFFSET);
+        shake::eval_lookups(builder);
     }
 }

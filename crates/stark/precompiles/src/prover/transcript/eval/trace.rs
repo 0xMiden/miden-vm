@@ -282,6 +282,7 @@ enum ClaimKind {
     Truthy,
     Value,
     Keccak { row: u32 },
+    Shake { invocation: usize },
     Sha512 { invocation: u32 },
     Sha256 { invocation: u32 },
 }
@@ -906,6 +907,18 @@ impl TranscriptEvalRequires {
 
     pub(crate) fn issue_keccak(&mut self, hash: EidosDigest, row: u32) -> Truthy {
         let id = self.new_claim(ClaimKind::Keccak { row });
+        Truthy { id, hash }
+    }
+
+    pub(crate) fn shake_uses(&self) -> impl Iterator<Item = (usize, ProvideMult)> + '_ {
+        self.claims.iter().filter_map(|claim| match claim.kind {
+            ClaimKind::Shake { invocation } => Some((invocation, claim.consumers)),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn issue_shake(&mut self, hash: EidosDigest, invocation: usize) -> Truthy {
+        let id = self.new_claim(ClaimKind::Shake { invocation });
         Truthy { id, hash }
     }
 

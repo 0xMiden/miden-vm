@@ -58,8 +58,8 @@ the raw deferred witness can read `tr` and the signed message.
 
 With `verify_with_root`, log `ROOT` directly or include it in a logged statement that
 contributes to the final deferred root. Native verification of a deferred proof evaluates
-the claims reachable from that root and reports it as outstanding. Settling the three claims
-in a complete proof requires a precompile STARK with SHAKE256 support.
+the claims reachable from that root and reports it as outstanding. A complete proof settles
+those claims in the PVM.
 
 ## Ed25519 SHA512
 
