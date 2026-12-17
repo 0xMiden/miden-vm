@@ -1,10 +1,12 @@
 use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
 
-use super::{MastForestContributor, MastNodeContext, MastNodeExt};
+use super::{MastForestContributor, MastNodeExt};
+#[cfg(any(test, feature = "arbitrary"))]
+use crate::mast::MastForestError;
 use crate::{
     Felt, Word,
-    mast::{MastForest, MastForestError, MastNodeId},
+    mast::{MastForest, MastNodeId},
     operations::opcodes,
     prettier::{Document, PrettyPrint, const_text},
     utils::LookupByIdx,
@@ -189,20 +191,6 @@ impl DynNodeBuilder {
 }
 
 impl MastForestContributor for DynNodeBuilder {
-    fn fingerprint_for_node(
-        &self,
-        _context: &impl MastNodeContext,
-        _hash_by_node_id: &impl LookupByIdx<MastNodeId, Word>,
-    ) -> Result<Word, MastForestError> {
-        Ok(if let Some(forced_digest) = self.digest {
-            forced_digest
-        } else if self.is_dyncall {
-            DynNode::DYNCALL_DEFAULT_DIGEST
-        } else {
-            DynNode::DYN_DEFAULT_DIGEST
-        })
-    }
-
     fn remap_children(self, _remapping: &impl LookupByIdx<MastNodeId, MastNodeId>) -> Self {
         // DynNode has no children to remap, but preserve the digest
         self

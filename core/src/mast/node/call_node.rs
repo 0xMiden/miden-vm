@@ -1,9 +1,7 @@
 use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
 
-use super::{
-    MastForestContributor, MastNodeContext, MastNodeExt, fingerprint_with_child_fingerprints,
-};
+use super::{MastForestContributor, MastNodeContext, MastNodeExt};
 use crate::{
     Felt, Word,
     chiplets::hasher,
@@ -235,30 +233,6 @@ impl CallNodeBuilder {
 }
 
 impl MastForestContributor for CallNodeBuilder {
-    fn fingerprint_for_node(
-        &self,
-        context: &impl MastNodeContext,
-        hash_by_node_id: &impl LookupByIdx<MastNodeId, Word>,
-    ) -> Result<Word, MastForestError> {
-        let node_digest = if let Some(forced_digest) = self.digest {
-            forced_digest
-        } else {
-            let callee_digest = context
-                .get_node_by_id(self.callee)
-                .ok_or_else(|| MastForestError::NodeIdOverflow(self.callee, context.node_count()))?
-                .digest();
-            let domain = if self.is_syscall {
-                CallNode::SYSCALL_DOMAIN
-            } else {
-                CallNode::CALL_DOMAIN
-            };
-
-            hasher::merge_in_mast_domain(&[callee_digest, Word::default()], domain)
-        };
-
-        fingerprint_with_child_fingerprints(node_digest, &[self.callee], context, hash_by_node_id)
-    }
-
     fn remap_children(self, remapping: &impl LookupByIdx<MastNodeId, MastNodeId>) -> Self {
         CallNodeBuilder {
             callee: *remapping.get(self.callee).unwrap_or(&self.callee),

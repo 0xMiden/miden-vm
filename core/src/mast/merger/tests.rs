@@ -518,7 +518,7 @@ fn mast_forest_merge_advice_maps_collision() {
 }
 
 #[test]
-fn mast_forest_merge_keeps_error_code_bearing_basic_blocks_distinct() {
+fn mast_forest_merge_deduplicates_error_code_bearing_basic_blocks_by_digest() {
     let mut forest = MastForest::new();
     let block_a = BasicBlockNodeBuilder::new(vec![Operation::Assert(Felt::from_u32(1))])
         .add_to_forest(&mut forest)
@@ -535,16 +535,16 @@ fn mast_forest_merge_keeps_error_code_bearing_basic_blocks_distinct() {
     let new_a = root_map.map_root(0, &block_a).unwrap();
     let new_b = root_map.map_root(0, &block_b).unwrap();
 
-    assert_ne!(
+    assert_eq!(
         new_a, new_b,
-        "same-digest blocks with different runtime error codes must not merge together",
+        "same-digest blocks with different runtime error codes must collapse to one node",
     );
-    assert_eq!(first_error_code(merged[new_a].unwrap_basic_block()), Felt::from_u32(1),);
-    assert_eq!(first_error_code(merged[new_b].unwrap_basic_block()), Felt::from_u32(2),);
+    assert_eq!(merged.procedure_roots(), &[new_a]);
+    assert_eq!(first_error_code(merged[new_a].unwrap_basic_block()), Felt::from_u32(1));
 }
 
 #[test]
-fn mast_forest_merge_propagates_error_code_fingerprints_through_control_nodes() {
+fn mast_forest_merge_deduplicates_control_nodes_by_digest() {
     let mut forest = MastForest::new();
     let block_a = BasicBlockNodeBuilder::new(vec![Operation::Assert(Felt::from_u32(1))])
         .add_to_forest(&mut forest)
@@ -565,15 +565,14 @@ fn mast_forest_merge_propagates_error_code_fingerprints_through_control_nodes() 
     let new_call_a = root_map.map_root(0, &call_a).unwrap();
     let new_call_b = root_map.map_root(0, &call_b).unwrap();
 
-    assert_ne!(
+    assert_eq!(
         new_call_a, new_call_b,
-        "same-digest control nodes must stay distinct when their children differ by runtime error code",
+        "same-digest control nodes must collapse to one node even when children differ by runtime error code",
     );
+    assert_eq!(merged.procedure_roots(), &[new_call_a]);
 
-    let new_block_a = merged[new_call_a].unwrap_call().callee();
-    let new_block_b = merged[new_call_b].unwrap_call().callee();
-    assert_eq!(first_error_code(merged[new_block_a].unwrap_basic_block()), Felt::from_u32(1),);
-    assert_eq!(first_error_code(merged[new_block_b].unwrap_basic_block()), Felt::from_u32(2),);
+    let new_block = merged[new_call_a].unwrap_call().callee();
+    assert_eq!(first_error_code(merged[new_block].unwrap_basic_block()), Felt::from_u32(1));
 }
 
 #[test]
@@ -737,7 +736,7 @@ fn dense_merge_rejects_an_opaque_sparse_entry() {
 }
 
 #[test]
-fn sparse_merge_rejects_ambiguous_external_resolution() {
+fn sparse_merge_deduplicates_same_digest_error_code_variants_and_resolves_external() {
     let mut first = MastForest::new();
     let first_root = BasicBlockNodeBuilder::new(vec![Operation::Assert(Felt::from_u32(1))])
         .add_to_forest(&mut first)
@@ -766,8 +765,18 @@ fn sparse_merge_rejects_ambiguous_external_resolution() {
         MastForestMergeSource::from(&second),
         MastForestMergeSource::from(&external_sparse),
     ];
-    let error = SparseMastForest::merge(sources).unwrap_err();
-    assert_eq!(error, MastForestError::ConflictingNodeDigestOnMerge(shared_digest));
+    let (merged, mappings) = SparseMastForest::merge(sources).unwrap();
+    let mapped_first = mappings.map_root(0, &first_root).unwrap();
+    let mapped_second = mappings.map_root(1, &second_root).unwrap();
+    let mapped_external = mappings.map_root(2, &external).unwrap();
+
+    assert_eq!(mapped_first, mapped_second);
+    assert_eq!(mapped_first, mapped_external);
+    assert_eq!(merged.procedure_roots(), &[mapped_first]);
+    assert_eq!(
+        first_error_code(merged.get_node_by_id(mapped_first).unwrap().unwrap_basic_block()),
+        Felt::from_u32(1),
+    );
 }
 
 #[test]
@@ -782,7 +791,7 @@ fn sparse_merge_rejects_a_root_without_node_data_or_digest() {
 }
 
 #[test]
-fn sparse_merge_retains_distinct_blocks_with_the_same_fingerprint() {
+fn sparse_merge_deduplicates_blocks_with_the_same_digest() {
     let mut add_forest = MastForest::new();
     let add = BasicBlockNodeBuilder::new(vec![Operation::Add])
         .add_to_forest(&mut add_forest)
@@ -806,9 +815,9 @@ fn sparse_merge_retains_distinct_blocks_with_the_same_fingerprint() {
     let mapped_add = mappings.map_root(0, &add).unwrap();
     let mapped_add_noop = mappings.map_root(1, &add_noop).unwrap();
 
-    assert_ne!(mapped_add, mapped_add_noop);
+    assert_eq!(mapped_add, mapped_add_noop);
+    assert_eq!(merged.procedure_roots(), &[mapped_add]);
     assert_eq!(merged.get_node_by_id(mapped_add), add_forest.get_node_by_id(add));
-    assert_eq!(merged.get_node_by_id(mapped_add_noop), add_noop_forest.get_node_by_id(add_noop));
 }
 
 #[test]
@@ -970,5 +979,5 @@ fn sparse_merge_interns_many_colliding_roots_without_scanning_collision_buckets(
         [MastForestMergeSource::from(&source), MastForestMergeSource::from(&empty_sparse)];
     let (merged, _) = SparseMastForest::merge(sources).unwrap();
 
-    assert_eq!(merged.procedure_roots().len(), 10_000);
+    assert_eq!(merged.procedure_roots().len(), 1);
 }
