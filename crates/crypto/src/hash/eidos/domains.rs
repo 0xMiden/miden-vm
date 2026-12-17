@@ -3,7 +3,7 @@
 //! This is the owner-local registry for namespace `0x00`. Numeric tags are consensus-visible;
 //! names and descriptions make the assignments auditable and generate matching MASM constants.
 
-use super::domain::{ByteString, Custom, DomainVersion, FeltSequence, namespace};
+use super::domain::{ByteString, Custom, DomainVersion, FeltSequence, Xof, namespace};
 
 crate::eidos_domain_registry! {
     /// Domains maintained by `miden-crypto`.
@@ -195,35 +195,35 @@ crate::eidos_domain_registry! {
             pub ML_KEM_G: MlKemGDomain {
                 local_id: 0x001b,
                 version: DomainVersion::numbered(1),
-                encoding: Custom,
+                encoding: Xof,
                 description: "ML-KEM G (FIPS 203, 4.1) of the Eidos suite: EIDOS-XOF in place of SHA3-512, 64 output bytes.",
                 schema: "EIDOS-XOF; param0 = input length in bytes; param1 = 0; param2 = 0",
             }
             pub ML_KEM_H: MlKemHDomain {
                 local_id: 0x001c,
                 version: DomainVersion::numbered(1),
-                encoding: Custom,
+                encoding: Xof,
                 description: "ML-KEM H (FIPS 203, 4.1) of the Eidos suite: EIDOS-XOF in place of SHA3-256, 32 output bytes.",
                 schema: "EIDOS-XOF; param0 = input length in bytes; param1 = 0; param2 = 0",
             }
             pub ML_KEM_J: MlKemJDomain {
                 local_id: 0x001d,
                 version: DomainVersion::numbered(1),
-                encoding: Custom,
+                encoding: Xof,
                 description: "ML-KEM J (FIPS 203, 4.1) of the Eidos suite: EIDOS-XOF in place of SHAKE256, 32 output bytes.",
                 schema: "EIDOS-XOF; param0 = input length in bytes; param1 = 0; param2 = 0",
             }
             pub ML_KEM_PRF: MlKemPrfDomain {
                 local_id: 0x001e,
                 version: DomainVersion::numbered(1),
-                encoding: Custom,
+                encoding: Xof,
                 description: "ML-KEM PRF (FIPS 203, 4.1) of the Eidos suite: EIDOS-XOF in place of SHAKE256, 64 eta output bytes.",
                 schema: "EIDOS-XOF; param0 = input length in bytes; param1 = 0; param2 = 0",
             }
             pub ML_KEM_XOF: MlKemXofDomain {
                 local_id: 0x001f,
                 version: DomainVersion::numbered(1),
-                encoding: Custom,
+                encoding: Xof,
                 description: "ML-KEM XOF (FIPS 203, 4.1) of the Eidos suite: EIDOS-XOF in place of SHAKE128.",
                 schema: "EIDOS-XOF; param0 = input length in bytes; param1 = 0; param2 = 0",
             }

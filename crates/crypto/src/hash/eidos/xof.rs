@@ -13,7 +13,7 @@
 
 use alloc::{vec, vec::Vec};
 
-use super::{BLOCK_LEN, Custom, Eidos, EidosDomain};
+use super::{BLOCK_LEN, Eidos, EidosDomain, Xof};
 use crate::{Felt, Word, utils::zeroize::Zeroize};
 
 /// Input bytes in one block: eight u32 limbs.
@@ -37,13 +37,17 @@ pub struct EidosXof {
 impl EidosXof {
     /// Absorbs `input` under `domain` and returns the start of its output stream.
     ///
-    /// `domain` must be registered for EIDOS-XOF: its schema binds the input length in
-    /// `param0` and leaves the other two parameters zero.
+    /// `domain` must use the [`Xof`] encoding. The AEAD key domain uses a different schedule.
+    ///
+    /// ```compile_fail
+    /// use miden_crypto::hash::eidos::{domains::AEAD_CTR_KEY, xof::EidosXof};
+    /// EidosXof::new(AEAD_CTR_KEY, b"input");
+    /// ```
     ///
     /// # Panics
     ///
     /// Panics if the input length does not fit in a u32.
-    pub fn new<D: EidosDomain<Encoding = Custom>>(domain: D, input: &[u8]) -> Self {
+    pub fn new<D: EidosDomain<Encoding = Xof>>(domain: D, input: &[u8]) -> Self {
         let length = u32::try_from(input.len()).expect("the input length must fit in a u32");
         let mut chaining_value = Eidos::init_chaining_word(domain, length);
         if input.is_empty() {
@@ -103,10 +107,17 @@ impl core::fmt::Debug for EidosXof {
 
 /// Returns the first `length` bytes of the output of EIDOS-XOF on `input` under `domain`.
 ///
+/// `domain` must use the [`Xof`] encoding. Falcon hash-to-point uses a different schedule.
+///
+/// ```compile_fail
+/// use miden_crypto::hash::eidos::{domains::FALCON_HASH_TO_POINT, xof::eidos_xof};
+/// eidos_xof(FALCON_HASH_TO_POINT, b"input", 32);
+/// ```
+///
 /// # Panics
 ///
 /// Panics if the input length exceeds u32::MAX or the output exceeds 2^32 blocks of 64 bytes.
-pub fn eidos_xof<D: EidosDomain<Encoding = Custom>>(
+pub fn eidos_xof<D: EidosDomain<Encoding = Xof>>(
     domain: D,
     input: &[u8],
     length: usize,
@@ -156,7 +167,7 @@ mod tests {
         reason = "the tests use the domain, not the accessors of its registry"
     )]
     mod registry {
-        use crate::hash::eidos::{Custom, DomainVersion, namespace};
+        use crate::hash::eidos::{DomainVersion, Xof, namespace};
 
         crate::eidos_domain_registry! {
             registry TestDomains {
@@ -165,7 +176,7 @@ mod tests {
                     pub TEST: TestDomain {
                         local_id: 0xffff,
                         version: DomainVersion::numbered(1),
-                        encoding: Custom,
+                        encoding: Xof,
                         description: "EIDOS-XOF unit tests.",
                         schema: "EIDOS-XOF; param0 = input length in bytes; param1 = 0; param2 = 0",
                     }
@@ -216,6 +227,15 @@ mod tests {
             pieces.extend(piece);
         }
         assert_eq!(pieces, whole);
+    }
+
+    #[test]
+    fn debug_output_omits_the_seed_and_the_buffered_block() {
+        let mut stream = EidosXof::new(TEST, b"abc");
+        stream.squeeze(&mut [0; 5]);
+        assert_eq!(stream.read, 5);
+        assert_eq!(alloc::format!("{stream:?}"), "EidosXof { .. }");
+        assert_eq!(alloc::format!("{stream:#?}"), "EidosXof { .. }");
     }
 
     /// Inputs and the first 128 bytes of their outputs, two output blocks, under the tag

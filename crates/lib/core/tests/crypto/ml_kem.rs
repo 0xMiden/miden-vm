@@ -11,6 +11,7 @@ use miden_core::{
     Felt, Word,
     advice::AdviceStack,
     deferred::{EidosFrame, Node, PrecompileWitnessEntry, TRUE_DIGEST, fold_deferred_root},
+    field::{ExtensionField, Field, PrimeCharacteristicRing, QuadFelt},
     mast::error_code_from_msg,
     program::domain::Fips202PrecompileDomain,
     utils::bytes_to_packed_u32_elements,
@@ -164,11 +165,10 @@ fn ml_kem_encapsulate_with_root_returns_the_claims_in_call_order() {
 #[test]
 fn ml_kem_ciphertext_buffers_are_local_to_each_call() {
     let set = ParameterSet::MlKem512;
-    let (_, key, first) = prepare(17, set, Suite::Eidos);
-    let mut second = first;
-    second[0] ^= 1;
-    let (ct1, _, advice1) = key.encapsulate_internal(&first);
-    let (ct2, _, advice2) = key.encapsulate_internal(&second);
+    let (_, key, _) = prepare(17, set, Suite::Eidos);
+    let mut rng = ChaCha20Rng::seed_from_u64(1);
+    let (ct1, _, advice1) = key.encapsulate_with_rng(&mut rng);
+    let (ct2, _, advice2) = key.encapsulate_with_rng(&mut rng);
     assert_ne!(ct1.as_bytes(), ct2.as_bytes());
 
     let source = format!(
@@ -240,11 +240,28 @@ fn ml_kem_rejects_bad_inputs_at_the_responsible_check() {
         let reason = "ML-KEM prepared key does not match the public key";
         reject(public_key_in(other, set, &advice), &advice, reason);
 
-        // Changing h_0 breaks the row identity before the transcript check.
-        let mut changed = advice.clone();
-        let h_0 = ROWS + (set.k() + 2) * N;
-        changed[h_0] += Felt::ONE;
-        reject(key.to_commitment(), &changed, "ML-KEM row identity does not hold");
+        // Honest rows hold at every point. Changing only the point to u = (0, 1) must reach
+        // the transcript check, which runs after both row assertions.
+        let u = [Felt::ZERO, Felt::ONE];
+        let mut at_u = advice.clone();
+        at_u[ALPHA..ALPHA + 2].copy_from_slice(&u);
+        reject(
+            key.to_commitment(),
+            &at_u,
+            "ML-KEM evaluation point does not match the transcript",
+        );
+        // Since u^2 is in the base field and N is even, so is c = -(u^N + 1). In reverse
+        // evaluation, h[255] and h[254] have weights c and c*u. Adding 1/c to one coefficient
+        // produces (1, 0) or (0, 1), testing each coordinate independently.
+        let weight = -(QuadFelt::new(u).exp_u64(N as u64) + QuadFelt::ONE);
+        let c: Felt = weight.as_base().expect("the weight is in the base field");
+        let delta = c.try_inverse().expect("the weight is nonzero");
+        let h_last = ROWS + (set.k() + 3) * N - 1;
+        for coefficient in [h_last, h_last - 1] {
+            let mut changed = at_u.clone();
+            changed[coefficient] += delta;
+            reject(key.to_commitment(), &changed, "ML-KEM row identity does not hold");
+        }
 
         // Honest row identities hold at any point. Only the transcript check should fail.
         let ek_hash = suite.h(&ek);
@@ -362,36 +379,60 @@ fn assert_not_u32(err: &ExecutionError, value: Felt, case: &str) {
     );
 }
 
-/// An Eidos encapsulation computes its hashes in the VM, so its MVM proof alone is complete: the
-/// verifier finds no deferred work outstanding. The proof states the ciphertext commitment and
-/// leaves out the shared secret.
+/// Dropping the shared secret from the public stack leaves it in the FIPS witness.
+/// Derive the expected root independently from the native G and PRF outputs.
 #[test]
-fn ml_kem_512_eidos_proof_is_complete() {
-    use miden_core::program::StackInputs;
+fn ml_kem_512_proofs_leave_only_the_fips_claims_outstanding() {
+    use miden_core::program::{StackInputs, StackOutputs};
     use miden_core_lib::CoreLibrary;
     use miden_processor::{DefaultHost, Processor, WitnessOutput, advice::AdviceInputs};
     use miden_prover::Prover;
-    use miden_verifier::Verifier;
+    use miden_verifier::{ExecutionProof, Verifier};
 
-    let (_, key, _) = prepare(0, ParameterSet::MlKem512, Suite::Eidos);
-    let (ciphertext, _, advice) = key.encapsulate_with_rng(&mut ChaCha20Rng::seed_from_u64(1));
-    let source =
-        "begin exec.::miden::core::crypto::kem::ml_kem_512_eidos::encapsulate dropw dropw end";
-    let (program, ..) = build_test!(source).compile().unwrap();
-    let mut host = DefaultHost::default().with_library(&CoreLibrary::default()).unwrap();
-    let advice = AdviceInputs::default().with_stack(advice.elements().collect());
-    let WitnessOutput { claim, witness, .. } = Processor::new(&program)
-        .with_stack_inputs(StackInputs::new(key.to_commitment().as_elements()).unwrap())
-        .with_advice(advice)
-        .record_witness()
-        .run_sync(&mut host)
-        .unwrap();
-    assert_eq!(claim.stack_outputs().get_word(0), Some(ciphertext_commitment(&ciphertext)));
+    let set = ParameterSet::MlKem512;
+    for suite in Suite::ALL {
+        let (_, key, message) = prepare(0, set, suite);
+        let (ciphertext, _, advice) = key.encapsulate_internal(&message);
+        let module = match suite {
+            Suite::Fips => "ml_kem_512",
+            Suite::Eidos => "ml_kem_512_eidos",
+        };
+        let source =
+            format!("begin exec.::miden::core::crypto::kem::{module}::encapsulate dropw dropw end");
+        let (program, ..) = build_test!(&source).compile().unwrap();
+        let mut host = DefaultHost::default().with_library(&CoreLibrary::default()).unwrap();
+        let advice = AdviceInputs::default().with_stack(advice.elements().collect());
+        let WitnessOutput { claim, witness, .. } = Processor::new(&program)
+            .with_stack_inputs(StackInputs::new(key.to_commitment().as_elements()).unwrap())
+            .with_advice(advice)
+            .record_witness()
+            .run_sync(&mut host)
+            .unwrap();
+        let commitment = ciphertext_commitment(&ciphertext);
+        let expected_stack = StackOutputs::new(commitment.as_elements()).unwrap();
+        assert_eq!(*claim.stack_outputs(), expected_stack, "{suite}");
 
-    let proof = Prover::new().prove(witness).unwrap();
-    let outcome = Verifier::new().verify(&claim, &proof).unwrap();
-    assert!(outcome.is_complete());
-    assert_eq!(outcome.outstanding_precompile_root(), None);
+        let bytes = Prover::new().prove(witness).unwrap().to_bytes();
+        let proof = ExecutionProof::read_from_bytes(&bytes).unwrap();
+        let outcome = Verifier::new().verify(&claim, &proof).unwrap();
+        let expected = match suite {
+            Suite::Fips => {
+                let ek_hash = suite.h(&key.encapsulation_key().to_bytes());
+                let claims = join_in_call_order(&fips_claims(set, &message, &ek_hash));
+                Some(fold_deferred_root(TRUE_DIGEST, claims))
+            },
+            Suite::Eidos => None,
+        };
+        assert_eq!(outcome.outstanding_precompile_root(), expected, "{suite}");
+    }
+}
+
+#[test]
+fn ml_kem_advice_debug_omits_its_elements() {
+    let (_, key, message) = prepare(0, ParameterSet::MlKem512, Suite::Fips);
+    let (_, _, advice) = key.encapsulate_internal(&message);
+    assert_eq!(format!("{advice:?}"), "EncapsulationAdvice { .. }");
+    assert_eq!(format!("{advice:#?}"), "EncapsulationAdvice { .. }");
 }
 
 // HELPERS

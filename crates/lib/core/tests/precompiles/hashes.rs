@@ -586,11 +586,12 @@ fn shake256_handler_rejects_invalid_buffers() {
     let last_aligned = u32::MAX - 3;
     let too_long = MAX_SEGMENT_BYTES + 1;
     let limit = ExecutionOptions::DEFAULT_MAX_HASH_LEN_BYTES as u32;
+    let length = format!("SHAKE256 segment length {too_long} exceeds {MAX_SEGMENT_BYTES} bytes");
     for (ptr, input, output, cause) in [
         (1, 1, 1, "address 1 is not word-aligned"),
         (last_aligned, 1, 1, &format!("start: {last_aligned}, padded length: 16 felts")),
-        (0, too_long, 0, "SHAKE256 segment length"),
-        (0, 0, too_long, "SHAKE256 segment length"),
+        (0, too_long, 0, &length),
+        (0, 0, too_long, &length),
         (0, 1, limit, "SHAKE256 hash work limit"),
     ] {
         let program = format!(
@@ -641,10 +642,12 @@ fn sha3_512_handler_rejects_invalid_buffers() {
 
     // A 33-byte input occupies two chunks, followed by two digest chunks.
     let ptr = u32::MAX - 31;
+    let too_long = MAX_SEGMENT_BYTES + 1;
+    let length = format!("SHA3-512 segment length {too_long} exceeds {MAX_SEGMENT_BYTES} bytes");
     for (ptr, len, cause) in [
         (1, 0, "address 1 is not word-aligned"),
         (ptr, 33, &format!("start: {ptr}, padded length: 32 felts")),
-        (0, MAX_SEGMENT_BYTES + 1, "SHA3-512 segment length"),
+        (0, too_long, &length),
     ] {
         let source = format!(
             "begin push.{len}.{ptr}

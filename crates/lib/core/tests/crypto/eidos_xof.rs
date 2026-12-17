@@ -6,7 +6,7 @@ use miden_core::{
 use miden_crypto::{
     eidos_domain_registry,
     hash::eidos::{
-        Custom, DomainVersion, Eidos, EidosDomain, namespace,
+        DomainVersion, Eidos, EidosDomain, Xof, namespace,
         xof::{BLOCK_BYTES, OUTPUT_BLOCK_BYTES, eidos_xof},
     },
 };
@@ -25,7 +25,7 @@ eidos_domain_registry! {
             TEST: TestDomain {
                 local_id: 0xffff,
                 version: DomainVersion::numbered(1),
-                encoding: Custom,
+                encoding: Xof,
                 description: "EIDOS-XOF tests.",
                 schema: "EIDOS-XOF; param0 = input length in bytes; param1 = 0; param2 = 0",
             }

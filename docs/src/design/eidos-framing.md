@@ -152,7 +152,8 @@ construction's name and encoding family:
 - `FeltSequence` for the standard exact-length Felt schedule;
 - `ByteString` for the standard exact-length byte schedule;
 - `Transcript` for the Fiat-Shamir transcript seed schedule;
-- `Custom` for a construction with its own fixed or stateful schedule.
+- `Custom` for a construction with its own fixed or stateful schedule;
+- `Xof` for EIDOS-XOF, whose descriptors record the `Custom` encoding.
 
 For domains declared with the registry macro, this distinction is part of the Rust API. A
 `ByteString` domain, for example, cannot be passed to `Eidos::hash_elements_in_domain`. Registry

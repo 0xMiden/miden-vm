@@ -19,7 +19,8 @@
 //! message and shared secret. For logged claims, `Prover::prove` includes the witness in the
 //! execution proof even if the program discards the shared secret. The SHA3-512 claim reveals
 //! both values directly. Each SHAKE256 claim reveals the seed needed to recover them from
-//! the public key and ciphertext.
+//! the public key and ciphertext. Keep the execution proof private, including serialized
+//! copies and any logs containing witness data.
 //!
 //! The native verifier evaluates both hashes and reports the root as outstanding. The
 //! precompile prover cannot settle it because it lacks SHA3-512 support.
@@ -33,6 +34,9 @@
 //! row products, witnesses and advice. It hashes the transcript as it produces each element.
 //! The RNG entry also wipes its message buffer. These guarantees exclude stack and register
 //! temporaries and copies passed to an advice provider.
+//!
+//! `Debug` output for `AdviceStack` and `AdviceInputs` can expose the message copied from
+//! [`EncapsulationAdvice::elements`].
 //!
 //! Build advice, execute the MASM and generate proofs where an observer cannot time operations on
 //! the message. Both advice construction and VM execution divide message-dependent integers.
