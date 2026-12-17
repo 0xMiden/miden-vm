@@ -1,4 +1,7 @@
 use {
+    FOLD_SCHEDULE_PTR,
+    FOLD_SCHEDULE_TAG_PTR,
+    FOLDING_POW_BITS_PTR,
     FRI_COM_PTR,
     FRI_QUERIES_ADDRESS_PTR,
     LDE_DOMAIN_INFO_PTR,
@@ -12,6 +15,7 @@ use {
     TMP1_PTR,
 } from miden::core::stark::constants
 use miden::core::stark::types
+use miden::core::stark::proof_parameters
 use miden::core::stark::random_coin
 use {LOG_FINAL_DEGREE, REMAINDER_MAX_COEFFICIENTS} from miden::core::pcs::fri::parameters
 
@@ -110,6 +114,15 @@ end
 
 #! Get FRI layer commitments and reseed with them in order to draw folding challenges.
 #!
+#! For each of the `NUM_FRI_LAYERS_PTR` folds, reads the layer commitment and then its grinding
+#! witness from advice, reseeds with the commitment, checks the witness at the fold's difficulty,
+#! and samples the folding challenge. Each fold stores eight cells from `FRI_COM_PTR` on: the
+#! commitment, then the next layer's domain size, its log, and the challenge.
+#!
+#! Each fold's difficulty comes from the fold schedule that `utils::validate_inputs` stores. A
+#! uniform schedule gives every fold the same difficulty. An explicit schedule gives each fold its
+#! own entry, and must have an entry for every fold.
+#!
 #! Input: [...]
 #! Output: [...]
 pub proc load_fri_layer_commitments()
@@ -124,60 +137,87 @@ pub proc load_fri_layer_commitments()
     mem_load.NUM_FRI_LAYERS_PTR
     # => [num_layers, ptr_layer, y, y, Y, ...] where `y` values are garbage
 
-    dup
-    push.0
-    neq
-    while.true
-        swapw
-        adv_loadw
-        # => [COM, num_layers, ptr_layer, y, y, ...]
-
-        # Save FRI layer commitment
-        dup.5
-        add.4
-        swap.6
-        mem_storew_le
-        #=> [COM, num_layers, ptr_layer + 4, y, y, ...]
-
-        # Reseed with commitment, check the per-round PoW witness, and sample alpha.
-        adv_push
-        exec.random_coin::reseed_check_folding_pow_and_sample_alpha
-        #=> [a0, a1, num_layers, ptr_layer + 4, y, y, ...]
-        padw
-        mem_loadw_le.TMP1_PTR
-        # => [lde_size, log2(lde_size), lde_generator, 0, a0, a1,
-        #     num_layers, ptr_layer + 4, y, y, ...]
-
-        # Compute and save to memory new lde_size and its new logarithm
-        div.4
-        swap
-        sub.2
-        swap
-        mem_storew_le.TMP1_PTR
-        # => [lde_size / 4, log2(lde_size) - 2, lde_generator, 0, a0, a1, num_layers, ptr_layer + 4, y, y, ...]
-
-        # Move the pointer higher up the stack
-        movup.2 drop
-        movup.2 drop
-        # => [lde_size / 4, log2(lde_size) - 2, a0, a1, num_layers, ptr_layer + 4, y, y, ...]
-        # Save [lde_size / 4, log2(lde_size) - 2, a0, a1] in memory next to the layer commitment
-        dup.5
-        add.4
-        swap.6
-        mem_storew_le
-        swapw
-        # => [num_layers, ptr_layer + 8, y, y, lde_size / 4, log2(lde_size) - 2, a0, a1, ...]
-
-        # Decrement the FRI layer counter
-        sub.1
-        dup
-        push.0
-        neq
+    mem_load.FOLD_SCHEDULE_TAG_PTR eq.0
+    if.true
+        # Every fold uses the difficulty in the fold-schedule cell.
+        mem_load.FOLD_SCHEDULE_PTR mem_store.FOLDING_POW_BITS_PTR
+        dup neq.0
+        while.true
+            exec.store_layer_commitment
+            exec.fold_layer
+        end
+    else
+        # The tag - 1 explicit entries must cover every fold before the loop reads a fold witness;
+        # past the last entry the cursor would give difficulty zero.
+        mem_load.FOLD_SCHEDULE_TAG_PTR sub.1 dup.1 u32gte
+        assert.err="FRI schedule does not cover every fold"
+        dup neq.0
+        while.true
+            exec.store_layer_commitment
+            mem_load.FOLD_SCHEDULE_PTR exec.proof_parameters::next_fold
+            mem_store.FOLDING_POW_BITS_PTR mem_store.FOLD_SCHEDULE_PTR
+            exec.fold_layer
+        end
     end
     # => [Y, Y, ...]
     dropw
     dropw
     #=> [...]
+end
+
+#! Reads the next FRI layer commitment from advice into the scratch word `Y` and stores it.
+#!
+#! Input: [num_layers, ptr_layer, y, y, Y, ...]
+#! Output: [COM, num_layers, ptr_layer + 4, y, y, ...]
+proc store_layer_commitment
+    swapw
+    adv_loadw
+    # => [COM, num_layers, ptr_layer, y, y, ...]
+    dup.5
+    add.4
+    swap.6
+    mem_storew_le
+end
+
+#! Reseeds with a stored layer commitment, checks its grinding witness at the difficulty in
+#! `FOLDING_POW_BITS_PTR`, samples the folding challenge, and stores the next layer's domain and
+#! challenge next to the commitment. The stored word becomes the next iteration's scratch word.
+#!
+#! Input: [COM, num_layers, ptr_layer + 4, y, y, ...]
+#! Output: [num_layers - 1 != 0, num_layers - 1, ptr_layer + 8, y, y, Y, ...]
+proc fold_layer
+    adv_push
+    exec.random_coin::reseed_check_folding_pow_and_sample_alpha
+    #=> [a0, a1, num_layers, ptr_layer + 4, y, y, ...]
+    padw
+    mem_loadw_le.TMP1_PTR
+    # => [lde_size, log2(lde_size), lde_generator, 0, a0, a1,
+    #     num_layers, ptr_layer + 4, y, y, ...]
+
+    # Compute and save to memory new lde_size and its new logarithm
+    div.4
+    swap
+    sub.2
+    swap
+    mem_storew_le.TMP1_PTR
+    # => [lde_size / 4, log2(lde_size) - 2, lde_generator, 0, a0, a1,
+    #     num_layers, ptr_layer + 4, y, y, ...]
+
+    # Move the pointer higher up the stack
+    movup.2 drop
+    movup.2 drop
+    # => [lde_size / 4, log2(lde_size) - 2, a0, a1, num_layers, ptr_layer + 4, y, y, ...]
+    # Save [lde_size / 4, log2(lde_size) - 2, a0, a1] in memory next to the layer commitment
+    dup.5
+    add.4
+    swap.6
+    mem_storew_le
+    swapw
+    # => [num_layers, ptr_layer + 8, y, y, lde_size / 4, log2(lde_size) - 2, a0, a1, ...]
+
+    # Decrement the FRI layer counter
+    sub.1
+    dup neq.0
 end
 
 #! Loads the remainder coefficients from advice into memory and absorbs them into the transcript.

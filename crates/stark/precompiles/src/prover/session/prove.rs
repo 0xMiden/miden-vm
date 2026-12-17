@@ -86,6 +86,17 @@ impl SessionTraces {
         }
     }
 
+    /// Proves the whole chiplet stack with Eidos commitments and `grinding` in place of the
+    /// preset schedule.
+    #[cfg(feature = "testing")]
+    pub(crate) fn prove_eidos_with_grinding(
+        self,
+        grinding: miden_stark::grinding::GrindingSchedule,
+    ) -> Result<StarkProof, ProveError> {
+        let config = eidos_config(precompile_pcs_params(), grinding, PRECOMPILE_RELATION_DIGEST);
+        self.prove_stark_with_config(&config, &preprocessed::eidos(), HashFunction::Eidos)
+    }
+
     fn prove_stark_with_config<SC>(
         self,
         config: &SC,

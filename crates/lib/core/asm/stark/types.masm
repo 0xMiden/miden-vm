@@ -38,17 +38,18 @@ pub type HornerState = struct { coefficients: Address, alpha: ptr<QuadFelt>, acc
 #! A FRI query, including its domain point, index, and extension-field evaluation.
 pub type FriQuery = struct { point: felt, index: u32, evaluation: QuadFelt }
 
-#! Transcript-bound proof security parameters.
-pub type ProofParameters = struct {
-    num_queries: u8,
-    query_pow_bits: u8,
-    deep_pow_bits: u8,
-    folding_pow_bits: u8,
-}
+#! The two packed proof-parameter felts, decoded by `proof_parameters::decode`.
+#!
+#! `stark_params` holds the log blowup, query count, auxiliary, constraint-composition, OOD and DEEP
+#! difficulties, and the FRI schedule tag. `fri_grinding` holds the five-bit fold difficulties and
+#! the query difficulty.
+pub type ProofParameters = struct { stark_params: felt, fri_grinding: felt }
 
-#! Security metadata returned by a successfully verified recursive proof.
+#! Security metadata returned by a successfully verified recursive proof: the validated
+#! proof-parameter felts, then relation and trace fields. The reserved felts are zero.
 pub type SecurityDescriptor = struct {
-    lookup_pow_bits: u8,
+    stark_params: felt,
+    fri_grinding: felt,
     num_composed_constraints: u16,
     max_constraint_degree: u8,
     num_deep_terms: u16,
@@ -56,29 +57,18 @@ pub type SecurityDescriptor = struct {
     num_lookup_boundary_terms: u16,
     lookup_fractions_per_row: u32,
     log_max_height: u8,
-    proof: ProofParameters,
+    reserved: [felt; 3],
 }
 
-#! The Fast-convention representation of ProofParameters, with one felt per field.
-#! Use this for exec signatures: the unpadded record packs its four u8 fields into one felt.
-#! Explicit byte padding belongs to the memory/Fast layout, not the component-model ABI.
-pub type StackProofParameters = struct {
-    num_queries: u8,
-    num_queries_padding: [u8; 3],
-    query_pow_bits: u8,
-    query_pow_bits_padding: [u8; 3],
-    deep_pow_bits: u8,
-    deep_pow_bits_padding: [u8; 3],
-    folding_pow_bits: u8,
-    folding_pow_bits_padding: [u8; 3],
-}
+#! The Fast-convention representation of ProofParameters. Both fields already occupy one felt.
+pub type StackProofParameters = ProofParameters
 
 #! The twelve-felt Fast-convention representation of SecurityDescriptor.
-#! Use this for exec signatures to keep each narrow field in its own felt, including the
-#! nested proof parameters. The unpadded record is appropriate for component-model flattening.
+#! Use this for exec signatures to keep each narrow field in its own felt. The unpadded record is
+#! appropriate for component-model flattening.
 pub type StackSecurityDescriptor = struct {
-    lookup_pow_bits: u8,
-    lookup_pow_bits_padding: [u8; 3],
+    stark_params: felt,
+    fri_grinding: felt,
     num_composed_constraints: u16,
     num_composed_constraints_padding: [u8; 2],
     max_constraint_degree: u8,
@@ -91,7 +81,7 @@ pub type StackSecurityDescriptor = struct {
     lookup_fractions_per_row: u32,
     log_max_height: u8,
     log_max_height_padding: [u8; 3],
-    proof: StackProofParameters,
+    reserved: [felt; 3],
 }
 
 #! Cursor state retained while computing a DEEP query.

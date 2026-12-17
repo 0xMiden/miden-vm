@@ -170,12 +170,18 @@ where
     trace_order: TraceOrder,
     /// Main trace commitment.
     pub(crate) main_commit: L::Commitment,
+    /// Grinding witness checked before the auxiliary challenges.
+    pub(crate) auxiliary_pow_witness: L::F,
     /// Auxiliary trace commitment.
     pub(crate) aux_commit: L::Commitment,
     /// Aux values per AIR instance, in the proof's AIR ordering.
     pub all_aux_values: Vec<Vec<EF>>,
+    /// Grinding witness checked before the constraint-composition challenges.
+    pub(crate) composition_pow_witness: L::F,
     /// Quotient polynomial commitment.
     pub quotient_commit: L::Commitment,
+    /// Grinding witness checked before the OOD point.
+    pub(crate) ood_pow_witness: L::F,
     /// Out-of-domain evaluation point z.
     pub z: EF,
     /// PCS sub-proof (DEEP evals, FRI rounds, query openings).
@@ -299,10 +305,7 @@ where
         let max_num_randomness =
             proof_ordered_airs.iter().map(|air| air.num_randomness()).max().unwrap_or(0);
 
-        // Check the auxiliary witness here, and the composition and OOD witnesses below, as the
-        // verifier does. A positive difficulty absorbs the witness, so skipping a check would
-        // change every later challenge. `StarkProof` keeps only the PCS witnesses.
-        channel.grind(grinding.auxiliary())?;
+        let auxiliary_pow_witness = channel.grind(grinding.auxiliary())?;
         for _ in 0..max_num_randomness {
             let _: EF = channel.sample_algebra_element();
         }
@@ -323,7 +326,7 @@ where
 
         // 5. Sample constraint folding alpha and accumulation beta; the draws stay because
         // they advance the transcript.
-        channel.grind(grinding.composition())?;
+        let composition_pow_witness = channel.grind(grinding.composition())?;
         let _: EF = channel.sample_algebra_element();
         let _: EF = channel.sample_algebra_element();
 
@@ -331,7 +334,7 @@ where
         let quotient_commit = channel.receive_commitment()?.clone();
 
         // 7. Sample OOD point (outside max trace domain H and max LDE coset gK)
-        channel.grind(grinding.ood())?;
+        let ood_pow_witness = channel.grind(grinding.ood())?;
         let z: EF = max_lde_domain.sample_ood_point(&mut channel);
         let h = max_lde_domain.trace_subgroup().generator();
         let z_next = z * h;
@@ -407,9 +410,12 @@ where
             Self {
                 trace_order,
                 main_commit,
+                auxiliary_pow_witness,
                 aux_commit,
                 all_aux_values,
+                composition_pow_witness,
                 quotient_commit,
+                ood_pow_witness,
                 z,
                 pcs_proof,
             },

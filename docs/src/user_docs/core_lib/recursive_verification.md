@@ -29,10 +29,16 @@ Otherwise, to fully close verification we need to settle `D` or explicitly propa
 Both verifiers return the same twelve-field descriptor, in this stack order:
 
 ```text
-[lookup_pow_bits, num_composed_constraints, max_constraint_degree, num_deep_terms,
+[stark_params, fri_grinding, num_composed_constraints, max_constraint_degree, num_deep_terms,
  max_message_width, num_lookup_boundary_terms, lookup_fractions_per_row,
- log_max_height, num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits]
+ log_max_height, 0, 0, 0]
 ```
+
+`stark_params` and `fri_grinding` encode the log blowup, the query count, the grinding difficulties before
+the auxiliary, constraint-composition, OOD, DEEP, and query challenges, and the FRI fold schedule.
+The verifier checks the encoding and observes the decoded parameters in native transcript order.
+A uniform schedule gives every fold the same difficulty. An explicit schedule contributes its
+length followed by one felt per difficulty, for up to eleven folds.
 
 Pass the descriptor unchanged to `compute_conjectured_security_level` or
 `compute_proven_security_level` and check the returned bit count against your required minimum

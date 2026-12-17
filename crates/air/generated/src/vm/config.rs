@@ -37,8 +37,7 @@ pub fn pcs_params() -> PcsParams {
 
 /// Default grinding schedule shared by all hash function configurations.
 ///
-/// It grinds only before the PCS challenges, with one difficulty for every FRI fold, which is the
-/// schedule the recursive verifier supports.
+/// It grinds only before the PCS challenges, with one difficulty for every FRI fold.
 pub fn grinding() -> GrindingSchedule {
     let folding = FoldingGrinding::uniform(FOLDING_POW_BITS);
     let pcs = PcsGrinding::new(DEEP_POW_BITS, folding, QUERY_POW_BITS)

@@ -48,7 +48,6 @@ const VM_PARAMETERS_PATH: &str = "asm/sys/vm/parameters.masm";
 const FRI_PARAMETERS_PATH: &str = "asm/pcs/fri/parameters.masm";
 const VM_PUBLIC_INPUTS_PATH: &str = "asm/sys/vm/public_inputs.masm";
 const SECURITY_ESTIMATOR_PATH: &str = "asm/stark/security.masm";
-const GENERIC_UTILS_PATH: &str = "asm/stark/utils.masm";
 /// Per-AIR trace regions are padded to the LMCS sponge rate before concatenation.
 const LMCS_ALIGNMENT: usize = config::SPONGE_RATE;
 
@@ -850,9 +849,9 @@ fn vm_geometry_matches_artifact(artifact: &ComputedArtifacts) -> Result<(), Stri
 /// the current MVM configuration.
 pub fn security_masm_matches_air() -> Result<(), String> {
     let estimator = read_file(SECURITY_ESTIMATOR_PATH).map_err(|e| e.to_string())?;
-    // These literals define the shared fixed-point format and the PCS values used to bound the
-    // terms omitted by the MASM estimator. The remaining limits are checked below against the MVM
-    // relation and the generic verifier.
+    // These literals define the shared fixed-point format and the PCS values behind the MASM
+    // estimator's round formulas. The remaining limits are checked below against the MVM relation
+    // and the generic verifier.
     let fractional_bits = miden_air::vm::security::FIXED_POINT_FRACTIONAL_BITS;
     let fixed_point_one = miden_air::vm::security::FIXED_POINT_ONE;
     let sample_bits = miden_stark::security::EIDOS_CHALLENGE_SAMPLE_BITS;
@@ -881,12 +880,12 @@ pub fn security_masm_matches_air() -> Result<(), String> {
         }
     }
 
-    // The estimator omits four native security terms only while the MVM shape and the generic
-    // verifier's parameter ranges satisfy its documented bounds. `air_shape_matches_symbolic`
-    // checks the stored shape against the AIRs; the checks below fail if that shape leaves the
-    // estimator envelope. This function also pins the generic verifier bounds directly.
+    // The estimator's closed-form rounds hold only while the MVM shape and the generic verifier's
+    // parameter ranges satisfy its documented bounds. `air_shape_matches_symbolic` checks the
+    // stored shape against the AIRs; the checks below fail if that shape leaves the estimator
+    // envelope. This function also pins the estimator's height bounds to the verifier's. Both
+    // decode the proof parameters with `proof_parameters::decode`, which owns their bounds.
     let wrapper = read_file(VM_WRAPPER_PATH).map_err(|e| e.to_string())?;
-    let utils = read_file(GENERIC_UTILS_PATH).map_err(|e| e.to_string())?;
     let air_shape = miden_air::vm::security::AIR_SHAPE;
     let parsed = |name: &str| parse_masm_const::<u64>(&estimator, name, SECURITY_ESTIMATOR_PATH);
     let lookup = air_shape.lookup.expect("the MVM uses a lookup argument");
@@ -920,30 +919,11 @@ pub fn security_masm_matches_air() -> Result<(), String> {
         return Err(format!("MIN_LOG_HEIGHT in {SECURITY_ESTIMATOR_PATH} is stale"));
     }
     let estimator_heights = parsed("MAX_LOG_HEIGHT")?;
-    if parsed("MAX_NUM_QUERIES")?
-        != parse_masm_const::<u64>(
-            &read_file(STARK_CONSTANTS_PATH).map_err(|err| err.to_string())?,
-            "NUM_QUERIES_MAX",
-            STARK_CONSTANTS_PATH,
-        )?
-    {
-        return Err(format!("MAX_NUM_QUERIES in {SECURITY_ESTIMATOR_PATH} is stale"));
-    }
-    if parsed("MAX_POW_BITS")?
-        != parse_masm_const::<u64>(&utils, "POW_BITS_MAX", GENERIC_UTILS_PATH)?
-    {
-        return Err(format!("MAX_POW_BITS in {SECURITY_ESTIMATOR_PATH} is stale"));
-    }
 
     let parameters = read_file(VM_PARAMETERS_PATH).map_err(|err| err.to_string())?;
     let wrapper_source = (&wrapper, VM_WRAPPER_PATH);
     let parameters_source = (&parameters, VM_PARAMETERS_PATH);
     for (name, (source, path), expected) in [
-        (
-            "LOOKUP_POW_BITS",
-            wrapper_source,
-            miden_air::vm::security::LOOKUP_POW_BITS as u64,
-        ),
         (
             "MAX_MESSAGE_WIDTH",
             parameters_source,

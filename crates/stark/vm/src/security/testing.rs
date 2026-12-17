@@ -14,7 +14,8 @@ use miden_stark::security::{
 
 /// Computes a reference level for a synthetic MVM descriptor using Eidos, zero auxiliary,
 /// composition, and OOD difficulties, and one difficulty for all FRI folds. Tests compare this
-/// result with the MASM estimator over its supported descriptor range.
+/// result with the MASM estimator on such descriptors; [`super::proof_security_parameters`]
+/// covers other grinding schedules.
 pub fn conjectured_security_level(
     num_queries: u32,
     query_pow_bits: u32,

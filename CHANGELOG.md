@@ -17,6 +17,7 @@
 - [BREAKING] `DapExecutor::new` now returns `Result<Self, ExecutionError>` and initializes the VM before a debugger client attaches ([#4316](https://github.com/0xMiden/miden-vm/pull/4316)).
 - Normalized internal imports while preserving public re-export paths ([#4228](https://github.com/0xMiden/miden-vm/pull/4228)).
 - [BREAKING] Keyed `MastForest::merge` and `SparseMastForest::merge` strictly on MAST digest, collapsing nodes that differ only by runtime error codes to the first node traversed. Removed `MastForestContributor::fingerprint_for_node` and `MastForestError::ConflictingNodeDigestOnMerge`. `SparseMastForest::to_mast_forest_with_externals` now coalesces only external and digest-only entries against full local procedure bodies ([#4331](https://github.com/0xMiden/miden-vm/pull/4331)).
+- [BREAKING] The MVM and PVM recursive verifiers accept grinding before every challenge and explicit FRI schedules of up to 11 entries. The Rust error `AdviceError::UnsupportedGrinding` now carries `provided` and `max`, and both recursive input error enums add `InvalidGrindingSchedule`. The security descriptors start with the two packed proof-parameter felts. `packed_proof_parameters` replaces `security_parameter_words`, `utils::load_proof_parameters` replaces `load_security_params`, and `random_coin::observe_word_and_flush_buffer` is removed. The MVM and PVM verifier roots changed ([#4284](https://github.com/0xMiden/miden-vm/pull/4284)).
 
 #### Fixes
 
