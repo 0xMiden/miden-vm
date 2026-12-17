@@ -326,6 +326,9 @@ pub enum PrecompileStatus {
     /// The VM made no precompile requests.
     Empty,
     /// The VM made precompile requests which have not been proven.
+    ///
+    /// The witness can contain private inputs. Its `Debug` output omits data chunks, but
+    /// serializing the proof includes them.
     Deferred(PrecompileWitness),
     /// The VM made precompile requests and their proof is available.
     Proven(PrecompileProof),
@@ -713,6 +716,23 @@ mod tests {
         .unwrap();
         let root = Node::and(TRUE_DIGEST, TRUE_DIGEST).digest();
         (witness, root)
+    }
+
+    #[test]
+    fn debug_output_of_a_deferred_proof_omits_data_chunks() {
+        let secret: [Felt; 8] =
+            core::array::from_fn(|i| Felt::new_unchecked(0x5ec2_e700_0000_0000 + i as u64));
+        let node = Node::chunks([secret]).unwrap();
+        let witness = PrecompileWitness::from_entries(vec![PrecompileWitnessEntry::Data {
+            frame: node.frame().unwrap(),
+            chunks: vec![secret],
+        }])
+        .unwrap();
+        let proof = versioned(vm_proof(node.digest()), PrecompileStatus::Deferred(witness));
+        for output in [format!("{proof:?}"), format!("{proof:#?}")] {
+            assert!(output.contains("[..; 1]"), "{output}");
+            assert!(secret.iter().all(|felt| !output.contains(&format!("{felt:?}"))), "{output}");
+        }
     }
 
     fn versioned(vm: VmProof, precompile: PrecompileStatus) -> ExecutionProof {
