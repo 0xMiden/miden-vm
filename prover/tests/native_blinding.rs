@@ -72,9 +72,16 @@ fn native_eidos_blinded_execution() {
         vm.build_trace(&budget)
     };
     let heights = preflight(prover.trace_budget()).unwrap().trace_len_summary().padded_heights();
-    let ordinary_peak = prover.trace_budget().prover_peak_bytes(&heights).unwrap();
-    let zk_peak = prover.zk_trace_budget().prover_peak_bytes(&heights).unwrap();
-    assert!(ordinary_peak < zk_peak);
+    assert_eq!(heights, [64, 64, 64, 65_536]);
+    // Pin the limits independently of the estimator. The private widths in base elements
+    // are [56, 32, 142, 15]. Blinding repeats the traces to [8192, 8192, 512, 65536].
+    // Core and Chiplets each need 2 * 1024 scratch rows for a 696-coefficient tail.
+    // Private traces cost 71_838_720 or 123_128_832 bytes. Three four-element salts
+    // and one quadratic DEEP mask add 58_720_256 bytes before the 5/4 safety factor.
+    let ordinary_peak = 591_148_800;
+    let zk_peak = 728_661_760;
+    assert_eq!(prover.trace_budget().prover_peak_bytes(&heights), Some(ordinary_peak));
+    assert_eq!(prover.zk_trace_budget().prover_peak_bytes(&heights), Some(zk_peak));
 
     // Both budgets admit the same trace at their respective peaks.
     let ordinary_prover = prover.clone().with_max_prover_memory_bytes(ordinary_peak);
