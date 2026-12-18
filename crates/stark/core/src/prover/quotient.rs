@@ -338,17 +338,20 @@ where
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec::Vec;
+    use alloc::{vec, vec::Vec};
 
     use chacha20::ChaCha12Rng;
     use p3_dft::{NaiveDft, TwoAdicSubgroupDft};
     use p3_field::{BasedVectorSpace, PrimeCharacteristicRing};
     use p3_matrix::Matrix;
-    use rand::SeedableRng;
+    use rand::{
+        SeedableRng,
+        rand_core::{Infallible, TryCryptoRng, TryRng, utils},
+    };
 
     use super::{Blinding, chunks, quotient_chunk_lde_from_coefficients, recover_tail};
     use crate::{
-        domain::Coset,
+        domain::{Coset, EvaluationDomain},
         testing::{
             canonical_domain,
             configs::goldilocks_poseidon2::{Felt, QuadFelt, test_config},
@@ -413,6 +416,18 @@ mod tests {
         }
     }
 
+    fn masked_chunks(
+        coeffs: &[QuadFelt],
+        domain: &EvaluationDomain<Felt>,
+        blind: &mut Blinding<'_, Felt>,
+    ) -> Vec<Vec<QuadFelt>> {
+        let d = domain.quotient_degree();
+        let (low, high) = chunks(&NaiveDft, coeffs.to_vec(), domain, Some(blind));
+        let mut all = <QuadFelt as BasedVectorSpace<Felt>>::reconstitute_from_base(low.values);
+        all.extend(<QuadFelt as BasedVectorSpace<Felt>>::reconstitute_from_base(high));
+        (0..d).map(|t| all[t..].iter().step_by(d).copied().collect()).collect()
+    }
+
     #[test]
     fn correlated_masks_preserve_reconstruction() {
         let mut rng = ChaCha12Rng::seed_from_u64(42);
@@ -421,19 +436,68 @@ mod tests {
             let domain = canonical_domain::<Felt>(4, 3).evaluation_domain(log_degree);
             let d = domain.quotient_degree();
             let coeffs = polynomial(domain.size() + tail);
-            let (low, high) = chunks(&NaiveDft, coeffs.clone(), &domain, Some(&mut blind));
-            let mut all = <QuadFelt as BasedVectorSpace<Felt>>::reconstitute_from_base(low.values);
-            all.extend(<QuadFelt as BasedVectorSpace<Felt>>::reconstitute_from_base(high));
+            let masked = masked_chunks(&coeffs, &domain, &mut blind);
             let z = QuadFelt::new([Felt::from_u8(5), Felt::from_u8(7)]);
             for point in domain.points().into_iter().take(d).map(QuadFelt::from).chain([z]) {
-                let openings: Vec<_> = (0..d)
-                    .map(|t| {
-                        all.chunks_exact(d)
-                            .rev()
-                            .fold(QuadFelt::ZERO, |acc, row| acc * point + row[t])
-                    })
-                    .collect();
+                let openings: Vec<_> = masked.iter().map(|q| evaluate(q, point)).collect();
                 assert_eq!(domain.reconstruct_quotient(point, &openings), evaluate(&coeffs, point));
+            }
+        }
+    }
+
+    // Feed specified Goldilocks coordinates through the prover's usual mask sampler.
+    struct MaskRng<'a>(core::slice::Iter<'a, u64>);
+
+    impl TryRng for MaskRng<'_> {
+        type Error = Infallible;
+
+        fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+            utils::next_word_via_fill(self)
+        }
+
+        fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+            Ok(*self.0.next().expect("unexpected mask draw"))
+        }
+
+        fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+            utils::fill_bytes_via_next_word(dst, || self.try_next_u64())
+        }
+    }
+
+    // The test supplies deterministic draws in place of private randomness.
+    impl TryCryptoRng for MaskRng<'_> {}
+
+    #[test]
+    fn free_masks_have_full_rank_at_each_reconstruction_node() {
+        let domain = canonical_domain::<Felt>(4, 3).evaluation_domain(2);
+        let d = domain.quotient_degree();
+        let coeffs = polynomial(domain.size() + 2);
+        // With h = 1 each M_j for j > 0 is a free constant. M_0 absorbs the tail.
+        let with_mask = |unit: Option<usize>| {
+            let mut draws = vec![[0, 0]; d - 1];
+            if let Some(j) = unit {
+                draws[j - 1] = [1, 0];
+            }
+            let mut rng = MaskRng(draws.as_flattened().iter());
+            masked_chunks(&coeffs, &domain, &mut Blinding::new(&mut rng, 1))
+        };
+        let baseline = with_mask(None);
+        for j in 1..d {
+            let varied = with_mask(Some(j));
+            for (i, fixed) in baseline.iter().enumerate() {
+                let x = QuadFelt::from(domain.point_at(i as u64));
+                assert_eq!(evaluate(fixed, x), evaluate(&coeffs, x));
+                // Changing M_j moves chunks j and 0, except the one fixed at node i.
+                // Thus each j != i pivots in its own row. For i != 0 the remaining
+                // column j = i moves only row 0, giving rank d - 1 at every node.
+                for (t, (before, after)) in baseline.iter().zip(&varied).enumerate() {
+                    let changed = evaluate(before, x) != evaluate(after, x);
+                    assert_eq!(
+                        changed,
+                        t != i && (t == 0 || t == j),
+                        "node {i}, mask {j}, chunk {t}"
+                    );
+                }
             }
         }
     }
