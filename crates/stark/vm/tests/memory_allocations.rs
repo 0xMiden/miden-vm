@@ -9,10 +9,13 @@ use std::{
 
 use miden_air::{
     precompiles::{ChipletMultiAir, NUM_CHIPLETS, policy::precompile_pcs_params},
-    vm::config::pcs_params,
+    vm::{
+        MidenMultiAir,
+        config::{pcs_params, zk_pcs_params},
+    },
 };
 use miden_core::{Felt, field::QuadFelt};
-use miden_stark::memory;
+use miden_stark::{config::SALT_WIDTH, memory};
 
 thread_local! {
     static ALLOCATIONS: Cell<Option<usize>> = const { Cell::new(None) };
@@ -55,20 +58,27 @@ unsafe impl GlobalAlloc for CountingAllocator {
 
 #[test]
 fn trace_memory_budget_uses_compiled_geometry_without_allocating() {
-    let params = pcs_params();
-    ALLOCATIONS.set(Some(0));
-    let peak = black_box(miden_vm_stark::memory::prover_peak_bytes(
-        black_box(&[1024, 2048, 4096, 65536]),
-        &params,
-    ));
-    let model =
-        black_box(miden_vm_stark::memory::memory_model(&params).expect("valid memory model"));
-    let max_height = black_box(model.max_any_height_for_budget(black_box(1 << 30)));
-    let allocations = ALLOCATIONS.replace(None).unwrap();
+    let multi_air = MidenMultiAir::new();
+    let heights = [1024, 2048, 4096, 65536];
+    for params in [pcs_params(), zk_pcs_params()] {
+        ALLOCATIONS.set(Some(0));
+        let peak = black_box(memory::prover_peak_bytes::<Felt, QuadFelt, _>(
+            &multi_air,
+            black_box(&heights),
+            &params,
+            SALT_WIDTH,
+        ));
+        let model =
+            black_box(miden_vm_stark::memory::memory_model(&params).expect("valid memory model"));
+        let model_peak = model.prover_peak_bytes(black_box(&heights));
+        let max_height = black_box(model.max_any_height_for_budget(black_box(1 << 30)));
+        let allocations = ALLOCATIONS.replace(None).unwrap();
 
-    assert!(peak.is_some());
-    assert!(max_height > 0);
-    assert_eq!(allocations, 0, "runtime memory budgeting must use compiled AIR geometry");
+        assert!(peak.is_some());
+        assert_eq!(model_peak, peak);
+        assert!(max_height > 0);
+        assert_eq!(allocations, 0, "runtime memory budgeting must use compiled AIR geometry");
+    }
 }
 
 #[test]
@@ -83,9 +93,12 @@ fn precompile_memory_budget_uses_compiled_geometry_without_allocating() {
         &multi_air,
         black_box(&heights),
         &params,
+        SALT_WIDTH,
     ));
-    let model = memory::ProverMemoryModel::from_multi_air::<Felt, QuadFelt, _>(&multi_air, &params)
-        .expect("production geometry fits");
+    let model = memory::ProverMemoryModel::from_multi_air::<Felt, QuadFelt, _>(
+        &multi_air, &params, SALT_WIDTH,
+    )
+    .expect("production geometry fits");
     assert_eq!(model.prover_peak_bytes(black_box(&heights)), peak);
     assert!(model.max_any_height_for_budget(black_box(1 << 30)) > 0);
     let allocations = ALLOCATIONS.replace(None).unwrap();

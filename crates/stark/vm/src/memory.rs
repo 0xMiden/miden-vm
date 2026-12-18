@@ -7,13 +7,11 @@ use miden_stark::{config::SALT_WIDTH, pcs::PcsParams};
 
 /// Derives the shared STARK model from generated production AIR metadata.
 pub fn memory_model(params: &PcsParams) -> Option<ProverMemoryModel<MIDEN_AIR_COUNT>> {
-    let model =
-        ProverMemoryModel::from_multi_air::<Felt, QuadFelt, _>(&MidenMultiAir::new(), params)?;
-    if params.mode().is_blinded() {
-        model.with_blinding::<Felt, QuadFelt>(params, SALT_WIDTH)
-    } else {
-        Some(model)
-    }
+    ProverMemoryModel::from_multi_air::<Felt, QuadFelt, _>(
+        &MidenMultiAir::new(),
+        params,
+        SALT_WIDTH,
+    )
 }
 
 /// Estimates peak proving memory from padded heights in VM AIR order.

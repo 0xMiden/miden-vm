@@ -16,7 +16,7 @@ use miden_precompiles::{
     CURVE_WORK, CurveId, CurvePrecompile, HASH_WORK, Keccak256Precompile, MSM_WORK, UINT_WORK,
     UintDomain, UintPrecompile,
 };
-use miden_stark::memory;
+use miden_stark::{config::SALT_WIDTH, memory};
 use proptest::prelude::*;
 
 use crate::{
@@ -855,6 +855,7 @@ fn import_reservations_fit_the_trace_estimate_of_admitted_batches() {
             &ChipletMultiAir::new(),
             &heights,
             &precompile_pcs_params(),
+            SALT_WIDTH,
         )
         .unwrap();
         import_witnesses_with_roots(witnesses, &limits, None, peak).unwrap();
