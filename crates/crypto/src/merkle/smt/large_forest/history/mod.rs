@@ -24,7 +24,7 @@ pub mod error;
 
 mod tests;
 
-use alloc::collections::VecDeque;
+use alloc::{collections::VecDeque, sync::Arc};
 use core::fmt::Debug;
 
 use error::{HistoryError, Result};
@@ -79,12 +79,15 @@ pub struct History {
     /// It will never contain more than `max_count` deltas, and is ordered with the oldest data at
     /// the lowest index.
     ///
+    /// Empty histories need no allocation. Readers share populated deques until the writer
+    /// changes this lineage.
+    ///
     /// # Implementation Note
     ///
     /// We use a [`VecDeque`] instead of a [`Vec`] so that we can both have efficient access to any
     /// delta, while also making removals from the end efficient. As [`Self::truncate`] only ever
     /// removes some oldest `n` entries, this is the exact behavior we want.
-    deltas: VecDeque<Delta>,
+    deltas: Option<Arc<VecDeque<Delta>>>,
 }
 
 impl History {
@@ -92,8 +95,12 @@ impl History {
     /// a tree.
     #[must_use]
     pub fn empty(max_count: usize) -> Self {
-        let deltas = VecDeque::new();
-        Self { max_count, deltas }
+        Self { max_count, deltas: None }
+    }
+
+    fn deltas(&self) -> &VecDeque<Delta> {
+        static EMPTY: VecDeque<Delta> = VecDeque::new();
+        self.deltas.as_deref().unwrap_or(&EMPTY)
     }
 
     /// Gets the maximum number of versions that this history can store.
@@ -105,7 +112,7 @@ impl History {
     /// Gets the current number of versions in the history.
     #[must_use]
     pub fn num_versions(&self) -> usize {
-        self.deltas.len()
+        self.deltas().len()
     }
 
     /// Returns all the roots that the history knows about.
@@ -118,7 +125,7 @@ impl History {
     /// Calling this method provides an iterator whose consumption requires a traversal of all the
     /// versions. The method's complexity is thus `O(n)` in the number of versions.
     pub fn roots(&self) -> impl Iterator<Item = RootValue> {
-        self.deltas.iter().rev().map(|d| d.root)
+        self.deltas().iter().rev().map(|d| d.root)
     }
 
     /// Returns the root value that corresponds to the provided `version`.
@@ -127,7 +134,7 @@ impl History {
 
         // The direct index is safe here because `find_latest_...` will have returned an error if
         // there is no such version, and is hence guaranteed to have returned a valid index.
-        Ok(self.deltas[ix].root)
+        Ok(self.deltas()[ix].root)
     }
 
     /// Adds a version to the history with the provided `root` and represented by the changes from
@@ -162,20 +169,22 @@ impl History {
     ) -> Result<()> {
         // We need to fail early if the provided new version is not monotonic with respect to the
         // latest version in the history.
-        if let Some(v) = self.deltas.back()
+        if let Some(v) = self.deltas().back()
             && v.version_id >= version_id
         {
             return Err(HistoryError::NonMonotonicVersions(version_id, v.version_id));
         }
 
         // We then check if we would exceed our version count limit, and remove the oldest if so.
-        if self.num_versions() >= self.max_versions() {
-            self.deltas.pop_front();
+        let max_count = self.max_versions();
+        let deltas = Arc::make_mut(self.deltas.get_or_insert_with(Default::default));
+        if deltas.len() >= max_count {
+            deltas.pop_front();
         }
 
         // We then need to update all the older deltas with the necessary additional changes
         // represented in this newly-added version.
-        for delta in &mut self.deltas {
+        for delta in deltas.iter_mut() {
             // The root and the version remain the same, but we may need to change the nodes and
             // keys.
             for (ix, value) in &nodes {
@@ -187,8 +196,7 @@ impl History {
             }
         }
 
-        self.deltas
-            .push_back(Delta::new(root, version_id, nodes, changed_keys, entry_count));
+        deltas.push_back(Delta::new(root, version_id, nodes, changed_keys, entry_count));
 
         Ok(())
     }
@@ -261,7 +269,7 @@ impl History {
     ///   oldest version stored.
     fn find_latest_corresponding_version(&self, version_id: VersionId) -> Result<usize> {
         // If the version is older than the oldest, we error.
-        if let Some(oldest_version) = self.deltas.front() {
+        if let Some(oldest_version) = self.deltas().front() {
             if oldest_version.version_id > version_id {
                 return Err(HistoryError::VersionTooOld);
             }
@@ -272,7 +280,7 @@ impl History {
         // As we want the NEWEST delta that satisfies the version, we look for the position at which
         // the delta cannot be used and move back by one.
         let ix = self
-            .deltas
+            .deltas()
             .iter()
             .position(|d| d.version_id > version_id)
             .unwrap_or_else(|| self.num_versions())
@@ -324,8 +332,9 @@ impl History {
         // something too old.
         let truncate_ix = self.find_latest_corresponding_version(version_id).unwrap_or(0);
 
-        for _ in 0..truncate_ix {
-            self.deltas.pop_front();
+        if truncate_ix > 0 {
+            let deltas = self.deltas.as_mut().expect("a nonempty prefix requires history");
+            Arc::make_mut(deltas).drain(..truncate_ix);
         }
 
         truncate_ix
@@ -333,7 +342,7 @@ impl History {
 
     /// Removes all versions from the history.
     pub fn clear(&mut self) {
-        self.deltas.clear();
+        self.deltas = None;
     }
 }
 
@@ -344,7 +353,7 @@ impl History {
     /// Returns `true` if `root` is in the history and `false` otherwise.
     #[must_use]
     pub(crate) fn is_known_root(&self, root: RootValue) -> bool {
-        self.deltas.iter().any(|r| r.root == root)
+        self.deltas().iter().any(|r| r.root == root)
     }
 }
 
@@ -373,7 +382,7 @@ impl<'history> HistoryView<'history> {
     ///   coherent overlay for the provided `version`.
     fn new_of(version: VersionId, history: &'history History) -> Result<Self> {
         let version_ix = history.find_latest_corresponding_version(version)?;
-        let delta = &history.deltas[version_ix];
+        let delta = &history.deltas()[version_ix];
         Ok(Self { delta })
     }
 

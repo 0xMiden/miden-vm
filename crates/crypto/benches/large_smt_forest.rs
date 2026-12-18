@@ -9,8 +9,8 @@ use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use miden_crypto::{
     Map,
     merkle::smt::{
-        Backend, ForestPersistentBackend, LargeSmtForest, LineageId, PersistentBackendConfig,
-        SmtForestUpdateBatch, SmtUpdateBatch, TreeId,
+        Backend, ForestConfig, ForestPersistentBackend, LargeSmtForest, LineageId,
+        PersistentBackendConfig, SmtForestUpdateBatch, SmtUpdateBatch, TreeId,
     },
 };
 use miden_field::Word;
@@ -414,11 +414,62 @@ benchmark_batch! {
     |size| Some(criterion::Throughput::Elements(size as u64))
 }
 
+// Update eight of 64 lineages per version, with the previous reader alive at every write.
+fn persistent_history_publication(c: &mut Criterion) {
+    for pins in [0, 4] {
+        c.bench_function(&format!("persistent_history_publication/pinned_{pins}"), |b| {
+            let dir = tempfile::tempdir().unwrap();
+            let backend =
+                ForestPersistentBackend::load(PersistentBackendConfig::new(dir.path()).unwrap())
+                    .unwrap();
+            let config = ForestConfig::default().with_max_history_versions(50);
+            let mut forest = LargeSmtForest::with_config(backend, config).unwrap();
+            let key = Word::from([1u32, 0, 0, 0]);
+            let mut initial = SmtForestUpdateBatch::empty();
+            for id in 0..64 {
+                initial.operations(LineageId::new([id; 32])).add_insert(key, key);
+            }
+            forest.add_lineages(0, initial).unwrap();
+            let mut reader = forest.reader().unwrap();
+            let mut pinned = Vec::new();
+            let mut version = 0u64;
+            let mut step = || {
+                version += 1;
+                let mut updates = SmtForestUpdateBatch::empty();
+                let first = ((version - 1) % 8 * 8) as u8;
+                let value = Word::from([version as u32, 1, 0, 0]);
+                for id in first..first + 8 {
+                    updates.operations(LineageId::new([id; 32])).add_insert(key, value);
+                }
+                forest.update_forest(version, updates).unwrap();
+                hint::black_box(forest.truncate_and_count(version.saturating_sub(50)));
+                let next = forest.reader().unwrap();
+                let tree = TreeId::new(LineageId::new([first; 32]), version.saturating_sub(8));
+                hint::black_box(next.open(tree, key).unwrap());
+                let previous = std::mem::replace(&mut reader, next);
+                let slot = ((version - 1) % 50) as usize;
+                if slot < pins {
+                    if pinned.len() == slot {
+                        pinned.push(previous);
+                    } else {
+                        pinned[slot] = previous;
+                    }
+                }
+            };
+            for _ in 0..50 {
+                step();
+            }
+            b.iter(step);
+        });
+    }
+}
+
 // BENCHMARK RUNS
 // ================================================================================================
 
 criterion_group!(
     large_smt_forest_persistent_group,
+    persistent_history_publication,
     large_smt_forest_persistent_open_full_tree,
     large_smt_forest_persistent_open_historical_tree,
     large_smt_forest_persistent_get_full_tree,
