@@ -1,116 +1,106 @@
-//! Process-lifetime caching of the chiplet stack's preprocessed bundle.
-//!
-//! `Preprocessed::build` LDEs and commits the fixed `BytePairLut` table using the twelve-chiplet
-//! list and the STARK config's blowup, LMCS and DFT. Provers need the full bundle; verifiers use
-//! pinned commitments. Under `std`, each hash function's bundle is built once per process
-//! and reused via `OnceLock`; without `std`, each accessor call builds an owned bundle.
+//! Prover preprocessing for the fixed `BytePairLut` table.
 
-use alloc::vec;
-use core::ops::Deref;
+use alloc::sync::Arc;
 
-use miden_air::precompiles::{
-    ChipletAir, ChipletMultiAir,
-    policy::{precompile_grinding, precompile_pcs_params},
-};
+use miden_air::precompiles::ChipletMultiAir;
 use miden_core::{Felt, field::QuadFelt};
 use miden_stark::{
-    Preprocessed, StarkConfig,
-    air::{BaseAir, Statement},
-    config::{Blake3Config, KeccakConfig, blake3_256_config, keccak_config},
-    lmcs::Lmcs,
+    DomainError, Preprocessed, StarkConfig, air::Statement, prover::PreprocessedCache,
 };
 
-use crate::setup::config::{EidosConfig, PRECOMPILE_RELATION_DIGEST, eidos_config};
+static CACHE: PreprocessedCache = PreprocessedCache::new();
 
-/// Either a process-cached (`std`) or freshly built (`no_std`) bundle;
-/// callers dereference to the underlying [`Preprocessed`] either way.
-pub enum PreprocessedHandle<'a, L>
+/// Returns the `BytePairLut` table and its committed LDE tree for `config`.
+///
+/// # Errors
+///
+/// Returns an error if the table's LDE size exceeds the field or host domain limit.
+pub(crate) fn setup<SC>(
+    statement: &Statement<Felt, QuadFelt, ChipletMultiAir>,
+    config: &SC,
+) -> Result<Arc<Preprocessed<Felt, SC::Lmcs>>, DomainError>
 where
-    L: Lmcs<F = Felt>,
+    SC: StarkConfig<Felt, QuadFelt> + 'static,
+    Preprocessed<Felt, SC::Lmcs>: Send + Sync + 'static,
 {
-    // Only constructed when the `std` feature is enabled (see `cached_preprocessed!` below).
-    #[cfg_attr(not(feature = "std"), allow(dead_code))]
-    Cached(&'a Preprocessed<Felt, L>),
-    // Only constructed when the `std` feature is disabled (see `cached_preprocessed!` below).
-    #[cfg_attr(feature = "std", allow(dead_code))]
-    Owned(Preprocessed<Felt, L>),
+    Ok(CACHE
+        .get(statement, config)?
+        .expect("the chiplet stack declares BytePairLut preprocessed columns"))
 }
-
-impl<L> Deref for PreprocessedHandle<'_, L>
-where
-    L: Lmcs<F = Felt>,
-{
-    type Target = Preprocessed<Felt, L>;
-
-    fn deref(&self) -> &Preprocessed<Felt, L> {
-        match self {
-            Self::Cached(p) => p,
-            Self::Owned(p) => p,
-        }
-    }
-}
-
-/// The AIR list never varies across calls (the fixed twelve-chiplet stack), and
-/// `Preprocessed::build` reads only `statement.airs()` — never the public
-/// inputs — so a scratch statement with dummy public inputs builds the exact
-/// same bundle as the real per-proof statement would.
-fn scratch_statement() -> Statement<Felt, QuadFelt, ChipletMultiAir> {
-    Statement::new(
-        ChipletMultiAir::new(),
-        vec![(
-            ChipletAir::TRANSCRIPT_EVAL_INDEX,
-            vec![Felt::ZERO; ChipletAir::TRANSCRIPT_EVAL.num_public_values()],
-        )],
-        vec![],
-    )
-    .expect("chiplet statement inputs are valid")
-}
-
-fn build<SC>(config: &SC) -> Preprocessed<Felt, SC::Lmcs>
-where
-    SC: StarkConfig<Felt, QuadFelt>,
-{
-    let statement = scratch_statement();
-    Preprocessed::build(&statement, config)
-        .expect("chiplet stack always declares BytePairLut preprocessed columns")
-}
-
-macro_rules! cached_preprocessed {
-    ($fn_name:ident, $config:ty, $config_fn:ident) => {
-        pub fn $fn_name()
-        -> PreprocessedHandle<'static, <$config as StarkConfig<Felt, QuadFelt>>::Lmcs> {
-            let config = $config_fn(
-                precompile_pcs_params(),
-                precompile_grinding(),
-                PRECOMPILE_RELATION_DIGEST,
-            );
-            #[cfg(feature = "std")]
-            {
-                static CACHE: std::sync::OnceLock<
-                    Preprocessed<Felt, <$config as StarkConfig<Felt, QuadFelt>>::Lmcs>,
-                > = std::sync::OnceLock::new();
-                PreprocessedHandle::Cached(CACHE.get_or_init(|| build(&config)))
-            }
-            #[cfg(not(feature = "std"))]
-            {
-                PreprocessedHandle::Owned(build(&config))
-            }
-        }
-    };
-}
-
-cached_preprocessed!(blake3, Blake3Config, blake3_256_config);
-cached_preprocessed!(keccak, KeccakConfig, keccak_config);
-cached_preprocessed!(eidos, EidosConfig, eidos_config);
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec;
+
+    use miden_air::precompiles::{
+        ChipletAir,
+        policy::{precompile_grinding, precompile_pcs_params},
+        protocol,
+    };
+    use miden_stark::{
+        air::BaseAir,
+        config::{blake3_256_config, keccak_config},
+        pcs::PcsParams,
+        recursive::advice::RECURSIVE_LOG_BLOWUPS,
+    };
+
+    use super::*;
+    use crate::setup::config::{PRECOMPILE_RELATION_DIGEST, eidos_config};
+
+    const UPDATE_HINT: &str =
+        "If the relation changed intentionally, update the pins and the verifier root.";
+
     #[test]
-    fn eidos_setup_matches_the_accepted_pin() {
+    fn preprocessed_commitments_match_the_pins() {
+        let statement = test_statement();
+        let preset = precompile_pcs_params();
+        let grinding = precompile_grinding();
+        let digest = PRECOMPILE_RELATION_DIGEST;
+
+        let blake3 = setup(&statement, &blake3_256_config(preset, grinding, digest)).unwrap();
+        let keccak = setup(&statement, &keccak_config(preset, grinding, digest)).unwrap();
         assert_eq!(
-            <[u64; 4]>::from(super::eidos().commitment()),
-            miden_air::precompiles::protocol::PVM_PREPROCESSED_COMMITMENT,
-            "backend setup must reproduce the accepted AIR-owned commitment",
+            <[u8; 32]>::from(blake3.commitment()),
+            protocol::PVM_BLAKE3_PREPROCESSED_COMMITMENT,
+            "Blake3 preprocessed commitment is stale. {UPDATE_HINT}"
         );
+        assert_eq!(
+            <[u64; 4]>::from(keccak.commitment()),
+            protocol::PVM_KECCAK_PREPROCESSED_COMMITMENT,
+            "Keccak preprocessed commitment is stale. {UPDATE_HINT}"
+        );
+
+        for log_blowup in RECURSIVE_LOG_BLOWUPS {
+            let params = PcsParams::new(
+                log_blowup,
+                preset.log_folding_arity(),
+                preset.log_final_degree(),
+                preset.num_queries(),
+            )
+            .expect("valid PCS parameters");
+            let config = eidos_config(params, grinding, digest);
+            let eidos = setup(&statement, &config).unwrap();
+            assert_eq!(
+                Some(<[u64; 4]>::from(eidos.commitment())),
+                protocol::eidos_preprocessed_commitment(log_blowup),
+                "Eidos preprocessed commitment is stale at log blowup {log_blowup}. {UPDATE_HINT}"
+            );
+            #[cfg(feature = "std")]
+            assert!(
+                Arc::ptr_eq(&eidos, &setup(&statement, &config).unwrap()),
+                "repeated PVM preprocessing lookups at log blowup {log_blowup} must reuse the \
+                 cached bundle"
+            );
+        }
+    }
+
+    fn test_statement() -> Statement<Felt, QuadFelt, ChipletMultiAir> {
+        let inputs = vec![Felt::ZERO; ChipletAir::TRANSCRIPT_EVAL.num_public_values()];
+        Statement::new(
+            ChipletMultiAir::new(),
+            vec![(ChipletAir::TRANSCRIPT_EVAL_INDEX, inputs)],
+            vec![],
+        )
+        .expect("valid chiplet statement")
     }
 }

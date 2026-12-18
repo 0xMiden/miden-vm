@@ -1,10 +1,7 @@
 //! Security reports for authenticated VM proofs.
 use miden_air::vm::security::{AIR_SHAPE, FIXED_LOOKUP_ERROR_TERMS, RAW_WIDTHS};
 #[cfg(test)]
-use miden_air::vm::security::{
-    BITS_PER_QUERY, COLLISION_RESISTANCE, COMPOSITION_TERM, DEEP_BASE, FIXED_POINT_FRACTIONAL_BITS,
-    FIXED_POINT_ONE, FOLDING_BASE, LOOKUP_BASE, OOD_BASE, SECURITY_CAP,
-};
+use miden_air::vm::security::{COMPOSITION_TERM, DEEP_BASE, LOOKUP_BASE, OOD_BASE};
 #[cfg(test)]
 use miden_air::vm::{
     config,
@@ -14,9 +11,9 @@ use miden_air::vm::{
 use miden_air_definitions::compiler::vm::derive_air_shape;
 use miden_air_definitions::shared::geometry::NUM_OOD_POINTS;
 use miden_core::proof::HashFunction;
-#[cfg(test)]
-use miden_stark::security::security_report_with_hash;
 use miden_stark::security::{CHALLENGE_FIELD_BITS, protocol_params};
+#[cfg(test)]
+use miden_stark::security::{COLLISION_RESISTANCE, security_report_with_hash};
 pub use miden_stark::{
     grinding::GrindingSchedule,
     pcs::PcsParams,
@@ -558,32 +555,23 @@ mod tests {
         }
     }
 
-    /// Every derived Rust security constant, checked against a fixed numeric snapshot.
+    /// Every derived Rust security constant of the VM relation, checked against a fixed numeric
+    /// snapshot. `miden_stark::security` checks the constants that do not depend on the relation.
     ///
     /// This test does not read the MASM source; it checks that the Rust-side values below have not
     /// silently drifted from the pinned snapshot.
     #[test]
     fn derived_security_constants_match_snapshot() {
-        const FP_SHIFT: u32 = 16;
-        const FP_ONE: u64 = 65_536;
-        const BITS_PER_QUERY_FP: u64 = 193_381;
-        const SECURITY_CAP_FP: u64 = 8_257_536;
         const LOOKUP_BASE_FP: u64 = 7_578_599;
         const COMPOSITION_TERM_FP: u64 = 7_648_554;
         const OOD_BASE_FP: u64 = 8_030_818;
         const DEEP_BASE_FP: u64 = 7_726_823;
-        const FOLDING_BASE_FP: u64 = 7_891_519;
         const LOOKUP_POW_BITS_SNAPSHOT: u32 = 0;
 
-        assert_eq!(FIXED_POINT_FRACTIONAL_BITS, FP_SHIFT, "FP_SHIFT is stale");
-        assert_eq!(FIXED_POINT_ONE, FP_ONE, "FP_ONE is stale");
-        assert_eq!(BITS_PER_QUERY, BITS_PER_QUERY_FP, "BITS_PER_QUERY_FP is stale");
-        assert_eq!(SECURITY_CAP, SECURITY_CAP_FP, "SECURITY_CAP_FP is stale");
         assert_eq!(LOOKUP_BASE, LOOKUP_BASE_FP, "LOOKUP_BASE_FP is stale");
         assert_eq!(COMPOSITION_TERM, COMPOSITION_TERM_FP, "COMPOSITION_TERM_FP is stale");
         assert_eq!(OOD_BASE, OOD_BASE_FP, "OOD_BASE_FP is stale");
         assert_eq!(DEEP_BASE, DEEP_BASE_FP, "DEEP_BASE_FP is stale");
-        assert_eq!(FOLDING_BASE, FOLDING_BASE_FP, "FOLDING_BASE_FP is stale");
         assert_eq!(
             LOOKUP_POW_BITS, LOOKUP_POW_BITS_SNAPSHOT,
             "the deployed preset disables lookup grinding"

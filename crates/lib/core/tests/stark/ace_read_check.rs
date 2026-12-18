@@ -234,7 +234,8 @@ fn sanity_check_ace_inputs(read: &impl Fn(u32) -> Felt, inputs: &[QuadFelt], lay
         "z^N - 1 = 0 -- OOD point is on the trace domain"
     );
 
-    // Quotient recomposition
+    // Quotient recomposition. The shift ratio f depends on the number of quotient chunks alone.
+    // The first shift s0 and the first weight also depend on the proof's log blowup.
     assert!(!get(InputKey::Weight0).is_zero(), "weight0 is zero");
     assert!(!get(InputKey::F).is_zero(), "f is zero");
     assert!(!get(InputKey::S0).is_zero(), "s0 is zero");
@@ -243,32 +244,42 @@ fn sanity_check_ace_inputs(read: &impl Fn(u32) -> Felt, inputs: &[QuadFelt], lay
         read_quad(stark_constant("CONSTRAINT_COMPOSITION_COEFS_PTR"))
     );
     assert_eq!(get(InputKey::Reserved), QuadFelt::ZERO);
-    assert_eq!(
-        get(InputKey::Weight0),
-        QuadFelt::from(Felt::new_unchecked(8_868_329_529_835_627_796))
-    );
-    assert_eq!(
-        get(InputKey::F),
-        QuadFelt::from(Felt::new_unchecked(18_446_744_069_397_807_105))
-    );
-    assert_eq!(
-        get(InputKey::S0),
-        QuadFelt::from(Felt::new_unchecked(5_473_358_340_599_679_662))
-    );
+    let log_blowup = read(stark_constant("LOG_BLOWUP_FACTOR_PTR")).as_canonical_u64() as u8;
+    let quotient_chunks = layout.counts.num_quotient_chunks as u64;
+    let quotient = quotient_recomposition_inputs::<Felt>(quotient_chunks.ilog2() as u8, log_blowup)
+        .expect("the quotient degree fits the proof's log blowup");
+    assert_eq!(get(InputKey::Weight0), QuadFelt::from(quotient.first_weight));
+    assert_eq!(get(InputKey::F), QuadFelt::from(quotient.shift_ratio));
+    assert_eq!(get(InputKey::S0), QuadFelt::from(quotient.first_shift));
+    if log_blowup == config::pcs_params().log_blowup() {
+        // The preset's values, so that a change to the native derivation is visible here.
+        assert_eq!(
+            [quotient.first_weight, quotient.shift_ratio, quotient.first_shift],
+            [8_868_329_529_835_627_796, 18_446_744_069_397_807_105, 5_473_358_340_599_679_662]
+                .map(Felt::new_unchecked)
+        );
+    }
+    // The same three inputs from the domain parameters that `init_seed` stored: the LDE generator
+    // raised to `lde_size / chunks` has order `chunks`.
     let trace_length = read(stark_constant("TRACE_LENGTH_PTR")).as_canonical_u64();
-    let old_f = read(stark_constant("LDE_DOMAIN_GENERATOR_PTR")).exp_u64(trace_length);
-    let old_s0 = read(stark_constant("DOMAIN_OFFSET_PTR")).exp_u64(trace_length);
-    let old_weight0 = (Felt::from_u8(8) * old_s0.exp_u64(7)).try_inverse().expect("nonzero weight");
-    assert_eq!(get(InputKey::F), QuadFelt::from(old_f), "fixed f differs from runtime domain");
+    let lde_size = read(stark_constant("LDE_DOMAIN_SIZE_PTR")).as_canonical_u64();
+    let domain_f =
+        read(stark_constant("LDE_DOMAIN_GENERATOR_PTR")).exp_u64(lde_size / quotient_chunks);
+    let domain_s0 = read(stark_constant("DOMAIN_OFFSET_PTR")).exp_u64(trace_length);
+    let domain_weight0 = (Felt::new_unchecked(quotient_chunks)
+        * domain_s0.exp_u64(quotient_chunks - 1))
+    .try_inverse()
+    .expect("nonzero weight");
+    assert_eq!(get(InputKey::F), QuadFelt::from(domain_f), "f differs from the runtime domain");
     assert_eq!(
         get(InputKey::S0),
-        QuadFelt::from(old_s0),
-        "fixed s0 differs from runtime domain"
+        QuadFelt::from(domain_s0),
+        "s0 differs from the runtime domain"
     );
     assert_eq!(
         get(InputKey::Weight0),
-        QuadFelt::from(old_weight0),
-        "fixed weight0 differs from runtime domain"
+        QuadFelt::from(domain_weight0),
+        "weight0 differs from the runtime domain"
     );
 
     let z_pow_n = read_quad(stark_constant("OOD_POINT_PTR"));

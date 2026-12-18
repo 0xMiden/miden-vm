@@ -12,16 +12,23 @@ use miden_processor::{
     DefaultHost, ExecutionError, Processor, ProcessorError, Program, WitnessOutput,
     operation::OperationError,
 };
-use miden_stark::{grinding::GrindingSchedule, recursive::advice::packed_proof_parameters};
+use miden_stark::{
+    grinding::GrindingSchedule,
+    pcs::PcsParams,
+    recursive::advice::{RECURSIVE_LOG_BLOWUPS, packed_proof_parameters},
+};
 use miden_utils_testing::{
     Prover, Test,
     recursive_verifier::{VerifierData, direct_verifier_data, generate_advice_inputs},
     stack_inputs_from_ints,
 };
-use miden_vm_stark::recursive::RecursiveVerifierInputs;
+use miden_vm_stark::{
+    memory::{DEFAULT_MAX_PROVER_MEMORY_BYTES, ProvingBudget, memory_model},
+    recursive::RecursiveVerifierInputs,
+};
 use rstest::rstest;
 
-use crate::support::security::{logup_grinding, nonuniform_grinding};
+use crate::support::security::{at_log_blowup, logup_grinding, nonuniform_grinding};
 
 mod ace_circuit;
 mod ace_read_check;
@@ -378,17 +385,30 @@ pub fn generate_recursive_verifier_data(
     generate_advice_inputs(vm_verify_proof_root(), &proof, &claim).unwrap()
 }
 
-/// Builds direct-call verifier data for `source` proven with `grinding` in place of the preset.
+/// Builds direct-call verifier data for `source` proven with `grinding` in place of the preset
+/// schedule.
 fn generate_grinding_verifier_data(
     source: &str,
     stack_inputs: Vec<u64>,
     grinding: GrindingSchedule,
 ) -> VerifierData {
-    let (proof, claim) = prove_program(source, stack_inputs, None, Some(grinding));
-    let inputs = RecursiveVerifierInputs::for_request_with_grinding(
+    generate_verifier_data_with_parameters(source, stack_inputs, config::pcs_params(), grinding)
+}
+
+/// Builds direct-call verifier data for `source` proven with `params` and `grinding` in place of
+/// the preset.
+fn generate_verifier_data_with_parameters(
+    source: &str,
+    stack_inputs: Vec<u64>,
+    params: PcsParams,
+    grinding: GrindingSchedule,
+) -> VerifierData {
+    let (proof, claim) = prove_program(source, stack_inputs, None, Some((params, grinding)));
+    let inputs = RecursiveVerifierInputs::for_request_with_parameters(
         vm_verify_proof_root(),
         &proof,
         &claim,
+        params,
         grinding,
     )
     .unwrap();
@@ -403,12 +423,13 @@ fn generate_recursive_proof(
     prove_program(source, stack_inputs, kernel, None)
 }
 
-/// Proves `source` with the MVM preset or, when given, another grinding schedule.
+/// Proves `source` with the MVM preset or, when given, other PCS parameters and another grinding
+/// schedule.
 fn prove_program(
     source: &str,
     stack_inputs: Vec<u64>,
     kernel: Option<&str>,
-    grinding: Option<GrindingSchedule>,
+    parameters: Option<(PcsParams, GrindingSchedule)>,
 ) -> (ExecutionProof, ExecutionClaim) {
     let (program, kernel_lib) = {
         match kernel {
@@ -445,13 +466,18 @@ fn prove_program(
         .record_witness()
         .run_sync(&mut host)
         .unwrap();
-    let proof = match grinding {
+    let proof = match parameters {
         None => Prover::new().with_hash_fn(HashFunction::Eidos).prove(witness).unwrap(),
-        Some(grinding) => {
+        Some((params, grinding)) => {
             let (vm_witness, precompile_witness) = witness.into_parts();
             assert!(precompile_witness.is_none(), "this path proves only the VM relation");
-            let trace = vm_witness.build_trace(&miden_vm_stark::memory::default_budget()).unwrap();
-            let vm = miden_vm_stark::prover::prove_with_grinding(trace, grinding).unwrap();
+            let budget = ProvingBudget::new(
+                memory_model(&params).expect("the VM memory model fits"),
+                DEFAULT_MAX_PROVER_MEMORY_BYTES,
+            );
+            let trace = vm_witness.build_trace(&budget).unwrap();
+            let vm =
+                miden_vm_stark::prover::prove_with_parameters(trace, params, grinding).unwrap();
             ExecutionProof::new(vm, PrecompileStatus::Empty)
         },
     };
@@ -666,14 +692,15 @@ fn vm_verify_proof_program() -> String {
 }
 
 fn run_recursive_verifier(data: &VerifierData) -> Vec<usize> {
-    run_recursive_verifier_with(data, &config::grinding()).0
+    run_recursive_verifier_with(data, config::pcs_params(), &config::grinding()).0
 }
 
-/// Runs `vm::verify_proof` on a proof made with `grinding`, then checks the returned descriptor
-/// and both estimates of it against the native estimator. Returns the proof order and the native
-/// security parameters.
+/// Runs `vm::verify_proof` on a proof made with `params` and `grinding`, then checks the returned
+/// descriptor and both estimates of it against the native estimator. Returns the proof order and
+/// the native security parameters.
 fn run_recursive_verifier_with(
     data: &VerifierData,
+    params: PcsParams,
     grinding: &GrindingSchedule,
 ) -> (Vec<usize>, miden_vm_stark::security::ProofSecurityParameters) {
     use miden_air::vm::security;
@@ -694,8 +721,8 @@ fn run_recursive_verifier_with(
 
     // Pin the full common descriptor and deferred root so any value or ordering drift is caught
     // across every end-to-end configuration.
-    let [stark_params, fri_grinding] = packed_proof_parameters(&config::pcs_params(), grinding)
-        .expect("the schedule fits the recursive verifier");
+    let [stark_params, fri_grinding] = packed_proof_parameters(&params, grinding)
+        .expect("the parameters fit the recursive verifier");
     let log_max_height = vm_log_max_height(data);
     let kernel_commitment = claim_kernel_commitment(data);
     let num_kernel_procedures = data
@@ -723,7 +750,7 @@ fn run_recursive_verifier_with(
     verifier_stack.assert_outputs_and_caller(&expected);
 
     let native = miden_vm_stark::security::proof_security_parameters(
-        &config::pcs_params(),
+        &params,
         grinding,
         log_max_height as u32,
         num_kernel_procedures as u32,
@@ -843,7 +870,46 @@ fn vm_log_max_height(data: &VerifierData) -> u64 {
 fn vm_verifies_grinding_before_every_challenge() {
     let grinding = nonuniform_grinding();
     let data = generate_grinding_verifier_data(EXAMPLE_FIB_SMALL, fib_stack_inputs(), grinding);
-    run_recursive_verifier_with(&data, &grinding);
+    run_recursive_verifier_with(&data, config::pcs_params(), &grinding);
+}
+
+/// `vm::verify_proof` accepts a native proof at each supported log blowup.
+/// The descriptor it returns carries the proof's log blowup, and both estimators grade it as the
+/// native estimator does.
+///
+/// The proof is bound to its log blowup: the verifier and the host adapter both reject it under
+/// every other accepted log blowup.
+#[rstest]
+fn vm_verifies_proofs_at_every_log_blowup(#[values(3, 4, 5, 6)] log_blowup: u8) {
+    let params = at_log_blowup(config::pcs_params(), log_blowup);
+    let grinding = config::grinding();
+    let (proof, claim) =
+        prove_program(EXAMPLE_FIB_SMALL, fib_stack_inputs(), None, Some((params, grinding)));
+    let inputs_at = |params: PcsParams| {
+        RecursiveVerifierInputs::for_request_with_parameters(
+            vm_verify_proof_root(),
+            &proof,
+            &claim,
+            params,
+            grinding,
+        )
+    };
+    let inputs = inputs_at(params).expect("the host adapter must parse the proof");
+    let data = direct_verifier_data(vm_verify_proof_root(), inputs, &claim);
+    let (_, native) = run_recursive_verifier_with(&data, params, &grinding);
+    assert_eq!(native.protocol_params.log_blowup, u32::from(log_blowup));
+
+    for other in RECURSIVE_LOG_BLOWUPS.filter(|other| *other != log_blowup) {
+        let other_params = at_log_blowup(params, other);
+        let felts = packed_proof_parameters(&other_params, &grinding)
+            .expect("the parameters fit the recursive verifier")
+            .map(|felt| felt.as_canonical_u64());
+        assert_proof_parameter_changes_are_rejected(&data, &[("log blowup", felts)]);
+        assert!(
+            inputs_at(other_params).is_err(),
+            "the host adapter parsed a log blowup {log_blowup} proof at log blowup {other}"
+        );
+    }
 }
 
 /// LogUp grinding lifts the Fibonacci proof, whose lookup round binds at height 16, from 99 to 100
@@ -854,7 +920,7 @@ fn vm_reaches_100_conjectured_bits_with_logup_grinding() {
         let grinding = logup_grinding(logup_bits);
         let data = generate_grinding_verifier_data(EXAMPLE_FIB_SMALL, fib_stack_inputs(), grinding);
         assert_eq!(vm_log_max_height(&data), 16);
-        let (_, native) = run_recursive_verifier_with(&data, &grinding);
+        let (_, native) = run_recursive_verifier_with(&data, config::pcs_params(), &grinding);
         assert_eq!(
             native.conjectured_security_level(),
             expected_level,

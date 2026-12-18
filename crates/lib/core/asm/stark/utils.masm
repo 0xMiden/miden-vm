@@ -1,12 +1,18 @@
 use {
+    BLOWUP_CONSTANTS_PTR,
     FOLD_SCHEDULE_PTR,
     HOOK_COMPUTE_DEEP_COMPOSITION_POLYNOMIAL_QUERIES_PTR,
     HOOK_EXECUTE_CONSTRAINT_EVALUATION_CHECK_PTR,
     HOOK_OBSERVE_AUX_TRACE_PTR,
     HOOK_PROCESS_PUBLIC_INPUTS_PTR,
     HOOK_PROCESS_ROW_OOD_EVALUATIONS_PTR,
+    LOG_BLOWUP_FACTOR_PTR,
+    LOG_FINAL_DEGREE,
+    LOG_LDE_SIZE_MAX,
+    LOG_TRACE_LENGTH_PTR,
     NUM_QUERIES_MIN,
     OOD_POW_BITS_PTR,
+    PREPROCESSED_TRACE_COM_PTR,
     PROOF_FRI_GRINDING_PTR,
     PROOF_STARK_PARAMS_PTR,
     ROOT_UNITY,
@@ -14,15 +20,57 @@ use {
 use miden::core::stark::proof_parameters
 use miden::core::stark::types
 
-#! Loads the proof's two packed proof-parameter felts from advice into the generic verifier
-#! context. The generic verifier validates and decodes them with `validate_inputs`.
+# Smallest maximum log trace height. With no folds, the trace is as long as the half-sized
+# remainder.
+const LOG_TRACE_LENGTH_MIN = LOG_FINAL_DEGREE - 1
+
+#! Loads the proof's two packed proof-parameter felts from advice, checks them, and stores them
+#! with their decoded values in the generic verifier context.
+#!
+#! `proof_parameters::decode` checks the encoding of the two felts. Verification also requires at
+#! least `NUM_QUERIES_MIN` queries.
+#!
+#! Stores the felts at `PROOF_STARK_PARAMS_PTR` and `PROOF_FRI_GRINDING_PTR`, and the log blowup
+#! at `LOG_BLOWUP_FACTOR_PTR`. The other eight decoded felts are stored as two words at
+#! `FOLD_SCHEDULE_PTR` and `OOD_POW_BITS_PTR`. They give the query count, the fold schedule and
+#! its tag, and the difficulty before each other challenge.
 #!
 #! Advice order: [stark_params, fri_grinding].
 #! Inputs:  [...]
 #! Outputs: [...]
 pub proc load_proof_parameters()
-    adv_push mem_store.PROOF_STARK_PARAMS_PTR
-    adv_push mem_store.PROOF_FRI_GRINDING_PTR
+    adv_push dup mem_store.PROOF_STARK_PARAMS_PTR
+    adv_push dup mem_store.PROOF_FRI_GRINDING_PTR
+    swap
+    # => [stark_params, fri_grinding, ...]
+    exec.proof_parameters::decode
+    # => [fold_slots, query_pow, deep_pow, tag, ood_pow, composition_pow, auxiliary_pow,
+    #     num_queries, log_blowup, ...]
+    dup.7 u32gte.NUM_QUERIES_MIN assert.err="query count below verifier minimum"
+
+    mem_storew_le.FOLD_SCHEDULE_PTR dropw
+    mem_storew_le.OOD_POW_BITS_PTR dropw
+    mem_store.LOG_BLOWUP_FACTOR_PTR
+end
+
+#! Stores a relation's constants for the proof's log blowup.
+#!
+#! Stores the preprocessed commitment at `PREPROCESSED_TRACE_COM_PTR`. The quotient's first
+#! coset shift and first recomposition weight share a word at `BLOWUP_CONSTANTS_PTR` with the
+#! preprocessed tree's index mask and depth.
+#!
+#! Inputs:  [PREPROCESSED_TRACE_COM, quotient_first_shift, quotient_first_weight,
+#!           index_mask, tree_depth, ...]
+#! Outputs: [...]
+pub proc store_blowup_constants(
+    preprocessed_commitment: word,
+    quotient_first_shift: felt,
+    quotient_first_weight: felt,
+    index_mask: u32,
+    tree_depth: u8,
+)
+    mem_storew_le.PREPROCESSED_TRACE_COM_PTR dropw
+    mem_storew_le.BLOWUP_CONSTANTS_PTR dropw
 end
 
 #! Compute the LDE domain generator from the log2 of its size.
@@ -61,28 +109,20 @@ pub proc compute_lde_shift(log_domain_size: u8) -> felt
     # => [domain_shift, ..]
 end
 
-#! Validates the proof parameters for the recursive verifier and stores their decoded values.
+#! Validates the maximum AIR log height at `LOG_TRACE_LENGTH_PTR`.
 #!
-#! `proof_parameters::decode` checks the encoding of the two proof-parameter felts that the
-#! instance-specific wrapper loaded with `load_proof_parameters`. Verification also requires at
-#! least `NUM_QUERIES_MIN` queries.
-#!
-#! Stores the eight felts that `decode` returns as two words at `FOLD_SCHEDULE_PTR` and
-#! `OOD_POW_BITS_PTR`. They give the query count, the fold schedule and its tag, and the
-#! difficulty before each other challenge.
+#! The height must be at least `LOG_FINAL_DEGREE - 1`, so fold-by-four reaches one of the two
+#! remainder specializations. The LDE domain must have at most `2^LOG_LDE_SIZE_MAX` points, so a
+#! greater log blowup admits only a shorter trace.
 #!
 #! Input: [...]
 #! Output: [...]
 pub proc validate_inputs()
-    mem_load.PROOF_FRI_GRINDING_PTR mem_load.PROOF_STARK_PARAMS_PTR
-    exec.proof_parameters::decode
-    # => [fold_slots, query_pow, deep_pow, tag, ood_pow, composition_pow, auxiliary_pow,
-    #     num_queries, ...]
-    dup.7 u32gte.NUM_QUERIES_MIN assert.err="query count below verifier minimum"
-
-    # Both output words are stored as they are; see the constants for their layout.
-    mem_storew_le.FOLD_SCHEDULE_PTR dropw
-    mem_storew_le.OOD_POW_BITS_PTR dropw
+    mem_load.LOG_TRACE_LENGTH_PTR
+    dup u32gte.LOG_TRACE_LENGTH_MIN assert.err="trace length below verifier minimum"
+    # => [log(trace_length), ...]
+    mem_load.LOG_BLOWUP_FACTOR_PTR add
+    u32lte.LOG_LDE_SIZE_MAX assert.err="LDE domain exceeds 2^32 points"
 end
 
 #! Executes the constraints evaluation check.

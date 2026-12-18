@@ -101,31 +101,22 @@ mod tests {
         assert_eq!(AIR_SHAPE, derive_air_shape(), "AIR_SHAPE in security.rs is stale");
     }
 
-    /// Every derived Rust security constant, checked against a fixed numeric snapshot.
+    /// Every derived Rust security constant of the PVM relation, checked against a fixed numeric
+    /// snapshot. `miden_stark::security` checks the constants that do not depend on the relation.
     ///
     /// The recursive estimator consumes the raw PVM shape rather than mirroring these Q16 values.
     #[test]
     fn derived_security_constants_match_snapshot() {
-        const FP_SHIFT: u32 = 16;
-        const FP_ONE: u64 = 65_536;
-        const BITS_PER_QUERY_FP: u64 = 193_381;
-        const SECURITY_CAP_FP: u64 = 8_257_536;
         const LOOKUP_BASE_FP: u64 = 7_466_508;
         const COMPOSITION_TERM_FP: u64 = 7_623_992;
         const OOD_BASE_FP: u64 = 8_073_553;
         const DEEP_BASE_FP: u64 = 7_630_117;
-        const FOLDING_BASE_FP: u64 = 7_891_519;
         const LOOKUP_POW_BITS_SNAPSHOT: u32 = 0;
 
-        assert_eq!(FIXED_POINT_FRACTIONAL_BITS, FP_SHIFT, "FP_SHIFT is stale");
-        assert_eq!(FIXED_POINT_ONE, FP_ONE, "FP_ONE is stale");
-        assert_eq!(BITS_PER_QUERY, BITS_PER_QUERY_FP, "BITS_PER_QUERY_FP is stale");
-        assert_eq!(SECURITY_CAP, SECURITY_CAP_FP, "SECURITY_CAP_FP is stale");
         assert_eq!(LOOKUP_BASE, LOOKUP_BASE_FP, "LOOKUP_BASE_FP is stale");
         assert_eq!(COMPOSITION_TERM, COMPOSITION_TERM_FP, "COMPOSITION_TERM_FP is stale");
         assert_eq!(OOD_BASE, OOD_BASE_FP, "OOD_BASE_FP is stale");
         assert_eq!(DEEP_BASE, DEEP_BASE_FP, "DEEP_BASE_FP is stale");
-        assert_eq!(FOLDING_BASE, FOLDING_BASE_FP, "FOLDING_BASE_FP is stale");
         assert_eq!(
             LOOKUP_POW_BITS, LOOKUP_POW_BITS_SNAPSHOT,
             "the deployed preset disables lookup grinding"

@@ -362,6 +362,20 @@ impl<F: TwoAdicField> LiftedDomain<F> {
         Some(F::GENERATOR.exp_power_of_2(exp))
     }
 
+    /// Returns `log_trace_height + log_blowup`, the log size of the LDE domain, if the field has
+    /// a subgroup of that order and its size fits in a `usize`.
+    pub(crate) fn checked_log_lde_order(
+        log_trace_height: u8,
+        log_blowup: u8,
+    ) -> Result<u8, DomainError> {
+        let log_lde_order = usize::from(log_trace_height) + usize::from(log_blowup);
+        let bound = F::TWO_ADICITY.min((usize::BITS - 1) as usize);
+        if log_lde_order > bound {
+            return Err(DomainError::LdeOrderTooLarge { log_lde_order, bound });
+        }
+        Ok(log_lde_order as u8)
+    }
+
     /// Create the canonical domain for `(trace, blowup)`: trace height
     /// `2^log_trace_height`, LDE blowup `2^log_blowup`, `log_lift_ratio = 0`.
     ///
@@ -385,13 +399,7 @@ impl<F: TwoAdicField> LiftedDomain<F> {
     /// `testing::canonical_domain` helper.
     #[inline]
     pub(crate) fn try_canonical(log_trace_height: u8, log_blowup: u8) -> Result<Self, DomainError> {
-        let log_lde_order = log_trace_height as usize + log_blowup as usize;
-        let bound = F::TWO_ADICITY.min((usize::BITS - 1) as usize);
-        if log_lde_order > bound {
-            return Err(DomainError::LdeOrderTooLarge { log_lde_order, bound });
-        }
-        // Bound check passed → both sub-sizes fit in u8 and inside F's two-adicity.
-        let log_lde_height = log_lde_order as u8;
+        let log_lde_height = Self::checked_log_lde_order(log_trace_height, log_blowup)?;
         let shift = Self::canonical_lde_shift(log_lde_height)
             .expect("log_lde_order ≤ F::TWO_ADICITY validated above");
         Ok(Self {
@@ -1039,6 +1047,24 @@ mod tests {
     }
 
     // ========== LiftedDomain ==========
+
+    #[test]
+    fn lde_order_checks_the_field_and_platform_bounds_before_narrowing() {
+        let bound = Felt::TWO_ADICITY.min((usize::BITS - 1) as usize);
+        assert_eq!(
+            LiftedDomain::<Felt>::checked_log_lde_order(bound as u8 - 3, 3),
+            Ok(bound as u8)
+        );
+        for blowup in [bound as u8 - 15, u8::MAX] {
+            assert_eq!(
+                LiftedDomain::<Felt>::checked_log_lde_order(16, blowup),
+                Err(DomainError::LdeOrderTooLarge {
+                    log_lde_order: 16 + usize::from(blowup),
+                    bound
+                }),
+            );
+        }
+    }
 
     #[test]
     fn domain_canonical_is_unlifted() {

@@ -9,8 +9,14 @@ constraint evaluation, and DEEP queries.
 
 The generic STARK verifier owns the transcript and verification sequence and calls shared FRI
 code. Shared `miden-ace` renderers generate the LogUp, OOD, constraint-evaluation, and DEEP hooks
-from relation metadata. Widths, AIR counts, message widths, and preprocessed-tree parameters are
-compile-time inputs to these algorithms. Generic MASM must not depend on `sys/vm` or `sys/pvm`.
+from relation metadata. Widths, AIR counts, and message widths are compile-time inputs to these
+algorithms. Generic MASM must not depend on `sys/vm` or `sys/pvm`.
+
+Each relation has one generated row per supported log blowup. It contains the pinned preprocessed
+commitment, the quotient's first shift and weight, and the preprocessed tree's index mask and depth.
+The adapter calls `stark::utils::load_proof_parameters` to decode and store the proof's log blowup.
+During `load_air_context`, it looks up and stores the corresponding row. A missing row fails
+before the adapter calls `stark::verifier::verify`.
 
 Relation adapters own statement encoding, trace-height checks, external LogUp boundary corrections,
 and the meaning of canonical AIR indices. The common LogUp stage absorbs and weights the auxiliary
@@ -37,8 +43,34 @@ and its generator templates. Keep these dependencies explicit rather than duplic
 
 Shared FRI parameters come from both native presets. Regeneration requires folding factor four,
 a common remainder bound, and enough workspace for layers and coefficients. Remainder sizes and
-streaming counts are independent of LDE blowup; the complete recursive verifier uses blowup eight,
-fixed by `LOG_BLOWUP_FACTOR` in `stark/constants.masm`.
+streaming counts are independent of LDE blowup. The generic verifier reads each proof's blowup
+from its proof parameters and accepts the range `LOG_BLOWUP_MIN..=LOG_BLOWUP_MAX` in
+`stark/constants.masm`. Each relation requires a matching blowup row.
+
+Both relations accept log blowups `b` from 3 through 6. Distinct constraints bound this range:
+
+- Lower bound (`b >= 3`): the VM requires eight quotient chunks (`log_quotient_degree = 3`), and
+  the proven estimator scales its LDR query rate relative to `b = 3`.
+- Upper bound (`b <= 6`): `random_coin::init_seed` computes `lde_g^(2^b)` with `exp.u7`, which
+  requires `2^b < 2^7`, and the conjectured fast path omits fold checks only while `b <= 6`.
+- Joint domain limit (`h + b <= 32`): for maximum AIR log height `h`, the LDE needs a root of
+  unity of order `2^(h + b)` in the Goldilocks field. `utils::validate_inputs` asserts this bound
+  for both relations alongside each adapter's `LOG_HEIGHT_MAX` (29), limiting each AIR trace to
+  `2^(32 - b)` rows.
+
+Both security estimators grade log blowups 3 through 6 and assert `h + b <= 32` on the descriptor.
+Their coefficients for each log blowup are written in `stark/security.masm`, and
+`common_security_estimator_matches_native` compares them with the native values.
+
+For a uniform schedule without auxiliary grinding, the conjectured estimator skips the folds.
+The lookup round contributes at most `117 - h` bits. Every fold contributes at least
+`123 - b - h` bits, which meets the lookup bound for `b <= 6`. At `b = 7`, the first fold
+without grinding can score one bit below the lookup round.
+
+Before widening the range, recheck each bound above and the proven estimator's unsigned
+subtractions `E - U(2M + 1)` and `G - 3 * U(2M + 1)`, whose margins shrink as the list-size term
+`(b - 2) / 2` and the `2b` fold loss grow. Each new blowup also needs a row in each relation's
+blowup table and rate coefficients in both estimators.
 
 ## Give memory a clear owner and checked bounds
 
@@ -87,12 +119,12 @@ unchanged padded trace dimensions do not establish unchanged prover runtime.
 
 ## Review identity changes explicitly
 
-Relation digests, ACE circuit digests, and setup commitments are pinned in the native
+Relation digests, ACE circuit digests, and preprocessed commitments are pinned in the native
 [VM configuration](../../air/generated/src/vm/config.rs) and
 [PVM protocol](../../air/generated/src/precompiles/protocol.rs). The generators compare compiled
-circuit and relation digests with these pins and fail on a mismatch. They read setup commitments
-as trusted inputs and never rewrite the pins. Native AIR and STARK tests independently recompute
-the identities and setup commitments from authored AIRs and tables.
+circuit and relation digests with these pins and fail on a mismatch. They copy the preprocessed
+commitments into the blowup tables. Each backend checks the pins against the commitments its
+prover builds from the fixed tables.
 
 An intentional relation change updates its pins as an explicit reviewable edit before MASM
 regeneration. Check assembled verifier roots against [the root pins](../../../core/src/proof.rs)
