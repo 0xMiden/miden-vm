@@ -25,14 +25,14 @@ use crate::{
 ///
 /// This implementation defines the transcript hint layout used by
 /// [`LmcsTree::prove_batch`](crate::lmcs::LmcsTree::prove_batch) and consumed by
-/// `open_batch` and [`Lmcs::read_batch_proof`]:
+/// [`Lmcs::open_batch_with_salt`] and [`Lmcs::read_batch_proof`]:
 /// - For each distinct tree index (sorted ascending): one row per committed matrix (in committed
 ///   matrix order), then the configured field elements of salt when present.
 /// - After all leaves: missing sibling hashes, level-by-level, left-to-right, bottom-to-top.
 ///
 /// Hints are not observed into the Fiat-Shamir challenger.
 ///
-/// `open_batch` expects `widths` and `indices.depth()` to match the committed tree,
+/// `open_batch_with_salt` expects the supplied widths and `indices.depth()` to match the tree,
 /// rejects empty `indices`, and ignores extra hint data. Widths must match the
 /// committed row lengths (including any alignment padding if `build_aligned_tree`
 /// was used). Duplicate indices are coalesced in the returned openings.
@@ -48,8 +48,8 @@ use crate::{
 ///
 /// Both salted and unsalted trees borrow this configuration. For hiding commitments,
 /// the prover supplies random salt during tree construction. The hint layout and proof
-/// shape match the non-hiding implementation except for the presence of salt. Use
-/// [`Lmcs::open_batch_with_salt`] and [`Lmcs::read_batch_proof_with_salt`] for these trees.
+/// shape match the non-hiding implementation except for the presence of salt. Pass
+/// the tree's salt width to [`Lmcs::open_batch_with_salt`] and [`Lmcs::read_batch_proof`].
 ///
 /// # Type Parameters
 ///
@@ -355,7 +355,7 @@ where
     /// Notes:
     /// - `widths` must match the committed row lengths (including any alignment padding if
     ///   `build_aligned_tree` was used).
-    fn read_batch_proof_with_salt<Ch>(
+    fn read_batch_proof<Ch>(
         &self,
         widths: &[usize],
         salt_width: usize,
@@ -522,26 +522,30 @@ mod tests {
 
     #[test]
     fn virtual_lifted_indices_fold_to_committed_leaves() {
-        let lmcs = gl::test_lmcs();
-        let tree = lmcs.build_tree(vec![small_matrix(4, 2, 0)]);
+        check_lifted_indices(None);
+        check_lifted_indices(Some(small_matrix(4, 4, 100)));
+    }
+
+    fn check_lifted_indices(salt: Option<RowMajorMatrix<gl::Felt>>) {
+        let lmcs = gl::test_lmcs().with_salt_width(4);
+        let salt_width = salt.as_ref().map_or(0, Matrix::width);
+        let tree = lmcs.build_aligned_with_optional_salt(vec![small_matrix(4, 2, 0)], salt);
         let widths = tree.aligned_widths();
         let commitment = tree.root();
         let tree_log_height = log2_strict_u8(tree.height());
         let query_depth = tree_log_height + 1;
         let indices = TreeIndices::new([0usize, 4, 5, 7], query_depth).unwrap();
 
-        let make_transcript = || {
-            let mut prover_channel = gl::prover_channel();
-            tree.prove_lifted_batch(&lmcs, &indices, &mut prover_channel);
-            prover_channel.finalize()
-        };
+        let mut prover_channel = gl::prover_channel();
+        tree.prove_lifted_batch(&lmcs, &indices, &mut prover_channel);
+        let (prover_digest, transcript) = prover_channel.finalize();
 
-        let (prover_digest, transcript) = make_transcript();
         let mut verifier_channel = gl::verifier_channel(&transcript);
         let opened = lmcs
             .open_lifted_batch(
                 &commitment,
                 &widths,
+                salt_width,
                 &indices,
                 tree_log_height,
                 &mut verifier_channel,
@@ -556,11 +560,17 @@ mod tests {
             verifier_channel.finalize().expect("transcript should finalize cleanly");
         assert_eq!(prover_digest, verifier_digest);
 
-        let (_, transcript) = make_transcript();
         let mut verifier_channel = gl::verifier_channel(&transcript);
         let batch = lmcs
-            .read_lifted_batch_proof(&widths, &indices, tree_log_height, &mut verifier_channel)
+            .read_lifted_batch_proof(
+                &widths,
+                salt_width,
+                &indices,
+                tree_log_height,
+                &mut verifier_channel,
+            )
             .unwrap();
+        assert!(verifier_channel.is_empty());
         assert_eq!(batch.openings.len(), 3);
         assert!(batch.openings.contains_key(&0));
         assert!(batch.openings.contains_key(&1));
@@ -573,6 +583,7 @@ mod tests {
             lmcs.open_lifted_batch(
                 &commitment,
                 &widths,
+                salt_width,
                 &indices,
                 invalid_tree_log_height,
                 &mut verifier_channel,
@@ -584,6 +595,7 @@ mod tests {
         assert!(matches!(
             lmcs.read_lifted_batch_proof(
                 &widths,
+                salt_width,
                 &indices,
                 invalid_tree_log_height,
                 &mut verifier_channel

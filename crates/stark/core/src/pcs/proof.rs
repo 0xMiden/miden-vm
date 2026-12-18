@@ -94,23 +94,20 @@ where
         let tree_indices = TreeIndices::new(query_indices.iter().copied(), log_lde_height)
             .expect("sampled indices are in range");
 
+        let mask_width = crate::util::align::aligned_len(EF::DIMENSION, lmcs.alignment());
         let deep_witnesses: Vec<_> = commitments
             .iter()
             .enumerate()
             .map(|(tree, group)| {
                 use crate::pcs::deep::verifier::DeepError;
-                let mut parse = || {
-                    let leaves = tree_indices.fold_to_depth(group.log_height)?;
-                    let mask_width =
-                        crate::util::align::aligned_len(EF::DIMENSION, lmcs.alignment());
-                    lmcs.read_batch_proof_with_salt(
-                        &group.query_widths(mask_width),
-                        group.salt_width,
-                        &leaves,
-                        channel,
-                    )
-                };
-                parse().map_err(|source| match source {
+                lmcs.read_lifted_batch_proof(
+                    &group.query_widths(mask_width),
+                    group.salt_width,
+                    &tree_indices,
+                    group.log_height,
+                    channel,
+                )
+                .map_err(|source| match source {
                     LmcsError::TranscriptError(error) => error.into(),
                     source => {
                         super::verifier::PcsError::from(DeepError::LmcsError { source, tree })
@@ -128,10 +125,10 @@ where
         for round in 0..num_rounds {
             round_indices.shrink_depth(log_arity);
             let base_width = arity * EF::DIMENSION;
-            // FRI round openings are unaligned, so use the base width directly.
+            // FRI round openings are unaligned and unsalted.
             let round_widths = [base_width];
             let batch =
-                lmcs.read_batch_proof(&round_widths, &round_indices, channel).map_err(
+                lmcs.read_batch_proof(&round_widths, 0, &round_indices, channel).map_err(
                     |source| match source {
                         LmcsError::TranscriptError(error) => super::verifier::PcsError::from(error),
                         source => super::verifier::PcsError::from(

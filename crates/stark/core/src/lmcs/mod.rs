@@ -210,7 +210,8 @@ pub trait Lmcs: Clone {
     /// Compress two hashes into their parent (2-to-1 compression).
     fn compress(&self, left: Self::Commitment, right: Self::Commitment) -> Self::Commitment;
 
-    /// Open an exact batch proof by reading hint data from a transcript channel.
+    /// Open an unsalted exact batch proof by reading hint data from a transcript channel.
+    /// For a salted tree, use [`Self::open_batch_with_salt`].
     ///
     /// The hint format is implementation-defined; callers must use the matching
     /// exact [`LmcsTree::prove_batch`] implementation to produce compatible hints.
@@ -254,15 +255,17 @@ pub trait Lmcs: Clone {
     /// Open a virtually lifted batch proof.
     ///
     /// `query_indices` live in the query domain. They are projected to
-    /// `tree_log_height`, opened with [`Self::open_batch`], then expanded back to the
-    /// original query indices. The returned map is keyed by the original query
-    /// indices, so callers can reduce all commitment groups uniformly.
+    /// `tree_log_height`, opened with [`Self::open_batch_with_salt`], then expanded back to the
+    /// original query indices. Pass the expected number of salt elements per leaf, or zero
+    /// for an unsalted tree. The returned map is keyed by the original query indices, so
+    /// callers can reduce all commitment groups uniformly.
     ///
     /// Returns [`LmcsError::InvalidProof`] if `tree_log_height > query_indices.depth()`.
     fn open_lifted_batch<Ch>(
         &self,
         commitment: &Self::Commitment,
         widths: &[usize],
+        salt_width: usize,
         query_indices: &TreeIndices,
         tree_log_height: u8,
         channel: &mut Ch,
@@ -271,34 +274,25 @@ pub trait Lmcs: Clone {
         Ch: VerifierChannel<F = Self::F, Commitment = Self::Commitment>,
     {
         let leaf_indices = query_indices.fold_to_depth(tree_log_height)?;
-        let rows_by_leaf = self.open_batch(commitment, widths, &leaf_indices, channel)?;
+        let rows_by_leaf =
+            self.open_batch_with_salt(commitment, widths, salt_width, &leaf_indices, channel)?;
         query_indices.expand_leaf_values(tree_log_height, &rows_by_leaf)
     }
 
     /// Parse an exact batch opening from transcript hints without verification.
     ///
+    /// Pass the committed row widths including any alignment padding. Each leaf ends
+    /// with `salt_width` raw field elements. Pass zero for an unsalted tree, even
+    /// when the same configuration also handles hiding commitments.
+    ///
     /// Reads leaf openings and sibling hashes from the channel, hashes leaves,
-    /// and reconstructs the Merkle witness. Does not verify against a commitment;
-    /// validation happens in [`open_batch`](Lmcs::open_batch). The returned
-    /// witness and openings are keyed by the exact tree indices, because Merkle
-    /// paths are defined for leaves of the actual tree.
+    /// and reconstructs the Merkle witness. For verification against a commitment
+    /// use [`Self::open_batch_with_salt`]. The returned witness and openings are
+    /// keyed by the exact tree indices because the paths authenticate those leaves.
     ///
     /// Use [`merkle_witness::MerkleWitness::path`] on the returned witness to extract
     /// authentication paths.
     fn read_batch_proof<Ch>(
-        &self,
-        widths: &[usize],
-        indices: &TreeIndices,
-        channel: &mut Ch,
-    ) -> Result<Self::BatchProof, LmcsError>
-    where
-        Ch: VerifierChannel<F = Self::F, Commitment = Self::Commitment>,
-    {
-        self.read_batch_proof_with_salt(widths, 0, indices, channel)
-    }
-
-    /// Parse Merkle rows with explicit private leaf salts.
-    fn read_batch_proof_with_salt<Ch>(
         &self,
         widths: &[usize],
         salt_width: usize,
@@ -311,13 +305,14 @@ pub trait Lmcs: Clone {
     /// Parse a virtually lifted batch opening from transcript hints.
     ///
     /// `query_indices` are projected to `tree_log_height`, then parsed with
-    /// [`Self::read_batch_proof`]. The returned proof is the same `BatchProof`
-    /// type as the exact parser and remains keyed by projected tree indices.
+    /// [`Self::read_batch_proof`] using the committed tree's row and salt widths.
+    /// The returned proof remains keyed by projected tree indices.
     ///
     /// Returns [`LmcsError::InvalidProof`] if `tree_log_height > query_indices.depth()`.
     fn read_lifted_batch_proof<Ch>(
         &self,
         widths: &[usize],
+        salt_width: usize,
         query_indices: &TreeIndices,
         tree_log_height: u8,
         channel: &mut Ch,
@@ -326,7 +321,7 @@ pub trait Lmcs: Clone {
         Ch: VerifierChannel<F = Self::F, Commitment = Self::Commitment>,
     {
         let leaf_indices = query_indices.fold_to_depth(tree_log_height)?;
-        self.read_batch_proof(widths, &leaf_indices, channel)
+        self.read_batch_proof(widths, salt_width, &leaf_indices, channel)
     }
 
     /// Construct an exact batch proof directly from a committed tree.
@@ -402,7 +397,7 @@ pub trait LmcsTree<F, Commitment, M> {
     /// Prove an exact batch opening and stream it into a transcript channel.
     ///
     /// The hint format is implementation-defined and must be consumed by the
-    /// corresponding exact `Lmcs::open_batch` implementation. Rows are padded to
+    /// corresponding [`Lmcs::open_batch_with_salt`] implementation. Rows are padded to
     /// the tree's alignment before being written to the channel. `indices` must
     /// already be in this tree's own index space. `lmcs` must be the configuration
     /// that built this tree; it recomputes hashes the tree does not store.

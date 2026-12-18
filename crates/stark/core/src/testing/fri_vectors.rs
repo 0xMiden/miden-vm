@@ -200,7 +200,7 @@ where
     for _ in &proof.rounds {
         round_indices.shrink_depth(LOG_FOLD_ARITY);
         let batch = lmcs
-            .read_batch_proof(&[OPENING_ROW_WIDTH], &round_indices, &mut channel)
+            .read_batch_proof(&[OPENING_ROW_WIDTH], 0, &round_indices, &mut channel)
             .expect("round openings should re-parse");
 
         let mut openings = Vec::new();
