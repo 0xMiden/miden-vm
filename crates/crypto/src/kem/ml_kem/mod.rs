@@ -14,27 +14,26 @@
 //! the recovered secret or the implicit-rejection secret `J(z || c)`. A successful return alone
 //! does not authenticate the sender or confirm that both parties obtained the same secret.
 //!
-//! Both suites use Miden's fork of RustCrypto `ml-kem` 0.3.8, which lets each parameter set
-//! select its hash functions. The upstream README states that the implementation has never
-//! been independently audited.
+//! FIPS 203 uses RustCrypto's published `ml-kem` crate. Its README notes that the implementation
+//! has not been independently audited. The local scalar Eidos implementation is experimental
+//! and has not been reviewed for constant-time execution.
 //!
 //! Our timing review covered the scalar EIDOS-XOF path. It did not cover RustCrypto's lattice
 //! arithmetic or FIPS hash functions, or the Eidos SIMD backends.
 
 mod eidos;
+mod lattice;
 
 use alloc::vec::Vec;
 use core::fmt;
 
-#[cfg(any(test, feature = "testing"))]
-use ml_kem::B32;
 use ml_kem::{Decapsulate, KeyExport};
-#[cfg(any(test, feature = "testing", feature = "ml-kem-components"))]
-use ml_kem::{Fips202, HashSuite};
 use rand::CryptoRng;
+#[cfg(any(test, feature = "testing", feature = "ml-kem-components"))]
+use sha3::{Digest, Sha3_256, Sha3_512};
+use shake::{ExtendableOutput, Shake256, Update, XofReader};
 use thiserror::Error;
 
-#[cfg(any(test, feature = "testing", feature = "ml-kem-components"))]
 use self::eidos::EidosHashes;
 use crate::utils::zeroize::Zeroizing;
 
@@ -147,10 +146,9 @@ impl Suite {
     #[cfg(any(test, feature = "testing", feature = "ml-kem-components"))]
     pub fn h(self, input: &[u8]) -> [u8; 32] {
         match self {
-            Self::Fips => Fips202.h(input),
+            Self::Fips => Sha3_256::digest(input).into(),
             Self::Eidos => EidosHashes.h(input),
         }
-        .into()
     }
 
     /// `(K, r) = G(m || h)`: the shared secret and the randomness of the encapsulation with
@@ -164,22 +162,40 @@ impl Suite {
         message: &[u8; MESSAGE_LEN],
         key_hash: &[u8; 32],
     ) -> (SharedSecret, SecretSeed<32>) {
-        let input: [&[u8]; 2] = [message, key_hash];
+        self.derive(message, key_hash)
+    }
+
+    #[cfg(any(test, feature = "testing", feature = "ml-kem-components"))]
+    fn derive(self, message: &[u8; 32], key_hash: &[u8; 32]) -> (SharedSecret, SecretSeed<32>) {
         let (secret, randomness) = match self {
-            Self::Fips => Fips202.g(&input),
-            Self::Eidos => EidosHashes.g(&input),
+            Self::Fips => {
+                let mut h = Sha3_512::new();
+                Digest::update(&mut h, message);
+                Digest::update(&mut h, key_hash);
+                let (k, r) = h.finalize().split::<ml_kem::array::sizes::U32>();
+                (k.into(), r.into())
+            },
+            Self::Eidos => EidosHashes.g(&[message, key_hash]),
         };
-        (SharedSecret::new(secret.into()), SecretSeed::new(randomness.into()))
+        (SharedSecret::new(secret), SecretSeed::new(randomness))
     }
 
     /// Fills `output` with the PRF stream for `seed || nonce`. For FIPS 203 sampling, pass a
     /// buffer of `64 * eta` bytes.
     #[cfg(any(test, feature = "testing"))]
     pub fn prf(self, seed: &[u8; 32], nonce: u8, output: &mut [u8]) {
-        let seed = Zeroizing::new(B32::from(*seed));
+        self.fill_prf(seed, nonce, output);
+    }
+
+    fn fill_prf(self, seed: &[u8; 32], nonce: u8, output: &mut [u8]) {
         match self {
-            Self::Fips => Fips202.prf(&seed, nonce, output),
-            Self::Eidos => EidosHashes.prf(&seed, nonce, output),
+            Self::Fips => {
+                let mut h = Shake256::default();
+                h.update(seed);
+                h.update(&[nonce]);
+                h.finalize_xof().read(output);
+            },
+            Self::Eidos => EidosHashes.prf(seed, nonce, output),
         }
     }
 }
@@ -229,82 +245,74 @@ fn check_length(bytes: &[u8], expected: usize) -> Result<(), MlKemError> {
 // DISPATCH TO ML-KEM
 // ================================================================================================
 
-/// Evaluates `$body` with `$params` naming the `ml-kem` parameter set of `$set` in `$suite`.
+/// Selects the upstream FIPS parameter set.
 macro_rules! with_params {
-    ($set:expr, $suite:expr, $params:ident => $body:expr) => {
-        match ($set, $suite) {
-            (ParameterSet::MlKem512, Suite::Fips) => {
+    ($set:expr, $params:ident => $body:expr) => {
+        match $set {
+            ParameterSet::MlKem512 => {
                 type $params = ml_kem::MlKem512;
                 $body
             },
-            (ParameterSet::MlKem768, Suite::Fips) => {
+            ParameterSet::MlKem768 => {
                 type $params = ml_kem::MlKem768;
                 $body
             },
-            (ParameterSet::MlKem1024, Suite::Fips) => {
+            ParameterSet::MlKem1024 => {
                 type $params = ml_kem::MlKem1024;
-                $body
-            },
-            (ParameterSet::MlKem512, Suite::Eidos) => {
-                type $params = eidos::MlKem512;
-                $body
-            },
-            (ParameterSet::MlKem768, Suite::Eidos) => {
-                type $params = eidos::MlKem768;
-                $body
-            },
-            (ParameterSet::MlKem1024, Suite::Eidos) => {
-                type $params = eidos::MlKem1024;
                 $body
             },
         }
     };
 }
 
+fn parse_fips_key(set: ParameterSet, bytes: &[u8]) -> Result<InnerEncapsulationKey, MlKemError> {
+    with_params!(set, P => {
+        let key = ml_kem::Key::<ml_kem::EncapsulationKey<P>>::try_from(bytes)
+            .expect("the length was checked");
+        ml_kem::EncapsulationKey::<P>::new(&key)
+            .map(Into::into)
+            .map_err(|_| MlKemError::InvalidEncapsulationKey)
+    })
+}
+
 /// The inner key variant determines both the parameter set and the suite.
 macro_rules! inner_enum {
-    ($(#[$attr:meta])* $name:ident, $item:ident) => {
-        inner_enum!(@declare $(#[$attr])* $name, $item,
-            Fips512 = Fips(ml_kem::MlKem512),
-            Fips768 = Fips(ml_kem::MlKem768),
-            Fips1024 = Fips(ml_kem::MlKem1024),
-            Eidos512 = Eidos(eidos::MlKem512),
-            Eidos768 = Eidos(eidos::MlKem768),
-            Eidos1024 = Eidos(eidos::MlKem1024));
+    ($(#[$attr:meta])* $name:ident, $item:ident, $set:expr) => {
+        inner_enum!(@declare $(#[$attr])* $name, $item, $set,
+            Fips512 = MlKem512, Fips768 = MlKem768, Fips1024 = MlKem1024);
     };
-    (@declare $(#[$attr:meta])* $name:ident, $item:ident,
-        $($variant:ident = $suite:ident($module:ident::$set:ident)),*) => {
+    (@declare $(#[$attr:meta])* $name:ident, $item:ident, $set:expr,
+        $($variant:ident = $param:ident),*) => {
         $(#[$attr])*
         enum $name {
-            $($variant(ml_kem::$item<$module::$set>)),*
+            $($variant(ml_kem::$item<ml_kem::$param>),)*
+            Eidos(eidos::$item),
         }
 
         impl $name {
             fn parameters(&self) -> (ParameterSet, Suite) {
                 match self {
-                    $(Self::$variant(_) => (ParameterSet::$set, Suite::$suite)),*
+                    $(Self::$variant(_) => (ParameterSet::$param, Suite::Fips),)*
+                    Self::Eidos(key) => (($set)(key), Suite::Eidos),
                 }
             }
         }
 
-        $(impl From<ml_kem::$item<$module::$set>> for $name {
-            fn from(value: ml_kem::$item<$module::$set>) -> Self {
+        $(impl From<ml_kem::$item<ml_kem::$param>> for $name {
+            fn from(value: ml_kem::$item<ml_kem::$param>) -> Self {
                 Self::$variant(value)
             }
         })*
     };
 }
 
-/// Evaluates `$body` with `$value` bound to the `ml-kem` item inside `$inner`, of enum `$name`.
 macro_rules! with_inner {
-    ($name:ident, $inner:expr, $value:ident => $body:expr) => {
+    ($name:ident, $inner:expr, $value:ident => $body:expr, $eidos:expr) => {
         match $inner {
             $name::Fips512($value) => $body,
             $name::Fips768($value) => $body,
             $name::Fips1024($value) => $body,
-            $name::Eidos512($value) => $body,
-            $name::Eidos768($value) => $body,
-            $name::Eidos1024($value) => $body,
+            $name::Eidos($value) => $eidos,
         }
     };
 }
@@ -312,12 +320,14 @@ macro_rules! with_inner {
 inner_enum!(
     #[derive(Clone, PartialEq, Eq)]
     InnerEncapsulationKey,
-    EncapsulationKey
+    EncapsulationKey,
+    |key: &eidos::EncapsulationKey| key.set
 );
 inner_enum!(
     #[derive(Clone)]
     InnerDecapsulationKey,
-    DecapsulationKey
+    DecapsulationKey,
+    |key: &eidos::DecapsulationKey| key.ek.set
 );
 
 // ENCAPSULATION KEY
@@ -337,13 +347,13 @@ impl EncapsulationKey {
     /// Returns an error if `bytes` does not have the length of `set` or fails the modulus check.
     pub fn from_bytes(set: ParameterSet, suite: Suite, bytes: &[u8]) -> Result<Self, MlKemError> {
         check_length(bytes, set.encapsulation_key_len())?;
-        let inner = with_params!(set, suite, P => {
-            let key = ml_kem::Key::<ml_kem::EncapsulationKey<P>>::try_from(bytes)
-                .expect("the length was checked");
-            ml_kem::EncapsulationKey::<P>::new(&key)
-                .map_err(|_| MlKemError::InvalidEncapsulationKey)?
-                .into()
-        });
+
+        let inner = match suite {
+            Suite::Fips => parse_fips_key(set, bytes)?,
+            Suite::Eidos => {
+                InnerEncapsulationKey::Eidos(eidos::EncapsulationKey::parse(set, bytes)?)
+            },
+        };
         Ok(Self { inner })
     }
 
@@ -351,9 +361,26 @@ impl EncapsulationKey {
     /// Each polynomial lists its coefficients in increasing degree order, reduced modulo 3329.
     #[cfg(feature = "ml-kem-components")]
     pub fn encryption_polynomials(&self) -> Vec<[u16; 256]> {
-        let k = self.parameter_set().k();
-        let mut rows = Vec::with_capacity((k + 1) * k);
-        with_inner!(InnerEncapsulationKey, &self.inner, key => rows.extend(key.encryption_polynomials()));
+        let mut rows = if let InnerEncapsulationKey::Eidos(key) = &self.inner {
+            key.rows.clone()
+        } else {
+            // RustCrypto exposes the encoded public key. Reconstruct the FIPS rows from it.
+            let k = self.parameter_set().k();
+            let mut rows = Vec::with_capacity((k + 1) * k);
+            let bytes = self.to_bytes();
+            let (t, rho) = bytes.split_at(k * 384);
+            let rho = rho.try_into().expect("32-byte matrix seed");
+            for i in 0..k {
+                for j in 0..k {
+                    rows.push(lattice::matrix(Suite::Fips, rho, i, j));
+                }
+            }
+            rows.extend(t.chunks_exact(384).map(|chunk| lattice::decode(chunk, 12)));
+            rows
+        };
+        for row in &mut rows {
+            lattice::inverse(row);
+        }
         rows
     }
 
@@ -367,13 +394,18 @@ impl EncapsulationKey {
         message: &[u8; MESSAGE_LEN],
         visit: impl FnMut(&[u8], &[u16; 256]),
     ) {
-        with_inner!(InnerEncapsulationKey, &self.inner, key =>
-            key.for_each_encryption_sample(message.into(), visit))
+        let suite = self.suite();
+        let hash = match &self.inner {
+            InnerEncapsulationKey::Eidos(key) => key.h,
+            _ => suite.h(&self.to_bytes()),
+        };
+        let (_, coins) = suite.derive(message, &hash);
+        lattice::samples(self.parameter_set(), suite, coins.as_bytes(), visit);
     }
 
     /// Returns the encoding of the key, as [`EncapsulationKey::from_bytes`] reads it.
     pub fn to_bytes(&self) -> Vec<u8> {
-        with_inner!(InnerEncapsulationKey, &self.inner, key => key.to_bytes().to_vec())
+        with_inner!(InnerEncapsulationKey, &self.inner, key => key.to_bytes().to_vec(), key.bytes.clone())
     }
 
     /// Returns the parameter set of the key.
@@ -419,6 +451,9 @@ impl EncapsulationKey {
         let (bytes, secret) = with_inner!(InnerEncapsulationKey, &self.inner, key => {
             let (ciphertext, secret) = key.encapsulate_deterministic(message.into());
             (ciphertext.to_vec(), SharedSecret::new(secret.into()))
+        }, {
+            let (ciphertext, secret) = key.encapsulate(message);
+            (ciphertext, SharedSecret::new(secret))
         });
         (
             Ciphertext {
@@ -474,7 +509,12 @@ impl DecapsulationKey {
     /// Derives the key of `set` in `suite` from the seed `d || z` (ML-KEM.KeyGen_internal, FIPS
     /// 203, Algorithm 16). The seed is the key's private material.
     pub fn from_seed(set: ParameterSet, suite: Suite, seed: &[u8; SEED_LEN]) -> Self {
-        let inner = with_params!(set, suite, P => {
+        if suite == Suite::Eidos {
+            return Self {
+                inner: InnerDecapsulationKey::Eidos(eidos::DecapsulationKey::generate(set, seed)),
+            };
+        }
+        let inner = with_params!(set, P => {
             ml_kem::DecapsulationKey::<P>::from_seed((*seed).into()).into()
         });
         Self { inner }
@@ -493,7 +533,11 @@ impl DecapsulationKey {
         bytes: &[u8],
     ) -> Result<Self, MlKemError> {
         check_length(bytes, set.decapsulation_key_len())?;
-        let inner = with_params!(set, suite, P => {
+        if suite == Suite::Eidos {
+            let key = eidos::DecapsulationKey::from_expanded(set, bytes)?;
+            return Ok(Self { inner: InnerDecapsulationKey::Eidos(key) });
+        }
+        let inner = with_params!(set, P => {
             let expanded = Zeroizing::new(
                 ml_kem::ExpandedDecapsulationKey::<P>::try_from(bytes)
                     .expect("the length was checked"),
@@ -511,14 +555,14 @@ impl DecapsulationKey {
     pub fn to_seed(&self) -> Option<SecretSeed<SEED_LEN>> {
         with_inner!(InnerDecapsulationKey, &self.inner, key => {
             key.to_seed().map(|seed| SecretSeed::new(seed.into()))
-        })
+        }, key.seed.as_ref().map(|s| SecretSeed::new(**s)))
     }
 
     /// Returns the encapsulation key of this key.
     pub fn encapsulation_key(&self) -> EncapsulationKey {
         let inner = with_inner!(InnerDecapsulationKey, &self.inner, key => {
             key.encapsulation_key().clone().into()
-        });
+        }, InnerEncapsulationKey::Eidos(key.ek.clone()));
         EncapsulationKey { inner }
     }
 
@@ -551,9 +595,9 @@ impl DecapsulationKey {
             });
         }
         let secret = with_inner!(InnerDecapsulationKey, &self.inner, key => {
-            key.decapsulate_slice(&ciphertext.bytes).expect("the length was checked")
-        });
-        Ok(SharedSecret::new(secret.into()))
+            key.decapsulate_slice(&ciphertext.bytes).expect("the length was checked").into()
+        }, key.decapsulate(&ciphertext.bytes));
+        Ok(SharedSecret::new(secret))
     }
 }
 

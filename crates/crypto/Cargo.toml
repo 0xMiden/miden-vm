@@ -106,7 +106,7 @@ default           = ["concurrent", "std"]
 executable        = ["concurrent", "dep:clap"]
 fuzzing           = []
 internal          = ["concurrent"]
-ml-kem-components = ["ml-kem/encapsulation-components"]
+ml-kem-components = []
 persistent-forest = ["rocksdb"]
 rocksdb           = ["concurrent", "dep:rocksdb"]
 serde             = ["dep:serde", "serde?/alloc"]
@@ -142,6 +142,7 @@ rocksdb          = { features = ["bindgen-runtime", "lz4", "zstd"], optional = t
 serde            = { features = ["derive"], optional = true, workspace = true }
 sha2             = { workspace = true }
 sha3             = { workspace = true }
+shake            = { workspace = true }
 subtle           = { workspace = true }
 thiserror        = { workspace = true }
 x25519-dalek     = { features = ["static_secrets"], workspace = true }
@@ -166,7 +167,6 @@ p3-mersenne-31.workspace = true
 proptest       = { features = ["alloc"], workspace = true }
 seq-macro      = { workspace = true }
 serde_json     = { workspace = true }
-shake          = { workspace = true }
 tempfile       = { workspace = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]

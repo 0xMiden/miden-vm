@@ -16,7 +16,7 @@ use crate::hash::eidos::{domains::ML_KEM_J, xof::eidos_xof};
 #[allow(deprecated, reason = "the encoding of the ACVP vectors and the known answers")]
 fn expanded_bytes(key: &DecapsulationKey) -> Vec<u8> {
     use ml_kem::ExpandedKeyEncoding;
-    with_inner!(InnerDecapsulationKey, &key.inner, key => key.to_expanded_bytes().to_vec())
+    with_inner!(InnerDecapsulationKey, &key.inner, key => key.to_expanded_bytes().to_vec(), key.expanded.to_vec())
 }
 
 /// `c` with the lowest bit of its first byte flipped.
@@ -258,6 +258,26 @@ fn malformed_keys_are_refused() {
         dk[768 * set.k() + 32] ^= 1;
         let error = DecapsulationKey::from_expanded_bytes(set, suite, &dk).unwrap_err();
         assert_eq!(error, MlKemError::InvalidDecapsulationKey, "{set} {suite}");
+    }
+}
+
+#[test]
+fn public_key_modulus_check_covers_both_packed_coefficients() {
+    for (set, suite) in variants() {
+        let mut bytes = alloc::vec![0; set.encapsulation_key_len()];
+        let start = 384 * set.k() - 3;
+        // The last pair of t ends immediately before rho. Both coefficients can be q - 1.
+        bytes[start..start + 3].copy_from_slice(&[0x00, 0x0d, 0xd0]);
+        let key = EncapsulationKey::from_bytes(set, suite, &bytes).unwrap();
+        assert_eq!(key.to_bytes(), bytes);
+        for (index, bit) in [(start, 1), (start + 1, 0x10)] {
+            bytes[index] |= bit;
+            assert_eq!(
+                EncapsulationKey::from_bytes(set, suite, &bytes).unwrap_err(),
+                MlKemError::InvalidEncapsulationKey,
+            );
+            bytes[index] ^= bit;
+        }
     }
 }
 

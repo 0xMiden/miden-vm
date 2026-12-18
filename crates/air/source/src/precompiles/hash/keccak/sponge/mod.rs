@@ -446,9 +446,8 @@ fn eval_main_inner<AB: LiftedAirBuilder<F = Felt>>(
             * is_chunk_avail_next,
     );
     // Active absorption blocks start before padding. Squeeze and inactive blocks start past it.
-    builder.assert_zero(
-        p_first.clone() * (is_zero.clone() + act.clone() - AB::Expr::ONE - squeeze.clone()),
-    );
+    builder
+        .assert_zero(p_first * (is_zero.clone() + act.clone() - AB::Expr::ONE - squeeze.clone()));
     // Pad-block and offset bits are constant within a period.
     for col in COL_IS_PAD_BLOCK..OFFSET_BITS_RANGE.end {
         builder.assert_zero((AB::Expr::ONE - p_last.clone()) * (next[col] - local[col]));
