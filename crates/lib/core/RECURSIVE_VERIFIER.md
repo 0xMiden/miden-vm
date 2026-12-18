@@ -75,8 +75,10 @@ code, check these protocol invariants in both relations:
 
 - Required properties of advice-derived witnesses are enforced by AIR-constrained checks.
 - Transcript observations and challenge draws match the native verifier.
-- Proof-order maps remain complete, height-sorted permutations; every AIR receives its selectors
-  and constraint-folding coefficient.
+- The proof-order maps sort AIRs by encoded height and AIR index. Each AIR receives its folding
+  coefficient by commitment position and its selectors by original height. The transcript caches
+  the lifted points and inverse generators while computing the accepted OOD point's power. Both
+  relations read this table in canonical AIR order.
 - Query values remain associated with their indices through DEEP and FRI. Every opened row is
   checked against its authenticated leaf digest, and final folds match remainder evaluations.
 

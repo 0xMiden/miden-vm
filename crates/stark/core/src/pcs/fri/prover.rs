@@ -214,21 +214,29 @@ where
         // ─────────────────────────────────────────────────────────────────────────
         // Extract final polynomial coefficients
         // ─────────────────────────────────────────────────────────────────────────
-        // The remaining polynomial has at most `final_poly_len` coefficients:
-        // 1. Take the first `final_poly_len` evaluations (others are redundant due to blowup)
-        // 2. Convert from bit-reversed to standard order
-        // 3. Apply inverse DFT to get coefficients
-        // 4. Reverse to descending degree order for direct Horner evaluation
+        // The polynomial has degree < `final_poly_len`, so it is determined by that
+        // many evaluations. With extra coefficients this bound need not be a power of two.
+        // In bit-reversed order, every power-of-two prefix forms a subgroup (the
+        // "squaring prefix" property), so iDFT on it recovers the polynomial exactly.
         //
-        // The polynomial has degree < final_poly_len, so it is determined by that many
-        // evaluations. In bit-reversed order, the first final_poly_len entries form a
-        // valid sub-coset (the "squaring prefix" property), so iDFT on them recovers the
-        // polynomial exactly.
-        folded_evals.truncate(final_poly_len);
+        // 1. Take the smallest power-of-two prefix that fits `final_poly_len`.
+        // 2. Convert from bit-reversed to standard order.
+        // 3. Apply inverse DFT to get coefficients.
+        // 4. Check that the coefficients beyond the bound are zero and discard them.
+        // 5. Reverse to descending degree order for direct Horner evaluation.
+        let interpolation_len = final_poly_len.next_power_of_two();
+        assert!(interpolation_len <= folded_evals.len());
+        folded_evals.truncate(interpolation_len);
         reverse_slice_index_bits(&mut folded_evals);
 
         let mut final_poly = debug_span!(target: "miden::vm::prove", "idft final poly")
             .in_scope(|| Radix2DFTSmallBatch::default().idft_algebra(folded_evals));
+
+        assert!(
+            final_poly[final_poly_len..].iter().all(EF::is_zero),
+            "folded polynomial exceeds the configured degree bound"
+        );
+        final_poly.truncate(final_poly_len);
 
         // Store in descending degree order [cₙ, ..., c₁, c₀] so the verifier
         // can evaluate via Horner without reversing.

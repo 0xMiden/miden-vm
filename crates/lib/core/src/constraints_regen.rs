@@ -3,6 +3,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
+use core::num::NonZeroU32;
 use std::{fmt::Write as _, fs, io, println};
 
 use miden_ace::{
@@ -27,7 +28,7 @@ use miden_core::{
 };
 use miden_crypto::hash::eidos::{BLOCK_LEN as EIDOS_BLOCK_WIDTH, domains::LMCS_LEAF};
 use miden_stark::{
-    QuotientRecompositionInputs, config::relation_digest, pcs::PcsParams,
+    ProofMode, QuotientRecompositionInputs, config::relation_digest, pcs::PcsParams,
     quotient_recomposition_inputs,
 };
 
@@ -45,6 +46,8 @@ const VM_OOD_FRAMES_PATH: &str = "asm/sys/vm/ood_frames.masm";
 const VM_AUX_TRACE_PATH: &str = "asm/sys/vm/aux_trace.masm";
 const VM_DEEP_QUERIES_PATH: &str = "asm/sys/vm/deep_queries.masm";
 const VM_PARAMETERS_PATH: &str = "asm/sys/vm/parameters.masm";
+const FRI_HELPER_PATH: &str = "asm/pcs/fri/helper.masm";
+const FRI_VERIFIER_PATH: &str = "asm/pcs/fri/frie2f4.masm";
 const FRI_PARAMETERS_PATH: &str = "asm/pcs/fri/parameters.masm";
 const VM_PUBLIC_INPUTS_PATH: &str = "asm/sys/vm/public_inputs.masm";
 const SECURITY_ESTIMATOR_PATH: &str = "asm/stark/security.masm";
@@ -106,6 +109,7 @@ fn compute_artifacts() -> io::Result<ComputedArtifacts> {
     }
     let fri_parameters = render_fri_parameters(
         config::pcs_params(),
+        config::zk_pcs_params(),
         miden_air::precompiles::policy::precompile_pcs_params(),
         fri_capacity,
     )?;
@@ -183,33 +187,75 @@ fn compute_artifacts() -> io::Result<ComputedArtifacts> {
         vm_deep_queries: render_masm_deep_queries(
             "make regenerate-constraints",
             "miden::core::sys::vm::parameters",
+            true,
         ),
         vm_parameters,
         fri_parameters,
+        fri_helper: render_fri_module(
+            include_str!("templates/fri/helper.masm"),
+            include_str!("templates/fri/remainder.masm"),
+            "load_remainder",
+        ),
+        fri_verifier: render_fri_module(
+            include_str!("templates/fri/frie2f4.masm"),
+            include_str!("templates/fri/queries.masm"),
+            "verify",
+        ),
     })
 }
 
-/// Both relations use the same fold-4 MASM implementation and remainder specializations.
-/// Blowup is excluded: it determines evaluation domains, not the coefficient counts.
+/// Specialize the fixed-length loaders, evaluators and thin query wrappers. The MASM module
+/// shares the fold and cursor operations and dispatches once before the query loop.
+fn render_fri_module(module: &str, template: &str, prefix: &str) -> String {
+    let mut procedures = String::new();
+    for (variant, size, evaluate) in [
+        ("half", "REMAINDER_HALF", "evaluate_fri_remainder_poly_max_degree_plus_1_half"),
+        ("max", "REMAINDER_MAX", "evaluate_fri_remainder_poly_max_degree_plus_1"),
+        ("blinded_half", "BLINDED_REMAINDER_HALF", "evaluate_blinded_remainder_half"),
+        ("blinded_max", "BLINDED_REMAINDER_MAX", "evaluate_blinded_remainder_max"),
+    ] {
+        procedures.push_str(
+            &template
+                .replace("{{variant}}", variant)
+                .replace("{{coefficients}}", &format!("{size}_COEFFICIENTS"))
+                .replace("{{blocks}}", &format!("{size}_BLOCKS"))
+                .replace("{{evaluate}}", evaluate),
+        );
+        procedures.push('\n');
+    }
+    let dispatch = include_str!("templates/fri/dispatch.masm").replace("{{prefix}}", prefix);
+    module
+        .replace("{{specializations}}", procedures.trim_end())
+        .replace("{{dispatch}}", dispatch.trim_end())
+}
+
+/// All three presets share the fold schedule. Only the blinded VM admits extra coefficients.
 fn render_fri_parameters(
     vm: PcsParams,
+    zk_vm: PcsParams,
     pvm: PcsParams,
     forward_capacity: u64,
 ) -> io::Result<String> {
-    if vm.log_folding_arity() != 2 || pvm.log_folding_arity() != 2 {
+    let presets = [vm, zk_vm, pvm];
+    if presets.iter().any(|pcs| pcs.log_folding_arity() != 2) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "the MASM FRI verifier requires folding arity four",
         ));
     }
     let log_final_degree = vm.log_final_degree();
-    if log_final_degree != pvm.log_final_degree() {
+    if presets.iter().any(|pcs| pcs.log_final_degree() != log_final_degree) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "VM and PVM must share the MASM FRI remainder bound",
         ));
     }
-    // Each specialization streams whole eight-felt blocks (four extension coefficients).
+    if vm.mode().is_blinded() || pvm.mode().is_blinded() || !zk_vm.mode().is_blinded() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "only the blinded VM must admit extra final coefficients",
+        ));
+    }
     if log_final_degree < 3 || usize::from(log_final_degree) >= Felt::TWO_ADICITY {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -217,10 +263,26 @@ fn render_fri_parameters(
         ));
     }
     let max_coefficients = 1u64 << log_final_degree;
-    // One record per domain squaring is a conservative bound for every supported fold count.
-    let layer_felts = Felt::TWO_ADICITY as u64 * (2 * WORD_SIZE) as u64;
-    let required_felts =
-        layer_felts + max_coefficients * <QuadFelt as BasedVectorSpace<Felt>>::DIMENSION as u64;
+    // At the terminal height there are no folds, so the PCS bound is the wire length.
+    // Both the full and half remainders must contain whole eight-felt blocks.
+    let blinded_max_coefficients = zk_vm.coefficient_bound(log_final_degree).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidData, "invalid blinded FRI remainder bound")
+    })?;
+    let limbs = <QuadFelt as BasedVectorSpace<Felt>>::DIMENSION;
+    if !(blinded_max_coefficients * limbs).is_multiple_of(2 * ADV_PIPE_BLOCK_FELTS) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the blinded half remainder must contain whole eight-felt blocks",
+        ));
+    }
+    // Each fold stores two words and removes two bits from the log height. With blowup
+    // eight, the largest supported trace has log height 29 and needs at most eleven folds.
+    let min_blowup = vm.log_blowup().min(zk_vm.log_blowup()).min(pvm.log_blowup());
+    let max_height = Felt::TWO_ADICITY.saturating_sub(usize::from(min_blowup));
+    let layers = max_height
+        .saturating_sub(usize::from(log_final_degree))
+        .div_ceil(usize::from(vm.log_folding_arity()));
+    let required_felts = (layers * 2 * WORD_SIZE + blinded_max_coefficients * limbs) as u64;
     if required_felts > forward_capacity {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -235,7 +297,8 @@ fn render_fri_parameters(
          # Generated by make regenerate-constraints. Do not edit.\n\n\
          pub const FRI_FOLD_ARITY = 4\n\
          pub const LOG_FINAL_DEGREE = {log_final_degree}\n\
-         pub const REMAINDER_MAX_COEFFICIENTS = {max_coefficients}\n"
+         pub const REMAINDER_MAX_COEFFICIENTS = {max_coefficients}\n\
+         pub const BLINDED_REMAINDER_MAX_COEFFICIENTS = {blinded_max_coefficients}\n"
     ))
 }
 
@@ -410,6 +473,26 @@ fn render_vm_parameters(
     relation_digest: &[Felt; 4],
     preprocessed_commitment: &[u64; 4],
 ) -> io::Result<String> {
+    // The handwritten VM commitment-order pass solves Masking::size for these two
+    // quotient degrees and the deployed one-eighth slack. The VM query reader consumes
+    // one word of salt per private leaf.
+    let zk = config::zk_pcs_params();
+    let expected_mode = ProofMode::Blinded {
+        extra_final_coefficients: NonZeroU32::new(16).unwrap(),
+        salt_width: 4,
+    };
+    let degrees =
+        miden_air::vm::AIRS.map(|air| miden_stark::log_quotient_degree::<Felt, QuadFelt, _>(&air));
+    if degrees != [3, 3, 1, 1]
+        || zk.log_final_degree() != 7
+        || zk.mode() != expected_mode
+        || zk.mask_coefficients(EXT_DEGREE) != Some(2 * zk.num_queries() + 6)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "VM parameters no longer match the recursive trace geometry or private leaf layout",
+        ));
+    }
     let mut output = String::from(
         "# Generated by `make regenerate-constraints`. Do not edit.\n\n\
          use miden::core::stark::types\n\n\
@@ -513,21 +596,36 @@ fn render_vm_parameters(
                 ),
             ));
         }
-        let encoded_len = u32::try_from(width).map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("VM {group} LMCS encoded length exceeds u32"),
-            )
-        })?;
-        let cv = Eidos::init_chaining_word(LMCS_LEAF, encoded_len);
         writeln!(output, "pub const {group}_ROW_DOUBLE_WORDS = {}", width / EIDOS_BLOCK_WIDTH)
             .unwrap();
-        writeln!(
-            output,
-            "pub const {group}_LMCS_INIT_CV = [{}, {}, {}, {}]",
-            cv[0], cv[1], cv[2], cv[3]
-        )
-        .unwrap();
+        // Eidos frames each row separately. The four-felt salt occupies a full block,
+        // and the quotient has an additional padded extension-field mask before the salt.
+        let blinded_blocks = match group {
+            "PREPROCESSED" => 0,
+            "QUOTIENT" => 2,
+            _ => 1,
+        };
+        for (prefix, extra_blocks) in [("", 0), ("BLINDED_", blinded_blocks)] {
+            if !prefix.is_empty() && extra_blocks == 0 {
+                continue;
+            }
+            let encoded_len = width
+                .checked_add(extra_blocks * EIDOS_BLOCK_WIDTH)
+                .and_then(|len| u32::try_from(len).ok())
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("VM {group} LMCS encoded length exceeds u32"),
+                    )
+                })?;
+            let cv = Eidos::init_chaining_word(LMCS_LEAF, encoded_len);
+            writeln!(
+                output,
+                "pub const {prefix}{group}_LMCS_INIT_CV = [{}, {}, {}, {}]",
+                cv[0], cv[1], cv[2], cv[3]
+            )
+            .unwrap();
+        }
     }
 
     writeln!(output, "\n# VM ACE READ addresses derived from InputLayout.").unwrap();
@@ -655,7 +753,6 @@ fn render_vm_ood_frames(geometry: &VmGeometry) -> io::Result<String> {
     Ok(format!(
         r#"# GENERATED by `cargo run -p miden-core-lib --features constraints-tools --bin regenerate-constraints -- --write` — do not edit by hand.
 use {{
-    LOG_AIR_TRACE_LENGTHS_PTR,
     OOD_SCATTER_TABLE_PTR,
     PROOF_ORDER_IDS_PTR,
     PROOF_ORDER_POSITIONS_PTR,
@@ -697,12 +794,14 @@ fn write_artifacts(artifact: &ComputedArtifacts) -> io::Result<()> {
     write_file(VM_DEEP_QUERIES_PATH, &artifact.vm_deep_queries)?;
     write_file(VM_PARAMETERS_PATH, &artifact.vm_parameters)?;
     write_file(FRI_PARAMETERS_PATH, &artifact.fri_parameters)?;
+    write_file(FRI_HELPER_PATH, &artifact.fri_helper)?;
+    write_file(FRI_VERIFIER_PATH, &artifact.fri_verifier)?;
     println!(
         "wrote asm/sys/vm/constraints_eval.masm ({} inputs, {} eval gates, repeat.{})",
         artifact.num_inputs, artifact.num_eval_gates, artifact.stream_blocks
     );
     println!(
-        "wrote VM recursive-verifier parameters, LogUp stage, DEEP queries, OOD frames and shared FRI parameters"
+        "wrote VM recursive-verifier parameters, LogUp stage, DEEP queries, OOD frames and shared FRI verifier"
     );
     Ok(())
 }
@@ -720,7 +819,7 @@ fn render_constraints_eval_file(
     render_masm_constraints_eval(&MasmConstraintsEvalConfig {
         generated_by: "cargo run -p miden-core-lib --features constraints-tools --bin \
                            regenerate-constraints -- --write",
-        layout_module: "miden::core::sys::vm::parameters",
+        layout_module: "miden::core::sys::vm::layout",
         num_inputs: circuit.num_inputs,
         num_eval_gates: circuit.num_eval_gates,
         stream_len: circuit.stream_len,
@@ -832,6 +931,8 @@ fn vm_geometry_matches_artifact(artifact: &ComputedArtifacts) -> Result<(), Stri
         (VM_OOD_FRAMES_PATH, artifact.vm_ood_frames.as_str()),
         (VM_PARAMETERS_PATH, artifact.vm_parameters.as_str()),
         (FRI_PARAMETERS_PATH, artifact.fri_parameters.as_str()),
+        (FRI_HELPER_PATH, artifact.fri_helper.as_str()),
+        (FRI_VERIFIER_PATH, artifact.fri_verifier.as_str()),
     ] {
         let actual = read_file(path).map_err(|e| e.to_string())?;
         if actual != expected {
@@ -941,7 +1042,7 @@ pub fn security_masm_matches_air() -> Result<(), String> {
     for (name, (source, path), expected) in [
         (
             "LOOKUP_POW_BITS",
-            wrapper_source,
+            (&utils, GENERIC_UTILS_PATH),
             miden_air::vm::security::LOOKUP_POW_BITS as u64,
         ),
         (
@@ -1041,6 +1142,8 @@ struct ComputedArtifacts {
     vm_parameters: String,
     /// Shared FRI constants derived from the matching native VM and PVM presets.
     fri_parameters: String,
+    fri_helper: String,
+    fri_verifier: String,
 }
 
 #[cfg(test)]
@@ -1052,29 +1155,46 @@ mod tests {
     #[test]
     fn fri_parameters_check_arity_alignment_and_capacity() {
         let params = |blowup, fold, degree| PcsParams::new(blowup, fold, degree, 27).unwrap();
-        let vm = params(3, 2, 7);
-        let expected = render_fri_parameters(vm, vm, 512).unwrap();
+        let vm = config::pcs_params();
+        let zk = config::zk_pcs_params();
+        // Eleven eight-felt layer records and 144 quadratic extension coefficients.
+        let expected = render_fri_parameters(vm, zk, vm, 376).unwrap();
+        assert!(expected.contains("pub const BLINDED_REMAINDER_MAX_COEFFICIENTS = 144\n"));
+        assert!(render_fri_parameters(vm, zk, vm, 375).is_err());
         for log_blowup in [4, 5] {
             let same_fri = params(log_blowup, 2, 7);
             assert_eq!(
-                render_fri_parameters(vm, same_fri, 512).unwrap(),
+                render_fri_parameters(vm, zk, same_fri, 512).unwrap(),
                 expected,
                 "blowup must not affect FRI coefficient parameters"
             );
         }
-        assert!(render_fri_parameters(vm, vm, 511).is_err());
+        let blinded = |extra| ProofMode::Blinded {
+            extra_final_coefficients: NonZeroU32::new(extra).unwrap(),
+            salt_width: 4,
+        };
+        let unaligned = vm.with_mode(blinded(10)).unwrap();
+        assert!(render_fri_parameters(vm, unaligned, vm, 512).is_err());
+        assert!(render_fri_parameters(vm, vm, vm, 512).is_err());
+        assert!(render_fri_parameters(vm, zk, zk, 512).is_err());
         for unsupported_fold in [1, 3] {
             let other = params(3, unsupported_fold, 7);
-            assert!(render_fri_parameters(vm, other, 512).is_err());
-            assert!(render_fri_parameters(other, vm, 512).is_err());
+            assert!(render_fri_parameters(vm, zk, other, 512).is_err());
+            assert!(render_fri_parameters(other, zk, vm, 512).is_err());
+            let other_zk = other.with_mode(zk.mode()).unwrap();
+            assert!(render_fri_parameters(vm, other_zk, vm, 512).is_err());
         }
         let smaller = params(3, 2, 6);
-        assert!(render_fri_parameters(vm, smaller, 512).is_err());
-        assert!(render_fri_parameters(smaller, smaller, 384).is_ok());
-        assert!(render_fri_parameters(smaller, smaller, 383).is_err());
-        for unsupported_degree in [2, 8, 32] {
+        let smaller_zk = smaller.with_mode(blinded(8)).unwrap();
+        assert!(render_fri_parameters(vm, zk, smaller, 512).is_err());
+        assert!(render_fri_parameters(vm, smaller_zk, vm, 512).is_err());
+        // Twelve layer records and at most 72 quadratic extension coefficients.
+        assert!(render_fri_parameters(smaller, smaller_zk, smaller, 240).is_ok());
+        assert!(render_fri_parameters(smaller, smaller_zk, smaller, 239).is_err());
+        for (unsupported_degree, extra) in [(2, 1), (8, 32), (32, 1 << 29)] {
             let other = params(3, 2, unsupported_degree);
-            assert!(render_fri_parameters(other, other, 512).is_err());
+            let other_zk = other.with_mode(blinded(extra)).unwrap();
+            assert!(render_fri_parameters(other, other_zk, other, 512).is_err());
         }
     }
 

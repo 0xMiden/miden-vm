@@ -9,6 +9,10 @@ use miden_core::{
 };
 use miden_mast_package::Package;
 use miden_processor::{DefaultHost, Processor, Program, WitnessOutput};
+use miden_stark::{
+    pcs::PcsParams,
+    recursive::{SecurityDescriptor, advice::security_parameter_words},
+};
 use miden_utils_testing::{
     Prover, Test,
     recursive_verifier::{VerifierData, generate_advice_inputs},
@@ -40,6 +44,22 @@ mod vm_scatter_bench;
 mod vm_sigma_scatter;
 
 use verifier_stack::{CALLER_WORD, VERIFIER_RETURN, VerifierStack};
+
+// The VM proof stream starts with four security parameters, the layout tag, the deferred
+// root and the execution-dependent heights. And8Lookup has a fixed setup height.
+const PROOF_LAYOUT_OFFSET: usize = 4;
+const DEFERRED_ROOT_OFFSET: usize = PROOF_LAYOUT_OFFSET + 1;
+const FIRST_LOG_HEIGHT: usize = DEFERRED_ROOT_OFFSET + WORD_SIZE;
+const ADVICE_SUPPLIED_HEIGHTS: usize = MIDEN_AIR_COUNT - 1;
+
+/// Advice consumed by the shared parameter loader and the VM layout check.
+fn vm_security_header(params: PcsParams, layout: u64) -> Vec<u64> {
+    let header =
+        security_parameter_words(&params, &config::grinding()).expect("valid VM parameters");
+    let mut advice = header.map(|felt| felt.as_canonical_u64()).to_vec();
+    advice.push(layout);
+    advice
+}
 
 pub(crate) fn pvm_layout_const(name: &str) -> u32 {
     let source = include_str!("../../asm/sys/pvm/layout.masm");
@@ -87,6 +107,80 @@ fn stark_verifier_e2f4_small() {
 }
 
 #[test]
+fn stark_verifier_e2f4_blinded() {
+    use miden_crypto::hash::eidos::BLOCK_LEN;
+    use rand::{SeedableRng, rngs::StdRng};
+
+    let WitnessOutput { claim, witness, .. } =
+        recursive_witness(EXAMPLE_FIB_SMALL, fib_stack_inputs(), None);
+    let proof = Prover::new().prove_zk(witness, &mut StdRng::seed_from_u64(5)).unwrap();
+    let honest = generate_advice_inputs(vm_verify_proof_root(), &proof, &claim).unwrap();
+    assert_eq!(honest.proof_stream[PROOF_LAYOUT_OFFSET], 2);
+
+    let native = miden_verifier::Verifier::new().verify(&claim, &proof).unwrap();
+    let parameters = native.vm_security_parameters();
+    let descriptor = SecurityDescriptor::try_from(parameters).unwrap();
+    let expected_bits = parameters.conjectured_security_level();
+    let proven_bits = parameters.proven_security_level();
+    assert_eq!(proven_bits, 58);
+    let consumer = "
+        use miden::core::sys
+        use miden::core::sys::vm
+        use miden::core::stark::security
+        begin
+            exec.vm::verify_proof
+            mem_storew_le.0
+            dupw
+            exec.security::compute_proven_security_level
+            mem_store.4
+            exec.security::compute_conjectured_security_level
+            exec.sys::truncate_stack
+        end
+    ";
+    let test = build_test!(
+        consumer,
+        &honest.initial_stack(),
+        honest.advice_stack(),
+        honest.store.clone(),
+        honest.advice_map.clone()
+    );
+    let (output, _) = test.execute_for_output().expect("valid blinded proof must verify and grade");
+    assert_eq!(crate::helpers::read_memory_word(&output, 0), descriptor.commitment());
+    assert_eq!(crate::helpers::read_memory_felt(&output, 4), Felt::from_u32(proven_bits));
+    assert_eq!(output.stack[0], Felt::from_u32(expected_bits));
+    assert_eq!(output.stack.get_num_elements(5)[1..], [Felt::ZERO; WORD_SIZE]);
+
+    // The three salted groups have distinct opening widths. A quotient opening carries
+    // one extra block for the padded mask immediately before the four-felt salt.
+    for (blocks, mask_len, message) in [
+        ("MAIN_ROW_DOUBLE_WORDS", 0, "main query leaf hash mismatch"),
+        ("AUX_ROW_DOUBLE_WORDS", 0, "aux query leaf hash mismatch"),
+        ("QUOTIENT_ROW_DOUBLE_WORDS", BLOCK_LEN, "quotient query leaf hash mismatch"),
+    ] {
+        let source_len = vm_layout_const(blocks) as usize * BLOCK_LEN;
+        let salt_start = source_len + mask_len;
+        let corrupt = |offset: usize| {
+            let mut forged = honest.clone();
+            let (_, row) = forged
+                .advice_map
+                .iter_mut()
+                .find(|(_, row)| row.len() == salt_start + WORD_SIZE)
+                .expect("an authenticated query opening of this width");
+            row[offset] += Felt::ONE;
+            verifier_test(forged)
+        };
+        let test = corrupt(salt_start);
+        expect_assert_error_code_from_msg!(test, message);
+        if mask_len != 0 {
+            let test = corrupt(source_len);
+            expect_assert_error_code_from_msg!(test, message);
+            let test = corrupt(source_len + 2);
+            expect_assert_error_code_from_msg!(test, "nonzero DEEP mask padding");
+        }
+    }
+}
+
+#[test]
 fn stark_verifier_e2f4_large() {
     deep_queries::check_vm_queries(EXAMPLE_FIB_LARGE);
 }
@@ -96,57 +190,31 @@ fn stark_verifier_e2f4_large() {
 #[case::odd(KERNEL_ODD_NUM_PROC)]
 #[case::single(KERNEL_SINGLE_PROC)]
 fn stark_verifier_e2f4_with_kernel(#[case] kernel: &str) {
-    let data = generate_recursive_verifier_data(
-        EXAMPLE_FIB_KERNEL_SMALL,
-        fib_stack_inputs(),
-        Some(kernel),
-    );
-    run_recursive_verifier(&data);
+    check_vm_execution(EXAMPLE_FIB_KERNEL_SMALL, fib_stack_inputs(), Some(kernel));
 }
 
 #[test]
 fn stark_verifier_e2f4_with_max_kernel() {
     let kernel = max_kernel_source();
-    let data = generate_recursive_verifier_data(
-        EXAMPLE_FIB_KERNEL_SMALL,
-        fib_stack_inputs(),
-        Some(&kernel),
-    );
-    run_recursive_verifier(&data);
+    check_vm_execution(EXAMPLE_FIB_KERNEL_SMALL, fib_stack_inputs(), Some(&kernel));
 }
 
 #[test]
 fn stark_verifier_e2f4_with_deferred_root() {
-    let data =
-        generate_recursive_verifier_data(EXAMPLE_LOG_DEFERRED, log_deferred_stack_inputs(), None);
-    run_recursive_verifier(&data);
+    check_vm_execution(EXAMPLE_LOG_DEFERRED, log_deferred_stack_inputs(), None);
 }
 
 #[test]
 fn stark_verifier_e2f4_with_kernel_flipped_order() {
-    let inputs = fib_stack_inputs();
-    let data = generate_recursive_verifier_data(
-        EXAMPLE_FIB_KERNEL_LARGE,
-        inputs,
-        Some(KERNEL_SINGLE_PROC),
-    );
-    let order = run_recursive_verifier(&data);
-    let expected = expected_order_from_shape(&data);
-
-    assert_eq!(order, expected);
+    let order =
+        check_vm_execution(EXAMPLE_FIB_KERNEL_LARGE, fib_stack_inputs(), Some(KERNEL_SINGLE_PROC));
     assert_ne!(order, (0..MIDEN_AIR_COUNT).collect::<Vec<_>>());
 }
 
 #[test]
 fn stark_verifier_e2f4_derives_the_shape_proof_order_for_small_proofs() {
-    let equal_height = generate_recursive_verifier_data(EXAMPLE_EQUAL_HEIGHTS, vec![], None);
-    let core_heavy = generate_recursive_verifier_data(EXAMPLE_FIB_LARGE, fib_stack_inputs(), None);
-
-    let equal_height_order = run_recursive_verifier(&equal_height);
-    let core_heavy_order = run_recursive_verifier(&core_heavy);
-
-    assert_eq!(equal_height_order, expected_order_from_shape(&equal_height));
-    assert_eq!(core_heavy_order, expected_order_from_shape(&core_heavy));
+    check_vm_execution(EXAMPLE_EQUAL_HEIGHTS, vec![], None);
+    check_vm_execution(EXAMPLE_FIB_LARGE, fib_stack_inputs(), None);
 }
 
 #[test]
@@ -182,12 +250,6 @@ fn stark_verifier_e2f4_rejects_corrupted_ace_circuit_stream() {
 /// exactly the case a verifier that took the heights on trust would scatter wrongly for.
 #[test]
 fn each_air_log_height_is_transcript_bound() {
-    /// Proof-stream index of the first advice-supplied log height: 4 security parameters and the
-    /// 4-felt deferred root precede it.
-    const FIRST_LOG_HEIGHT: usize = 8;
-    /// The And8Lookup height is verifier-fixed setup, so only the others come from the proof.
-    const ADVICE_SUPPLIED_HEIGHTS: usize = MIDEN_AIR_COUNT - 1;
-
     let base = generate_recursive_verifier_data(EXAMPLE_FIB_LARGE, fib_stack_inputs(), None);
     let honest_order = expected_order_from_shape(&base);
     let mut reordering_forgeries = 0usize;
@@ -301,6 +363,7 @@ fn verifier_rejects_a_non_identity_order_when_scatter_destinations_are_swapped()
             push.CLAIM_PTR exec.claim::materialize_claim
 
             exec.utils::load_security_params
+            exec.vm::load_proof_layout
             exec.materialize_kernel_witness
             exec.public_inputs::stage_boundary_inputs
             exec.vm::load_air_context
@@ -375,6 +438,12 @@ fn generate_recursive_proof(
     stack_inputs: Vec<u64>,
     kernel: Option<&str>,
 ) -> (ExecutionProof, ExecutionClaim) {
+    let WitnessOutput { claim, witness, .. } = recursive_witness(source, stack_inputs, kernel);
+    let proof = Prover::new().with_hash_fn(HashFunction::Eidos).prove(witness).unwrap();
+    (proof, claim)
+}
+
+fn recursive_witness(source: &str, stack_inputs: Vec<u64>, kernel: Option<&str>) -> WitnessOutput {
     let (program, kernel_lib) = {
         match kernel {
             Some(kernel) => {
@@ -405,14 +474,11 @@ fn generate_recursive_proof(
         host.load_library(kernel_lib.mast_forest()).unwrap();
     }
 
-    let WitnessOutput { claim, witness, .. } = Processor::new(&program)
+    Processor::new(&program)
         .with_stack_inputs(stack_inputs)
         .record_witness()
         .run_sync(&mut host)
-        .unwrap();
-    let proof = Prover::new().with_hash_fn(HashFunction::Eidos).prove(witness).unwrap();
-
-    (proof, claim)
+        .unwrap()
 }
 
 /// Returns the MAST root used to identify `sys::vm::verify_proof` in proof-request keys.
@@ -469,10 +535,10 @@ fn request_consumer_source(bound: &str, target: u32) -> String {
             adv.push_mapval dropw
             # => [CLAIM_COMMITMENT]
 
-            # 3) Verify the claim; vm::verify_proof returns the common security descriptor followed
+            # 3) Verify the claim; vm::verify_proof returns the descriptor commitment followed
             #    by the deferred obligation.
             exec.vm::verify_proof
-            # => [security_descriptor(12), D]
+            # => [descriptor_digest(4), D]
 
             # 4) Compute the security level and enforce the consumer's threshold.
             exec.security::compute_{bound}_security_level
@@ -585,7 +651,7 @@ fn stark_verifier_e2f4_request_multi_proof() {
             dupw
             procref.vm::verify_proof exec.sys::build_proof_request_key
             adv.push_mapval dropw                        # => [CLAIM_COMMITMENT]
-            exec.vm::verify_proof                        # => [security_descriptor(12), D]
+            exec.vm::verify_proof                        # => [descriptor_digest(4), D]
             exec.security::compute_conjectured_security_level # => [level, D]
             u32lt.96 assertz.err=\"proof security level is below the accepted target\"
             # => [D]
@@ -613,7 +679,7 @@ fn vm_verify_proof_program() -> String {
 
         begin
             exec.vm::verify_proof
-            # => [security_descriptor(12), D, ...]
+            # => [descriptor_digest(4), D, ...]
             trace.VERIFIER_RETURN
             exec.sys::truncate_stack
         end
@@ -621,8 +687,20 @@ fn vm_verify_proof_program() -> String {
     )
 }
 
-fn run_recursive_verifier(data: &VerifierData) -> Vec<usize> {
-    use miden_air::vm::security;
+fn check_vm_execution(source: &str, stack_inputs: Vec<u64>, kernel: Option<&str>) -> Vec<usize> {
+    let (proof, claim) = generate_recursive_proof(source, stack_inputs, kernel);
+    let data = generate_advice_inputs(vm_verify_proof_root(), &proof, &claim).unwrap();
+    run_recursive_verifier(&data, &proof, &claim)
+}
+
+fn run_recursive_verifier(
+    data: &VerifierData,
+    proof: &ExecutionProof,
+    claim: &ExecutionClaim,
+) -> Vec<usize> {
+    let parameters = miden_vm_stark::verifier::verify(claim, proof.vm())
+        .expect("native VM verifier rejected a valid proof");
+    let descriptor = SecurityDescriptor::try_from(&parameters).unwrap();
 
     let source = vm_verify_proof_program();
     let mut initial_stack = data.initial_stack().to_vec();
@@ -637,56 +715,42 @@ fn run_recursive_verifier(data: &VerifierData) -> Vec<usize> {
     )
     .with_trace_handler(VERIFIER_RETURN, verifier_stack.clone());
     let order = ace_read_check::execute_and_check(&test, &data.proof_stream, &data.claim_advice);
+    assert_eq!(order, expected_order_from_shape(data));
 
-    // Pin the full common descriptor and deferred root so any value or ordering drift is caught
-    // across every end-to-end configuration.
-    let params = config::pcs_params();
-    let grinding = config::grinding();
-    let height_start = 4 + WORD_SIZE;
-    let log_max_height = data.proof_stream[height_start..height_start + MIDEN_AIR_COUNT - 1]
-        .iter()
-        .copied()
-        .chain([u64::from(AND8_LOOKUP_LOG_HEIGHT)])
-        .max()
-        .expect("the MVM relation has AIR instances");
-    let kernel_commitment = claim_kernel_commitment(data);
-    let num_kernel_procedures = data
-        .advice_map
-        .iter()
-        .find(|(key, _)| *key == kernel_commitment)
-        .map(|(_, values)| values.len() / WORD_SIZE)
-        .expect("the authenticated kernel witness must be present");
-
-    let mut expected = vec![
-        u64::from(security::LOOKUP_POW_BITS),
-        u64::from(security::AIR_SHAPE.num_composed_constraints),
-        u64::from(security::AIR_SHAPE.max_constraint_degree),
-        u64::from(security::AIR_SHAPE.num_deep_terms.unwrap()),
-        u64::from(security::LOOKUP_SHAPE.max_message_width),
-        u64::from(security::FIXED_LOOKUP_ERROR_TERMS) + num_kernel_procedures as u64,
-        u64::from(security::LOOKUP_SHAPE.fractions_per_row),
-        log_max_height,
-        params.num_queries() as u64,
-        grinding.pcs().query() as u64,
-        grinding.pcs().deep() as u64,
-        grinding.pcs().folding().uniform_bits().expect("uniform FRI grinding") as u64,
-    ];
-    expected.extend_from_slice(&data.proof_stream[4..4 + WORD_SIZE]);
+    let mut expected = <[u64; 4]>::from(descriptor.commitment()).to_vec();
+    expected.extend_from_slice(&data.proof_stream[DEFERRED_ROOT_OFFSET..FIRST_LOG_HEIGHT]);
     verifier_stack.assert_outputs_and_caller(&expected);
     order
 }
 
 /// Derives the expected proof order from the log heights carried in the proof stream.
-///
-/// Proof-stream layout: 4 security parameters, the 4-felt deferred root, then the three
-/// execution-dependent log heights (the And8Lookup height is verifier-fixed).
 fn expected_order_from_shape(data: &VerifierData) -> Vec<usize> {
     vm_scatter_bench::proof_order(&[
-        data.proof_stream[8],
-        data.proof_stream[9],
-        data.proof_stream[10],
+        data.proof_stream[FIRST_LOG_HEIGHT],
+        data.proof_stream[FIRST_LOG_HEIGHT + 1],
+        data.proof_stream[FIRST_LOG_HEIGHT + 2],
         u64::from(AND8_LOOKUP_LOG_HEIGHT),
     ])
+}
+
+#[test]
+fn vm_verify_proof_rejects_unsupported_layouts() {
+    let base = generate_recursive_verifier_data(EXAMPLE_FIB_SMALL, fib_stack_inputs(), None);
+    for layout in [1, 3, 1u64 << 32] {
+        let mut data = base.clone();
+        data.proof_stream[PROOF_LAYOUT_OFFSET] = layout;
+        let test = verifier_test(data);
+        expect_assert_error_code_from_msg!(test, "unsupported VM proof layout");
+    }
+}
+
+#[test]
+fn blinded_layout_requires_empty_deferred_root() {
+    let mut data = generate_recursive_verifier_data(EXAMPLE_FIB_SMALL, fib_stack_inputs(), None);
+    data.proof_stream[PROOF_LAYOUT_OFFSET] = 2;
+    data.proof_stream[DEFERRED_ROOT_OFFSET] = 1;
+    let test = verifier_test(data);
+    expect_assert_error_code_from_msg!(test, "blinded proofs require an empty deferred root");
 }
 
 /// Each of the four security parameters (num_queries, query_pow_bits, deep_pow_bits,

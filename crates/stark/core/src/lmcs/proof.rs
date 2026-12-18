@@ -21,9 +21,9 @@ use crate::{
 ///
 /// - `F`: Field element type.
 /// - `C`: Hash type (also used for commitments).
-pub struct Proof<F, C, const SALT_ELEMS: usize = 0> {
+pub struct Proof<F, C> {
     /// The leaf opening (rows + salt) for this query.
-    pub opening: LeafOpening<F, SALT_ELEMS>,
+    pub opening: LeafOpening<F>,
     /// Sibling hashes from leaf level to root (bottom-to-top).
     pub siblings: Vec<C>,
 }
@@ -32,9 +32,9 @@ pub struct Proof<F, C, const SALT_ELEMS: usize = 0> {
 ///
 /// Bundles opened leaf data (rows + salt) with the reconstructed [`MerkleWitness`] for
 /// authentication path queries. Indices here are leaf indices after any virtual-lift folding.
-pub struct BatchProof<F, C, const SALT_ELEMS: usize = 0> {
+pub struct BatchProof<F, C> {
     /// Opened leaf data keyed by leaf index.
-    pub(crate) openings: BTreeMap<usize, LeafOpening<F, SALT_ELEMS>>,
+    pub(crate) openings: BTreeMap<usize, LeafOpening<F>>,
     /// Reconstructed Merkle authentication structure.
     pub(crate) witness: MerkleWitness<C>,
 }
@@ -54,7 +54,7 @@ pub trait BatchProofView<F, C> {
 
     /// Get the salt for a given leaf index.
     ///
-    /// Returns an empty slice for non-hiding configurations.
+    /// Returns an empty slice for an unsalted tree.
     fn salt(&self, index: usize) -> Option<&[F]>;
 
     /// Get the authentication path (bottom-to-top sibling hashes) for a given leaf index.
@@ -64,7 +64,7 @@ pub trait BatchProofView<F, C> {
     fn indices(&self) -> impl Iterator<Item = usize> + '_;
 }
 
-impl<F, C: Clone, const SALT_ELEMS: usize> BatchProofView<F, C> for BatchProof<F, C, SALT_ELEMS> {
+impl<F, C: Clone> BatchProofView<F, C> for BatchProof<F, C> {
     fn opening(&self, index: usize) -> Option<&RowList<F>> {
         self.openings.get(&index).map(|o| &o.rows)
     }
@@ -88,20 +88,21 @@ impl<F, C: Clone, const SALT_ELEMS: usize> BatchProofView<F, C> for BatchProof<F
 }
 
 /// Opened rows and optional salt for a single leaf.
-pub struct LeafOpening<F, const SALT_ELEMS: usize = 0> {
+pub struct LeafOpening<F> {
     /// Opened rows for this query.
     pub(crate) rows: RowList<F>,
-    /// Salt for this leaf (zero-sized when the configuration is non-hiding).
-    pub(crate) salt: [F; SALT_ELEMS],
+    /// Salt for this leaf, empty for an unsalted tree.
+    pub(crate) salt: Vec<F>,
 }
 
-impl<F, const SALT_ELEMS: usize> LeafOpening<F, SALT_ELEMS> {
+impl<F> LeafOpening<F> {
     /// Read a single leaf opening (rows + salt) from a verifier channel.
     ///
-    /// Reads `sum(widths)` field elements as a flat row, then `SALT_ELEMS` salt elements.
-    /// When `SALT_ELEMS == 0`, the salt read is a no-op.
+    /// Reads `sum(widths)` field elements as a flat row, then `salt_width` raw salt elements.
+    /// When `salt_width == 0`, the salt read is a no-op.
     pub(crate) fn read_from_channel<Ch>(
         widths: Vec<usize>,
+        salt_width: usize,
         channel: &mut Ch,
     ) -> Result<Self, TranscriptError>
     where
@@ -111,13 +112,13 @@ impl<F, const SALT_ELEMS: usize> LeafOpening<F, SALT_ELEMS> {
         let total_width: usize = widths.iter().sum();
         let elems = channel.receive_hint_field_slice(total_width)?.to_vec();
         let rows = RowList::new(elems, widths);
-        let salt: [F; SALT_ELEMS] = channel.receive_hint_field_array()?;
+        let salt = channel.receive_hint_field_slice(salt_width)?.to_vec();
         Ok(Self { rows, salt })
     }
 
     /// Write this leaf opening (rows + salt) to a prover channel.
     ///
-    /// Writes each row slice, then salt elements (when `SALT_ELEMS > 0`).
+    /// Writes each row slice, then salt elements (when `salt_width > 0`).
     /// Symmetric with `read_from_channel`.
     pub fn write_to_channel<Ch>(&self, channel: &mut Ch)
     where
@@ -132,19 +133,15 @@ impl<F, const SALT_ELEMS: usize> LeafOpening<F, SALT_ELEMS> {
 
     /// Compute the leaf hash from this opening's rows and salt.
     ///
-    /// Absorbs row slices in order, then salt (when `SALT_ELEMS > 0`).
+    /// Absorbs row slices in order, then salt (when `salt_width > 0`).
     /// This is the canonical leaf hash used in Merkle tree construction.
     pub fn leaf_hash<L>(&self, lmcs: &L) -> L::Commitment
     where
         F: Copy,
         L: Lmcs<F = F>,
     {
-        let rows_iter = self.rows.iter_rows();
-        if SALT_ELEMS > 0 {
-            lmcs.hash(rows_iter.chain(core::iter::once(self.salt.as_slice())))
-        } else {
-            lmcs.hash(rows_iter)
-        }
+        let salt = (!self.salt.is_empty()).then_some(self.salt.as_slice());
+        lmcs.hash(self.rows.iter_rows().chain(salt))
     }
 }
 
@@ -180,7 +177,7 @@ mod tests {
             let mut verifier_channel = gl::verifier_channel(&transcript);
             let tree_indices = TreeIndices::new(indices.iter().copied(), log_max_height).unwrap();
             let witness = lmcs
-                .read_batch_proof(&widths, &tree_indices, &mut verifier_channel)
+                .read_batch_proof(&widths, tree.salt_width(), &tree_indices, &mut verifier_channel)
                 .expect("batch witness should parse");
             assert!(verifier_channel.is_empty(), "parse path should fully consume transcript");
 

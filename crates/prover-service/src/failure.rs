@@ -34,6 +34,7 @@ pub(crate) fn prover_error(error: ProverError) -> Status {
     let code = match error {
         ProverError::TraceGeneration(
             TraceGenerationError::ProverMemoryExceeded { .. }
+            | TraceGenerationError::ProverMemoryEstimateOverflow
             | TraceGenerationError::TraceLenExceeded(_),
         ) => ErrorCode::ProverLimitExceeded,
         ProverError::TraceGeneration(_) => ErrorCode::InvalidWitness,

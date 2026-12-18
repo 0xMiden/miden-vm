@@ -1,35 +1,33 @@
 //! Lifted STARK prover.
 //!
 //! This module provides:
-//! - [`ProverInstance::prove`](crate::ProverInstance::prove): Prove one or more AIR instances with
-//!   traces of (possibly) different heights.
+//! - [`prove`]: Prove one or more AIR instances with traces of (possibly) different heights.
+//! - [`prove_zk`]: Prove the same statement with blinded traces and quotient chunks.
 //!
-//! [`ProverInstance::prove`](crate::ProverInstance::prove) writes the proof into a
-//! [`crate::transcript::ProverChannel`] (commitments, grinding witnesses,
-//! and openings).
+//! Both functions write the proof into a [`crate::transcript::ProverChannel`]
+//! (commitments, grinding witnesses, and openings).
 //!
 //! # Fiat-Shamir / transcript binding (initial challenger state)
 //!
 //! This crate does **not** prescribe the *initial* transcript state. The caller
 //! must bind protocol and AIR configuration data before calling
-//! [`ProverInstance::prove`](crate::ProverInstance::prove). Both prover and verifier must produce
+//! [`prove`] or [`prove_zk`]. Both prover and verifier must produce
 //! identical challenger states. Concretely, the caller **MUST** observe:
 //!
-//! 1. **Protocol parameters** — Bind the PCS geometry, the complete grinding schedule, and the
-//!    application domain separator.
+//! 1. **Protocol parameters** — Bind the PCS geometry (including the extra final coefficient
+//!    count), the complete grinding schedule and the application domain separator.
 //!
 //! 2. **AIR configurations** — The framework does not commit to the [`MultiAir::airs`] list. The
-//!    caller MUST bind every AIR configuration into the challenger before calling
-//!    [`ProverInstance::prove`](crate::ProverInstance::prove) /
-//!    [`VerifierInstance::verify`](crate::VerifierInstance::verify). The AIR ordering on the wire
-//!    is derived deterministically from the trace heights (stable sort on `(log_trace_height,
-//!    instance_index)`), so callers do not need to commit to it separately as long as they commit
-//!    to the AIR list and trace heights match.
+//!    caller MUST bind every AIR configuration into the challenger before calling [`prove`] or
+//!    [`prove_zk`] and [`VerifierInstance::verify`](crate::VerifierInstance::verify). Both layouts
+//!    order private commitments by `(log_encoded_height, instance_index)`. The encoded height
+//!    equals the original height in ordinary proofs and includes any private trace repetition in
+//!    blinded proofs.
 //!
-//! The statement's `air_inputs` and `aux_inputs` are absorbed automatically by
-//! [`Statement::observe`](crate::air::Statement::observe), followed by protocol-level
-//! absorption of the instance count and each AIR's log trace height in instance
-//! order. Callers do not bind these themselves.
+//! The protocol observes the trusted preprocessed commitment first, when present.
+//! [`Statement::observe`](crate::air::Statement::observe) binds the public inputs, then
+//! the AIR count and original log heights in instance order. Both layouts derive capacity
+//! and private commitment order from these heights, the AIRs and the PCS parameters.
 //!
 //! ## Recommended pattern
 //!
@@ -39,8 +37,7 @@
 //!
 //! ```ignore
 //! let challenger = miden_stark::config::protocol_challenger(&config);
-//! let prover_instance = ProverInstance::new(&config, prover_statement, None)?;
-//! let (output, statement) = prover_instance.prove(challenger.clone())?;
+//! let (output, statement) = prove(&config, prover_statement, None, challenger.clone())?;
 //! let verifier_instance = VerifierInstance::new(&config, &statement, None)?;
 //! let verifier_digest = verifier_instance.verify(&output.proof, challenger)?;
 //! assert_eq!(output.digest, verifier_digest);
@@ -48,146 +45,57 @@
 //!
 //! ## Multi-AIR binding example
 //!
+//! For a custom challenger, bind the AIR configurations explicitly if the domain separator
+//! does not already cover them. Here `air.commitment()` denotes an application-defined digest.
+//!
 //! ```text
 //! // Commit to AIRs in instance order — the proof's wire-format ordering is
-//! // derived from the heights inside the framework, so binding the instance
+//! // derived from the heights, AIR degrees and PCS parameters, so binding the instance
 //! // order is enough.
 //! for air in statement.airs() {
 //!     challenger.observe(air.commitment());
 //! }
 //! ```
 
-extern crate alloc;
-
+pub(crate) mod blinding;
 pub(crate) mod commit;
 pub(crate) mod constraints;
+mod lde;
 pub(crate) mod periodic;
 pub(crate) mod quotient;
 
 use alloc::vec::Vec;
 
+use blinding::Blinding;
 use commit::commit_traces;
-use constraints::{evaluate_constraints_into, layout::get_constraint_layout};
 use p3_challenger::CanObserve;
-use p3_field::{BasedVectorSpace, ExtensionField, TwoAdicField};
+use p3_field::{BasedVectorSpace, ExtensionField, PrimeField64, TwoAdicField};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 use p3_maybe_rayon::prelude::*;
-use periodic::PeriodicLde;
+use rand::{
+    CryptoRng,
+    distr::{Distribution, StandardUniform},
+};
 use thiserror::Error;
 use tracing::{instrument, trace_span};
 
 use crate::{
-    StarkConfig,
+    StarkConfig, TraceShape, VerifierInstance,
     air::{
         BaseAir, InstanceError, LiftedAir, MultiAir, ProverStatement, ReductionError, Statement,
     },
-    domain::{Coset, DomainError, LiftedDomain, log_quotient_degree},
-    lmcs::Lmcs,
-    order::TraceOrder,
+    domain::{Coset, DomainError},
     pcs::prover::open_with_channel,
     preprocessed::{Preprocessed, PreprocessedValidationError, validate_preprocessed},
-    proof::{StarkOutput, StarkProofData},
+    proof::{ProofLayout, StarkOutput, StarkProofData},
+    shape::{AirDomain, ProofShape},
     transcript::{Channel, ProverChannel, ProverTranscript},
 };
 
-// ============================================================================
-// ProverInstance
-// ============================================================================
-
-/// Prover-side bundle containing a [`StarkConfig`], a statement with owned main
-/// traces, and optional borrowed [`Preprocessed`] data.
-///
-/// Construction validates preprocessed presence parity (and, when present, the
-/// bundle's shape against the AIRs and STARK config), so holding a
-/// `ProverInstance` is a guarantee its preprocessed shape is consistent;
-/// proving never re-checks it.
-pub struct ProverInstance<'a, F, EF, MA, SC>
-where
-    F: TwoAdicField,
-    EF: ExtensionField<F>,
-    MA: MultiAir<F, EF>,
-    SC: StarkConfig<F, EF>,
-{
-    config: &'a SC,
-    statement: Statement<F, EF, MA>,
-    traces: Vec<RowMajorMatrix<F>>,
-    preprocessed: Option<&'a Preprocessed<F, SC::Lmcs>>,
-}
-
-impl<'a, F, EF, MA, SC> ProverInstance<'a, F, EF, MA, SC>
-where
-    F: TwoAdicField,
-    EF: ExtensionField<F>,
-    MA: MultiAir<F, EF>,
-    SC: StarkConfig<F, EF>,
-{
-    /// Bundle a config + prover statement with an optional preprocessed bundle.
-    ///
-    /// `preprocessed` must be `Some` exactly when some AIR declares preprocessed
-    /// columns; otherwise this errors with
-    /// [`PreprocessedValidationError::PresenceMismatch`]. When both hold, the
-    /// bundle's raw and committed shapes are validated against the AIRs and
-    /// config.
-    pub fn new(
-        config: &'a SC,
-        prover_statement: ProverStatement<F, EF, MA>,
-        preprocessed: Option<&'a Preprocessed<F, SC::Lmcs>>,
-    ) -> Result<Self, PreprocessedValidationError> {
-        let expected =
-            prover_statement.statement().airs().iter().any(|a| a.preprocessed_width() > 0);
-        let actual = preprocessed.is_some();
-        if expected != actual {
-            return Err(PreprocessedValidationError::PresenceMismatch { expected, actual });
-        }
-        if let Some(p) = preprocessed {
-            validate_preprocessed(config, &prover_statement, p)?;
-        }
-        let (statement, traces) = prover_statement.into_parts();
-        Ok(Self { config, statement, traces, preprocessed })
-    }
-
-    /// Consume this instance and return the proof with its verifier statement.
-    ///
-    /// For a Miden instance, initialize `challenger` with
-    /// [`protocol_challenger(config)`](crate::config::protocol_challenger) using this instance's
-    /// config.
-    pub fn prove(
-        self,
-        challenger: SC::Challenger,
-    ) -> Result<(StarkOutput<F, EF, SC>, Statement<F, EF, MA>), ProverError>
-    where
-        <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
-    {
-        prove(self, challenger)
-    }
-
-    /// Borrow the STARK configuration.
-    pub fn config(&self) -> &SC {
-        self.config
-    }
-
-    /// Borrow the verifier-side statement (the AIRs + public inputs).
-    pub fn statement(&self) -> &Statement<F, EF, MA> {
-        &self.statement
-    }
-
-    /// Consume the prover instance and return its verifier-side statement.
-    pub fn into_statement(self) -> Statement<F, EF, MA> {
-        self.statement
-    }
-
-    /// Commitment to the preprocessed tree, for the verifier's
-    /// [`VerifierInstance::new`](crate::VerifierInstance::new); `None` when there
-    /// is none.
-    pub fn preprocessed_commitment(&self) -> Option<<SC::Lmcs as Lmcs>::Commitment> {
-        self.preprocessed.map(Preprocessed::commitment)
-    }
-}
-
-/// Prove a [`ProverInstance`].
+/// Consume the witness and return an ordinary proof, its digest and the public statement.
 ///
 /// The caller's challenger must already be bound to protocol parameters and
-/// AIR configurations — see the module-level docs. The statement's `air_inputs`
+/// AIR configurations — see the [module-level docs](crate::prover). The statement's `air_inputs`
 /// and `aux_inputs` are absorbed internally via
 /// [`Statement::observe`](crate::air::Statement::observe); both prover and verifier
 /// must carry the same statement.
@@ -200,34 +108,45 @@ where
 /// from your test harness to enforce it in debug builds.
 ///
 /// ## Validated
+/// [`Statement::new`] and [`ProverStatement::new`] check the inputs and traces before proving.
+/// Both provers check the domains and preprocessed bundle before committing the witness.
+///
 /// - per AIR: `air.num_public_values() == statement.air_inputs()[i].len()`
 /// - `statement.aux_inputs().len() <= multi_air.max_aux_inputs()`
-/// - `prover_statement.traces().len() == statement.airs().len()` and `<= u8::MAX + 1`
+/// - `witness.traces().len() == statement.airs().len()` and `<= u8::MAX + 1`
 /// - per AIR: `trace.width() == air.width()`
-/// - per AIR: `trace.height().is_power_of_two()`
+/// - per AIR: `trace.height() >= 2` and `trace.height().is_power_of_two()`
 /// - per AIR: `trace.height() >= max periodic column length`
 /// - per AIR: `log_quotient_degree(air) <= config.pcs().log_blowup()`
 /// - LDE domain fits the field's two-adicity (via `LiftedDomain::try_canonical`)
-/// - Preprocessed bundle presence, shape, and config-dependent LDE dimensions via `ProverInstance`
-///   construction
+/// - Preprocessed bundle presence, shape, config-dependent LDE dimensions and LMCS alignment
 ///
 /// ## Trusted (NOT validated)
 /// - AIR structural shape (positive `aux_width`, power-of-two periodic columns, window size 2)
-/// - [`crate::air::ProverStatement::build_aux_traces`] output dimensions — a malformed output is
+/// - [`LiftedAir::build_aux_trace_with_preprocessed`] output dimensions — a malformed output is
 ///   caught by the LDE/commit (panic) or by verification, since the verifier re-derives these
 ///   shapes.
 ///
 /// # Arguments
-/// - `instance`: the config, the validated prover statement (AIRs, per-AIR `air_inputs`, and
-///   per-AIR traces, all in instance order), and the optional preprocessed bundle
+/// - `config`: the STARK configuration
+/// - `witness`: the validated prover statement (AIRs, per-AIR `air_inputs`, and per-AIR traces, all
+///   in instance order)
+/// - `preprocessed`: [`Preprocessed::build`] output for the same AIRs and configuration
 /// - `challenger`: Fiat-Shamir challenger pre-bound to protocol parameters and AIR configurations
 ///
+/// `preprocessed` must be `Some` exactly when some AIR declares preprocessed
+/// columns. Otherwise this errors with [`PreprocessedValidationError::PresenceMismatch`].
+/// When both hold, the bundle's raw and committed shapes are validated against the AIRs
+/// and config.
+///
 /// # Returns
-/// `Ok((StarkOutput { digest, proof }, statement))`, or a [`ProverError`] if validation fails.
-#[instrument(target = "miden::vm::prove", level = "trace", name = "prove", skip_all)]
-fn prove<F, EF, MA, SC>(
-    instance: ProverInstance<'_, F, EF, MA, SC>,
-    mut challenger: SC::Challenger,
+/// `Ok((StarkOutput { digest, proof }, statement))`, or a [`ProverError`] if validation or
+/// an external assertion fails.
+pub fn prove<F, EF, MA, SC>(
+    config: &SC,
+    witness: ProverStatement<F, EF, MA>,
+    preprocessed: Option<&Preprocessed<F, SC::Lmcs>>,
+    challenger: SC::Challenger,
 ) -> Result<(StarkOutput<F, EF, SC>, Statement<F, EF, MA>), ProverError>
 where
     F: TwoAdicField,
@@ -236,114 +155,106 @@ where
     MA: MultiAir<F, EF>,
     <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
 {
-    let ProverInstance { config, statement, traces, preprocessed } = instance;
-    let airs = statement.airs();
-    let air_inputs = statement.air_inputs();
-    let trace_heights: Vec<usize> = traces.iter().map(Matrix::height).collect();
-    let trace_order = TraceOrder::from_trace_heights::<F, EF, _>(airs, &trace_heights)
-        .expect("prover setup and AIR contracts should ensure valid trace heights");
+    prove_inner(config, witness, preprocessed, challenger, None)
+}
 
-    // Map each AIR to its preprocessed trace index. Only used when a preprocessed
-    // tree is present.
-    let air_to_preprocessed_trace = if preprocessed.is_some() {
-        trace_order.preprocessed_trace_index_for_air::<F, EF, _>(airs)
-    } else {
-        Vec::new()
-    };
+/// Prove with fresh private randomness for trace masks, quotient masks and optional leaf salts.
+///
+/// The setup and challenger requirements are the same as for [`prove`]. Use a securely
+/// seeded RNG and never replay its state across proofs. The prover verifies the resulting
+/// proof locally and returns [`ProverError::SelfVerification`] if that check fails.
+///
+/// A salt width of zero leaves commitments unsalted. Choose a width that supplies
+/// enough entropy per private leaf for the required hiding level.
+///
+/// Every AIR must satisfy the [liftability assumption](LiftedAir#liftability)
+/// and the [masked degree bound](LiftedAir#masked-degree-bound).
+/// The relation's public auxiliary claims, including lookup sums, remain visible.
+pub fn prove_zk<F, EF, MA, SC>(
+    config: &SC,
+    witness: ProverStatement<F, EF, MA>,
+    preprocessed: Option<&Preprocessed<F, SC::Lmcs>>,
+    challenger: SC::Challenger,
+    rng: &mut dyn CryptoRng,
+) -> Result<(StarkOutput<F, EF, SC>, Statement<F, EF, MA>), ProverError>
+where
+    F: TwoAdicField + PrimeField64,
+    StandardUniform: Distribution<F>,
+    EF: ExtensionField<F>,
+    SC: StarkConfig<F, EF>,
+    MA: MultiAir<F, EF>,
+    <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
+{
+    let h = config
+        .pcs()
+        .mask_coefficients(EF::DIMENSION)
+        .ok_or(ProverError::BlindingCapacity)?;
+    prove_inner(config, witness, preprocessed, challenger, Some(Blinding::new(rng, h)))
+}
 
-    // Borrow each AIR and trace, then reorder both into ascending-height (proof)
-    // order. AIRs are passed as `&MA::Air` (the existing constraint code expects
-    // a reference); traces likewise via `&RowMajorMatrix<F>`.
-    let air_refs: Vec<&MA::Air> = airs.iter().collect();
-    let proof_ordered_airs = trace_order.to_proof_order(&air_refs);
-
-    let log_blowup = config.pcs().log_blowup();
-    let log_max_trace_height = trace_order.max_log_height();
-    let max_lde_domain = LiftedDomain::<F>::try_canonical(log_max_trace_height, log_blowup)?;
-    let grinding = config.grinding();
-    config.pcs().validate_domain(&max_lde_domain, grinding.pcs())?;
-    grinding.validate_field::<F>()?;
-    let instance_domains: Vec<_> = trace_order
-        .log_heights_proof()
-        .iter()
-        .map(|&log_h| max_lde_domain.try_sub_domain(log_h))
-        .collect::<Result<_, _>>()?;
-
-    // Observe the preprocessed commitment first (when present); it is part of
-    // the statement and binds Fiat-Shamir before any other instance data.
-    if let Some(preprocessed) = preprocessed {
-        challenger.observe(preprocessed.commitment());
-    }
-
-    // `Statement::observe` absorbs statement-owned inputs. The protocol then
-    // binds the instance count and each log trace height in instance order.
-    statement.observe(&mut challenger, trace_order.log_heights());
-    trace_order.observe_shape::<F, _>(&mut challenger);
-
-    let mut channel = ProverTranscript::new(challenger);
-
-    // Infer per-AIR quotient degrees from symbolic analysis (per-AIR optimization).
-    let log_quotient_degrees: Vec<u8> = proof_ordered_airs
-        .iter()
-        .map(|&air| log_quotient_degree::<F, EF, _>(air))
-        .collect();
-    let log_quotient_degree = log_quotient_degrees
-        .iter()
-        .copied()
-        .max()
-        .expect("TraceOrder construction rejects empty AIR sets");
-    if log_quotient_degree > log_blowup {
-        return Err(DomainError::ConstraintDegreeTooHigh {
-            log_quotient: log_quotient_degree,
-            log_blowup,
+#[instrument(target = "miden::vm::prove", level = "trace", name = "prove", skip_all)]
+fn prove_inner<F, EF, MA, SC>(
+    config: &SC,
+    witness: ProverStatement<F, EF, MA>,
+    preprocessed: Option<&Preprocessed<F, SC::Lmcs>>,
+    mut challenger: SC::Challenger,
+    mut blinding: Option<Blinding<'_, F>>,
+) -> Result<(StarkOutput<F, EF, SC>, Statement<F, EF, MA>), ProverError>
+where
+    F: TwoAdicField,
+    EF: ExtensionField<F>,
+    SC: StarkConfig<F, EF>,
+    MA: MultiAir<F, EF>,
+    <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
+{
+    let airs = witness.statement().airs();
+    let expected = airs.iter().any(|air| air.preprocessed_width() != 0);
+    if expected != preprocessed.is_some() {
+        return Err(PreprocessedValidationError::PresenceMismatch {
+            expected,
+            actual: preprocessed.is_some(),
         }
         .into());
     }
+    let heights: Vec<_> = witness.traces().iter().map(Matrix::height).collect();
+    let trace_shape = TraceShape::from_trace_heights::<F, EF, _>(airs, &heights)
+        .map_err(PreprocessedValidationError::from)?;
+    let shape = ProofShape::new::<EF, _>(config, airs, trace_shape, blinding.is_some())?;
+    if let Some(setup) = preprocessed {
+        validate_preprocessed(config, &witness, setup)?;
+    }
+    let (statement, traces) = witness.into_parts();
+    let airs = statement.airs();
+    let air_inputs = statement.air_inputs();
+    let domain = shape.reconstruction.lifted();
+    let grinding = config.grinding();
+    config.pcs().validate_domain(domain, grinding.pcs())?;
+    grinding.validate_field::<F>()?;
+    // Local verification replays every observation, including the trusted setup root.
+    let replay = blinding.as_ref().map(|_| challenger.clone());
+    // Observe the preprocessed commitment first (when present); it is part of
+    // the statement and binds Fiat-Shamir before any other instance data.
+    if let Some(setup) = preprocessed {
+        challenger.observe(setup.commitment());
+    }
+    statement.observe(&mut challenger, &shape.trace_shape);
+    let mut channel = ProverTranscript::new(challenger);
 
-    // Pair the max LDE domain with the quotient degree. The `EvaluationDomain`
-    // now flows through the constraint and quotient layers. Per-instance variants
-    // are pre-built so the constraint loop just indexes into a `Vec`.
-    let max_eval_domain = max_lde_domain.evaluation_domain(log_quotient_degree);
-    let instance_eval_domains: Vec<_> = instance_domains
-        .iter()
-        .map(|d| d.evaluation_domain(log_quotient_degree))
-        .collect();
-
-    // Quotient evaluation coset: a sub-coset of the LDE coset where Q is evaluated
-    // before being decomposed into D chunks and committed on the LDE coset itself.
-    let max_quotient_height = max_eval_domain.size();
-
-    // 1. Commit all main traces (trace order — ascending height).
-    //
-    // Clone with blowup × capacity so the DFT resize doesn't reallocate.
-    let blowup = 1 << log_blowup as usize;
-    let main_traces: Vec<_> = trace_order
+    // 1. Commit all main traces in ascending encoded height order.
+    // Keep original rows for auxiliary generation. Only the private LDE is repeated.
+    let ordered = shape
+        .commitment_order
         .instance_indices()
         .iter()
-        .map(|&instance_idx| {
-            let trace = &traces[instance_idx as usize];
-            let src = &trace.values;
-            let mut values = Vec::with_capacity(src.len() * blowup);
-            #[cfg(feature = "concurrent")]
-            if current_num_threads() == 1 {
-                values.extend_from_slice(src);
-            } else {
-                // Indexed collection preserves row-major order while first-touching pages across
-                // the Rayon pool.
-                src.par_iter().copied().collect_into_vec(&mut values);
-            }
-            #[cfg(not(feature = "concurrent"))]
-            values.extend_from_slice(src);
-            RowMajorMatrix::new(values, trace.width())
-        })
+        .map(|&i| traces[i as usize].clone())
         .collect();
-    let main_committed = trace_span!(target: "miden::vm::prove", "commit to main traces")
-        .in_scope(|| commit_traces(config, &instance_domains, main_traces));
-    channel.send_commitment(main_committed.root());
+    let mut main = trace_span!(target: "miden::vm::prove", "commit to main traces")
+        .in_scope(|| commit_traces(config, &shape.airs, ordered, blinding.as_mut()))?;
+    channel.send_commitment(main.committed.root());
 
     // 2. Sample randomness, build aux traces, and commit them
-    let max_num_randomness =
-        proof_ordered_airs.iter().map(|air| air.num_randomness()).max().unwrap_or(0);
+    // The main commitment fixes the trace before the lookup challenges are sampled.
+    let max_num_randomness = airs.iter().map(LiftedAir::num_randomness).max().unwrap_or(0);
 
     trace_span!(target: "miden::vm::prove", "auxiliary grind", bits = grinding.auxiliary())
         .in_scope(|| channel.grind(grinding.auxiliary()));
@@ -389,12 +300,10 @@ where
         });
 
     // Mirror the verifier's external assertion evaluation while aux values are
-    // still in instance order. This is cheap and catches malformed statements
-    // early; it could become a debug assertion if proving needs to skip this
-    // verifier-side sanity check.
+    // still in instance order. This is cheap and catches malformed statements early.
     let aux_views: Vec<&[EF]> = all_aux_values.iter().map(Vec::as_slice).collect();
     let assertions = statement
-        .eval_external(&randomness, &aux_views, trace_order.log_heights())
+        .eval_external(&randomness, &aux_views, &shape.trace_shape)
         .map_err(ProverError::Reduction)?;
     for (k, assertion) in assertions.iter().enumerate() {
         if *assertion != EF::ZERO {
@@ -408,8 +317,8 @@ where
 
     // External assertions are defined in instance-order terms; now reorder aux
     // traces and aux values to proof order for commitment and the prover loop.
-    trace_order.reorder_to_proof_in_place(&mut aux_traces_ef);
-    trace_order.reorder_to_proof_in_place(&mut all_aux_values);
+    shape.commitment_order.reorder_to_proof_in_place(&mut aux_traces_ef);
+    shape.commitment_order.reorder_to_proof_in_place(&mut all_aux_values);
 
     // Flatten EF -> F and commit aux traces
     let aux_traces: Vec<RowMajorMatrix<F>> = aux_traces_ef
@@ -421,178 +330,104 @@ where
         })
         .collect();
 
-    let aux_committed = trace_span!(target: "miden::vm::prove", "commit to aux traces")
-        .in_scope(|| commit_traces(config, &instance_domains, aux_traces));
-    channel.send_commitment(aux_committed.root());
-
+    let mut aux = trace_span!(target: "miden::vm::prove", "commit to aux traces")
+        .in_scope(|| commit_traces(config, &shape.airs, aux_traces, blinding.as_mut()))?;
+    channel.send_commitment(aux.committed.root());
     // Observe aux values into the transcript (binds to Fiat-Shamir state).
-    // When no AIR has aux columns, each entry is empty so nothing is sent.
-    for vals in &all_aux_values {
-        for &val in vals {
-            channel.send_algebra_element(val);
-        }
+    // When no AIR has aux values, each entry is empty so nothing is sent.
+    for &value in all_aux_values.iter().flatten() {
+        channel.send_algebra_element(value);
     }
 
     // 3. Sample constraint folding alpha and accumulation beta
     trace_span!(target: "miden::vm::prove", "composition grind", bits = grinding.composition())
         .in_scope(|| channel.grind(grinding.composition()));
-    let alpha: EF = channel.sample_algebra_element::<EF>();
-    let beta: EF = channel.sample_algebra_element::<EF>();
+    let alpha = channel.sample_algebra_element::<EF>();
+    let beta = channel.sample_algebra_element::<EF>();
 
-    // 4. Evaluate constraints and accumulate quotient evaluations with beta folding.
+    // 4. Evaluate constraints and accumulate quotient coefficients with beta folding.
     //
-    // Per AIR (ascending height):
+    // Per AIR in commitment order:
     //   1. Evaluate Q_j = (alpha-folded constraints) / Z_{H_j} on the native quotient domain
     //      (divide fused into the eval write).
-    //   2. If D_j < D_max, upsample Q_j to the per-trace target domain.
-    //   3. Cyclically extend the accumulator and Horner-fold: acc <- acc * beta + Q_j.
-    //
-    // Contributions supply the accumulator's storage, so reserving here would be discarded
-    // on the first fold.
-    let mut accumulator: Vec<EF> = Vec::new();
-
-    // Pre-compute per-AIR constraint layouts.
-    let layouts: Vec<_> = proof_ordered_airs
-        .iter()
-        .map(|&air| get_constraint_layout::<F, EF, _>(air))
-        .collect();
-
-    trace_span!(target: "miden::vm::prove", "evaluate constraints").in_scope(|| {
-        for (i, &air) in proof_ordered_airs.iter().enumerate() {
-            let this_log_quotient_degree = log_quotient_degrees[i];
-            let this_quotient_degree = 1usize << this_log_quotient_degree;
-
-            // Per-AIR native quotient evaluation domain `gJ_j` (size n_j · D_j,
-            // before upsampling to n_j · D_max).
-            let this_quotient_eval_domain =
-                instance_domains[i].evaluation_domain(this_log_quotient_degree);
-            // Target after upsample to D_max (size n_j · D_max).
-            let this_target_quotient_height = instance_eval_domains[i].size();
-
-            // Truncate the committed LDE to the AIR's native quotient evaluation domain gJ_j.
-            // Since B >= D_j, the committed LDE on gK (size N*B) contains gJ_j as a prefix in
-            // bit-reversed storage, so this is a zero-copy view.
-            let main_on_gj = main_committed.evals_on_quotient_domain(i, &this_quotient_eval_domain);
-            let aux_on_gj = aux_committed.evals_on_quotient_domain(i, &this_quotient_eval_domain);
-
-            // Preprocessed view: fetched only when this AIR declares preprocessed
-            // columns. Resolve the committed trace via the inverse mapping
-            // `air_to_preprocessed_trace[instance_idx]`; it shares the max-LDE coset with
-            // the main trace, so `evals_on_quotient_domain` truncates it to this
-            // AIR's quotient domain the same way.
-            let preproc_on_gj = preprocessed.and_then(|p| {
-                let instance_idx = trace_order.instance_indices()[i] as usize;
-                air_to_preprocessed_trace[instance_idx].map(|preprocessed_trace_idx| {
-                    p.committed().evals_on_quotient_domain(
-                        preprocessed_trace_idx,
-                        &this_quotient_eval_domain,
-                    )
-                })
-            });
-
-            let periodic_lde =
-                PeriodicLde::build(&this_quotient_eval_domain, air.periodic_columns_matrix());
-
-            let mut quotient_evals = EF::zero_vec(this_quotient_eval_domain.size());
-            let aux_values_i = &all_aux_values[i];
-            let inv_z_h = this_quotient_eval_domain.inv_vanishing_evals();
-
-            tracing::debug_span!(target: "miden::vm::prove",
-                "eval_instance",
-                instance = i,
-                native_height = this_quotient_eval_domain.size(),
-                target_height = this_target_quotient_height,
-                native_degree = this_quotient_degree,
-                target_degree = 1 << log_quotient_degree as usize,
+    //   2. Interpolate Q_j, recovering any masked tail from extra evaluations.
+    //   3. Lift Q_j by substituting X^(L/m_j) and add it with its power of beta.
+    let coefficients =
+        trace_span!(target: "miden::vm::prove", "evaluate constraints").in_scope(|| {
+            quotient::compute(
+                config,
+                &statement,
+                &shape,
+                &main,
+                &aux,
+                preprocessed,
+                &randomness,
+                &all_aux_values,
+                alpha,
+                beta,
             )
-            .in_scope(|| {
-                evaluate_constraints_into::<F, EF, _>(
-                    &mut quotient_evals,
-                    air,
-                    &main_on_gj,
-                    preproc_on_gj.as_ref(),
-                    &aux_on_gj,
-                    &this_quotient_eval_domain,
-                    alpha,
-                    &randomness[..air.num_randomness()],
-                    &air_inputs[trace_order.instance_indices()[i] as usize],
-                    &periodic_lde,
-                    &layouts[i],
-                    aux_values_i,
-                    &inv_z_h,
-                );
-            });
-
-            if this_log_quotient_degree < log_quotient_degree {
-                let added_bits = (log_quotient_degree - this_log_quotient_degree) as usize;
-                quotient_evals = tracing::debug_span!(target: "miden::vm::prove",
-                    "upsample_quotient",
-                    instance = i,
-                    from = this_quotient_eval_domain.size(),
-                    to = this_target_quotient_height,
-                )
-                .in_scope(|| {
-                    quotient::upsample_evals::<F, EF, _>(config.dft(), quotient_evals, added_bits)
-                });
-            }
-
-            debug_assert_eq!(quotient_evals.len(), this_target_quotient_height);
-
-            // Cyclically extend the running accumulator to the per-AIR target height and
-            // Horner-fold this AIR's contribution in: acc <- acc * beta + Q_j.
-            tracing::debug_span!(target: "miden::vm::prove",
-                "cyclic_extend_and_accumulate",
-                acc_len = accumulator.len(),
-                target = this_target_quotient_height
-            )
-            .in_scope(|| {
-                quotient::cyclic_extend_and_accumulate(&mut accumulator, quotient_evals, beta);
-            });
-        }
-    });
-
-    debug_assert_eq!(accumulator.len(), max_quotient_height);
+        })?;
+    drop((main.scratch, aux.scratch));
 
     // 5. Commit quotient.
-    let quotient_committed =
-        trace_span!(target: "miden::vm::prove", "commit to quotient poly chunks")
-            .in_scope(|| quotient::commit_quotient(config, accumulator, &max_eval_domain));
-    channel.send_commitment(quotient_committed.root());
+    let (quotient, tail) =
+        trace_span!(target: "miden::vm::prove", "commit to quotient poly chunks").in_scope(
+            || quotient::commit_quotient(config, coefficients, &shape, blinding.as_mut()),
+        )?;
+    channel.send_commitment(quotient.root());
 
     // 6. Sample OOD point (outside H and gK)
     trace_span!(target: "miden::vm::prove", "OOD grind", bits = grinding.ood())
         .in_scope(|| channel.grind(grinding.ood()));
-    let z: EF = max_lde_domain.sample_ood_point(&mut channel);
-    let h = max_lde_domain.trace_subgroup().generator();
-    let z_next = z * h;
+    let z: EF = domain.sample_ood_point(&mut channel);
+    let points = [z, z * domain.trace_subgroup().generator()];
 
     // 7. Open via PCS. The prover and verifier use the same group order:
     // `[preprocessed?, main, aux, quotient]`.
     let mut trees = Vec::with_capacity(4);
-    if let Some(p) = preprocessed {
-        trees.push(p.committed().tree());
+    if let Some(setup) = preprocessed {
+        trees.push(setup.committed().tree());
     }
-    trees.push(main_committed.tree());
-    trees.push(aux_committed.tree());
-    trees.push(quotient_committed.tree());
-
+    trees.extend([main.committed.tree(), aux.committed.tree(), quotient.tree()]);
+    // PCS matches tails to the final matrices in opening order. The optional setup is
+    // first and needs no correction. The query-only DEEP mask has no OOD opening.
+    let tails = blinding.as_ref().map(|_| {
+        main.tails.append(&mut aux.tails);
+        main.tails.push(tail);
+        main.tails.as_slice()
+    });
     trace_span!(target: "miden::vm::prove", "open").in_scope(|| {
         open_with_channel::<F, EF, SC::Lmcs, RowMajorMatrix<F>, _, 2>(
             *config.pcs(),
             grinding.pcs(),
             config.lmcs(),
-            &max_lde_domain,
-            [z, z_next],
+            domain,
+            points,
             &trees,
+            tails,
             &mut channel,
         )
     });
 
     let (digest, transcript) = channel.finalize();
     let proof = StarkProofData {
-        log_trace_heights: trace_order.log_heights().to_vec(),
+        layout: if blinding.is_some() {
+            ProofLayout::Blinded
+        } else {
+            ProofLayout::Ordinary
+        },
+        log_trace_heights: shape.trace_shape.into_log_heights(),
         transcript,
     };
+    // A sparse interpolant can fit the degree bound even when division has a remainder.
+    // Check the transcript's random-point quotient identity before releasing a blinded proof.
+    if let Some(challenger) = replay {
+        let verifier =
+            VerifierInstance::new(config, &statement, preprocessed.map(Preprocessed::commitment))?;
+        trace_span!(target: "miden::vm::prove", "self-verify blinded proof")
+            .in_scope(|| verifier.verify(&proof, challenger))
+            .map_err(ProverError::SelfVerification)?;
+    }
     Ok((StarkOutput { digest, proof }, statement))
 }
 
@@ -602,6 +437,16 @@ where
 pub enum ProverError {
     #[error(transparent)]
     Parameters(#[from] crate::pcs::PcsParamsError),
+    #[error(transparent)]
+    Shape(#[from] crate::ShapeError),
+    #[error(transparent)]
+    Preprocessed(#[from] PreprocessedValidationError),
+    #[error("insufficient capacity for blinded proving")]
+    BlindingCapacity,
+    #[error("quotient degree {degree} exceeds the exclusive bound {bound}")]
+    QuotientDegreeTooHigh { degree: usize, bound: usize },
+    #[error("blinded proof failed local verification: {0}")]
+    SelfVerification(crate::VerifierError),
     #[error(transparent)]
     Instance(#[from] InstanceError),
     #[error(transparent)]

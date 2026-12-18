@@ -1,23 +1,19 @@
 //! Rendering of the recursive verifier's proof-order pass.
 //!
-//! A lifted STARK commits its AIR traces in ascending `(log height, instance index)` order. The
-//! verifier derives that permutation once from the transcript-bound heights for out-of-domain
-//! scatter, auxiliary-boundary placement, selectors, and fold coefficients. It stores two inverse
-//! maps:
+//! A lifted STARK commits its AIR traces in ascending `(encoded log height, instance index)` order.
+//! Selectors use original heights independently of this pass. Out-of-domain scatter, auxiliary
+//! boundaries and fold coefficients use the two inverse maps from the commitment pass:
 //!
 //! - `id_by_pos[position]`: the instance index committed at each proof position;
 //! - `pos_by_id[index]`: each instance's proof position.
 //!
-//! The derivation packs each AIR's key as `PROOF_ORDER_KEY_STRIDE * height + index`, sorts the
+//! The derivation packs each AIR's key as `stride * log_height + index`, sorts the
 //! keys with a fixed comparator network (`cswap` is one VM operation, so the pass is branch-free
 //! and data-oblivious), and unpacks the sorted keys with `u32and`.
 
 use std::{format, string::String, vec::Vec};
 
-use crate::{
-    AceError, MAX_ORDER_AIRS,
-    compiler::proof_order::{PROOF_ORDER_KEY_STRIDE, sorting_network},
-};
+use crate::{AceError, MAX_ORDER_AIRS, compiler::proof_order::sorting_network};
 
 /// Tracks the operand stack while the pass is rendered, so every `dup.n`/`movup.n` index is
 /// computed from the layout rather than written by hand.
@@ -157,35 +153,11 @@ impl Stack {
         self.items.pop().expect("mem_storew_le needs an address");
     }
 
-    /// `mem_loadw_le` consumes the address and overwrites the word beneath it with `names`
-    /// (top first).
-    fn mem_loadw_le(&mut self, names: [&str; 4]) {
-        self.emit("mem_loadw_le");
-        self.items.pop().expect("mem_loadw_le needs an address");
-        for _ in 0..4 {
-            self.drop_quiet();
-        }
-        for name in names.iter().rev() {
-            self.items.push((*name).into());
-        }
-    }
-
-    fn padw(&mut self) {
-        self.emit("padw");
-        for _ in 0..4 {
-            self.items.push("pad".into());
-        }
-    }
-
     fn dropw(&mut self) {
         self.emit("dropw");
         for _ in 0..4 {
-            self.drop_quiet();
+            self.items.pop().expect("dropw on an incomplete word");
         }
-    }
-
-    fn drop_quiet(&mut self) {
-        self.items.pop().expect("drop on an empty stack");
     }
 
     fn line(&self, indent: usize) -> String {
@@ -195,14 +167,14 @@ impl Stack {
 
 /// Renders the pass as a complete public MASM procedure named `stage_proof_order_maps`.
 ///
-/// The procedure preserves the caller's operand stack, reads the `num_airs` height cells, and
-/// writes exactly `num_airs` cells into each table. It must run after the heights have been
-/// bounded: the packed keys assume every height is a validated `u32` below
-/// `2^32 / PROOF_ORDER_KEY_STRIDE`.
+/// For four AIRs the procedure consumes a word of encoded log heights in instance order,
+/// with AIR 0 on top. Other counts read heights from `LOG_AIR_TRACE_LENGTHS_PTR`. In either
+/// case the pass preserves the rest of the stack and writes exactly `num_airs` cells into
+/// each table. Each height must be a validated `u32` below `2^32 / num_airs.next_power_of_two()`.
 ///
-/// The enclosing module imports the shared `LOG_AIR_TRACE_LENGTHS_PTR`,
-/// `PROOF_ORDER_POSITIONS_PTR` and `PROOF_ORDER_IDS_PTR` constants. Their arrays must be
-/// word-aligned and contain at least `num_airs` cells.
+/// The enclosing module imports `PROOF_ORDER_POSITIONS_PTR`, `PROOF_ORDER_IDS_PTR` and,
+/// for memory inputs, `LOG_AIR_TRACE_LENGTHS_PTR`. Their arrays must be word-aligned and
+/// contain at least `num_airs` cells.
 pub fn render_proof_order_maps(num_airs: usize) -> Result<String, AceError> {
     if !(2..=MAX_ORDER_AIRS).contains(&num_airs) {
         return Err(AceError::InvalidInputLayout {
@@ -210,7 +182,8 @@ pub fn render_proof_order_maps(num_airs: usize) -> Result<String, AceError> {
         });
     }
     let network = sorting_network(num_airs);
-    let stride = PROOF_ORDER_KEY_STRIDE;
+    // Reserve just enough low bits for the AIR ID, so a mask recovers it after sorting.
+    let stride = num_airs.next_power_of_two();
 
     let mut lines = Vec::new();
     let mut stack = Stack::new();
@@ -218,10 +191,11 @@ pub fn render_proof_order_maps(num_airs: usize) -> Result<String, AceError> {
     // The table pointers either sit beneath the keys for the whole pass or are pushed on top of
     // the sorted keys afterwards. The common directly encoded range for `dup.n` and `movup.n`
     // ends at index 7; deeper indices have operation-specific costs. Pointers therefore stay
-    // beneath when keys and pointers together fit that reach, and go on top otherwise, where each
-    // unpacking step lifts the next key above them.
+    // beneath when keys and pointers together fit that reach and the heights come from memory.
+    // With a stack input, push the pointers after sorting to leave the input word in place.
+    let word_input = num_airs == 4;
     let num_pointers = 2;
-    let pointers_beneath = num_airs + num_pointers <= 8;
+    let pointers_beneath = !word_input && num_airs + num_pointers <= 8;
     let push_pointers = |stack: &mut Stack| {
         stack.push_via("push.PROOF_ORDER_IDS_PTR", "ids_ptr");
         stack.push_via("push.PROOF_ORDER_POSITIONS_PTR", "pos_ptr");
@@ -235,12 +209,9 @@ pub fn render_proof_order_maps(num_airs: usize) -> Result<String, AceError> {
 
     // Keys: AIR i's key is `stride * height_i + i`, laid out so that AIR 0's key ends on top and
     // index `i` of the stack holds AIR `i`.
-    if num_airs == 4 {
-        // One word read leaves the four heights in memory order, AIR 0 on top; each key is formed
-        // on top and rotated beneath the others, which restores that order once all four are done.
-        stack.padw();
-        stack.push_via("push.LOG_AIR_TRACE_LENGTHS_PTR", "heights_ptr");
-        stack.mem_loadw_le(["h0", "h1", "h2", "h3"]);
+    if word_input {
+        // Rotate each key beneath the remaining heights, restoring instance order after four.
+        stack.items.extend((0..4).rev().map(|air| format!("h{air}")));
         for air in 0..4 {
             stack.emit(&format!("mul.{stride}"));
             if air > 0 {
@@ -374,8 +345,16 @@ pub fn render_proof_order_maps(num_airs: usize) -> Result<String, AceError> {
         });
     }
 
+    let (inputs, arguments) = if word_input {
+        (
+            "[encoded_log_h0, encoded_log_h1, encoded_log_h2, encoded_log_h3]",
+            "encoded_heights: word",
+        )
+    } else {
+        ("[]", "")
+    };
     Ok(format!(
-        "#! Derives the height-sorted proof order once and materializes its two inverse maps.\n\
+        "#! Derives the height-sorted proof order and materializes its two inverse maps.\n\
          #!\n\
          #! Packs each AIR's key as `{stride} * log_height + instance_index`, sorts the keys with a \
          fixed\n\
@@ -384,14 +363,14 @@ pub fn render_proof_order_maps(num_airs: usize) -> Result<String, AceError> {
          #! `id_by_pos` (instance index at each proof position) and `pos_by_id` (proof position of \
          each\n\
          #! instance). Equal heights order by instance index, exactly like the native \
-         `TraceOrder`.\n\
+         `CommitmentOrder`.\n\
          #!\n\
          #! Must run after every height has been bounded; keys are compared as u32 values.\n\
          #!\n\
-         #! Inputs:  []\n\
+         #! Inputs:  {inputs}\n\
          #! Outputs: []\n\
          #! Invocation: exec\n\
-         pub proc stage_proof_order_maps()\n\
+         pub proc stage_proof_order_maps({arguments})\n\
          {body}\n\
          end\n",
         comparators = network.len(),
@@ -411,9 +390,11 @@ mod tests {
     fn renders_one_comparator_line_per_network_entry() {
         let masm = render_proof_order_maps(4).expect("renders");
         assert_eq!(masm.matches("u32lt cswap").count(), sorting_network(4).len());
-        assert_eq!(masm.matches("u32and.15").count(), 4);
+        assert_eq!(masm.matches("mul.4").count(), 4);
+        assert_eq!(masm.matches("u32and.3").count(), 4);
         assert!(masm.starts_with("#! Derives the height-sorted proof order"));
-        assert!(masm.contains("pub proc stage_proof_order_maps"));
+        assert!(masm.contains("pub proc stage_proof_order_maps(encoded_heights: word)"));
+        assert!(!masm.contains("LOG_AIR_TRACE_LENGTHS_PTR"));
     }
 
     #[test]

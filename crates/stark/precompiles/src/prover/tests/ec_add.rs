@@ -15,11 +15,11 @@ use std::{collections::HashMap, format, string::String, vec, vec::Vec};
 use k256::{ProjectivePoint, Scalar, elliptic_curve::sec1::ToSec1Point};
 use miden_core::{
     Felt,
-    field::QuadFelt,
+    field::{PrimeCharacteristicRing, QuadFelt},
     utils::{Matrix, RowMajorMatrix},
 };
 use miden_stark::{
-    Preprocessed, ProverInstance, VerifierInstance,
+    Preprocessed, TraceShape, VerifierInstance,
     air::{MultiAir, ProverStatement, ReductionError, Statement},
     lookup::Challenges,
 };
@@ -199,14 +199,13 @@ impl MultiAir<Felt, QuadFelt> for EcStackMultiAir {
         _air_inputs: &[Vec<Felt>],
         _aux_inputs: &[Felt],
         aux_values: &[&[QuadFelt]],
-        log_trace_heights: &[u8],
+        shape: &TraceShape,
     ) -> Result<Vec<QuadFelt>, ReductionError> {
         let weighted_sum = aux_values
             .iter()
-            .zip(log_trace_heights)
-            .map(|(values, &log_height)| {
-                values.iter().copied().sum::<QuadFelt>()
-                    * Felt::new_unchecked(1_u64 << u32::from(log_height))
+            .enumerate()
+            .map(|(index, values)| {
+                values.iter().copied().sum::<QuadFelt>() * Felt::from_usize(shape.height(index))
             })
             .sum::<QuadFelt>();
         Ok(vec![weighted_sum])
@@ -255,11 +254,9 @@ impl EcStackTraces {
         let prover_statement = self.prover_statement();
         // The subset includes BytePairLut, which declares preprocessed
         // columns, so the bundle is `Some`.
-        let preprocessed = Preprocessed::build(prover_statement.statement(), &config);
+        let preprocessed = Preprocessed::build(prover_statement.statement().multi_air(), &config);
         let (output, statement) =
-            ProverInstance::new(&config, prover_statement, preprocessed.as_ref())
-                .expect("preprocessed bundle matches the declared columns")
-                .prove(test_challenger())
+            miden_stark::prove(&config, prover_statement, preprocessed.as_ref(), test_challenger())
                 .expect("prove");
 
         let digest = VerifierInstance::new(

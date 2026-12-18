@@ -1,4 +1,4 @@
-#! Shared stack representations used by the recursive STARK verifier.
+#! Shared stack and memory representations used by the recursive STARK verifier.
 
 use {State} from miden::core::crypto::hashes::eidos
 
@@ -38,60 +38,39 @@ pub type HornerState = struct { coefficients: Address, alpha: ptr<QuadFelt>, acc
 #! A FRI query, including its domain point, index, and extension-field evaluation.
 pub type FriQuery = struct { point: felt, index: u32, evaluation: QuadFelt }
 
-#! Transcript-bound proof security parameters.
-pub type ProofParameters = struct {
-    num_queries: u8,
-    query_pow_bits: u8,
-    deep_pow_bits: u8,
-    folding_pow_bits: u8,
+#! Three Eidos blocks in transcript order, with one felt per scalar.
+#!
+#! The first `schedule_len` entries of `schedule_and_slack` hold explicit fold difficulties.
+#! Ordinary proofs stop there. Blinded proofs append the extra coefficient count at the
+#! full remainder cap and the salt width, then pad to an eight-felt boundary. Unused cells are zero.
+pub type ProofParameters = struct @align(32) {
+    num_queries: u32,
+    query_pow_bits: u32,
+    deep_pow_bits: u32,
+    folding_pow_bits: u32,
+    log_blowup: u32,
+    log_final_degree: u32,
+    folding_arity: u32,
+    explicit_schedule: u32,
+    auxiliary_pow_bits: u32,
+    composition_pow_bits: u32,
+    ood_pow_bits: u32,
+    schedule_len: u32,
+    schedule_and_slack: [u32; 12],
 }
 
-#! Security metadata returned by a successfully verified recursive proof.
-pub type SecurityDescriptor = struct {
-    lookup_pow_bits: u8,
-    num_composed_constraints: u16,
-    max_constraint_degree: u8,
-    num_deep_terms: u16,
+#! Four Eidos blocks committed by a successful recursive verification. The last block adds
+#! the AIR and lookup bounds, log capacity and verified layout tag to the proof parameters.
+pub type SecurityDescriptor = struct @align(32) {
+    params: ProofParameters,
+    num_composed_constraints: u32,
+    max_constraint_degree: u32,
+    num_deep_terms: u32,
     max_message_width: u32,
-    num_lookup_boundary_terms: u16,
+    num_lookup_boundary_terms: u32,
     lookup_fractions_per_row: u32,
-    log_max_height: u8,
-    proof: ProofParameters,
-}
-
-#! The Fast-convention representation of ProofParameters, with one felt per field.
-#! Use this for exec signatures: the unpadded record packs its four u8 fields into one felt.
-#! Explicit byte padding belongs to the memory/Fast layout, not the component-model ABI.
-pub type StackProofParameters = struct {
-    num_queries: u8,
-    num_queries_padding: [u8; 3],
-    query_pow_bits: u8,
-    query_pow_bits_padding: [u8; 3],
-    deep_pow_bits: u8,
-    deep_pow_bits_padding: [u8; 3],
-    folding_pow_bits: u8,
-    folding_pow_bits_padding: [u8; 3],
-}
-
-#! The twelve-felt Fast-convention representation of SecurityDescriptor.
-#! Use this for exec signatures to keep each narrow field in its own felt, including the
-#! nested proof parameters. The unpadded record is appropriate for component-model flattening.
-pub type StackSecurityDescriptor = struct {
-    lookup_pow_bits: u8,
-    lookup_pow_bits_padding: [u8; 3],
-    num_composed_constraints: u16,
-    num_composed_constraints_padding: [u8; 2],
-    max_constraint_degree: u8,
-    max_constraint_degree_padding: [u8; 3],
-    num_deep_terms: u16,
-    num_deep_terms_padding: [u8; 2],
-    max_message_width: u32,
-    num_lookup_boundary_terms: u16,
-    num_lookup_boundary_terms_padding: [u8; 2],
-    lookup_fractions_per_row: u32,
-    log_max_height: u8,
-    log_max_height_padding: [u8; 3],
-    proof: StackProofParameters,
+    log_max_height: u32,
+    layout: u32,
 }
 
 #! Cursor state retained while computing a DEEP query.

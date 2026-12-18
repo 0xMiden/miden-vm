@@ -20,7 +20,9 @@ use p3_dft::Radix2DitParallel;
 use p3_symmetric::{CompressionFunctionFromHasher, PaddingFreeSponge};
 
 use super::{EidosLmcs, GenericStarkConfig, StarkConfig, lmcs_config};
-use crate::{grinding::GrindingSchedule, lmcs::config::LmcsConfig, pcs::PcsParams};
+use crate::{
+    grinding::GrindingSchedule, lmcs::config::LmcsConfig, pcs::PcsParams, security::protocol_params,
+};
 
 // SHARED TYPES
 // ================================================================================================
@@ -58,42 +60,11 @@ pub fn relation_digest(protocol_id: u64, circuit_digest: &Word) -> RelationDiges
 /// with the relation digest.
 pub fn protocol_challenger<SC: StarkConfig<Felt, QuadFelt>>(config: &SC) -> SC::Challenger {
     let mut challenger = config.challenger();
-    observe_protocol_params(*config.pcs(), config.grinding(), &mut challenger);
-    challenger
-}
-
-/// Absorbs the PCS geometry and the complete grinding schedule.
-///
-/// The first twelve felts are the query count, the query, DEEP, and uniform fold difficulties,
-/// the log blowup, the log remainder cap, the folding arity, the explicit-schedule flag, the
-/// auxiliary, composition, and OOD difficulties, and the explicit schedule length.
-/// A uniform schedule sets the flag and length to zero. An explicit schedule sets the flag to
-/// one and the uniform fold difficulty to zero, then appends one felt per entry in fold order.
-fn observe_protocol_params(
-    params: PcsParams,
-    grinding: &GrindingSchedule,
-    challenger: &mut impl CanObserve<Felt>,
-) {
-    let pcs = grinding.pcs();
-    let folding = pcs.folding();
-    let explicit = folding.per_round_bits();
-    let felt = |value: usize| Felt::new_unchecked(value as u64);
-    challenger.observe(Felt::from_u32(params.num_queries));
-    challenger.observe(felt(pcs.query()));
-    challenger.observe(felt(pcs.deep()));
-    challenger.observe(felt(folding.uniform_bits().unwrap_or(0)));
-    challenger.observe(felt(usize::from(params.log_blowup())));
-    challenger.observe(felt(usize::from(params.log_final_degree())));
-    challenger.observe(felt(1 << params.log_folding_arity()));
-    challenger.observe(felt(usize::from(explicit.is_some())));
-    challenger.observe(felt(grinding.auxiliary()));
-    challenger.observe(felt(grinding.composition()));
-    challenger.observe(felt(grinding.ood()));
-    let entries = explicit.unwrap_or_default();
-    challenger.observe(felt(entries.len()));
-    for &bits in entries {
-        challenger.observe(Felt::from_u8(bits));
+    let params = protocol_params(config.pcs(), config.grinding());
+    for element in params.to_elements() {
+        challenger.observe(element);
     }
+    challenger
 }
 
 // BLAKE3

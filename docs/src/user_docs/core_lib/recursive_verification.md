@@ -7,18 +7,20 @@ sidebar_position: 9
 
 ## Verifier contracts
 
-`C` is the commitment to the execution-claim (program, kernel, input stack, output stack), and `D` is its
-deferred root.
+`C` is the commitment to the execution claim (program, kernel, input stack, output stack),
+`D` is its deferred root, and `S` is the commitment to the verified security descriptor.
+Each commitment and root occupies one word.
 
 | Procedure | Input stack | Output stack |
 | --- | --- | --- |
-| `sys::vm::verify_proof` | `[C, ...]` | `[security_descriptor(12), D, ...]` |
+| `sys::vm::verify_proof` | `[C, ...]` | `[S, D, ...]` |
 | `sys::pvm::request_proof` | `[D, ...]` | `[D, ...]` |
-| `sys::pvm::verify_proof` | `[D, ...]` | `[security_descriptor(12), ...]` |
-| `stark::security::compute_conjectured_security_level` | `[security_descriptor(12), ...]` | `[level, ...]` |
-| `stark::security::compute_proven_security_level` | `[security_descriptor(12), ...]` | `[level, ...]` |
+| `sys::pvm::verify_proof` | `[D, ...]` | `[S, ...]` |
+| `stark::security::compute_conjectured_security_level` | `[S, ...]` | `[level, ...]` |
+| `stark::security::compute_proven_security_level` | `[S, ...]` | `[level, ...]` |
 
-Both verifiers consume their proof data from the advice stack.
+Both verifiers consume Eidos proof data from the advice stack. The VM verifier accepts
+blinded proofs only when `D = TRUE_DIGEST`. The PVM verifier accepts ordinary proofs only.
 
 `D = TRUE_DIGEST` (`[0, 0, 0, 0]`) means the execution left no deferred work,
 so no PVM proof is needed.
@@ -26,17 +28,57 @@ Otherwise, to fully close verification we need to settle `D` or explicitly propa
 
 ## Checking proof security
 
-Both verifiers return the same twelve-field descriptor, in this stack order:
+Both verifiers publish a `SecurityDescriptor` in the advice map under its versioned Eidos
+commitment `S`. Version 2 commits all 32 felts, including the zero padding. The first 24 felts
+form a `ProofParameters` record in STARK transcript order.
 
-```text
-[lookup_pow_bits, num_composed_constraints, max_constraint_degree, num_deep_terms,
- max_message_width, num_lookup_boundary_terms, lookup_fractions_per_row,
- log_max_height, num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits]
+| Felt offsets | Contents |
+| --- | --- |
+| 0–3 | `num_queries`, `query_pow_bits`, `deep_pow_bits`, `folding_pow_bits` |
+| 4–7 | `log_blowup`, `log_final_degree`, `folding_arity`, `explicit_schedule` |
+| 8–11 | `auxiliary_pow_bits`, `composition_pow_bits`, `ood_pow_bits`, `schedule_len` |
+| 12–23 | `schedule_and_slack` |
+| 24–27 | `num_composed_constraints`, `max_constraint_degree`, `num_deep_terms`, `max_message_width` |
+| 28–31 | `num_lookup_boundary_terms`, `lookup_fractions_per_row`, `log_max_height`, `layout` |
+
+The suffix starts with one difficulty per explicit folding round. Blinded proofs append
+`extra_final_coefficients` and `salt_width` in that order, then complete the Eidos block with zeros.
+The recursive verifiers currently support uniform folding only, so `explicit_schedule` and
+`schedule_len` are zero. Ordinary proofs absorb 12 parameter felts. Blinded proofs absorb
+16, including the suffix word `[16, 4, 0, 0]`. The first felt allows 16 extra coefficients
+at the ordinary FRI remainder cap of 128. If folding leaves only 64 ordinary coefficients,
+the verifier allows eight extra coefficients. The second felt specifies four salt elements
+per private commitment leaf at either length.
+
+To inspect the fields directly, pass `[S, dst, ...]` to `stark::security_descriptor::open`.
+Reserve 32 writable felts at an address divisible by eight. The procedure authenticates the
+record against `S` as it writes it. Use the digest returned by a successful verifier invocation.
+
+In Rust, derive the same commitment and advice-map value from a successful native verification.
+For a PVM proof, use the outcome's `precompile_security_parameters()` when present.
+
+```rust,ignore
+use miden_stark::recursive::SecurityDescriptor;
+
+let outcome = verifier.verify(&claim, &proof)?;
+let descriptor = SecurityDescriptor::try_from(outcome.vm_security_parameters())?;
+let entry = (descriptor.commitment(), descriptor.to_elements().to_vec());
 ```
 
-Pass the descriptor unchanged to `compute_conjectured_security_level` or
-`compute_proven_security_level` and check the returned bit count against your required minimum
-security target for each MVM and PVM proof. The proven estimator selects the stronger complete
+Conversion checks compatibility with the recursive verifier. It cannot authenticate
+parameters constructed independently of verification.
+
+Pass the returned `S` directly to the estimator. It authenticates all 32 felts and checks
+the supported layouts, grinding modes, and arithmetic bounds. It relies on the verifier to
+set the FRI geometry, uniform schedule length, extra coefficient count, salt width, and padding.
+A caller-supplied digest alone cannot establish that a proof was verified.
+
+Both estimators accept ordinary proofs (layout 0) and blinded MVM proofs (layout 2).
+For blinded proofs they charge the larger FRI remainder and the extra DEEP batching term.
+The proven estimator also accounts for both openings in the blinded query rates and
+the higher degree of the out-of-domain identity.
+Check the returned bit count against your required minimum security target for each proof.
+The proven estimator selects the stronger complete
 unique- or list-decoding bound, rounded conservatively to whole bits. It retains the hash and
 Fiat-Shamir assumptions, including Eidos pseudorandomness. Because the descriptor omits the
 quotient-chunk count, the MASM estimate conservatively uses the verifier's maximum of eight
@@ -48,8 +90,8 @@ Remember that the weakest proof limits the security of the whole.
 
 ## Example: settle a deferred execution
 
-`proof` is a Miden VM `ExecutionProof` with a nonzero deferred root, and `claim` is its
-`ExecutionClaim`:
+This example uses an `ExecutionProof` named `proof` with an ordinary Eidos VM proof
+and a nonzero deferred root. The corresponding `ExecutionClaim` is named `claim`.
 
 ```rust
 use miden_core_lib::CoreLibrary;
@@ -89,7 +131,7 @@ begin
     procref.vm::verify_proof exec.sys::build_proof_request_key
     adv.push_mapval dropw
     exec.vm::verify_proof
-    # => [security_descriptor(12), D, ...]
+    # => [S, D, ...]
 
     exec.security::compute_conjectured_security_level
     # => [level, D, ...]
@@ -99,7 +141,7 @@ begin
     # Request a proof for the root returned by the MVM verifier.
     exec.pvm::request_proof
     exec.pvm::verify_proof
-    # => [security_descriptor(12), ...]
+    # => [S, ...]
 
     exec.security::compute_conjectured_security_level
     u32lt.MIN_SECURITY_BITS assertz.err="PVM proof security is below the required minimum"

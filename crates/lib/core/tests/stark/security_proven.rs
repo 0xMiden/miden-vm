@@ -2,7 +2,10 @@
 
 use miden_air::vm::{config, security::COMMITMENT_ALIGNMENT};
 use miden_core::proof::HashFunction;
+use miden_stark::recursive::SecurityDescriptor;
 use miden_vm_stark::security;
+
+use crate::{helpers::masm_push_word, support::security::descriptor_entry};
 
 fn vm_parameters(height: u32) -> security::ProofSecurityParameters {
     security::proof_security_parameters(
@@ -15,7 +18,18 @@ fn vm_parameters(height: u32) -> security::ProofSecurityParameters {
     )
 }
 
-fn descriptor(parameters: &security::ProofSecurityParameters) -> [u64; 12] {
+fn blinded_parameters(height: u32) -> security::ProofSecurityParameters {
+    security::ProofSecurityParameters {
+        protocol_params: miden_stark::security::protocol_params(
+            &config::zk_pcs_params(),
+            &config::grinding(),
+        ),
+        ..vm_parameters(height)
+    }
+}
+
+// The arithmetic sweep includes query counts below the recursive verifier's minimum.
+fn raw_estimator_inputs(parameters: &security::ProofSecurityParameters) -> [u64; 12] {
     let protocol = &parameters.protocol_params;
     let air = &parameters.air_shape;
     let lookup = air.lookup.unwrap();
@@ -35,26 +49,25 @@ fn descriptor(parameters: &security::ProofSecurityParameters) -> [u64; 12] {
     ]
 }
 
-fn run_estimator(parameters: &security::ProofSecurityParameters) -> u64 {
-    let source = "
-        use miden::core::stark::security
-        begin
-            exec.security::compute_proven_security_level
-        end
-    ";
-    let (output, _) = build_test!(source, &descriptor(parameters))
-        .execute_for_output()
-        .expect("proven estimator execution failed");
-    output.stack.get_num_elements(1)[0].as_canonical_u64()
-}
-
 /// The deployed preset is list-decoding limited. Reusing the conjectured estimator or selecting
 /// only unique decoding would respectively overstate or lose this 57-bit bound.
 #[test]
 fn deployed_preset_selects_the_complete_list_decoding_bound() {
     let parameters = vm_parameters(20);
     assert_eq!(parameters.proven_security_level(), 57);
-    assert_eq!(run_estimator(&parameters), 57);
+
+    let descriptor = SecurityDescriptor::try_from(&parameters).unwrap();
+    let digest = descriptor.commitment();
+    let source = "
+        use miden::core::stark::security
+        begin
+            exec.security::compute_proven_security_level
+        end
+    ";
+    let mut test = build_test!(source, &<[u64; 4]>::from(digest));
+    test.advice_inputs = test.advice_inputs.with_map([(digest, descriptor.to_elements().to_vec())]);
+    let (output, _) = test.execute_for_output().expect("proven estimator execution failed");
+    assert_eq!(output.stack.get_num_elements(1)[0].as_canonical_u64(), 57);
 }
 
 fn pvm_parameters(height: u32) -> security::ProofSecurityParameters {
@@ -69,18 +82,32 @@ fn pvm_parameters(height: u32) -> security::ProofSecurityParameters {
 
 /// Batch calls into one execution so the matrix checks arithmetic and search boundaries without
 /// recompiling a separate VM program at every cell. Every descriptor comes from a native builder.
-fn run_estimators(parameters: &[security::ProofSecurityParameters]) -> Vec<u64> {
+fn check_estimators(
+    parameters: &[security::ProofSecurityParameters],
+    check_level: impl Fn(&security::ProofSecurityParameters, u64),
+) {
     // Limit each program to stay within the assembler's block size. Collect every cycle count
     // before checking the budget so a regression reports the worst case, not the first one.
     let results: Vec<_> = parameters.chunks(256).flat_map(run_estimator_batch).collect();
-    let (index, &(_, peak)) = results
-        .iter()
-        .enumerate()
-        .max_by_key(|(_, (_, cycles))| cycles)
-        .expect("the matrix must contain cases");
-    println!("proven estimator peak: {peak} cycles for {:?}", parameters[index]);
-    assert!(peak < 2_250, "estimation took {peak} cycles: {:?}", parameters[index]);
-    results.into_iter().map(|(level, _)| level).collect()
+    // Check all bounds even if the separate cycle budget needs attention.
+    assert_eq!(results.len(), parameters.len());
+    for (params, &(level, _)) in parameters.iter().zip(&results) {
+        check_level(params, level);
+    }
+    // Both budgets include opening the 32-felt descriptor. The blinded search also adjusts
+    // the query rate for the expanded dimension and can follow a different probe path.
+    assert!(!results.is_empty());
+    for (blinded, budget) in [(false, 2_350), (true, 2_450)] {
+        if let Some((params, &(_, peak))) = parameters
+            .iter()
+            .zip(&results)
+            .filter(|(params, _)| params.protocol_params.mode.is_blinded() == blinded)
+            .max_by_key(|(_, (_, cycles))| cycles)
+        {
+            println!("proven estimator peak: {peak} cycles for {params:?}");
+            assert!(peak < budget, "estimation took {peak} cycles: {params:?}");
+        }
+    }
 }
 
 fn run_estimator_batch(parameters: &[security::ProofSecurityParameters]) -> Vec<(u64, u64)> {
@@ -90,10 +117,16 @@ fn run_estimator_batch(parameters: &[security::ProofSecurityParameters]) -> Vec<
     use miden_processor::ContextId;
 
     let mut source = String::from("use miden::core::stark::security\nbegin\n");
+    let mut entries = Vec::with_capacity(parameters.len());
     for (index, parameters) in parameters.iter().enumerate() {
-        for value in descriptor(parameters).into_iter().rev() {
-            writeln!(source, "push.{value}").unwrap();
-        }
+        let layout = if parameters.protocol_params.mode.is_blinded() {
+            2
+        } else {
+            0
+        };
+        let (digest, preimage) = descriptor_entry(raw_estimator_inputs(parameters), layout);
+        entries.push((digest, preimage));
+        writeln!(source, "{}", masm_push_word(&digest)).unwrap();
         let address = 3 * index;
         writeln!(source, "clk mem_store.{}", address + 1).unwrap();
         writeln!(source, "exec.security::compute_proven_security_level mem_store.{address}")
@@ -101,9 +134,9 @@ fn run_estimator_batch(parameters: &[security::ProofSecurityParameters]) -> Vec<
         writeln!(source, "clk mem_store.{}", address + 2).unwrap();
     }
     source.push_str("end");
-    let (output, _) = build_test!(source.as_str(), &[])
-        .execute_for_output()
-        .expect("proven estimator matrix execution failed");
+    let mut test = build_test!(source.as_str(), &[]);
+    test.advice_inputs = test.advice_inputs.with_map(entries);
+    let (output, _) = test.execute_for_output().expect("proven estimator matrix execution failed");
     (0..parameters.len())
         .map(|index| {
             let read = |address| {
@@ -129,7 +162,14 @@ fn exhaustive_level(parameters: &security::ProofSecurityParameters) -> u64 {
     let air = &parameters.air_shape;
     let h = parameters.instance_shape.log_max_height;
     let height = (1u64 << h) as f64;
-    let n = air.num_deep_terms.unwrap();
+    let n = air.num_deep_terms.unwrap() + u32::from(protocol.mode.is_blinded());
+    let domain = 8.0 * height;
+    let dimension = if protocol.mode.is_blinded() {
+        9.0 * height / 8.0
+    } else {
+        height
+    };
+    let expanded = dimension + 2.0;
     let cap = i64::from(parameters.conjectured_security_level()) * ONE;
     let batch_pow = i64::from(protocol.deep_pow_bits) * ONE;
     let fold_pow = protocol.folding_grinding.uniform_bits().unwrap() as i64 * ONE;
@@ -137,7 +177,7 @@ fn exhaustive_level(parameters: &security::ProofSecurityParameters) -> u64 {
     let queries = i64::from(protocol.num_queries);
     // The descriptor has no quotient-chunk count; the recursive estimator allows all eight.
     let degree = f64::from(air.max_constraint_degree.max(1));
-    let factor = (degree * (height + 1.0) + height - 1.0).max(9.0 * height + 1.0);
+    let factor = (degree * (expanded - 1.0) + height - 1.0).max(8.0 * height + expanded - 1.0);
     let base =
         125 * ONE - upper_log(f64::from(air.num_composed_constraints)).max(upper_log(factor));
     // List decoding charges the lookup round's Q16 bound its list size, as it does `base`.
@@ -148,22 +188,26 @@ fn exhaustive_level(parameters: &security::ProofSecurityParameters) -> u64 {
         .find(|term| term.label == p3_security::budget::report::LOOKUP_LABEL)
         .map(|term| term.bits as i64)
         .unwrap();
-    let mut best = queries
-        * ((f64::from(h) + 4.0) * ONE as f64 - (9.0 * height + 2.0).log2() * ONE as f64).floor()
-            as i64
-        + query_pow;
+    let alpha_udr = (1.0 + expanded / domain) / 2.0;
+    let mut best = query_pow - queries * upper_log(alpha_udr);
     if n > 1 {
         best =
             best.min(125 * ONE + batch_pow - i64::from(h + 3) * ONE - upper_log(f64::from(n - 1)));
     }
     best = best.min(cap);
+    let rate = if protocol.mode.is_blinded() {
+        expanded / domain
+    } else {
+        height / domain
+    };
     for m in 3..=1000.min((1usize << h) / 2) {
         let u = (2 * m + 1) as f64;
         let list = upper_log(u) + ONE / 2;
         let d = ((2.0 * f64::from(h) + 6.0 + 3.0 * u.log2() - (height - 1.0).log2()) * ONE as f64)
             .ceil() as i64;
-        let rate = ((1.5 - (1.0 + 1.0 / (2 * m) as f64).log2()) * ONE as f64).floor() as i64;
-        let mut candidate = (queries * rate + query_pow).min(base.min(lookup) - list).min(cap);
+        let alpha_ldr = rate.sqrt() * (1.0 + 1.0 / (2 * m) as f64);
+        let query = query_pow - queries * upper_log(alpha_ldr);
+        let mut candidate = query.min(base.min(lookup) - list).min(cap);
         if n > 1 {
             candidate = candidate.min(
                 125 * ONE + batch_pow + (3.0f64.log2() * ONE as f64).floor() as i64
@@ -180,8 +224,8 @@ fn exhaustive_level(parameters: &security::ProofSecurityParameters) -> u64 {
 }
 
 /// Covers no, partial, and full folding (h=6/7, 8, 16), every fixed LDR endpoint (h=6..=11),
-/// and the largest domain (h=29) across all query counts and grinding extremes. Each result must
-/// be conservative and within one bit of native.
+/// and the largest ordinary and blinded domains across all query counts and grinding extremes.
+/// Each result must be conservative and within one bit of native.
 #[test]
 fn deployed_shapes_are_conservative_and_track_exhaustive_search() {
     let mut cases = Vec::new();
@@ -195,6 +239,15 @@ fn deployed_shapes_are_conservative_and_track_exhaustive_search() {
         vm_parameters(16),
         vm_parameters(20),
         vm_parameters(29),
+        blinded_parameters(6),
+        blinded_parameters(7),
+        blinded_parameters(8),
+        blinded_parameters(9),
+        blinded_parameters(10),
+        blinded_parameters(11),
+        blinded_parameters(16),
+        blinded_parameters(17),
+        blinded_parameters(28),
         pvm_parameters(16),
         pvm_parameters(20),
         pvm_parameters(29),
@@ -213,7 +266,7 @@ fn deployed_shapes_are_conservative_and_track_exhaustive_search() {
             }
         }
     }
-    for (parameters, actual) in cases.iter().zip(run_estimators(&cases)) {
+    check_estimators(&cases, |parameters, actual| {
         let native = u64::from(parameters.proven_security_level());
         let exhaustive = exhaustive_level(parameters);
         assert!(actual <= native, "overstated native {native}: actual {actual}, {parameters:?}");
@@ -226,22 +279,30 @@ fn deployed_shapes_are_conservative_and_track_exhaustive_search() {
             exhaustive - actual <= 1,
             "missed exhaustive {exhaustive}: {actual}, {parameters:?}"
         );
-    }
+    });
 }
 
-/// n=1 removes the batching challenge, while low-degree descriptors can lose additional bits
-/// because the descriptor omits the quotient-chunk count. Conservatism still applies there.
+/// One raw term removes ordinary batching but still requires batching the blinded mask.
+/// At the opposite extreme the mask takes the count past the raw limit of 8192.
 #[test]
-fn envelope_without_batching_remains_conservative() {
+fn envelope_at_batching_boundaries_remains_conservative() {
     let mut cases = Vec::new();
-    for h in [6, 7, 8, 29] {
+    for (base, terms) in [
+        (vm_parameters(6), 1),
+        (vm_parameters(7), 1),
+        (vm_parameters(8), 1),
+        (vm_parameters(29), 1),
+        (blinded_parameters(6), 1),
+        (blinded_parameters(8), 1),
+        (blinded_parameters(28), 8192),
+    ] {
         for degree in [0, 1, 7, 8, 9] {
-            let mut parameters = vm_parameters(h);
+            let mut parameters = base;
             parameters.air_shape.num_composed_constraints = 1;
             parameters.air_shape.max_constraint_degree = degree;
             parameters.air_shape.num_quotient_chunks =
                 degree.saturating_sub(1).max(1).next_power_of_two();
-            parameters.air_shape.num_deep_terms = Some(1);
+            parameters.air_shape.num_deep_terms = Some(terms);
             parameters.air_shape.lookup = Some(security::LookupShape {
                 fractions_per_row: 1,
                 max_message_width: 255,
@@ -255,11 +316,11 @@ fn envelope_without_batching_remains_conservative() {
             cases.push(parameters);
         }
     }
-    for (parameters, actual) in cases.iter().zip(run_estimators(&cases)) {
+    check_estimators(&cases, |parameters, actual| {
         assert!(actual <= u64::from(parameters.proven_security_level()), "{parameters:?}");
         let exhaustive = exhaustive_level(parameters);
         assert!(actual <= exhaustive && exhaustive - actual <= 1, "{parameters:?}");
-    }
+    });
 }
 
 /// The largest accepted lookup coefficient and boundary correction leave the least room for
@@ -278,9 +339,9 @@ fn list_scaled_lookup_stays_in_range_at_the_envelope_corner() {
             parameters
         })
         .collect();
-    for (parameters, actual) in cases.iter().zip(run_estimators(&cases)) {
+    check_estimators(&cases, |parameters, actual| {
         assert!(actual <= u64::from(parameters.proven_security_level()), "{parameters:?}");
         let exhaustive = exhaustive_level(parameters);
         assert!(actual <= exhaustive && exhaustive - actual <= 1, "{parameters:?}");
-    }
+    });
 }

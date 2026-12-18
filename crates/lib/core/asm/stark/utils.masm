@@ -1,15 +1,18 @@
 use {
-    DEEP_POW_BITS_PTR,
-    FOLDING_POW_BITS_PTR,
+    AUXILIARY_POW_BITS_PTR,
+    FRI_FOLD_ARITY,
     HOOK_COMPUTE_DEEP_COMPOSITION_POLYNOMIAL_QUERIES_PTR,
     HOOK_EXECUTE_CONSTRAINT_EVALUATION_CHECK_PTR,
     HOOK_OBSERVE_AUX_TRACE_PTR,
     HOOK_PROCESS_PUBLIC_INPUTS_PTR,
     HOOK_PROCESS_ROW_OOD_EVALUATIONS_PTR,
-    NUM_QUERIES_PTR,
+    LOG_BLOWUP_FACTOR,
+    LOG_BLOWUP_PTR,
+    LOG_FINAL_DEGREE,
     NUM_QUERIES_MAX,
-    QUERY_POW_BITS_PTR,
+    PROOF_PARAMETERS_PTR,
     ROOT_UNITY,
+    SCHEDULE_AND_SLACK_PTR,
 } from miden::core::stark::constants
 use miden::core::stark::types
 
@@ -17,17 +20,29 @@ use miden::core::stark::types
 # also define the domain over which its returned descriptor may be passed to the common estimator.
 const NUM_QUERIES_MIN = 7
 const POW_BITS_MAX = 31
+const LOOKUP_POW_BITS = 0
 
-#! Loads the proof's security parameters from advice into the generic verifier context.
+#! Initializes the descriptor's `ProofParameters` in transcript order for uniform FRI grinding.
+#! The VM wrapper writes the extra coefficient count and salt width after validating the layout tag.
 #!
 #! Advice order: [num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits].
 #! Inputs:  [...]
 #! Outputs: [...]
 pub proc load_security_params()
-    adv_push mem_store.NUM_QUERIES_PTR
-    adv_push mem_store.QUERY_POW_BITS_PTR
-    adv_push mem_store.DEEP_POW_BITS_PTR
-    adv_push mem_store.FOLDING_POW_BITS_PTR
+    # The verifier fixes the geometry and the explicit-schedule flag.
+    push.0.FRI_FOLD_ARITY.LOG_FINAL_DEGREE.LOG_BLOWUP_FACTOR
+    mem_storew_le.LOG_BLOWUP_PTR
+    adv_loadw mem_storew_le.PROOF_PARAMETERS_PTR dropw
+
+    # Clear all twelve extension cells, including the padding covered by the commitment.
+    padw
+    mem_storew_le.SCHEDULE_AND_SLACK_PTR
+    push.SCHEDULE_AND_SLACK_PTR add.4 mem_storew_le
+    push.SCHEDULE_AND_SLACK_PTR add.8 mem_storew_le
+
+    # [auxiliary difficulty, composition difficulty, OOD difficulty, schedule length]
+    drop push.LOOKUP_POW_BITS
+    mem_storew_le.AUXILIARY_POW_BITS_PTR dropw
 end
 
 #! Compute the LDE domain generator from the log2 of its size.
@@ -75,18 +90,15 @@ end
 #! Output: [...]
 pub proc validate_inputs()
     # The query upper bound is a soft restriction imposed by the current verifier memory layout.
-    mem_load.NUM_QUERIES_PTR
+    padw mem_loadw_le.PROOF_PARAMETERS_PTR u32assertw
     dup u32lte.NUM_QUERIES_MAX assert.err="num_queries must be at most 150"
     u32gte.NUM_QUERIES_MIN assert.err="num_queries must be at least 7"
 
     # PoW bit counts must fit in the verifier's u32 bit masking.
-    mem_load.QUERY_POW_BITS_PTR
     u32lte.POW_BITS_MAX assert.err="query_pow_bits must be less than 32"
 
-    mem_load.DEEP_POW_BITS_PTR
     u32lte.POW_BITS_MAX assert.err="deep_pow_bits must be less than 32"
 
-    mem_load.FOLDING_POW_BITS_PTR
     u32lte.POW_BITS_MAX assert.err="folding_pow_bits must be less than 32"
 end
 

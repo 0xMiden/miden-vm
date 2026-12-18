@@ -6,6 +6,9 @@ use crate::{MemoryError, ProcessorError, operation::OperationError};
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error, Diagnostic)]
 pub enum TraceGenerationError {
+    /// The trace dimensions or their prover allocation estimate exceed supported limits.
+    #[error("prover memory estimate exceeds supported trace dimensions")]
+    ProverMemoryEstimateOverflow,
     #[error("trace length exceeded the maximum of {0} rows")]
     TraceLenExceeded(usize),
     #[error(

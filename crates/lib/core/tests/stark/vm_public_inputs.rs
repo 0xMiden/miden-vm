@@ -9,25 +9,19 @@ use miden_core::{
     field::{BasedVectorSpace, Field, PrimeCharacteristicRing, QuadFelt},
     program::{KernelDescriptor, NUM_CLAIM_ELEMENTS},
 };
-use miden_stark::{Preprocessed, StarkConfig, air::Statement};
+use miden_stark::{Preprocessed, StarkConfig};
 use miden_vm_stark::setup::config::eidos_config;
 use p3_challenger::{CanObserve, FieldChallenger};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use rstest::rstest;
 
-use super::{AND8_LOOKUP_LOG_HEIGHT, COPY_ADVICE_TO_MEM, vm_layout_const};
+use super::{AND8_LOOKUP_LOG_HEIGHT, COPY_ADVICE_TO_MEM, vm_layout_const, vm_security_header};
 use crate::helpers::{read_memory_felt, read_memory_word, stark_constant};
 
 fn and8_preprocessed_commitment() -> [Felt; WORD_SIZE] {
     let config = eidos_config(config::pcs_params(), config::grinding(), config::RELATION_DIGEST);
-    let statement = Statement::<Felt, QuadFelt, MidenMultiAir>::new(
-        MidenMultiAir::new(),
-        vec![(0, vec![Felt::ZERO; miden_air::vm::NUM_PUBLIC_VALUES])],
-        vec![],
-    )
-    .expect("zero public inputs satisfy the Miden statement shape");
-    let commitment: [u64; WORD_SIZE] = Preprocessed::build(&statement, &config)
+    let commitment: [u64; WORD_SIZE] = Preprocessed::build(&MidenMultiAir::new(), &config)
         .expect("the Miden relation declares the AND8 preprocessed table")
         .commitment()
         .into();
@@ -35,14 +29,19 @@ fn and8_preprocessed_commitment() -> [Felt; WORD_SIZE] {
 }
 
 /// Step-I transcript parity: the MASM Fiat-Shamir schedule (relation digest + PCS params via
-/// `init_seed`, preprocessed commitment, `[CLAIM_HASH | D]`, AIR shape as five single felts,
+/// `init_seed`, preprocessed commitment, `[CLAIM_HASH | D]`, AIR count and original log heights,
 /// main-trace commitment) squeezes the same word as the Rust Eidos challenger fed the identical
 /// observation stream.
-#[test]
-fn public_input_transcript_matches_rust_challenger() {
+#[rstest]
+#[case::ordinary([10, 11, 12], false)]
+#[case::blinded_and8_tallest([10, 11, 12], true)]
+#[case::blinded_chiplets_tallest([10, 18, 12], true)]
+fn public_input_transcript_matches_rust_challenger(
+    #[case] log_heights: [u64; MIDEN_AIR_COUNT - 1],
+    #[case] blinded: bool,
+) {
     const SQUEEZED_WORD_PTR: u32 = 1000;
 
-    let log_heights = [10_u64, 11, 12];
     let seed = [1_u8; 32];
     let mut rng = ChaCha20Rng::from_seed(seed);
 
@@ -50,34 +49,33 @@ fn public_input_transcript_matches_rust_challenger() {
     // staged for `stage_boundary_inputs`/`load_public_inputs` to read.
     let claim: [u64; NUM_CLAIM_ELEMENTS] = array::from_fn(|_| rng.next_u32() as u64);
     let claim_hash: [u64; WORD_SIZE] = array::from_fn(|_| rng.next_u32() as u64);
-    let deferred_root: [u64; WORD_SIZE] = array::from_fn(|_| rng.next_u32() as u64);
+    let (params, layout, deferred_root) = if blinded {
+        (config::zk_pcs_params(), 2, [0; WORD_SIZE])
+    } else {
+        (config::pcs_params(), 0, array::from_fn(|_| rng.next_u32() as u64))
+    };
     let main_trace_commitment: [u64; WORD_SIZE] = array::from_fn(|_| rng.next_u32() as u64);
 
-    let mut advice_stack = log_heights.to_vec();
+    let mut advice_stack = vm_security_header(params, layout);
+    advice_stack.extend(log_heights);
     advice_stack.extend_from_slice(&claim);
     advice_stack.extend_from_slice(&deferred_root);
     advice_stack.extend_from_slice(&main_trace_commitment);
 
-    let params = config::pcs_params();
-    let grinding = config::grinding();
     let source = format!(
         "
         use miden::core::sys::vm
-        use {{
-            DEEP_POW_BITS_PTR, FOLDING_POW_BITS_PTR, MAIN_TRACE_COM_PTR, NUM_QUERIES_PTR,
-            QUERY_POW_BITS_PTR
-        }} from miden::core::stark::constants
+        use {{MAIN_TRACE_COM_PTR}} from miden::core::stark::constants
         use miden::core::stark::random_coin
+        use miden::core::stark::utils
         use {{CLAIM_COMMITMENT_PTR, CLAIM_PTR}} from miden::core::sys::vm::layout
         use miden::core::sys::vm::public_inputs
 
         {COPY_ADVICE_TO_MEM}
 
         begin
-            push.{num_queries} mem_store.NUM_QUERIES_PTR
-            push.{query_pow_bits} mem_store.QUERY_POW_BITS_PTR
-            push.{deep_pow_bits} mem_store.DEEP_POW_BITS_PTR
-            push.{folding_pow_bits} mem_store.FOLDING_POW_BITS_PTR
+            exec.utils::load_security_params
+            exec.vm::load_proof_layout
             exec.vm::load_air_context
 
             # Stage the claim region and commitment the way `vm::verify_proof` leaves them.
@@ -89,19 +87,16 @@ fn public_input_transcript_matches_rust_challenger() {
             exec.random_coin::init_seed
             exec.public_inputs::process_public_inputs
 
-            # Main-trace commitment, then squeeze (the squeeze flushes the buffered stream).
+            # The main commitment crosses a block boundary only in the ordinary layout.
             padw adv_loadw
             mem_storew_le.MAIN_TRACE_COM_PTR
-            exec.random_coin::observe_word
-            exec.random_coin::eidos_squeeze_word
+            exec.random_coin::observe_word_and_flush_buffer
+            repeat.4 exec.random_coin::sample_felt end
+            reversew
             push.{SQUEEZED_WORD_PTR} mem_storew_le
             dropw
         end
         ",
-        num_queries = params.num_queries(),
-        query_pow_bits = grinding.pcs().query(),
-        deep_pow_bits = grinding.pcs().deep(),
-        folding_pow_bits = grinding.pcs().folding().uniform_bits().expect("uniform FRI grinding"),
         ch0 = claim_hash[0],
         ch1 = claim_hash[1],
         ch2 = claim_hash[2],
@@ -121,11 +116,10 @@ fn public_input_transcript_matches_rust_challenger() {
         challenger.observe(Felt::new_unchecked(element));
     }
     challenger.observe(Felt::new_unchecked(MIDEN_AIR_COUNT as u64));
-    for log_height in
-        [log_heights[0], log_heights[1], log_heights[2], AND8_LOOKUP_LOG_HEIGHT as u64]
-    {
+    for log_height in log_heights {
         challenger.observe(Felt::new_unchecked(log_height));
     }
+    challenger.observe(Felt::from_u8(AND8_LOOKUP_LOG_HEIGHT));
     for &element in &main_trace_commitment {
         challenger.observe(Felt::new_unchecked(element));
     }
@@ -149,20 +143,15 @@ fn eidos_init_seed_matches_rust_challenger() {
     const SQUEEZED_WORD_PTR: u32 = 1000;
 
     let params = config::pcs_params();
-    let grinding = config::grinding();
     let source = format!(
         "
         use miden::core::sys::vm
-        use {{
-            DEEP_POW_BITS_PTR, FOLDING_POW_BITS_PTR, NUM_QUERIES_PTR, QUERY_POW_BITS_PTR
-        }} from miden::core::stark::constants
         use miden::core::stark::random_coin
+        use miden::core::stark::utils
 
         begin
-            push.{num_queries} mem_store.NUM_QUERIES_PTR
-            push.{query_pow_bits} mem_store.QUERY_POW_BITS_PTR
-            push.{deep_pow_bits} mem_store.DEEP_POW_BITS_PTR
-            push.{folding_pow_bits} mem_store.FOLDING_POW_BITS_PTR
+            exec.utils::load_security_params
+            exec.vm::load_proof_layout
             exec.vm::load_air_context
             exec.random_coin::init_seed
             exec.random_coin::eidos_squeeze_word
@@ -170,14 +159,11 @@ fn eidos_init_seed_matches_rust_challenger() {
             dropw
         end
         ",
-        num_queries = params.num_queries(),
-        query_pow_bits = grinding.pcs().query(),
-        deep_pow_bits = grinding.pcs().deep(),
-        folding_pow_bits = grinding.pcs().folding().uniform_bits().expect("uniform FRI grinding"),
     );
 
-    let shape = [10_u64, 11, 12];
-    let test = build_test!(source.as_str(), &[], &shape);
+    let mut advice = vm_security_header(params, 0);
+    advice.extend([10, 11, 12]);
+    let test = build_test!(source.as_str(), &[], &advice);
     let (output, _host) = test.execute_for_output().expect("execution failed");
 
     let config = eidos_config(params, config::grinding(), config::RELATION_DIGEST);
@@ -261,7 +247,7 @@ fn boundary_inputs_and_outer_logup_boundary(#[case] num_kernel_procedures: usize
             .into_elements()
             .map(|felt| felt.as_canonical_u64());
 
-    let mut advice_stack = Vec::new();
+    let mut advice_stack = vm_security_header(config::pcs_params(), 0);
     advice_stack.extend_from_slice(&kernel_digest_felts);
     advice_stack.extend_from_slice(&program_digest);
     advice_stack.extend(expected_kernel_h.iter().map(Felt::as_canonical_u64));
@@ -275,7 +261,9 @@ fn boundary_inputs_and_outer_logup_boundary(#[case] num_kernel_procedures: usize
     let source = format!(
         "
         use miden::core::stark::random_coin
+        use miden::core::stark::utils
         use {{LOG_TRACE_LENGTH_PTR, RELATION_DIGEST_PTR}} from miden::core::stark::constants
+        use miden::core::sys::vm
         use miden::core::sys::vm::layout
         use {{
             CLAIM_COMMITMENT_PTR, CLAIM_PTR, KERNEL_WITNESS_PTR, NUM_KERNEL_PROCEDURES_PTR
@@ -286,6 +274,8 @@ fn boundary_inputs_and_outer_logup_boundary(#[case] num_kernel_procedures: usize
 
         begin
             # Initial stack: [num_kernel_procedures].
+            exec.utils::load_security_params
+            exec.vm::load_proof_layout
 
             # Copy kernel digests (4·num_kernel_procedures felts) from advice into the witness
             # region. Build [dst=KERNEL_WITNESS_PTR, count=4N].

@@ -242,9 +242,7 @@ mod word;
 
 mod stark;
 
-// These procedures consume/produce independent felts even though their semantic fields are
-// narrower. Check the exported Fast ABI, which uses physical layout instead of canonical
-// flattening.
+// The Fast ABI passes descriptors by pointer and digests by value.
 #[test]
 fn verifier_signatures_match_operand_stack_layout() {
     use miden_assembly::ast::types::Type;
@@ -254,11 +252,13 @@ fn verifier_signatures_match_operand_stack_layout() {
     let core_lib = CoreLibrary::default();
     let package = core_lib.package();
     for (path, inputs, outputs) in [
-        ("::miden::core::stark::verifier::verify", 20, 4),
-        ("::miden::core::stark::security::compute_conjectured_security_level", 12, 1),
-        ("::miden::core::stark::security::compute_proven_security_level", 12, 1),
-        ("::miden::core::sys::vm::verify_proof", 4, 16),
-        ("::miden::core::sys::pvm::verify_proof", 4, 12),
+        ("::miden::core::stark::verifier::verify", 20, 0),
+        ("::miden::core::stark::security_descriptor::commit", 1, 4),
+        ("::miden::core::stark::security_descriptor::open", 5, 0),
+        ("::miden::core::stark::security::compute_conjectured_security_level", 4, 1),
+        ("::miden::core::stark::security::compute_proven_security_level", 4, 1),
+        ("::miden::core::sys::vm::verify_proof", 4, 8),
+        ("::miden::core::sys::pvm::verify_proof", 4, 4),
     ] {
         let Some(PackageExport::Procedure(export)) = package.manifest.get_export(path) else {
             panic!("missing procedure: {path}");
@@ -276,8 +276,8 @@ fn verifier_signatures_match_operand_stack_layout() {
         );
     }
 
-    // Total arity alone would miss padding moved to the end of a record.
-    for (name, field_count) in [("StackProofParameters", 4), ("StackSecurityDescriptor", 9)] {
+    // The exported type layout uses bytes. MASM addresses and the transcript count felts.
+    let check_record = |name: &str, felts: usize, fields: &[(&str, u32)]| {
         let path = format!("::miden::core::stark::types::{name}");
         let Some(PackageExport::Type(export)) = package.manifest.get_export(path.as_str()) else {
             panic!("missing type: {path}");
@@ -285,15 +285,62 @@ fn verifier_signatures_match_operand_stack_layout() {
         let Type::Struct(record) = &export.ty else {
             panic!("expected struct: {path}");
         };
-        let offsets: Vec<_> = record
-            .get()
-            .fields()
-            .iter()
-            .filter(|field| !field.name.as_deref().unwrap().ends_with("_padding"))
-            .map(|field| field.offset)
-            .collect();
-        assert_eq!(offsets, (0..field_count).map(|index| index * 4).collect::<Vec<_>>(), "{path}");
-    }
+        assert_eq!(export.ty.min_alignment(), 32, "{path}");
+        assert_eq!(export.ty.size_in_felts(), felts, "{path}");
+        let record = record.get();
+        assert_eq!(record.len(), fields.len(), "{path}");
+        for (field, &(name, offset)) in record.fields().iter().zip(fields) {
+            assert_eq!(field.name.as_deref(), Some(name), "{path}");
+            assert_eq!(field.offset, offset * 4, "{path}.{name}");
+            if !matches!(name, "params" | "schedule_and_slack") {
+                assert_eq!(field.ty, Type::U32, "{path}.{name}");
+            }
+        }
+        record
+    };
+    let params = check_record(
+        "ProofParameters",
+        24,
+        &[
+            ("num_queries", 0),
+            ("query_pow_bits", 1),
+            ("deep_pow_bits", 2),
+            ("folding_pow_bits", 3),
+            ("log_blowup", 4),
+            ("log_final_degree", 5),
+            ("folding_arity", 6),
+            ("explicit_schedule", 7),
+            ("auxiliary_pow_bits", 8),
+            ("composition_pow_bits", 9),
+            ("ood_pow_bits", 10),
+            ("schedule_len", 11),
+            ("schedule_and_slack", 12),
+        ],
+    );
+    let Type::Array(tail) = &params.get(12).ty else {
+        panic!("expected a schedule and slack array");
+    };
+    assert_eq!(tail.len(), 12);
+    assert_eq!(tail.element_type(), &Type::U32);
+    let descriptor = check_record(
+        "SecurityDescriptor",
+        32,
+        &[
+            ("params", 0),
+            ("num_composed_constraints", 24),
+            ("max_constraint_degree", 25),
+            ("num_deep_terms", 26),
+            ("max_message_width", 27),
+            ("num_lookup_boundary_terms", 28),
+            ("lookup_fractions_per_row", 29),
+            ("log_max_height", 30),
+            ("layout", 31),
+        ],
+    );
+    let Type::Struct(embedded) = &descriptor.get(0).ty else {
+        panic!("expected embedded proof parameters");
+    };
+    assert_eq!(embedded.get(), params);
 
     let Some(PackageExport::Type(export)) = package
         .manifest

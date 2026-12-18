@@ -1,0 +1,34 @@
+use miden::core::crypto::hashes::eidos
+use miden::core::stark::types
+
+const NUM_ELEMENTS = 32
+# Eidos::init_chaining_word(SECURITY_DESCRIPTOR = 0x01000e02, 32).
+const DESCRIPTOR_INIT_CV = [13503953893964385794, 11912009168875159584, 11170449401267093504, 6620516959492505600]
+
+#! Commits the complete 32-felt security descriptor at the eight-felt-aligned address `src`.
+#! Publishes those same felts in the advice map under the returned Eidos digest. The caller
+#! must initialize the entire record, including the unused cells of the parameter suffix.
+pub proc commit(src: ptr<types::SecurityDescriptor>) -> types::Digest
+    dup push.DESCRIPTOR_INIT_CV padw padw
+    repeat.4 mem_stream compress end
+    exec.eidos::digest
+    # => [DIGEST, end, src, ...]
+    movup.5 movdn.4
+    adv.insert_mem
+    # => [DIGEST, src, end, ...]
+    movup.4 drop movup.4 drop
+end
+
+#! Opens the verifier's descriptor commitment into 32 felts at the eight-felt-aligned address
+#! `dst`. Checks the advice-map entry's length and hashes the record as it is written.
+#! The descriptor is authenticated only after this procedure returns successfully.
+pub proc open(commitment: types::Digest, dst: ptr<types::SecurityDescriptor>)
+    adv.push_mapvaln adv_push
+    eq.NUM_ELEMENTS assert.err="invalid security descriptor length"
+    movup.4 push.DESCRIPTOR_INIT_CV padw padw
+    repeat.4 adv_pipe compress end
+    exec.eidos::digest
+    # => [DIGEST, end, commitment, ...]
+    movup.4 drop
+    assert_eqw.err="security descriptor commitment mismatch"
+end
