@@ -24,7 +24,7 @@ use crate::{
             Challenger, Felt, Lmcs as BaseLmcs, QuadFelt, TestDigest, TestTranscriptData,
             prover_channel, random_lde_matrix, test_challenger, test_lmcs, verifier_channel,
         },
-        params::{FRI_FOLD_ARITY_2, FRI_FOLD_ARITY_4, FRI_FOLD_ARITY_8},
+        params::{FRI_FOLD_ARITY_2, FRI_FOLD_ARITY_4, FRI_FOLD_ARITY_8, blinded_mode},
     },
     transcript::VerifierTranscript,
 };
@@ -152,7 +152,7 @@ fn run_roundtrip_case(case: &FriRoundtripCase, seed: u64) -> Result<(), FriError
     let lmcs = test_lmcs();
 
     let params = FriParams {
-        extra_final_coefficients: 0,
+        mode: ProofMode::Clear,
         fold: case.fold,
         log_final_degree: case.log_final_degree,
     };
@@ -219,7 +219,7 @@ fn extra_coefficients_roundtrip_non_power_of_two_final_lengths() {
     let lmcs = test_lmcs();
     let pcs = crate::pcs::PcsParams::new(3, 2, 7, 3)
         .unwrap()
-        .with_extra_final_coefficients(9)
+        .with_mode(blinded_mode(9))
         .unwrap();
     let folding = FoldingGrinding::uniform(0);
     for (log_rows, expected) in [(8, 69), (9, 137)] {
@@ -264,7 +264,7 @@ fn test_fri_verify_wrong_eval() {
     let log_final_degree: u8 = 2;
 
     let params = FriParams {
-        extra_final_coefficients: 0,
+        mode: ProofMode::Clear,
         fold: FRI_FOLD_ARITY_2,
         log_final_degree,
     };
@@ -322,7 +322,7 @@ fn test_fri_verify_wrong_beta() {
     let log_final_degree: u8 = 2;
 
     let params = FriParams {
-        extra_final_coefficients: 0,
+        mode: ProofMode::Clear,
         fold: FRI_FOLD_ARITY_2,
         log_final_degree,
     };
@@ -396,7 +396,7 @@ fn test_fri_zero_rounds_final_poly_only() {
     let log_final_degree: u8 = log_poly_degree; // final degree >= domain size => zero rounds
 
     let params = FriParams {
-        extra_final_coefficients: 0,
+        mode: ProofMode::Clear,
         fold: FRI_FOLD_ARITY_2,
         log_final_degree,
     };
@@ -451,7 +451,7 @@ fn test_final_polynomial_correctness() {
     let log_final_degree: u8 = 3;
 
     let params = FriParams {
-        extra_final_coefficients: 0,
+        mode: ProofMode::Clear,
         fold: FRI_FOLD_ARITY_2,
         log_final_degree,
     };

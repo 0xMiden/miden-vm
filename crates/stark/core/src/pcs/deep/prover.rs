@@ -95,7 +95,7 @@ impl<EF> DeepPoly<EF> {
         let quotient = PointQuotients::new(FieldArray::from(eval_points), &coset_points);
         // When a generic PCS caller supplies only the LDE, extra coefficients
         // need a doubled interpolation prefix to avoid aliasing.
-        let extended = pcs.extra_final_coefficients() != 0;
+        let extended = pcs.mode().is_blinded();
         let high = tails.filter(|_| extended).unwrap_or_default();
         let extra = u8::from(extended && high.is_empty());
         let evals =

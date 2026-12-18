@@ -66,9 +66,11 @@ shows how block extraction works for the VM AIRs.
 
 ## Proving modes
 
-Call `miden_stark::prove(&config, witness, setup, challenger)` for an ordinary
-proof with no extra final coefficients. For a blinded proof, set a positive count with
-`PcsParams::with_extra_final_coefficients` and a nonzero salt width, then call
+`PcsParams::new` selects `ProofMode::Clear`. Call
+`miden_stark::prove(&config, witness, setup, challenger)` for an ordinary proof.
+For a blinded proof, use `PcsParams::with_mode` with
+`ProofMode::Blinded { extra_final_coefficients }`, where the count is a `NonZeroU32`.
+Configure a nonzero salt width on the LMCS, then call
 `miden_stark::prove_zk(&config, witness, setup, challenger, &mut rng)`. The prover derives the
 per-column mask budget from the configured query count and the extension degree.
 It uses the original trace matrices to construct auxiliary rows in both modes.

@@ -19,6 +19,7 @@ use p3_security::{
 };
 
 use crate::{
+    ProofMode,
     grinding::{FoldingGrinding, GrindingSchedule},
     pcs::{PcsParams, fri::FriParams},
 };
@@ -32,9 +33,8 @@ pub struct ProtocolParams {
     pub log_folding_arity: u32,
     /// Log2 of the ordinary final polynomial coefficient cap.
     pub log_final_degree: u32,
-    /// Extra coefficients at the full cap. A shorter remainder scales this count down,
-    /// rounding up to the next whole coefficient.
-    pub extra_final_coefficients: u32,
+    /// Proof mode and, for blinded proofs, the extra count at the full FRI cap.
+    pub mode: ProofMode,
     /// Number of FRI query repetitions.
     pub num_queries: u32,
     /// Grinding before sampling query positions.
@@ -52,11 +52,6 @@ pub struct ProtocolParams {
 }
 
 impl ProtocolParams {
-    /// The verified layout is blinded exactly when the PCS extends the FRI remainder cap.
-    pub const fn is_blinded(&self) -> bool {
-        self.extra_final_coefficients != 0
-    }
-
     /// Encodes the protocol parameters in Fiat-Shamir order for every Miden challenger.
     ///
     /// The twelve-felt header binds the PCS geometry and grinding settings. An explicit
@@ -85,8 +80,8 @@ impl ProtocolParams {
             Felt::from_u32(entries.len() as u32),
         ];
         let mut suffix = [Felt::ZERO; BLOCK_LEN];
-        let suffix_len = if self.is_blinded() {
-            suffix[0] = Felt::from_u32(self.extra_final_coefficients);
+        let suffix_len = if let ProofMode::Blinded { extra_final_coefficients } = self.mode {
+            suffix[0] = Felt::from_u32(extra_final_coefficients.get());
             BLOCK_LEN - (header.len() + entries.len()) % BLOCK_LEN
         } else {
             0
@@ -101,7 +96,7 @@ impl ProtocolParams {
         FriParams::new(
             self.log_folding_arity.try_into().ok()?,
             self.log_final_degree.try_into().ok()?,
-            self.extra_final_coefficients,
+            self.mode,
         )
         .ok()
     }
@@ -284,7 +279,7 @@ pub fn security_report_with_hash(
     };
     let budget = params.budget_params(params.folding_grinding.bits(0).unwrap_or(0) as u32);
     let mut air = *air;
-    if params.is_blinded() {
+    if params.mode.is_blinded() {
         // S = R + gamma * d introduces one further degree-one batching challenge.
         air.num_deep_terms = air.num_deep_terms.map(|n| n + 1);
     }
@@ -295,7 +290,7 @@ pub fn security_report_with_hash(
     // Enlarging polynomial capacity from H to K increases the first term by at most
     // d(K - H) and the second by K - H (the selector and vanishing degrees still use H).
     // Both therefore grow by at most K/H. Round up the loss in bits.
-    let (ood_loss, per_query) = if !params.is_blinded() || cap == 0 {
+    let (ood_loss, per_query) = if !params.mode.is_blinded() || cap == 0 {
         (0, fixed::bits_per_query(params.log_blowup, instance.field_bits))
     } else {
         let log_rows = instance.log_max_height;
@@ -404,7 +399,7 @@ pub fn protocol_params(params: &PcsParams, grinding: &GrindingSchedule) -> Proto
         log_blowup: u32::from(params.log_blowup()),
         log_folding_arity: u32::from(params.log_folding_arity()),
         log_final_degree: u32::from(params.log_final_degree()),
-        extra_final_coefficients: params.extra_final_coefficients(),
+        mode: params.mode(),
         num_queries: params.num_queries,
         query_pow_bits: pcs.query() as u32,
         lookup_pow_bits: grinding.auxiliary() as u32,
@@ -534,7 +529,7 @@ impl ProofSecurityParameters {
         // Substitute K + b for UDR and DEEP-ALI only. This gives the identity degree bound
         // max(d(K + b - 1) + H - 1, chunks * H + K + b - 1), retaining the original selectors.
         let base_air = air;
-        let blinded_rate = if self.protocol_params.is_blinded() {
+        let blinded_rate = if self.protocol_params.mode.is_blinded() {
             let Some(k) = self.protocol_params.coefficient_bound(log_height) else {
                 return ProvenSecurityReport::zero();
             };
@@ -661,7 +656,7 @@ impl ProofSecurityParameters {
             // conservatively bounds the sum of the two independent challenges' curve degrees.
             // The independent scale in mask + scale * DEEP adds one more degree.
             num_batched_functions: self.air_shape.num_deep_terms.unwrap_or(1) as usize
-                + usize::from(params.is_blinded()),
+                + usize::from(params.mode.is_blinded()),
         };
         let air = StarkAirParams {
             num_constraints: self.air_shape.num_composed_constraints as usize,
@@ -770,7 +765,7 @@ mod tests {
     use alloc::vec;
 
     use super::*;
-    use crate::grinding::PcsGrinding;
+    use crate::{grinding::PcsGrinding, testing::params::blinded_mode};
 
     fn parameters() -> ProofSecurityParameters {
         ProofSecurityParameters {
@@ -809,8 +804,8 @@ mod tests {
     #[test]
     fn protocol_elements_bind_long_schedules_and_the_full_cap_count() {
         let pcs = PcsParams::new(3, 2, 7, 29).unwrap();
-        let first = pcs.with_extra_final_coefficients(15).unwrap();
-        let second = pcs.with_extra_final_coefficients(16).unwrap();
+        let first = pcs.with_mode(blinded_mode(15)).unwrap();
+        let second = pcs.with_mode(blinded_mode(16)).unwrap();
         // At height 2^16 both remainders have 72 coefficients. The transcript still
         // distinguishes their respective full lengths of 143 and 144.
         assert_eq!(first.coefficient_bound(16), second.coefficient_bound(16));
@@ -841,7 +836,7 @@ mod tests {
     #[test]
     fn invalid_remainder_extension_earns_zero_bits() {
         let mut parameters = parameters();
-        parameters.protocol_params.extra_final_coefficients = 128;
+        parameters.protocol_params.mode = blinded_mode(128);
         assert_eq!(parameters.conjectured_security_level(), 0);
         assert_eq!(parameters.proven_security_level(), 0);
     }

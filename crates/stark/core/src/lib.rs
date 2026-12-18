@@ -97,6 +97,7 @@ pub use domain::{
     DomainError, QuotientRecompositionInputs, log_quotient_degree, quotient_recomposition_inputs,
 };
 pub use order::{ShapeError, TraceShape};
+pub use pcs::ProofMode;
 pub use preprocessed::{Preprocessed, PreprocessedValidationError};
 pub use prover::{ProverError, prove, prove_zk};
 pub use verifier::{VerifierError, VerifierInstance};

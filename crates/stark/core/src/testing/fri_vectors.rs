@@ -137,7 +137,7 @@ where
     );
 
     let params = FriParams {
-        extra_final_coefficients: 0,
+        mode: crate::ProofMode::Clear,
         fold: FRI_FOLD_ARITY_4,
         log_final_degree,
     };

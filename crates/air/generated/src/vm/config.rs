@@ -3,8 +3,13 @@
 //! This module owns the immutable VM PCS preset, protocol ID, and accepted relation and setup
 //! identities. Concrete runtime configuration construction belongs to the VM STARK backend.
 
+use core::num::NonZeroU32;
+
 use miden_core::Felt;
-use miden_stark::grinding::{FoldingGrinding, PcsGrinding};
+use miden_stark::{
+    ProofMode,
+    grinding::{FoldingGrinding, PcsGrinding},
+};
 pub use miden_stark::{config::RelationDigest, grinding::GrindingSchedule, pcs::PcsParams};
 
 // PCS PARAMETERS
@@ -40,7 +45,9 @@ pub fn pcs_params() -> PcsParams {
 /// 2 × 29 + 3 × 2 = 64 random base-field coefficients.
 pub fn zk_pcs_params() -> PcsParams {
     params_with_queries(29)
-        .with_extra_final_coefficients(16)
+        .with_mode(ProofMode::Blinded {
+            extra_final_coefficients: NonZeroU32::new(16).unwrap(),
+        })
         .expect("valid blinded VM remainder bound")
 }
 

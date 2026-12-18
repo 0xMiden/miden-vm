@@ -79,7 +79,10 @@ fn main() {
         .map_or_else(|| pcs.num_queries(), |s| s.parse().expect("expected a query count"));
     assert!(queries > 0, "expected a positive query count");
     let extension = <QuadFelt as BasedVectorSpace<Felt>>::DIMENSION;
-    let extra = u64::from(pcs.extra_final_coefficients());
+    let miden_stark::ProofMode::Blinded { extra_final_coefficients } = pcs.mode() else {
+        panic!("expected the blinded VM preset");
+    };
+    let extra = u64::from(extra_final_coefficients.get());
     let cap = 1u64 << pcs.log_final_degree();
     let h = miden_air::vm::PcsParams::new(
         pcs.log_blowup(),

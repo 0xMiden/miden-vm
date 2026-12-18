@@ -31,7 +31,7 @@ pub(crate) mod verifier;
 use fold::FriFold;
 use p3_field::TwoAdicField;
 
-use crate::{domain::LiftedDomain, grinding::FoldingGrinding, pcs::PcsParamsError};
+use crate::{ProofMode, domain::LiftedDomain, grinding::FoldingGrinding, pcs::PcsParamsError};
 
 /// FRI protocol parameters.
 ///
@@ -58,26 +58,22 @@ pub(crate) struct FriParams {
     /// Final polynomial coefficients are sent in descending degree order
     /// `[cₙ, ..., c₁, c₀]` for direct Horner evaluation by the verifier.
     pub(crate) log_final_degree: u8,
-    /// Additional coefficients allowed at the ordinary terminal cap.
-    pub(crate) extra_final_coefficients: u32,
+    /// Determines the extension of the ordinary terminal cap.
+    pub(crate) mode: ProofMode,
 }
 
 impl FriParams {
     pub(crate) fn new(
         log_folding_arity: u8,
         log_final_degree: u8,
-        extra_final_coefficients: u32,
+        mode: ProofMode,
     ) -> Result<Self, PcsParamsError> {
         let fold = FriFold::new(log_folding_arity)
             .ok_or(PcsParamsError::InvalidFoldingArity(log_folding_arity))?;
-        let params = Self {
-            fold,
-            log_final_degree,
-            extra_final_coefficients,
-        };
+        let params = Self { fold, log_final_degree, mode };
         // E < 2^log_final_degree keeps a doubled interpolation prefix sufficient.
         // Compare logarithms so even caps larger than a machine word are well defined.
-        if extra_final_coefficients != 0
+        if let ProofMode::Blinded { extra_final_coefficients } = mode
             && (extra_final_coefficients.ilog2() >= u32::from(log_final_degree)
                 || !params.supports_every_trace_height())
         {
@@ -146,9 +142,11 @@ impl FriParams {
         let ordinary = 1usize.checked_shl(log_ordinary as u32)?;
         let shift = u32::from(self.log_final_degree) - log_ordinary as u32;
         // ceil(E / 2^shift) = 1 + floor((E - 1) / 2^shift) for positive E.
-        let extra = match self.extra_final_coefficients {
-            0 => 0,
-            count => 1 + (count - 1).checked_shr(shift).unwrap_or(0),
+        let extra = match self.mode {
+            ProofMode::Clear => 0,
+            ProofMode::Blinded { extra_final_coefficients } => {
+                1 + (extra_final_coefficients.get() - 1).checked_shr(shift).unwrap_or(0)
+            },
         };
         ordinary.checked_add(extra as usize)
     }

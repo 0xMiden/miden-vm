@@ -1265,8 +1265,17 @@ fn proven_security_estimator_cycles_and_caller_state() {
 /// Hardcoded MASM coefficients must be revisited when either recursive protocol changes.
 #[test]
 fn proven_estimator_protocol_assumptions_match_both_verifiers() {
+    use core::num::NonZeroU32;
+
+    use miden_stark::ProofMode;
+
     let blinded = miden_air::vm::config::zk_pcs_params();
-    assert_eq!(blinded.extra_final_coefficients(), 16);
+    assert_eq!(
+        blinded.mode(),
+        ProofMode::Blinded {
+            extra_final_coefficients: NonZeroU32::new(16).unwrap()
+        }
+    );
     for log_height in 6..=28 {
         assert_eq!(blinded.coefficient_bound(log_height), Some(9 << (log_height - 3)));
     }

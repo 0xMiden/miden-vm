@@ -187,7 +187,7 @@ mod tests {
     use rand::{SeedableRng, rngs::SmallRng};
 
     use super::*;
-    use crate::lmcs::LmcsTree;
+    use crate::{lmcs::LmcsTree, testing::params::blinded_mode};
 
     type Digest = [u64; DIGEST_WIDTH];
 
@@ -215,7 +215,7 @@ mod tests {
             assert_eq!(protocol_challenger(&config).finalize(), expected_challenger.finalize());
 
             let blinded = blake3_256_config(
-                params.with_extra_final_coefficients(8).unwrap(),
+                params.with_mode(blinded_mode(8)).unwrap(),
                 grinding,
                 [Felt::ONE; 4],
             );

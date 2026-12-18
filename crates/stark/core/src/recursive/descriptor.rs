@@ -3,6 +3,7 @@ use miden_crypto::hash::eidos::Eidos;
 
 use super::advice::check_protocol;
 use crate::{
+    ProofMode,
     proof::ProofLayout,
     security::{
         CHALLENGE_FIELD_BITS, COLLISION_RESISTANCE, LookupShape, ProofSecurityParameters,
@@ -88,10 +89,12 @@ impl TryFrom<&ProofSecurityParameters> for SecurityDescriptor {
 
         // The transcript binds the extra count at the full cap even for a half-size remainder.
         // Blinded quotient evaluation needs one more bit of two-adicity than the LDE.
-        let (layout, max_height) = match params.extra_final_coefficients {
-            0 => (ProofLayout::Ordinary, 29),
-            16 => (ProofLayout::Blinded, 28),
-            _ => return Err(Self::Error::UnsupportedLayout),
+        let (layout, max_height) = match params.mode {
+            ProofMode::Clear => (ProofLayout::Ordinary, 29),
+            ProofMode::Blinded { extra_final_coefficients: extra } if extra.get() == 16 => {
+                (ProofLayout::Blinded, 28)
+            },
+            ProofMode::Blinded { .. } => return Err(Self::Error::UnsupportedLayout),
         };
         let instance = proof.instance_shape;
         let log_max_height = instance.log_max_height;
@@ -128,12 +131,13 @@ mod tests {
         grinding::{FoldingGrinding, GrindingSchedule, PcsGrinding},
         pcs::PcsParams,
         security::{AirShape, InstanceShape, protocol_params},
+        testing::params::blinded_mode,
     };
 
     fn parameters(blinded: bool, height: u32) -> ProofSecurityParameters {
         let pcs = PcsParams::new(3, 2, 7, 29).unwrap();
         let pcs = if blinded {
-            pcs.with_extra_final_coefficients(16).unwrap()
+            pcs.with_mode(blinded_mode(16)).unwrap()
         } else {
             pcs
         };
@@ -194,7 +198,7 @@ mod tests {
         proof.hash_fn = HashFunction::Keccak;
         check(proof, UnsupportedHashFunction(HashFunction::Keccak));
         let mut proof = base;
-        proof.protocol_params.extra_final_coefficients = 15;
+        proof.protocol_params.mode = blinded_mode(15);
         check(proof, UnsupportedLayout);
         check(parameters(true, 29), UnsupportedShape);
         // Even schedules that fit in the record require an explicit-schedule verifier.

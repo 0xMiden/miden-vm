@@ -107,7 +107,9 @@ pub mod testing;
 
 #[cfg(test)]
 mod tests {
-    use miden_stark::grinding::FoldingGrinding;
+    use core::num::NonZeroU32;
+
+    use miden_stark::{ProofMode, grinding::FoldingGrinding};
     use p3_security::{ErrorBits, fixed};
 
     use super::{testing::*, *};
@@ -160,7 +162,11 @@ mod tests {
                 )
             };
             let ordinary = params(&base).conjectured_security_report();
-            let pcs = base.with_extra_final_coefficients(extra).unwrap();
+            let pcs = base
+                .with_mode(ProofMode::Blinded {
+                    extra_final_coefficients: NonZeroU32::new(extra).unwrap(),
+                })
+                .unwrap();
             let accepted = terminal * 4usize.pow(5);
             assert_eq!(pcs.coefficient_bound(log_rows), Some(accepted));
             let masked = params(&pcs);
@@ -605,10 +611,7 @@ mod tests {
                 security_report(&expected, 22, HashFunction::Eidos, 255)
             );
             assert_eq!(params.protocol_params.log_final_degree, u32::from(pcs.log_final_degree()));
-            assert_eq!(
-                params.protocol_params.extra_final_coefficients,
-                pcs.extra_final_coefficients()
-            );
+            assert_eq!(params.protocol_params.mode, pcs.mode());
             assert_eq!(params.num_ood_points, NUM_OOD_POINTS);
         }
     }

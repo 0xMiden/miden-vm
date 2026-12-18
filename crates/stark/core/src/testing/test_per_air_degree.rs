@@ -18,8 +18,9 @@ use crate::{
     },
     domain::log_quotient_degree,
     proof::{ProofLayout, StarkProof},
-    testing::configs::goldilocks_poseidon2::{
-        Felt, QuadFelt, TestConfig, prove_and_verify_statement,
+    testing::{
+        configs::goldilocks_poseidon2::{Felt, QuadFelt, TestConfig, prove_and_verify_statement},
+        params::blinded_mode,
     },
 };
 
@@ -274,7 +275,7 @@ fn blinded_configs() -> [TestConfig; 2] {
     [4, 5].map(|extra| {
         let mut config = test_config();
         config.pcs.fri.log_final_degree = 4;
-        config.pcs = config.pcs.with_extra_final_coefficients(extra).unwrap();
+        config.pcs = config.pcs.with_mode(blinded_mode(extra)).unwrap();
         config.lmcs = config.lmcs.with_salt_width(4);
         config
     })

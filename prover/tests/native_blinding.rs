@@ -1,3 +1,5 @@
+use core::num::NonZeroU32;
+
 use miden_assembly::Assembler;
 use miden_core::{
     Felt,
@@ -5,8 +7,13 @@ use miden_core::{
 };
 use miden_processor::{DefaultHost, Processor, TraceGenerationError, WitnessOutput};
 use miden_prover::{AdviceInputs, Prover, ProverError};
+use miden_stark::ProofMode;
 use miden_verifier::Verifier;
 use rand::{SeedableRng, rngs::StdRng};
+
+const BLINDED_MODE: ProofMode = ProofMode::Blinded {
+    extra_final_coefficients: NonZeroU32::new(16).unwrap(),
+};
 
 #[test]
 fn native_eidos_blinded_execution() {
@@ -33,7 +40,7 @@ fn native_eidos_blinded_execution() {
     let params = outcome.vm_security_parameters();
     assert!(outcome.is_complete());
     assert_eq!(params.protocol_params.num_queries, 29);
-    assert_eq!(params.protocol_params.extra_final_coefficients, 16);
+    assert_eq!(params.protocol_params.mode, BLINDED_MODE);
     assert_eq!(params.instance_shape.log_max_height, 16);
     assert!(params.conjectured_security_level() >= 96);
     assert_eq!(params.proven_security_level(), 58);
@@ -129,7 +136,7 @@ fn native_blinding_with_byte_hashes() {
         assert!(outcome.is_complete());
         assert_eq!(params.hash_fn, hash);
         assert_eq!(params.protocol_params.num_queries, 29);
-        assert_eq!(params.protocol_params.extra_final_coefficients, 16);
+        assert_eq!(params.protocol_params.mode, BLINDED_MODE);
         assert_eq!(params.instance_shape.log_max_height, 16);
         assert!(params.conjectured_security_level() >= 96);
         assert_eq!(params.proven_security_level(), 58);
@@ -150,7 +157,7 @@ fn blinded_vm_keeps_deferred_precompile_obligations() {
     assert!(matches!(proof.precompile(), PrecompileStatus::Deferred(_)));
     let verifier = Verifier::new();
     let outcome = verifier.verify(&claim, &proof).unwrap();
-    assert!(outcome.vm_security_parameters().protocol_params.is_blinded());
+    assert!(outcome.vm_security_parameters().protocol_params.mode.is_blinded());
     assert!(!outcome.is_complete());
     assert_eq!(outcome.outstanding_precompile_root(), Some(proof.vm().precompile_root));
 

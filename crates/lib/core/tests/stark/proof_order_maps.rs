@@ -40,7 +40,7 @@ const LOAD_VM_SHAPE: &str = "
 fn vm_commitment_order_matches_native_and_preserves_original_heights() {
     let check = |pcs: PcsParams, logs: [u8; 3], order: [u8; 4]| {
         let heights = [logs[0], logs[1], logs[2], AND8_LOOKUP_LOG_HEIGHT];
-        let blinded = pcs.extra_final_coefficients() != 0;
+        let blinded = pcs.mode().is_blinded();
         let mut advice = vm_security_header(pcs, if blinded { 2 } else { 0 });
         advice.extend(logs.map(u64::from));
         if blinded {
@@ -80,7 +80,7 @@ fn vm_commitment_order_matches_native_and_preserves_original_heights() {
     ] {
         let pcs = PcsParams::new(3, 2, 7, queries)
             .unwrap()
-            .with_extra_final_coefficients(16)
+            .with_mode(config::zk_pcs_params().mode())
             .unwrap();
         check(pcs, logs, order);
     }

@@ -662,7 +662,13 @@ fn init_seed_matches_the_rust_transcript_seeding(
     expected[..4].copy_from_slice(&advice[..4]);
     expected[4..8].copy_from_slice(&[3, 7, 4, 0]);
     expected[12] = if layout == 2 { 16 } else { 0 };
-    assert_eq!(u64::from(params.extra_final_coefficients()), expected[12]);
+    let extra = match params.mode() {
+        miden_stark::ProofMode::Clear => 0,
+        miden_stark::ProofMode::Blinded { extra_final_coefficients } => {
+            extra_final_coefficients.get()
+        },
+    };
+    assert_eq!(u64::from(extra), expected[12]);
     let base = stark_constant("PROOF_PARAMETERS_PTR");
     for (i, value) in expected.into_iter().enumerate() {
         assert_eq!(

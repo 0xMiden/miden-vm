@@ -3,6 +3,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
+use core::num::NonZeroU32;
 use std::{fmt::Write as _, fs, io, println};
 
 use miden_ace::{
@@ -27,7 +28,7 @@ use miden_core::{
 };
 use miden_crypto::hash::eidos::{BLOCK_LEN as EIDOS_BLOCK_WIDTH, domains::LMCS_LEAF};
 use miden_stark::{
-    QuotientRecompositionInputs, config::relation_digest, pcs::PcsParams,
+    ProofMode, QuotientRecompositionInputs, config::relation_digest, pcs::PcsParams,
     quotient_recomposition_inputs,
 };
 
@@ -249,10 +250,7 @@ fn render_fri_parameters(
             "VM and PVM must share the MASM FRI remainder bound",
         ));
     }
-    if vm.extra_final_coefficients() != 0
-        || pvm.extra_final_coefficients() != 0
-        || zk_vm.extra_final_coefficients() == 0
-    {
+    if vm.mode().is_blinded() || pvm.mode().is_blinded() || !zk_vm.mode().is_blinded() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "only the blinded VM must admit extra final coefficients",
@@ -478,11 +476,14 @@ fn render_vm_parameters(
     // The handwritten VM commitment-order pass solves Masking::size for these two
     // quotient degrees and the deployed one-eighth slack. Revisit it if either changes.
     let zk = config::zk_pcs_params();
+    let expected_mode = ProofMode::Blinded {
+        extra_final_coefficients: NonZeroU32::new(16).unwrap(),
+    };
     let degrees =
         miden_air::vm::AIRS.map(|air| miden_stark::log_quotient_degree::<Felt, QuadFelt, _>(&air));
     if degrees != [3, 3, 1, 1]
         || zk.log_final_degree() != 7
-        || zk.extra_final_coefficients() != 16
+        || zk.mode() != expected_mode
         || zk.mask_coefficients(EXT_DEGREE) != Some(2 * zk.num_queries() + 6)
     {
         return Err(io::Error::new(
@@ -1166,7 +1167,10 @@ mod tests {
                 "blowup must not affect FRI coefficient parameters"
             );
         }
-        let unaligned = vm.with_extra_final_coefficients(10).unwrap();
+        let blinded = |extra| ProofMode::Blinded {
+            extra_final_coefficients: NonZeroU32::new(extra).unwrap(),
+        };
+        let unaligned = vm.with_mode(blinded(10)).unwrap();
         assert!(render_fri_parameters(vm, unaligned, vm, 512).is_err());
         assert!(render_fri_parameters(vm, vm, vm, 512).is_err());
         assert!(render_fri_parameters(vm, zk, zk, 512).is_err());
@@ -1174,11 +1178,11 @@ mod tests {
             let other = params(3, unsupported_fold, 7);
             assert!(render_fri_parameters(vm, zk, other, 512).is_err());
             assert!(render_fri_parameters(other, zk, vm, 512).is_err());
-            let other_zk = other.with_extra_final_coefficients(16).unwrap();
+            let other_zk = other.with_mode(zk.mode()).unwrap();
             assert!(render_fri_parameters(vm, other_zk, vm, 512).is_err());
         }
         let smaller = params(3, 2, 6);
-        let smaller_zk = smaller.with_extra_final_coefficients(8).unwrap();
+        let smaller_zk = smaller.with_mode(blinded(8)).unwrap();
         assert!(render_fri_parameters(vm, zk, smaller, 512).is_err());
         assert!(render_fri_parameters(vm, smaller_zk, vm, 512).is_err());
         // Twelve layer records and at most 72 quadratic extension coefficients.
@@ -1186,7 +1190,7 @@ mod tests {
         assert!(render_fri_parameters(smaller, smaller_zk, smaller, 239).is_err());
         for (unsupported_degree, extra) in [(2, 1), (8, 32), (32, 1 << 29)] {
             let other = params(3, 2, unsupported_degree);
-            let other_zk = other.with_extra_final_coefficients(extra).unwrap();
+            let other_zk = other.with_mode(blinded(extra)).unwrap();
             assert!(render_fri_parameters(other, other_zk, other, 512).is_err());
         }
     }

@@ -19,6 +19,7 @@ use crate::{
             Felt, Lmcs as BaseLmcs, QuadFelt, prover_channel_with_commitment, test_lmcs,
             verifier_channel_with_commitment,
         },
+        params::blinded_mode,
     },
 };
 
@@ -132,7 +133,7 @@ fn lifted_openings_preserve_extra_coefficients() {
 
     let pcs = crate::pcs::PcsParams::new(3, 2, 7, 3)
         .unwrap()
-        .with_extra_final_coefficients(10)
+        .with_mode(blinded_mode(10))
         .unwrap();
     let domain = canonical_domain::<Felt>(6, pcs.log_blowup());
     let matrices = [5, 6]

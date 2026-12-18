@@ -101,7 +101,7 @@ fn check_estimators(
         if let Some((params, &(_, peak))) = parameters
             .iter()
             .zip(&results)
-            .filter(|(params, _)| params.protocol_params.is_blinded() == blinded)
+            .filter(|(params, _)| params.protocol_params.mode.is_blinded() == blinded)
             .max_by_key(|(_, (_, cycles))| cycles)
         {
             println!("proven estimator peak: {peak} cycles for {params:?}");
@@ -119,7 +119,11 @@ fn run_estimator_batch(parameters: &[security::ProofSecurityParameters]) -> Vec<
     let mut source = String::from("use miden::core::stark::security\nbegin\n");
     let mut entries = Vec::with_capacity(parameters.len());
     for (index, parameters) in parameters.iter().enumerate() {
-        let layout = if parameters.protocol_params.is_blinded() { 2 } else { 0 };
+        let layout = if parameters.protocol_params.mode.is_blinded() {
+            2
+        } else {
+            0
+        };
         let (digest, preimage) = descriptor_entry(raw_estimator_inputs(parameters), layout);
         entries.push((digest, preimage));
         writeln!(source, "{}", masm_push_word(&digest)).unwrap();
@@ -158,9 +162,9 @@ fn exhaustive_level(parameters: &security::ProofSecurityParameters) -> u64 {
     let air = &parameters.air_shape;
     let h = parameters.instance_shape.log_max_height;
     let height = (1u64 << h) as f64;
-    let n = air.num_deep_terms.unwrap() + u32::from(protocol.is_blinded());
+    let n = air.num_deep_terms.unwrap() + u32::from(protocol.mode.is_blinded());
     let domain = 8.0 * height;
-    let dimension = if protocol.is_blinded() {
+    let dimension = if protocol.mode.is_blinded() {
         9.0 * height / 8.0
     } else {
         height
@@ -191,7 +195,7 @@ fn exhaustive_level(parameters: &security::ProofSecurityParameters) -> u64 {
             best.min(125 * ONE + batch_pow - i64::from(h + 3) * ONE - upper_log(f64::from(n - 1)));
     }
     best = best.min(cap);
-    let rate = if protocol.is_blinded() {
+    let rate = if protocol.mode.is_blinded() {
         expanded / domain
     } else {
         height / domain

@@ -22,8 +22,12 @@ use crate::{
     check_constraints,
     pcs::params::PcsParams,
     proof::{StarkOutput, StarkProof},
-    testing::configs::goldilocks_poseidon2::{
-        Felt, Lmcs, PackedFelt, PackedQuadFelt, QuadFelt, TestConfig, test_challenger, test_config,
+    testing::{
+        configs::goldilocks_poseidon2::{
+            Felt, Lmcs, PackedFelt, PackedQuadFelt, QuadFelt, TestConfig, test_challenger,
+            test_config,
+        },
+        params::blinded_mode,
     },
 };
 
@@ -577,7 +581,7 @@ fn blinding_changes_private_order_but_reuses_fixed_tables() {
     assert_eq!(parsed.air_order(), [1, 0]);
 
     // Repetition puts AIR 0 first in the private tree. AIR 1 still owns setup slot 0.
-    config.pcs = config.pcs.with_extra_final_coefficients(1).unwrap();
+    config.pcs = config.pcs.with_mode(blinded_mode(1)).unwrap();
     config.lmcs = config.lmcs.with_salt_width(4);
     let (blinded, statement) = crate::prove_zk(
         &config,
@@ -890,7 +894,7 @@ fn blinded_selected_cosets_use_projected_preprocessed_rows() {
         assert_eq!(crate::log_quotient_degree(&air), log_d);
         let witness = prover_statement(vec![air.clone()], vec![trace]);
         let mut config = test_config();
-        config.pcs = config.pcs.with_extra_final_coefficients(1).unwrap();
+        config.pcs = config.pcs.with_mode(blinded_mode(1)).unwrap();
         config.grinding = GrindingSchedule::new(1, 2, 3, PcsGrinding::NONE).unwrap();
         config.lmcs = config.lmcs.with_salt_width(4);
         let setup = Preprocessed::build(witness.statement().multi_air(), &config).unwrap();
@@ -919,7 +923,7 @@ fn blinded_selected_cosets_use_projected_preprocessed_rows() {
 }
 
 #[test]
-fn blinded_proof_requires_extra_final_coefficients() {
+fn blinded_proof_requires_blinded_mode() {
     use rand::{SeedableRng, rngs::StdRng};
 
     let witness = row_counter_statement(vec![row_index_trace(32)]);
