@@ -1,5 +1,9 @@
 use miden_assembly::{Assembler, Linkage};
-use miden_core::{Felt, deferred::TRUE_DIGEST, program::MIN_STACK_DEPTH};
+use miden_core::{
+    Felt, Word,
+    deferred::{PrecompileWitness, TRUE_DIGEST, fold_deferred_root},
+    program::MIN_STACK_DEPTH,
+};
 use miden_core_lib::CoreLibrary;
 use miden_processor::{
     ContextId, DefaultHost, ExecutionError, ExecutionOutput, Processor, StackInputs,
@@ -59,35 +63,17 @@ pub fn run_precompile_program_with_stack(
     output
 }
 
-/// The SHA3-512 wrapper and the ML-KEM claim graph both start with the same FIPS 202
-/// operation. Check that the prover rejects that entry before reaching any SHAKE256 claims.
-pub fn assert_sha3_512_unsupported(witness: miden_core::deferred::PrecompileWitness) {
-    use miden_core::deferred::PrecompileWitnessEntry;
-    use miden_precompiles::fips202::Fips202Request;
-    use miden_precompiles_stark::prover::{
-        HashFunction, PrecompileProvingError, SessionInputError, WitnessLocation, prove_precompiles,
+/// Settles the graphs in order and checks the proof against the expected batch root.
+pub fn assert_settled(claims: impl IntoIterator<Item = (PrecompileWitness, Word)>) {
+    use miden_precompiles_stark::{
+        HashFunction, prover::prove_precompiles, verifier::verify_deferred,
     };
 
-    let Some(PrecompileWitnessEntry::Data { frame, .. }) = witness.entries().first() else {
-        panic!("expected the SHA3-512 claim as the first witness entry");
-    };
-    assert!(matches!(
-        Fips202Request::from_frame(*frame),
-        Some(Fips202Request::Sha3_512 { .. })
-    ));
-
-    let err = prove_precompiles(vec![witness], HashFunction::Eidos)
-        .expect_err("the precompile STARK has no SHA3-512 AIR");
-    assert!(
-        matches!(
-            err,
-            PrecompileProvingError::Input(SessionInputError::Invalid {
-                location: WitnessLocation::Entry { witness: 0, entry: 1 },
-                reason: "deferred operation is not supported by the precompile STARK",
-            })
-        ),
-        "{err:?}"
-    );
+    let (witnesses, roots): (Vec<_>, Vec<_>) = claims.into_iter().unzip();
+    let settlement = prove_precompiles(witnesses, HashFunction::Eidos).unwrap();
+    assert_eq!(settlement.roots, roots);
+    let batch_root = roots.into_iter().reduce(fold_deferred_root).expect("at least one claim");
+    verify_deferred(&settlement.proof, batch_root).unwrap();
 }
 
 #[test]

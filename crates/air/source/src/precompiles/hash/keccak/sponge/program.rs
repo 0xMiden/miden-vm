@@ -1,29 +1,16 @@
-//! Sponge program: 32-slot period encoded as 11 periodic columns.
-//!
-//! Each period drives one Keccak permutation. The slot layout is:
+//! Each 32-row period covers one Keccak permutation. SHA3-512 absorbs nine lanes per
+//! block. Keccak-256 and SHAKE256 absorb seventeen.
 //!
 //! ```text
-//! [ 0, 17)  Rate XORin (lane i = p_idx, RC[i] provide on i ∈ [0, 24))
-//! [17, 25)  Capacity (lane i = p_idx, RC[i] provide on i ∈ [17, 24))
-//! [25, 26)  Lane-16 trailing-`0x80` row (byte-pair-verified XOR with 0x80…00)
-//! [26, 29)  Extra chunk-consume (last-block overshoot lanes)
-//! [29, 32)  NOP slack
+//! [ 0, 17)  Absorb the rate lanes and pass any remaining state lanes through.
+//! [17, 25)  Pass the capacity lanes through unchanged.
+//! [25, 26)  On the padded block, XOR the final padding bit into the last rate lane.
+//! [26, 29)  Consume any remaining lanes of the final input or output chunk.
+//! [29, 32)  Unused by the sponge.
 //! ```
-//! Periodic columns:
 //!
-//! - `p_idx` — integer `[0, 32)`; degree-1 base for address expressions.
-//! - `p_first` — 1 iff `p_idx == 0`; row-0-of-period boundary.
-//! - `p_last` — 1 iff `p_idx == 31`; row-31-of-period boundary.
-//! - `p_rate_block` — 1 iff `p_idx ∈ [0, 17)`; rate XORin rows.
-//! - `p_capacity` — 1 iff `p_idx ∈ [17, 25)`; capacity rows.
-//! - `p_rc_active` — 1 iff `p_idx ∈ [0, 24)`; rows where the sponge provides `RC[p_idx]` to the
-//!   round chiplet (Keccak has only 24 RCs, so slot 24 — the last capacity lane — carries no RC).
-//! - `p_squeeze_active` — 1 iff `p_idx ∈ [4, 25)`; state lanes outside the fixed Keccak digest.
-//! - `p_pad_0x80` — 1 iff `p_idx == 25`; the dedicated lane-16 0x80 row.
-//! - `p_extra` — 1 iff `p_idx ∈ [26, 29)`. These rows consume the remaining lanes of a padded
-//!   chunk: input lanes in the padded absorption block, output lanes in the final SHAKE256 block.
-//! - `rc_val_lo`, `rc_val_hi` — the u32 halves of `RC[p_idx]` on `p_rc_active` rows, `0` elsewhere.
-//!   Provided to Memory64 at the round chiplet's RC slot IP.
+//! Slots 0 through 23 also supply the Keccak round constants. Each constant occupies two
+//! u32 limbs at the address the corresponding round reads from Memory64.
 
 use alloc::{vec, vec::Vec};
 
@@ -33,57 +20,56 @@ use miden_core::Felt;
 pub const SPONGE_PERIOD: usize = 32;
 
 /// Number of preprocessed columns produced by [`sponge_program`].
-pub const NUM_PERIODIC_COLS: usize = 11;
+pub const NUM_PERIODIC_COLS: usize = 12;
 
 // COLUMN INDICES
 // ================================================================================================
 
 /// Integer row index within the period, `p_idx ∈ [0, SPONGE_PERIOD)`.
 pub const COL_IDX: usize = 0;
-/// 1 iff `p_idx == 0`. Used for period-boundary constraints.
+/// One on slot 0, the first row of the period.
 pub const COL_FIRST: usize = 1;
-/// 1 iff `p_idx == SPONGE_PERIOD - 1` (= 31). Equals `p_first` at
-/// the next row (by periodicity), but accessible at the current row
-/// — the framework doesn't expose next-row periodics directly, so
-/// transition constraints that need `p_first_{r+1}` consume `p_last`
-/// at row `r` instead.
+/// One on slot 31. Transition constraints use this flag to detect the next period's
+/// first row because they can read periodic columns only on the current row.
 pub const COL_LAST: usize = 2;
-/// 1 iff `p_idx ∈ [0, 17)` (rate XORin rows).
+/// One on the 17 rows reserved for input lanes.
 pub const COL_RATE_BLOCK: usize = 3;
-/// 1 iff `p_idx ∈ [17, 25)` (capacity rows).
+/// One on slots 17 through 24, where the state passes through unchanged.
 pub const COL_CAPACITY: usize = 4;
-/// 1 iff `p_idx ∈ [0, 24)`.
+/// One on rows that supply a round constant.
 pub const COL_RC_ACTIVE: usize = 5;
-/// 1 iff `p_idx ∈ [4, 25)`.
+/// One on state lanes 4 through 24, outside the four-lane Keccak-256 digest.
 pub const COL_SQUEEZE_ACTIVE: usize = 6;
-/// 1 iff `p_idx == 25` (lane-16 trailing-`0x80` row).
+/// One on slot 25, reserved for the final padding bit.
 pub const COL_PAD_0X80: usize = 7;
 /// Low u32 half of `RC[p_idx]` on `p_rc_active` rows, 0 elsewhere.
 pub const COL_RC_LO: usize = 8;
 /// High u32 half of `RC[p_idx]` on `p_rc_active` rows, 0 elsewhere.
 pub const COL_RC_HI: usize = 9;
-/// 1 iff `p_idx ∈ [26, 29)` (extra chunk-consume rows for last-block
-/// overshoot lanes).
+/// One on slots 26 through 28, which can consume the last few lanes of a padded chunk.
 pub const COL_EXTRA: usize = 10;
+/// Lanes 9 through 16 belong to the rate for Keccak-256 and SHAKE256 and to capacity for SHA3-512.
+pub const COL_RATE_TAIL: usize = 11;
 
 // SLOT LAYOUT
 // ================================================================================================
 
-/// First slot of the rate-XORin block (inclusive).
+/// First slot reserved for input lanes.
 pub const RATE_BLOCK_BEGIN: usize = 0;
-/// Length of the rate-XORin block (= Keccak-256 rate in 64-bit lanes).
+/// Number of input slots, equal to the Keccak-256 and SHAKE256 rate in 64-bit lanes.
 pub const RATE_BLOCK_LEN: usize = 17;
+/// SHA3-512 absorbs nine 64-bit lanes per permutation.
+pub const SHA3_512_RATE_LANES: usize = 9;
 /// First slot of the capacity block (inclusive).
 pub const CAPACITY_BLOCK_BEGIN: usize = RATE_BLOCK_BEGIN + RATE_BLOCK_LEN;
 /// Length of the capacity block (= Keccak-256 capacity in 64-bit lanes).
 pub const CAPACITY_BLOCK_LEN: usize = 8;
-/// Slot of the dedicated lane-16 trailing-`0x80` row.
-pub const LANE_16_0X80_SLOT: usize = CAPACITY_BLOCK_BEGIN + CAPACITY_BLOCK_LEN;
+/// Slot of the dedicated trailing-`0x80` row.
+pub const FINAL_BIT_SLOT: usize = CAPACITY_BLOCK_BEGIN + CAPACITY_BLOCK_LEN;
 /// First slot of the extra chunk-consume block (inclusive).
-pub const EXTRA_BLOCK_BEGIN: usize = LANE_16_0X80_SLOT + 1;
-/// Number of extra chunk-consume slots. Bounds the max per-invocation
-/// overshoot: `4·num_chunks − 17·num_blocks ∈ {0,1,2,3}` since
-/// `gcd(4, 17) = 1`, so three rows always suffice.
+pub const EXTRA_BLOCK_BEGIN: usize = FINAL_BIT_SLOT + 1;
+/// A chunk holds four lanes. After the last data lane, at most three zero lanes remain
+/// in the chunk. An empty segment's zero chunk fits entirely in the regular rate rows.
 pub const EXTRA_BLOCK_LEN: usize = 3;
 /// First slot of the NOP slack tail (inclusive).
 pub const NOP_SLACK_BEGIN: usize = EXTRA_BLOCK_BEGIN + EXTRA_BLOCK_LEN;
@@ -146,11 +132,13 @@ pub fn sponge_program() -> [Vec<Felt>; NUM_PERIODIC_COLS] {
         cols[COL_FIRST][slot] = Felt::from((slot == 0) as u8);
         cols[COL_LAST][slot] = Felt::from((slot == SPONGE_PERIOD - 1) as u8);
         cols[COL_RATE_BLOCK][slot] = Felt::from((slot < CAPACITY_BLOCK_BEGIN) as u8);
+        cols[COL_RATE_TAIL][slot] =
+            Felt::from(((SHA3_512_RATE_LANES..RATE_BLOCK_LEN).contains(&slot)) as u8);
         cols[COL_CAPACITY][slot] =
-            Felt::from(((CAPACITY_BLOCK_BEGIN..LANE_16_0X80_SLOT).contains(&slot)) as u8);
+            Felt::from(((CAPACITY_BLOCK_BEGIN..FINAL_BIT_SLOT).contains(&slot)) as u8);
         cols[COL_RC_ACTIVE][slot] = Felt::from((slot < NUM_RC) as u8);
-        cols[COL_SQUEEZE_ACTIVE][slot] = Felt::from(((4..LANE_16_0X80_SLOT).contains(&slot)) as u8);
-        cols[COL_PAD_0X80][slot] = Felt::from((slot == LANE_16_0X80_SLOT) as u8);
+        cols[COL_SQUEEZE_ACTIVE][slot] = Felt::from(((4..FINAL_BIT_SLOT).contains(&slot)) as u8);
+        cols[COL_PAD_0X80][slot] = Felt::from((slot == FINAL_BIT_SLOT) as u8);
         cols[COL_EXTRA][slot] =
             Felt::from(((EXTRA_BLOCK_BEGIN..NOP_SLACK_BEGIN).contains(&slot)) as u8);
 
@@ -254,7 +242,7 @@ mod tests {
             assert_eq!(*value, Felt::ZERO, "slot {slot}");
         }
         for (slot, value) in
-            cols[COL_SQUEEZE_ACTIVE].iter().enumerate().take(LANE_16_0X80_SLOT).skip(4)
+            cols[COL_SQUEEZE_ACTIVE].iter().enumerate().take(FINAL_BIT_SLOT).skip(4)
         {
             assert_eq!(*value, Felt::ONE, "slot {slot}");
         }
@@ -262,7 +250,7 @@ mod tests {
             .iter()
             .enumerate()
             .take(SPONGE_PERIOD)
-            .skip(LANE_16_0X80_SLOT)
+            .skip(FINAL_BIT_SLOT)
         {
             assert_eq!(*value, Felt::ZERO, "slot {slot}");
         }
@@ -272,11 +260,7 @@ mod tests {
     fn p_pad_0x80_fires_only_at_slot_25() {
         let cols = sponge_program();
         for (slot, value) in cols[COL_PAD_0X80].iter().enumerate().take(SPONGE_PERIOD) {
-            let expected = if slot == LANE_16_0X80_SLOT {
-                Felt::ONE
-            } else {
-                Felt::ZERO
-            };
+            let expected = if slot == FINAL_BIT_SLOT { Felt::ONE } else { Felt::ZERO };
             assert_eq!(*value, expected, "slot {slot}");
         }
     }

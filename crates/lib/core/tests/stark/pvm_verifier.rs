@@ -158,11 +158,39 @@ fn pvm_verifies_ml_dsa_44_when_the_caller_logs_the_returned_root() {
     test.advice_inputs = AdviceInputs::default().with_stack(advice.into());
     let (output, _) = test.execute_for_output().unwrap();
 
+    assert_returned_root_settles(output);
+}
+
+#[test]
+fn pvm_verifies_ml_kem_512_when_the_caller_logs_the_returned_root() {
+    use miden_core_lib::kem::ml_kem::PreparedEncapsulationKey;
+    use miden_crypto::kem::ml_kem::{DecapsulationKey, ParameterSet, Suite};
+
+    let set = ParameterSet::MlKem512;
+    let recipient = DecapsulationKey::from_seed(set, Suite::Fips, &[0x42; 64]);
+    let ek = recipient.encapsulation_key().to_bytes();
+    let key = PreparedEncapsulationKey::new(set, Suite::Fips, &ek).unwrap();
+    let (_, _, advice) = key.encapsulate_internal(&[0x17; 32]);
+    // Discard the shared secret and ciphertext commitment. Return the root and log a copy.
+    let source = "
+        begin
+            exec.::miden::core::crypto::kem::ml_kem_512::encapsulate_with_root
+            dropw dropw dropw dupw
+            exec.::miden::core::precompiles::log_deferred
+        end";
+    let mut test = build_test!(source);
+    test.stack_inputs = StackInputs::new(key.to_commitment().as_elements()).unwrap();
+    test.advice_inputs = AdviceInputs::default().with_stack(advice.elements().collect());
+    let (output, _) = test.execute_for_output().unwrap();
+    assert_returned_root_settles(output);
+}
+
+fn assert_returned_root_settles(output: miden_processor::ExecutionOutput) {
     let returned_root = output.stack.get_word(0).unwrap();
-    assert_ne!(returned_root, TRUE_DIGEST, "ML-DSA must defer its SHAKE256 claims");
+    assert_ne!(returned_root, TRUE_DIGEST);
     let expected_root = fold_deferred_root(TRUE_DIGEST, returned_root);
     assert_eq!(output.precompile_root(), expected_root);
-    let witness = output.precompile_witness.expect("the caller logged the signature claim root");
+    let witness = output.precompile_witness.expect("the caller logged the returned root");
     let proof = prove_precompiles(vec![witness], HashFunction::Eidos).unwrap();
     assert_eq!(proof.roots, [expected_root]);
     let inputs = PvmRecursiveVerifierInputs::for_request(pvm_verify_proof_root(), &proof).unwrap();
@@ -173,13 +201,15 @@ fn pvm_verifies_ml_dsa_44_when_the_caller_logs_the_returned_root() {
 /// One PVM proof of a core-library execution that exercises every deferred precompile: ECDSA
 /// secp256k1 verification (Keccak and a secp256k1 MSM), Ed25519 verification (SHA-512 and an
 /// Ed25519 MSM), ECDSA P-256 verification (SHA-256 and a P-256 MSM), SHA-256 at its
-/// padding boundaries, and SHAKE256 with multiple absorption and output blocks.
+/// padding boundaries, SHA3-512 on a full rate block and SHAKE256 with multiple absorption and
+/// output blocks.
 #[test]
 fn pvm_verifies_a_session_mixing_every_precompile() {
     const SHA256_LENGTHS: [usize; 6] = [0, 55, 56, 64, 120, 1000];
     // Each message gets its own zero-initialized buffer, so every final chunk is zero-padded.
     const SHA256_BUFFER_BASE: u32 = 1 << 12;
     const SHA256_BUFFER_STRIDE: u32 = 1 << 8;
+    const SHA3_512_BUFFER: u32 = 1 << 13;
     const SHAKE256_BUFFER: u32 = 1 << 14;
     const SHAKE256_OUTPUT_BYTES: u32 = 272;
 
@@ -213,6 +243,9 @@ fn pvm_verifies_a_session_mixing_every_precompile() {
             {p256_commitment}
             exec.::miden::core::crypto::dsa::ecdsa_p256_sha256::verify
             {sha256_calls}
+            push.72.{SHA3_512_BUFFER}
+            exec.::miden::core::precompiles::hashes::fips202::sha3_512_with_root
+            exec.::miden::core::precompiles::log_deferred
             {shake_stores}
             push.{SHAKE256_OUTPUT_BYTES}.{shake_input_len}.{SHAKE256_BUFFER}
             exec.::miden::core::precompiles::hashes::fips202::shake256_with_root

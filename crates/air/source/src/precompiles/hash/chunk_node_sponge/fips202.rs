@@ -1,10 +1,10 @@
-//! Binds each SHAKE256 invocation to the frame and the two adjacent byte segments.
+//! Binds each FIPS 202 invocation to the frame and the two adjacent byte segments.
 
 use core::array;
 
 use miden_core::{Felt, program::domain::Fips202PrecompileDomain};
 use miden_crypto::hash::eidos::EidosDomain;
-use miden_precompiles::fips202::SHAKE256_OP;
+use miden_precompiles::fips202::{SHA3_512_OP, SHAKE256_OP};
 use miden_stark::{
     air::LiftedAirBuilder,
     lookup::{Deg, LookupBatch, LookupBuilder, LookupColumn, LookupGroup},
@@ -38,10 +38,14 @@ pub const COL_INPUT_REM: usize = 0;
 pub const COL_OUTPUT_REM: usize = 1;
 pub const COL_DIGEST: usize = 2;
 pub const COL_MULT: usize = 6;
-pub const COL_ACTIVE: usize = 7;
-pub const NUM_MAIN_COLS: usize = 8;
+pub const NUM_MAIN_COLS: usize = 7;
 pub const NUM_AUX_COLS: usize = 3;
 pub(crate) const COLUMN_SHAPE: [usize; NUM_AUX_COLS] = [3, 3, 3];
+
+/// The first row of each FIPS 202 invocation binds its frame and reserves its chunks.
+pub(crate) fn claim_start<E: p3_field::Algebra<Felt>, V: Copy + Into<E>>(first: E, row: &[V]) -> E {
+    first * row[sponge::COL_IS_FIRST_BLOCK_OF_INVOCATION].into() * row[sponge::COL_IS_FIPS].into()
+}
 
 /// Segment pointers count 64-bit lanes. Each committed chunk has four lanes.
 pub(crate) fn chunks_between<E: p3_field::Algebra<Felt>>(start: E, end: E) -> E {
@@ -52,11 +56,7 @@ pub(crate) fn eval_main<AB: LiftedAirBuilder<F = Felt>>(builder: &mut AB) {
     let node: [AB::Var; NUM_MAIN_COLS] = current_main(builder.main(), COL_OFFSET);
     let sponge: [AB::Var; sponge::NUM_MAIN_COLS] = current_main(builder.main(), 0);
     let first: AB::Expr = builder.periodic_values()[sponge::PCOL_FIRST].into();
-    let active: AB::Expr = node[COL_ACTIVE].into();
-    builder.assert_eq(
-        active.clone(),
-        first * sponge[sponge::COL_IS_FIRST_BLOCK_OF_INVOCATION] * sponge[sponge::COL_IS_SHAKE],
-    );
+    let active = claim_start(first, &sponge);
     let output_start: AB::Expr = sponge[sponge::COL_OUTPUT_PTR].into();
     let input = chunks_between(sponge[sponge::COL_CHUNK_PTR].into(), output_start.clone());
     let output = chunks_between(output_start, sponge[sponge::COL_OUTPUT_END].into());
@@ -82,7 +82,12 @@ pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(builder: &mut LB) {
     let sponge: [LB::Var; sponge::NUM_MAIN_COLS] = current_main(builder.main(), 0);
     let n = |column: usize| -> LB::Expr { node[column].into() };
     let s = |column: usize| -> LB::Expr { sponge[column].into() };
-    let act = n(COL_ACTIVE);
+    let first: LB::Expr = builder.periodic_values()[sponge::PCOL_FIRST].into();
+    let act = claim_start(first, &sponge);
+    // Use the same operation code in the sponge request and the Eidos frame. A 64-byte
+    // output is valid for both hashes, so the lengths alone cannot identify them.
+    const _: () = assert!(SHAKE256_OP == 1 && SHA3_512_OP == 2);
+    let op = LB::Expr::from_u32(SHAKE256_OP) + s(sponge::COL_IS_SHA3);
     let one = LB::Expr::ONE;
     let input = chunks_between(s(sponge::COL_CHUNK_PTR), s(sponge::COL_OUTPUT_PTR));
     let output = chunks_between(s(sponge::COL_OUTPUT_PTR), s(sponge::COL_OUTPUT_END));
@@ -92,12 +97,12 @@ pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(builder: &mut LB) {
     let input_len = s(sponge::COL_BYTES_LEFT);
     let output_len = s(sponge::COL_OUTPUT_LEN);
     let digest = array::from_fn(|i| n(COL_DIGEST + i));
-    let degree = Deg { v: 1, u: 1 };
-    let triple = Deg { v: 3, u: 3 };
+    let degree = Deg { v: 3, u: 1 };
+    let triple = Deg { v: 5, u: 3 };
 
     frac_col!(
         builder,
-        "shake-request",
+        "fips202-request",
         triple,
         (
             "sponge",
@@ -106,7 +111,7 @@ pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(builder: &mut LB) {
                 sponge_seq_id: s(sponge::COL_SPONGE_SEQ_ID),
                 chunk_ptr: chunk.clone() * LB::Expr::from_u8(4),
                 len_bytes: input_len.clone(),
-                is_shake: one.clone(),
+                fips_op: op.clone(),
                 output_chunk_ptr: s(sponge::COL_OUTPUT_PTR),
                 output_len: output_len.clone(),
                 output_end: s(sponge::COL_OUTPUT_END),
@@ -129,7 +134,7 @@ pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(builder: &mut LB) {
                 compression_id: head.clone(),
                 initial_cv: initial_cv_from_frame([
                     LB::Expr::from(Fips202PrecompileDomain::TAG.as_felt()),
-                    LB::Expr::from_u32(SHAKE256_OP),
+                    op,
                     input_len,
                     output_len,
                 ]),
@@ -146,7 +151,7 @@ pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(builder: &mut LB) {
     };
     frac_col!(
         builder,
-        "shake-result",
+        "fips202-result",
         triple,
         (
             "output",
@@ -158,12 +163,12 @@ pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(builder: &mut LB) {
             },
             degree
         ),
-        ("truth", -n(COL_MULT), BindingMsg::truth(digest), degree),
+        ("truth", -n(COL_MULT), BindingMsg::truth(digest), Deg { v: 1, u: 1 }),
         ("output-count", act.clone(), Range16Msg { w: output - one.clone() }, degree),
     );
     frac_col!(
         builder,
-        "shake-chunk-counts",
+        "fips202-chunk-counts",
         triple,
         ("input-count", act.clone(), Range16Msg { w: input - one }, degree),
         ("input-remainder", act.clone(), rem(COL_INPUT_REM), degree),

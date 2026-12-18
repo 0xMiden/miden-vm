@@ -9,7 +9,7 @@ use miden_core::{
     field::{PrimeCharacteristicRing, QuadFelt},
     utils::{Matrix, RowMajorMatrix, bytes_to_packed_u32_elements},
 };
-use miden_precompiles::fips202::shake256;
+use miden_precompiles::fips202::{Fips202Request, sha3_512, shake256};
 use miden_stark::{
     air::{BaseAir, ConstraintDegrees},
     lookup::{
@@ -44,7 +44,7 @@ use crate::prover::{
     logup::{Challenges, NUM_LOGUP_VALUES, NUM_RANDOMNESS},
     primitives::byte_pair_lut::BytePairLutRequires,
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
-    session::{Session, Truthy},
+    session::{Session, SessionTraces, Truthy},
     tests::{
         assert_same_rational_fold, log_quotient_degree, lookup_column_folds, lookup_fractions,
         sum_rational_folds,
@@ -73,7 +73,7 @@ fn all_suffix_offsets_match_keccak_and_close_the_chiplet_stack() {
 
 #[test]
 fn shake256_checks_both_length_boundaries_and_shares_the_round_table() {
-    use miden_air_definitions::precompiles::hash::{chunk_node_sponge::shake, keccak::output};
+    use miden_air_definitions::precompiles::hash::{chunk_node_sponge::fips202, keccak::output};
 
     let mut session = Session::new();
     let (_, keccak) = session.keccak(&[0x1e; 137]);
@@ -114,14 +114,14 @@ fn shake256_checks_both_length_boundaries_and_shares_the_round_table() {
     let last_full_lane = rows
         .iter()
         .rposition(|row| {
-            is_output(row) && row[shake::OUTPUT_OFFSET + output::COL_FULL] == Felt::ONE
+            is_output(row) && row[fips202::OUTPUT_OFFSET + output::COL_FULL] == Felt::ONE
         })
         .unwrap();
     // Four to seven output bytes select the high limb for the byte decomposition.
     let partial_high_limb = rows
         .iter()
         .position(|row| {
-            is_output(row) && row[shake::OUTPUT_OFFSET + output::COL_COUNT_BITS + 2] == Felt::ONE
+            is_output(row) && row[fips202::OUTPUT_OFFSET + output::COL_COUNT_BITS + 2] == Felt::ONE
         })
         .unwrap();
     let (continuation_end, _) = rows
@@ -139,12 +139,12 @@ fn shake256_checks_both_length_boundaries_and_shares_the_round_table() {
         (continuation_end, output::COL_REMAINING_INV, Felt::ZERO),
     ] {
         let mut bad = main.clone();
-        bad.values[row * NUM_MAIN_COLS + shake::OUTPUT_OFFSET + column] = value;
+        bad.values[row * NUM_MAIN_COLS + fips202::OUTPUT_OFFSET + column] = value;
         super::assert_local_rejects(ChunkNodeSpongeAir, &bad);
     }
     for row in [last_full_lane, partial_high_limb] {
         let mut bad = main.clone();
-        bad.values[row * NUM_MAIN_COLS + shake::OUTPUT_OFFSET + output::COL_BYTES] += Felt::ONE;
+        bad.values[row * NUM_MAIN_COLS + fips202::OUTPUT_OFFSET + output::COL_BYTES] += Felt::ONE;
         super::assert_local_rejects(ChunkNodeSpongeAir, &bad);
     }
 }
@@ -166,12 +166,6 @@ fn shake256_trace_grows_when_output_needs_an_eighth_chunk() {
 
 #[test]
 fn shake256_binds_the_last_squeezed_byte_to_the_output_chunk() {
-    use crate::prover::{
-        hash::memory64::{CHUNK_ADDR_BASE, Memory64Msg},
-        logup::LookupMessage,
-        tests::bus_balance::session_stack_net,
-    };
-
     let output = shake256(b"abc", 137);
     let mut session = Session::new();
     let claim = record_shake256(&mut session, b"abc", &output);
@@ -181,15 +175,44 @@ fn shake256_binds_the_last_squeezed_byte_to_the_output_chunk() {
 
     // One input chunk precedes five output chunks. Byte 136 starts the second squeeze
     // block and occupies lane 1 of the last chunk. Its other seven bytes are padding.
+    assert_output_lane_bound(&traces, 4 * 5 + 1, u64::from(output[136]));
+}
+
+#[test]
+fn sha3_512_binds_both_digest_chunks() {
+    let input = [0xa5; 64];
+    let digest = sha3_512(&input);
+    let mut session = Session::new();
+    let claim =
+        record_fips202(&mut session, Fips202Request::Sha3_512 { input: 64 }, &input, &digest);
+    let root = session.assert_and_fold([claim]);
+    let traces = session.finish(root);
+    traces.check();
+
+    // The input occupies lanes 0..8. Change the last lane of each digest chunk in turn.
+    for lane in [3, 7] {
+        let bytes = digest[8 * lane..8 * (lane + 1)].try_into().unwrap();
+        assert_output_lane_bound(&traces, 8 + lane, u64::from_le_bytes(bytes));
+    }
+}
+
+/// Changing only a committed output limb leaves the local constraints satisfied. The
+/// memory lookups must still distinguish the computed lane from its altered copy.
+fn assert_output_lane_bound(traces: &SessionTraces, lane: usize, expected: u64) {
+    use crate::prover::{
+        hash::memory64::{CHUNK_ADDR_BASE, Memory64Msg},
+        logup::LookupMessage,
+        tests::bus_balance::session_stack_net,
+    };
+
     let mains = traces.mains();
     let mut main = mains[0].clone();
-    let row = chunk_node::CHUNK_ROWS[5];
-    let column = chunk_node::CHUNK_LATE_COLUMNS[chunk::COL_F_BEGIN + 2];
-    let limb = &mut main.values[row * NUM_MAIN_COLS + column];
-    let squeezed = Felt::from(output[136]);
-    let changed = Felt::from(output[136] ^ 1);
-    assert_eq!(*limb, squeezed);
-    *limb = changed;
+    let offset = chunk_cell(lane / 4, chunk::COL_F_BEGIN + 2 * (lane % 4));
+    let original = Felt::from_u32(expected as u32);
+    let changed = Felt::from_u32(expected as u32 ^ 1);
+    let hi = Felt::from_u32((expected >> 32) as u32);
+    assert_eq!(main.values[offset], original);
+    main.values[offset] = changed;
     super::check_local(ChunkNodeSpongeAir, &main);
 
     let challenges = Challenges::new(
@@ -199,20 +222,193 @@ fn shake256_binds_the_last_squeezed_byte_to_the_output_chunk() {
         NUM_BUS_IDS,
     );
     let net = session_stack_net(&mains, &[(0, &main)], &challenges);
-    let address = Felt::from_u64(CHUNK_ADDR_BASE + 4 * 5 + 1);
-    for (lo, multiplicity) in [(squeezed, Felt::ONE), (changed, -Felt::ONE)] {
-        let message = Memory64Msg { addr: address, lo, hi: Felt::ZERO };
+    let address = Felt::from_u64(CHUNK_ADDR_BASE + lane as u64);
+    for (lo, multiplicity) in [(original, Felt::ONE), (changed, -Felt::ONE)] {
+        let message = Memory64Msg { addr: address, lo, hi };
         assert_eq!(net[&message.encode(&challenges)].0, multiplicity);
     }
 }
 
+#[test]
+fn sha3_512_shares_the_sponge_with_shake256_and_keccak() {
+    let mut session = Session::new();
+    let (_, keccak) = session.keccak(&[0x1e; 137]);
+    let mut claims = vec![keccak];
+    for input in [[0; 64], [0xff; 64], core::array::from_fn(|i| i as u8)] {
+        claims.push(record_fips202(
+            &mut session,
+            Fips202Request::Sha3_512 { input: 64 },
+            &input,
+            &sha3_512(&input),
+        ));
+        claims.push(record_shake256(&mut session, &input, &shake256(&input, 192)));
+    }
+    let root = session.assert_and_fold(claims);
+    let heights = session.trace_heights().unwrap();
+    let traces = session.finish(root);
+    assert_eq!(traces.mains().map(Matrix::height), heights);
+    traces.check();
+
+    // Two Keccak periods precede the first SHA3-512 permutation. The suffix and the final
+    // padding bit occupy opposite ends of lane 8.
+    let main = traces.mains()[0];
+    let start = 2 * sponge::SPONGE_PERIOD;
+    let at = |slot: usize, col: usize| main.values[(start + slot) * NUM_MAIN_COLS + col];
+    assert_eq!(at(8, sponge::COL_PAD_LO), Felt::from_u8(6));
+    assert_eq!(
+        at(sponge::program::FINAL_BIT_SLOT, sponge::STATE_NEW_BYTES_RANGE.start + 7),
+        Felt::from_u8(128)
+    );
+    for (slot, col) in [
+        (8, sponge::COL_PAD_LO),
+        (0, sponge::COL_IS_SHA3),
+        (31, sponge::COL_IS_LAST_BLOCK),
+    ] {
+        let mut bad = main.clone();
+        bad.values[(start + slot) * NUM_MAIN_COLS + col] = Felt::ZERO;
+        super::assert_local_rejects(ChunkNodeSpongeAir, &bad);
+    }
+}
+
+#[test]
+fn sha3_512_absorbs_nine_lanes_and_pads_exact_blocks() {
+    let mut session = Session::new();
+    let mut claims = Vec::new();
+    // The suffix and final bit share a byte at 71 and 143. A multiple of 72 requires a
+    // separate padding block, even when the chunk containing the last byte has spare lanes.
+    for len in [0, 1, 33, 71, 72, 73, 143, 144, 145, 288, 1024] {
+        let input: Vec<_> = (0..len).map(|i| i as u8).collect();
+        let request = Fips202Request::Sha3_512 { input: len };
+        claims.push(record_fips202(&mut session, request, &input, &sha3_512(&input)));
+    }
+    let root = session.assert_and_fold(claims);
+    let heights = session.trace_heights().unwrap();
+    let traces = session.finish(root);
+    assert_eq!(traces.mains().map(Matrix::height), heights);
+    traces.check();
+}
+
+#[test]
+fn sha3_512_full_block_cannot_consume_a_tenth_lane() {
+    let input = [0x5a; 72];
+    let request = Fips202Request::Sha3_512 { input: 72 };
+    let mut session = Session::new();
+    let claim = record_fips202(&mut session, request, &input, &sha3_512(&input));
+    let root = session.assert_and_fold([claim]);
+    let traces = session.finish(root);
+    traces.check();
+
+    // Move one of the three zero lanes from the padding block into the first block.
+    // The tape and the final cursor still agree, but slot 9 belongs to capacity.
+    let mut main = traces.mains()[0].clone();
+    let (rows, []) = main.values.as_chunks_mut::<NUM_MAIN_COLS>() else {
+        panic!("partial trace row")
+    };
+    rows[9][sponge::COL_IS_CHUNK_AVAIL] = Felt::ONE;
+    rows[sponge::SPONGE_PERIOD + 2][sponge::COL_IS_CHUNK_AVAIL] = Felt::ZERO;
+    for row in &mut rows[10..=sponge::SPONGE_PERIOD + 2] {
+        row[sponge::COL_CHUNK_PTR] += Felt::ONE;
+    }
+    super::assert_local_rejects(ChunkNodeSpongeAir, &main);
+}
+
+#[test]
+fn sha3_512_enforces_the_rate_digest_length_and_mode_across_blocks() {
+    // Retag the last SHAKE256 block, adjusting the suffix and byte counter to SHA3-512.
+    // The first case passes locally. The others violate one condition each: the suffix
+    // falls outside the rate, the digest is short, or the operation changes mid-request.
+    for (input_len, output_len) in [(64, 64), (72, 64), (64, 56), (136 + 64, 64)] {
+        let input = vec![0; input_len];
+        let mut session = Session::new();
+        let claim = record_shake256(&mut session, &input, &shake256(&input, output_len));
+        let root = session.assert_and_fold([claim]);
+        let traces = session.finish(root);
+        traces.check();
+        let mut main = traces.mains()[0].clone();
+        let (rows, []) = main.values.as_chunks_mut::<NUM_MAIN_COLS>() else {
+            panic!("partial trace row")
+        };
+        let start = input_len / 136 * sponge::SPONGE_PERIOD;
+        let block = &mut rows[start..start + sponge::SPONGE_PERIOD];
+        let remaining = block[9][sponge::COL_BYTES_LEFT];
+        for (slot, row) in block.iter_mut().enumerate() {
+            row[sponge::COL_IS_SHA3] = Felt::ONE;
+            if slot >= 9 {
+                row[sponge::COL_BYTES_LEFT] = remaining;
+            }
+        }
+        let pad = &mut block[(input_len % 136) / 8];
+        pad[sponge::COL_PAD_LO] = Felt::from_u8(6);
+        pad[sponge::CHUNK_BYTES_RANGE.start] = Felt::from_u8(6);
+        if (input_len, output_len) == (64, 64) {
+            super::check_local(ChunkNodeSpongeAir, &main);
+        } else {
+            super::assert_local_rejects(ChunkNodeSpongeAir, &main);
+        }
+    }
+}
+
+#[test]
+fn equal_length_sha3_and_shake_claims_bind_distinct_frames() {
+    use miden_air_definitions::precompiles::hash::chunk_node_sponge::fips202;
+
+    use crate::prover::{
+        logup::LookupMessage, tests::bus_balance::session_stack_net,
+        transcript::eidos::EidosInitMsg,
+    };
+
+    let input = [0x47; 64];
+    let sha3 = Fips202Request::Sha3_512 { input: 64 };
+    let shake = Fips202Request::Shake256 { input: 64, output: 64 };
+    let trace = |request, output: &[u8]| {
+        let mut session = Session::new();
+        let claim = record_fips202(&mut session, request, &input, output);
+        let root = session.assert_and_fold([claim]);
+        let traces = session.finish(root);
+        traces.check();
+        traces
+    };
+    let original = trace(sha3, &sha3_512(&input));
+    let other = trace(shake, &shake256(&input, 64));
+
+    // Pair a valid SHAKE256 sponge trace with the SHA3-512 transcript. The lengths agree,
+    // so only the operation code distinguishes the two initial Eidos chaining words.
+    let mains = original.mains();
+    let replacement = other.mains()[0];
+    let compression_id = mains[0].values[fips202::EIDOS_HEAD_OFFSET];
+    assert_eq!(compression_id, replacement.values[fips202::EIDOS_HEAD_OFFSET]);
+    let challenges = Challenges::new(
+        QuadFelt::from_u64(101),
+        QuadFelt::from_u64(103),
+        MAX_MESSAGE_WIDTH,
+        NUM_BUS_IDS,
+    );
+    let net = session_stack_net(&mains, &[(0, replacement)], &challenges);
+    for (request, multiplicity) in [(sha3, -Felt::ONE), (shake, Felt::ONE)] {
+        let initial_cv = request.frame().initial_chaining_word().into_elements();
+        let msg = EidosInitMsg { compression_id, initial_cv };
+        assert_eq!(net[&msg.encode(&challenges)].0, multiplicity);
+    }
+}
+
 fn record_shake256(session: &mut Session, input: &[u8], output: &[u8]) -> Truthy {
+    let request = Fips202Request::Shake256 {
+        input: input.len() as u32,
+        output: output.len() as u32,
+    };
+    record_fips202(session, request, input, output)
+}
+
+fn record_fips202(
+    session: &mut Session,
+    request: Fips202Request,
+    input: &[u8],
+    output: &[u8],
+) -> Truthy {
     let input_chunks = Node::chunks_from_bytes(input);
     let output_chunks = Node::chunks_from_bytes(output);
     let chunks = [input_chunks.payload().as_chunks(), output_chunks.payload().as_chunks()].concat();
-    session
-        .record_shake256(input.len() as u32, output.len() as u32, &chunks)
-        .unwrap()
+    session.record_fips202(request, &chunks).unwrap()
 }
 
 #[test]

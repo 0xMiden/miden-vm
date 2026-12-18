@@ -22,7 +22,7 @@ use miden_crypto::hash::eidos::EidosDomain;
 use miden_precompiles::{
     CurveBinaryOp, CurveId, CurveOp, Keccak256Precompile, Sha256Precompile, Sha512Precompile,
     UintBinaryOp, UintDomain, UintOp, UintPrecompile, chunks_to_bytes_exact,
-    fips202::shake256_frame_lengths, n_chunks,
+    fips202::Fips202Request, n_chunks,
 };
 use miden_stark::memory;
 
@@ -517,15 +517,18 @@ impl WitnessImporter {
             let rhs = self.truth(rhs)?;
             return Ok(Imported::Truth(self.session.assert_and(lhs, rhs)));
         }
-        if let Some((input_len, output_len)) = shake256_frame_lengths(frame) {
+        if let Some(request) = Fips202Request::from_frame(frame) {
             let chunks = entry.payload().as_data().expect("prepared FIPS 202 assertion is data");
-            let claim =
-                self.session.record_shake256(input_len, output_len, chunks).map_err(|error| {
-                    self.invalid(match error {
-                        PrecompileError::AssertionFailed => "false SHAKE256 assertion",
-                        _ => "malformed SHAKE256 assertion",
-                    })
-                })?;
+            let claim = self.session.record_fips202(request, chunks).map_err(|error| {
+                self.invalid(match (request, error) {
+                    (Fips202Request::Sha3_512 { .. }, PrecompileError::AssertionFailed) => {
+                        "false SHA3-512 assertion"
+                    },
+                    (Fips202Request::Sha3_512 { .. }, _) => "malformed SHA3-512 assertion",
+                    (_, PrecompileError::AssertionFailed) => "false SHAKE256 assertion",
+                    _ => "malformed SHAKE256 assertion",
+                })
+            })?;
             return Ok(Imported::Truth(claim));
         }
         if let Some(n_bytes) = Keccak256Precompile::decode_assert_frame(frame)

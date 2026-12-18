@@ -1,21 +1,9 @@
-//! Trace generation for the Keccak-node chiplet.
+//! Trace generation for Keccak-256 assertions.
 //!
-//! Callers hold a [`KeccakNodeRequires`] accumulator and submit raw
-//! input byte slices via [`KeccakNodeRequires::require`]. The
-//! accumulator dedupes by Keccak digest (`(content, len_bytes)`
-//! identity) — duplicate inputs bump `out_mult` on the existing row
-//! and lay no new sponge / chunk / Eidos work. On miss it delegates to
-//! the caller-supplied [`SpongeRequires`], computes the digest-chunk
-//! hash `H_digest_chunks` and the transcript-DAG hash `H_keccak` via
-//! [`EidosRequires`], and records a [`KeccakNodeInvocation`]
-//! [`generate_trace`] later stamps into one row of the 32-column
-//! main trace.
-//!
-//! The fall-out wiring:
-//! - `chunk_seq_id_head` / `chunk_ptr` and `sponge_seq_id_head` come from the `SpongeOutput`.
-//! - `absorption_id_chunks` is the chunk-content Eidos absorption head.
-//! - `absorption_id_digest_chunks` and `absorption_id_keccak` come from the two one-shot Eidos
-//!   absorptions this layer drives.
+//! [`KeccakNodeRequires::require`] looks up each request by its Keccak-256 digest. Repeated
+//! requests increase the existing row's consumer count. For a new digest, the sponge supplies
+//! the input commitment and the starting indices of the chunk and sponge traces. Two further
+//! Eidos compressions commit to the digest chunk and then to the assertion.
 
 use alloc::{collections::BTreeMap, vec, vec::Vec};
 
@@ -47,11 +35,8 @@ use crate::prover::{
     },
 };
 
-/// One Keccak invocation as seen by this chiplet — everything bundled
-/// into one transcript-DAG node.
-///
-/// `d` and `h_input_chunks` come from the sponge's reference and the chunk chiplet's Eidos
-/// absorption, respectively.
+/// Inputs to one Keccak-256 node row. The sponge supplies the digest lanes and the
+/// chunk trace supplies the Eidos commitment to the input.
 #[derive(Debug, Clone)]
 pub struct KeccakNodeInvocation {
     /// Message byte length.
@@ -62,31 +47,22 @@ pub struct KeccakNodeInvocation {
     pub d: [u32; 8],
     /// The chunk chain's terminal Eidos digest, read from `EidosOut` at the chain end.
     pub h_input_chunks: [Felt; 4],
-    /// Head of this invocation's chunk chain in the chunk chiplet's
-    /// namespace ([`ChunkSeqId::ptr`] gives the word address the sponge
-    /// sees).
+    /// First input chunk. [`ChunkSeqId::ptr`] converts its index to the first 64-bit lane.
     pub chunk_seq_id_head: ChunkSeqId,
     /// Eidos cycle at the head of the chunks-absorption chain.
     pub absorption_id_chunks: AbsorptionId,
-    /// Eidos cycle for hashing the Keccak digest as a semantic chunk.
+    /// Eidos compression that hashes the digest as one chunk.
     pub absorption_id_digest_chunks: AbsorptionId,
-    /// Eidos cycle for the keccak-node hashing
-    /// (= the framed Eidos Keccak-node digest of `H_input_chunks || H_digest_chunks`, under the
-    /// assertion frame bound to `len_bytes`).
+    /// Eidos compression that binds both chunk digests to the assertion frame.
     pub absorption_id_keccak: AbsorptionId,
-    /// Sponge invocation start (the sponge's row at the first row of
-    /// this invocation).
+    /// First sponge row for this invocation.
     pub sponge_seq_id_head: SpongeSeqId,
-    /// Downstream consumer count for the `Binding(H_keccak, True)`
-    /// provide on this row. This is a plain `u32` count pinned to the
-    /// `Binding` consumer count by bus balance. The AIR also pins it to
-    /// zero on inactive rows.
+    /// Number of uses of the truth binding for this assertion.
     pub out_mult: ProvideMult,
 }
 
 impl KeccakNodeInvocation {
-    /// Sponge perms = Keccak blocks = `floor(len_bytes / 136) + 1`
-    /// under multi-rate-10*1 padding.
+    /// Includes the permutation that absorbs the padding, even for a block-aligned input.
     pub fn n_sponge_perms(&self) -> u64 {
         u64::from(self.len_bytes / SPONGE_RATE_BYTES) + 1
     }
@@ -100,11 +76,8 @@ impl KeccakNodeInvocation {
     }
 }
 
-/// Build the Keccak-node chiplet's main trace from the recorded
-/// invocations. One row per record (interning handled at the
-/// accumulator); trailing rows up to the next power of two are
-/// inactive padding. `out_mult` is a plain consumer count, pinned to
-/// the `Binding` consumer count by bus balance. Padding rows use `out_mult = 0` and touch no bus.
+/// Writes one row per distinct digest. Inactive rows have zero multiplicity and make
+/// no lookups.
 pub fn generate_trace(requires: KeccakNodeRequires) -> RowMajorMatrix<Felt> {
     let height = requires
         .trace_height()
@@ -176,10 +149,7 @@ fn push_row(trace: &mut Vec<Felt>, inv: &KeccakNodeInvocation) {
 // REQUIRES ACCUMULATOR
 // ================================================================================================
 
-/// What a `KeccakNodeRequires::require` call returns: the Keccak
-/// digest of this invocation, the transcript-DAG node hash
-/// `H_keccak` (the `Binding` key) , and the row of the keccak-node
-/// trace where the `Binding(H_keccak, True)` provide fires.
+/// Keccak-256 digest, Eidos commitment to the assertion and row providing its truth binding.
 #[derive(Debug, Clone)]
 pub struct KeccakNodeOutput {
     pub keccak_digest: KeccakDigest,
@@ -193,16 +163,10 @@ struct NodeRecord {
     h_keccak: EidosDigest,
 }
 
-/// Top-level dedup point for Keccak invocations. Pairs with
-/// [`SpongeRequires`] (one-to-one below it) and
-/// [`ChunkRequires`] (one chunk-tape segment per sponge invocation).
-/// Interning by [`KeccakDigest`] collapses two `(input, len_bytes)`-
-/// identical calls into one row with `out_mult` tallied — true dedup,
-/// one row per digest at any consumer count (no range-check, no spill).
+/// Records one node and one sponge invocation per distinct Keccak-256 digest.
 #[derive(Debug, Clone, Default)]
 pub struct KeccakNodeRequires {
     records: Vec<NodeRecord>,
-    /// `keccak_digest → index of its record` (each hit bumps `out_mult`).
     by_keccak: BTreeMap<KeccakDigest, usize>,
     next_row: u32,
 }
@@ -227,12 +191,8 @@ impl KeccakNodeRequires {
             .expect("too many Keccak claim consumers");
     }
 
-    /// Register a Keccak invocation. Empty input is supported: it absorbs
-    /// one pad block (`keccak256("")`) and the chunk layer lays one
-    /// canonical zero chunk, so the chunk-content Eidos chain tail this node
-    /// reads for `H_input_chunks` always exists. The zero chunk is consumed by
-    /// the sponge as a full garbage-tail (the pad fires at byte 0), so it
-    /// doesn't perturb the digest.
+    /// Records a Keccak-256 assertion. For empty input the sponge absorbs only the padding,
+    /// while the Eidos input commitment covers one zero chunk.
     pub fn require(
         &mut self,
         input: &[u8],
@@ -245,8 +205,6 @@ impl KeccakNodeRequires {
         let len_bytes = u32::try_from(input.len()).expect("len_bytes fits in u32");
         let keccak_digest = keccak_oracle(input);
 
-        // True dedup: an identical input bumps the existing row's consumer count. Bus balance
-        // pins this plain u32 value to the number of consumers.
         if let Some(&idx) = self.by_keccak.get(&keccak_digest) {
             let rec = &mut self.records[idx];
             rec.invocation.out_mult =
@@ -271,21 +229,16 @@ impl KeccakNodeRequires {
         bpl_req.require_range16(last_block_remainder as u16);
         bpl_req.require_range16((SPONGE_RATE_BYTES - 1 - last_block_remainder) as u16);
 
-        // Miss path: full allocation through sponge + 2× Eidos one-shots.
         let sponge_inv = SpongeInvocation { input: input.to_vec() };
         let sponge_out = sponge_req.require(&sponge_inv, chunk_req, round_req, bpl_req, eidos);
         debug_assert_eq!(sponge_out.keccak_digest, keccak_digest);
 
-        // h_input_chunks = the chunk-content Eidos digest. The Keccak-node AIR
-        // reads it from `EidosOut` at `absorption_id_chunks +
-        // n_chunks − 1` (the chunks-absorption chain tail); we bump
-        // Eidos's out_mult on that range here so the bus closes.
+        // The node reads the digest at the final compression of the input chain.
         let h_input_chunks_digest = sponge_out.chunk_content_digest;
         let h_input_chunks: [Felt; NUM_HASH] = h_input_chunks_digest.as_array();
         let _ = eidos.require_digest(h_input_chunks_digest);
 
-        // H_digest_chunks is the framed Eidos hash of D under the CHUNKS frame. This is a
-        // semantic one-chunk digest commitment, not a physical extra ChunkAir row.
+        // Hash the four Keccak-256 digest lanes as one chunk without allocating a chunk row.
         let d_felts = sponge_out.keccak_digest.to_felts();
         let digest_block_lo: [Felt; 4] = d_felts[0..4].try_into().expect("block-low slice");
         let digest_block_hi: [Felt; 4] = d_felts[4..8].try_into().expect("block-high slice");

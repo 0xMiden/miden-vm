@@ -1,10 +1,4 @@
-//! Tests for the Keccak sponge chiplet.
-//!
-//! [`KeccakSpongeMsg`] encoding + main-column-layout invariants +
-//! [`LiftedAir`] structural smoke checks (validate, layout dimensions,
-//! log-quotient-degree target) + trace-driven constraint checks
-//! across the canonical edge cases (empty input, single-byte, full
-//! block, multi-block, padding-only trailing block).
+//! Keccak sponge request encoding, trace layout and constraints at lane and block boundaries.
 
 use std::{borrow::Cow, vec, vec::Vec};
 
@@ -76,7 +70,7 @@ fn sponge_request_encoding_binds_the_bus_and_fields_in_order() {
             sponge_seq_id: payload[0],
             chunk_ptr: payload[1],
             len_bytes: payload[2],
-            is_shake: payload[3],
+            fips_op: payload[3],
             output_chunk_ptr: payload[4],
             output_len: payload[5],
             output_end: payload[6],
@@ -102,7 +96,7 @@ fn main_column_layout_matches_sponge_band() {
     assert_eq!(CHUNK_BYTES_RANGE, 16..24);
     assert_eq!(STATE_PREV_BYTES_RANGE, 24..32);
     assert_eq!(STATE_NEW_BYTES_RANGE, 32..40);
-    assert_eq!(NUM_MAIN_COLS, 46);
+    assert_eq!(NUM_MAIN_COLS, 47);
     assert_eq!(<KeccakSpongeAir as BaseAir<Felt>>::width(&KeccakSpongeAir), NUM_MAIN_COLS);
 }
 
@@ -144,9 +138,7 @@ fn lifted_air_validates_and_layout_matches_spec() {
 
 #[test]
 fn periodic_columns_match_program() {
-    // `BaseAir::periodic_columns()` is plumbed through to the
-    // verifier; ensure it returns exactly what `sponge_program()`
-    // produced (same shape, same values).
+    // Check the dimensions of the periodic table supplied to the verifier.
     let air = KeccakSpongeAir;
     let cols = <KeccakSpongeAir as BaseAir<Felt>>::periodic_columns(&air);
     assert_eq!(cols.len(), NUM_PERIODIC_COLS);
@@ -190,13 +182,8 @@ fn constraints_hold_on_partial_lane_input() {
 
 #[test]
 fn constraints_hold_on_full_single_block() {
-    // 135-byte input — single block, pad at the merged 0x81 lane
-    // (slot 16, `byte_offset = 7`). Exercises the lane-16 0x80
-    // mixin's interaction with the pad row, since the merged byte
-    // lands at byte 7 of lane 16 (= the same position the 0x80 row
-    // writes). Also the max-overshoot case: 5 chunks = 20 lanes vs
-    // one block's 17 rate slots, so the 3 overshoot lanes are mopped
-    // up on the extra rows [26,29).
+    // The suffix and final padding bit share the last byte of lane 16, giving 0x81.
+    // Five chunks occupy 20 lanes, so slots 26 through 28 consume three padding lanes.
     let mut rng = StdRng::seed_from_u64(0xe_0_8_7);
     let input: Vec<u8> = (0..135).map(|_| rng.random()).collect();
     check_invocation(0xe_0_8_7, Invocation { input });
@@ -204,11 +191,8 @@ fn constraints_hold_on_full_single_block() {
 
 #[test]
 fn constraints_hold_on_block_aligned_input() {
-    // 136-byte input — fills block 0 verbatim, block 1 is the
-    // trailing padding-only block with the pad at slot 0
-    // (`byte_offset = 0`). Stresses the cross-block state propagation
-    // (perm-0's output flows into block 1's `state_prev`) and the
-    // garbage-tail lanes that chunk-alignment spills into block 1.
+    // The first permutation absorbs all 136 bytes. The next block starts from its output,
+    // absorbs only the padding and consumes the final three zero lanes of the fifth chunk.
     let mut rng = StdRng::seed_from_u64(0xe_0_8_8);
     let input: Vec<u8> = (0..136).map(|_| rng.random()).collect();
     check_invocation(0xe_0_8_8, Invocation { input });
@@ -216,11 +200,8 @@ fn constraints_hold_on_block_aligned_input() {
 
 #[test]
 fn constraints_hold_on_multi_block_input() {
-    // 200-byte input — block 0 full, block 1 partial (64 bytes
-    // real input) + pad at slot 8 (`byte_offset = 0`). The
-    // chunk-tape segment is 7 chunks = 28 lanes; block 1 consumes
-    // 11 (8 real + 3 chunk-alignment garbage-tail lanes the
-    // past-pad chain discards).
+    // The second block absorbs the last 64 bytes and places the suffix in lane 8.
+    // The three remaining lanes of the seventh input chunk must be zero.
     let mut rng = StdRng::seed_from_u64(0xe_0_c_8);
     let input: Vec<u8> = (0..200).map(|_| rng.random()).collect();
     check_invocation(0xe_0_c_8, Invocation { input });
@@ -228,10 +209,8 @@ fn constraints_hold_on_multi_block_input() {
 
 #[test]
 fn constraints_hold_on_overshoot_two_lanes() {
-    // 271-byte input — 2 blocks (34 rate lanes), chunk tape = 9 chunks
-    // = 36 lanes, so overshoot = 2. The last block fills all 17 rate
-    // slots, carries `is_chunk_avail` through the capacity / 0x80 rows,
-    // and consumes the 2 overshoot lanes on extra rows [26,28).
+    // Nine chunks occupy 36 lanes. Availability must stay set across the intervening
+    // slots so rows 26 and 27 can consume the two lanes left after the 34 rate rows.
     let mut rng = StdRng::seed_from_u64(0xe_1_0_f);
     let input: Vec<u8> = (0..271).map(|_| rng.random()).collect();
     check_invocation(0xe_1_0_f, Invocation { input });
@@ -239,10 +218,8 @@ fn constraints_hold_on_overshoot_two_lanes() {
 
 #[test]
 fn constraints_hold_on_overshoot_one_lane() {
-    // 407-byte input — 3 blocks (51 rate lanes), chunk tape = 13 chunks
-    // = 52 lanes, so overshoot = 1, consumed on extra row 26 of the
-    // last block. 3 blocks → 96 rows padded to 128, so this also
-    // exercises the dead-row trace tail and the cyclic wrap.
+    // Thirteen chunks occupy 52 lanes. Slot 26 of the third block consumes the last
+    // lane. The three periods occupy 96 rows of a 128-row trace.
     let mut rng = StdRng::seed_from_u64(0xe_1_9_7);
     let input: Vec<u8> = (0..407).map(|_| rng.random()).collect();
     check_invocation(0xe_1_9_7, Invocation { input });
@@ -250,12 +227,8 @@ fn constraints_hold_on_overshoot_one_lane() {
 
 #[test]
 fn constraints_hold_on_overshoot_then_invocation_seam() {
-    // A 271-byte overshoot invocation (2 blocks, overshoot 2) followed
-    // by a 40-byte one (1 block) = 3 blocks → 128 rows (dead-row tail).
-    // After the first invocation's extra rows advance `chunk_ptr` past
-    // its overshoot tail, the relaxed chain must carry `chunk_ptr`
-    // contiguously into the second — no seam gap, since the sponge now
-    // consumes all 4·num_chunks lanes the chiplet emits.
+    // The first invocation uses two extra rows to finish its last chunk. The second
+    // invocation starts at the next chunk, with a fresh byte count and state.
     let mut rng = StdRng::seed_from_u64(0xe15e);
     let a: Vec<u8> = (0..271).map(|_| rng.random()).collect();
     let b: Vec<u8> = (0..40).map(|_| rng.random()).collect();
@@ -267,12 +240,7 @@ fn constraints_hold_on_overshoot_then_invocation_seam() {
 
 #[test]
 fn constraints_hold_with_dead_rows() {
-    // 300-byte input — 3 blocks, 10 chunks = 40 lanes (undershoot, no
-    // extra rows). 3 blocks → 96 rows padded to 128, so 32 dead pad
-    // rows. Regression for the cyclic-wrap pad-must-fire gate: the wrap
-    // (last dead row → row 0, a new invocation) must not demand
-    // `is_zero = 1` on the dead row. Any non-power-of-two block count
-    // exercises this.
+    // Three permutations leave one inactive period before the trace wraps to row zero.
     let mut rng = StdRng::seed_from_u64(0x0dea_d12c);
     let input: Vec<u8> = (0..300).map(|_| rng.random()).collect();
     check_invocation(0x0dea_d12c, Invocation { input });
@@ -280,20 +248,13 @@ fn constraints_hold_with_dead_rows() {
 
 #[test]
 fn constraints_hold_on_empty_input() {
-    // Zero-length message: one pad block (`keccak256("")`) with the pad
-    // firing at byte 0, plus one canonical zero chunk consumed entirely
-    // as garbage-tail (`is_chunk_avail = 1` on lanes 0..4 while
-    // `past_pad = 1`). Exercises the pad-at-byte-0 + chunk-consume overlap
-    // on the first and only block.
+    // The suffix belongs in byte zero even though the input tape contains one zero chunk.
     check_invocation(0xe_1_9_0_7, Invocation { input: vec![] });
 }
 
 #[test]
 fn constraints_hold_on_empty_transcript() {
-    // Zero invocations: the all-dead sponge trace — the only valid
-    // empty-transcript trace. `bytes_left` is unconstrained on dead rows
-    // (`act = 0`), so the cyclic wrap that would otherwise reject it (the
-    // `M·136 ≢ 0` argument applies only to active traces) is vacuous.
+    // With no requests, the byte-count transition is disabled on every row.
     let (sponge_req, _chunk, _p2) = build_sponge_requires(&[]);
     let main = generate_trace_padded_to(sponge_req, 0);
     crate::prover::tests::check_local(KeccakSpongeAir, &main);
@@ -381,11 +342,7 @@ fn corruption_non_binary_act_breaks_booleanity() {
 #[test]
 #[should_panic(expected = "constraint not satisfied")]
 fn corruption_nonzero_chunk_on_chunks_unavailable_breaks_zero_fill() {
-    // Single-byte invocation: chunk-tape segment is 1 chunk = 4 lanes,
-    // sponge consumes them at slots 0..3 (slot 0 = pad row, slots 1..3
-    // = garbage-tail). Slots 4..16 of the period have
-    // `is_chunk_avail = 0` and the zero-fill constraint pins the reconstructed
-    // chunk halves to zero there. Writing a non-zero byte at row 5 violates it.
+    // The only input chunk ends at slot 3. Slot 5 must reconstruct a zero lane.
     corrupt_and_check(0xc0_2e, Invocation { input: vec![0xab] }, |main| {
         main.values[5 * NUM_MAIN_COLS + CHUNK_BYTES_RANGE.start] = Felt::from(1u8);
     });
