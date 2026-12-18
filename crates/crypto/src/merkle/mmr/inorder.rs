@@ -35,6 +35,10 @@ impl InOrderIndex {
     /// # Panics:
     /// If `leaf` is higher than or equal to `usize::MAX / 2`.
     pub fn from_leaf_pos(leaf: usize) -> InOrderIndex {
+        // Enforce the documented panic explicitly: relying on overflow would only panic in
+        // builds with overflow checks on, and silently wrap in release builds.
+        assert!(leaf < usize::MAX / 2, "leaf position must be less than usize::MAX / 2");
+
         // Convert the position from 0-indexed to 1-indexed, since the bit manipulation in this
         // implementation only works 1-indexed counting.
         let pos = leaf + 1;
@@ -213,6 +217,18 @@ mod test {
         assert_eq!(left, right.parent().left_child());
         assert_eq!(left.sibling(), right);
         assert_eq!(left, right.sibling());
+    }
+
+    #[test]
+    #[should_panic(expected = "leaf position must be less than usize::MAX / 2")]
+    fn from_leaf_pos_panics_at_half_max() {
+        let _ = InOrderIndex::from_leaf_pos(usize::MAX / 2);
+    }
+
+    #[test]
+    #[should_panic(expected = "leaf position must be less than usize::MAX / 2")]
+    fn from_leaf_pos_panics_at_max() {
+        let _ = InOrderIndex::from_leaf_pos(usize::MAX);
     }
 
     #[test]
