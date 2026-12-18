@@ -14,7 +14,7 @@ use crate::{
 #[test]
 fn repeated_trace_and_scratch_match_polynomial_evaluation() {
     let mut config = test_config();
-    config.lmcs = config.lmcs.with_salt_width(4);
+    config.pcs = config.pcs.with_mode(crate::testing::params::blinded_mode(1, 4)).unwrap();
     let mut rng = ChaCha12Rng::seed_from_u64(7);
     let mut blinding = Blinding::new(&mut rng, 3);
 
@@ -67,13 +67,13 @@ fn repeated_trace_and_scratch_match_polynomial_evaluation() {
 
 #[test]
 fn salt_streams_are_distinct_and_reproducible() {
-    let mut config = test_config();
-    config.lmcs = config.lmcs.with_salt_width(4);
     let mut rng = ChaCha12Rng::seed_from_u64(17);
     let mut reference = ChaCha12Rng::seed_from_u64(17);
-    let mut blinding = Blinding::new(&mut rng, 3);
+    let mut blinding = Blinding::<Felt>::new(&mut rng, 3);
+    // An unsalted commitment leaves the RNG at the start of the reference stream.
+    assert!(salt_matrix(0, 2048, &mut blinding).unwrap().is_none());
     for _ in 0..2 {
-        let salts = salt_matrix(&config, 2048, &mut blinding).unwrap();
+        let salts = salt_matrix(4, 2048, &mut blinding).unwrap().unwrap();
         let mut stream = ChaCha12Rng::from_rng(&mut reference);
         for (index, chunk) in salts.values.chunks(4096).enumerate() {
             stream.set_stream(index as u64);
@@ -84,7 +84,7 @@ fn salt_streams_are_distinct_and_reproducible() {
         }
     }
     assert!(matches!(
-        salt_matrix(&config, usize::MAX, &mut blinding),
+        salt_matrix(4, usize::MAX, &mut blinding),
         Err(ProverError::BlindingCapacity)
     ));
 }

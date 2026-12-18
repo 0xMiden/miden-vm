@@ -312,7 +312,7 @@ where
         let mut mask: Vec<F> = (0..count * EF::DIMENSION).map(|_| rng.draw()).collect();
         let tail = mask.split_off(n * EF::DIMENSION);
         leaves.push(coefficient_lde(RowMajorMatrix::new(mask, EF::DIMENSION), &tail, lifted));
-        Some(salt_matrix::<F, EF, SC>(config, height, rng)?)
+        salt_matrix(config.pcs().mode().salt_width(), height, rng)?
     } else {
         None
     };

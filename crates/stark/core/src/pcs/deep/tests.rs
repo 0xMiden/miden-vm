@@ -133,7 +133,7 @@ fn lifted_openings_preserve_extra_coefficients() {
 
     let pcs = crate::pcs::PcsParams::new(3, 2, 7, 3)
         .unwrap()
-        .with_mode(blinded_mode(10))
+        .with_mode(blinded_mode(10, 4))
         .unwrap();
     let domain = canonical_domain::<Felt>(6, pcs.log_blowup());
     let matrices = [5, 6]

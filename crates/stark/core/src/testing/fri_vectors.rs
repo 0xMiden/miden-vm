@@ -98,7 +98,7 @@ pub struct Fold4Ext2TestVectors {
 /// transcript-derived folding challenges, fold consistency, Merkle authentication, and the
 /// remainder check.
 ///
-/// The LMCS must be non-hiding: leaf digests are recomputed from the opened rows without salt.
+/// FRI leaves are unsalted. The fixture recomputes their digests from the opened rows alone.
 ///
 /// # Panics
 ///

@@ -266,7 +266,7 @@ mod tests {
     fn fri_rejects_the_wrong_composition_even_with_an_authenticated_mask() {
         let params = PcsParams::new(2, 1, 2, 5).unwrap();
         let domain = canonical_domain(5, params.log_blowup());
-        let lmcs = test_lmcs().with_salt_width(4);
+        let lmcs = test_lmcs();
         let mut rng = SmallRng::seed_from_u64(17);
         let shift = domain.lde_shift();
         let source = random_lde_matrix(&mut rng, 5, 2, 1, shift);

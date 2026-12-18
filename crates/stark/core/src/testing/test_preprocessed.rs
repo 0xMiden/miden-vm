@@ -581,19 +581,26 @@ fn blinding_changes_private_order_but_reuses_fixed_tables() {
     assert_eq!(parsed.air_order(), [1, 0]);
 
     // Repetition puts AIR 0 first in the private tree. AIR 1 still owns setup slot 0.
-    config.pcs = config.pcs.with_mode(blinded_mode(1)).unwrap();
-    config.lmcs = config.lmcs.with_salt_width(4);
-    let (blinded, statement) = crate::prove_zk(
-        &config,
-        witness(),
-        Some(&setup),
-        test_challenger(),
-        &mut StdRng::seed_from_u64(12),
-    )
-    .unwrap();
-    let (_, parsed) = verify_and_reparse(&config, &statement, &blinded, &setup);
-    assert_eq!(parsed.air_order(), [0, 1]);
-    assert_eq!(statement.preprocessed_order().tables(), &[(3, 1), (4, 0)]);
+    for (width, wrong_width) in [(0, 4), (2, 4), (4, 0), (u8::MAX, 2)] {
+        config.pcs = config.pcs.with_mode(blinded_mode(1, width)).unwrap();
+        let (blinded, statement) = crate::prove_zk(
+            &config,
+            witness(),
+            Some(&setup),
+            test_challenger(),
+            &mut StdRng::seed_from_u64(12),
+        )
+        .unwrap();
+        let (_, parsed) = verify_and_reparse(&config, &statement, &blinded, &setup);
+        assert_eq!(parsed.air_order(), [0, 1]);
+        assert_eq!(statement.preprocessed_order().tables(), &[(3, 1), (4, 0)]);
+
+        // Use the same challenger to isolate the leaf layout from transcript binding.
+        config.pcs = config.pcs.with_mode(blinded_mode(1, wrong_width)).unwrap();
+        let verifier =
+            VerifierInstance::new(&config, &statement, Some(setup.commitment())).unwrap();
+        assert!(verifier.verify(&blinded.proof, test_challenger()).is_err());
+    }
 }
 
 #[test]
@@ -894,9 +901,8 @@ fn blinded_selected_cosets_use_projected_preprocessed_rows() {
         assert_eq!(crate::log_quotient_degree(&air), log_d);
         let witness = prover_statement(vec![air.clone()], vec![trace]);
         let mut config = test_config();
-        config.pcs = config.pcs.with_mode(blinded_mode(1)).unwrap();
+        config.pcs = config.pcs.with_mode(blinded_mode(1, 4)).unwrap();
         config.grinding = GrindingSchedule::new(1, 2, 3, PcsGrinding::NONE).unwrap();
-        config.lmcs = config.lmcs.with_salt_width(4);
         let setup = Preprocessed::build(witness.statement().multi_air(), &config).unwrap();
         let (output, statement) = crate::prove_zk(
             &config,
@@ -927,8 +933,7 @@ fn blinded_proof_requires_blinded_mode() {
     use rand::{SeedableRng, rngs::StdRng};
 
     let witness = row_counter_statement(vec![row_index_trace(32)]);
-    let mut config = test_config();
-    config.lmcs = config.lmcs.with_salt_width(4);
+    let config = test_config();
     let setup = Preprocessed::build(witness.statement().multi_air(), &config).unwrap();
     let mut rng = StdRng::seed_from_u64(12);
     let result = crate::prove_zk(&config, witness, Some(&setup), test_challenger(), &mut rng);

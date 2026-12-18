@@ -24,7 +24,7 @@ use miden_precompiles::{
     UintBinaryOp, UintDomain, UintOp, UintPrecompile, chunks_to_bytes_exact,
     fips202::shake256_frame_lengths, n_chunks,
 };
-use miden_stark::{config::SALT_WIDTH, memory};
+use miden_stark::memory;
 
 use super::capacity::{self, MemoryBudget};
 use crate::prover::{
@@ -187,7 +187,6 @@ pub(crate) fn prove(
         &ChipletMultiAir::new(),
         &heights,
         &precompile_pcs_params(),
-        SALT_WIDTH,
     )
     .ok_or(PrecompileProvingError::MemoryEstimateOverflow)?;
     if estimated_bytes > max_prover_memory_bytes {
@@ -218,7 +217,7 @@ pub mod testing {
     };
 
     use super::{
-        ChipletMultiAir, Felt, SALT_WIDTH, WitnessSession, import_witnesses_with_roots, memory,
+        ChipletMultiAir, Felt, WitnessSession, import_witnesses_with_roots, memory,
         precompile_pcs_params,
     };
     use crate::prover::{
@@ -253,7 +252,6 @@ pub mod testing {
             &ChipletMultiAir::new(),
             &heights,
             &precompile_pcs_params(),
-            SALT_WIDTH,
         )
         .ok_or(PrecompileProvingError::MemoryEstimateOverflow)?;
         if estimated_bytes > DEFAULT_MAX_PRECOMPILE_PROVER_MEMORY_BYTES {

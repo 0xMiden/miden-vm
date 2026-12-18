@@ -69,9 +69,11 @@ shows how block extraction works for the VM AIRs.
 `PcsParams::new` selects `ProofMode::Clear`. Call
 `miden_stark::prove(&config, witness, setup, challenger)` for an ordinary proof.
 For a blinded proof, use `PcsParams::with_mode` with
-`ProofMode::Blinded { extra_final_coefficients }`, where the count is a `NonZeroU32`.
-Configure a nonzero salt width on the LMCS, then call
-`miden_stark::prove_zk(&config, witness, setup, challenger, &mut rng)`. The prover derives the
+`ProofMode::Blinded { extra_final_coefficients, salt_width }`. The count is a `NonZeroU32`.
+The width is a `u8` counting independent base-field elements per private leaf. A width of
+zero keeps polynomial masking and skips leaf salting. The VM preset uses four elements.
+
+Call `miden_stark::prove_zk(&config, witness, setup, challenger, &mut rng)`. The prover derives the
 per-column mask budget from the configured query count and the extension degree.
 It uses the original trace matrices to construct auxiliary rows in both modes.
 
@@ -90,7 +92,7 @@ A blinded prover interpolates the original rows, spaces coefficients in the nati
 polynomial, and adds a mask vanishing on the repeated-row subgroup. The constraint evaluator uses
 the original heights for public columns and the repeated-row subgroup for
 vanishing and successor rotation. Correlated masks preserve quotient
-reconstruction. The PCS authenticates the private salts and a query-only
+reconstruction. The PCS authenticates any private salts and a query-only
 DEEP mask. FRI checks the resulting composition. Public auxiliary claims
 remain visible. See the [VM
 profile](../vm/README.md#native-blinded-proofs).
@@ -156,8 +158,9 @@ geometry and grinding schedule before the statement.
 FRI grinding can be uniform or use an explicit schedule of at most 63 entries, starting at the
 first fold. The schedule must cover the proof's fold count, derived from its trace height,
 folding arity, and remainder cap. The transcript binds whether the schedule is explicit, its
-length, and all entries. Blinded proofs also bind the configured extra coefficient count
-immediately after the schedule. Only active folds require work and contribute to the security estimate.
+length, and all entries. Blinded proofs then bind the extra coefficient count and the
+private salt width, in that order, and pad to the next eight-felt block boundary.
+Only active folds require work and contribute to the security estimate.
 For an initial LDE domain of size `N` and folding arity `a`, entry `i` applies to a domain of
 size `N / a^i`, starting at `i = 0`.
 
@@ -255,7 +258,7 @@ at `y_j`, and the opened trace values already correspond to `p_j(y_j)`.
 | Item | Purpose |
 |------|---------|
 | `prover::prove` | Prove one or more AIR instances |
-| `prover::prove_zk` | Prove with fresh trace and quotient masks, leaf salts and a DEEP mask |
+| `prover::prove_zk` | Prove with fresh trace and quotient masks, optional leaf salts and a DEEP mask |
 | `ProverStatement` | Validated proving input: a `Statement` plus per-AIR main witness traces in instance order |
 | `Statement` | A `MultiAir` plus validated per-proof caller inputs (`air_inputs`, optional `aux_inputs`) |
 | `MultiAir` | Trusted statement definition: AIR instances, cross-AIR assertions, and statement observation hooks |

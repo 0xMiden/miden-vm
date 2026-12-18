@@ -14,6 +14,7 @@ pub(crate) fn descriptor_entry(fields: [u64; 12], layout: u64) -> (Word, Vec<Fel
     record[8] = fields[0]; // auxiliary (lookup) grinding
     if layout == 2 {
         record[12] = 16; // extra coefficients at the 128-coefficient cap, after the empty schedule
+        record[13] = 4; // salt elements per private leaf
     }
     record[24..31].copy_from_slice(&fields[1..8]);
     record[31] = layout;

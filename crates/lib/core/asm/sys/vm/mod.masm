@@ -68,6 +68,10 @@ const BLINDED_LOG_HEIGHT_MAX = LOG_HEIGHT_MAX - 1
 # The transcript binds the extra count at the full cap, even for a half-length remainder.
 const BLINDED_EXTRA_FINAL_COEFFICIENTS = BLINDED_REMAINDER_MAX_COEFFICIENTS - REMAINDER_MAX_COEFFICIENTS
 
+# Each private leaf ends in the salt word consumed by deep_queries.
+const BLINDED_SALT_WIDTH = 4
+const SALT_WIDTH_PTR = SCHEDULE_AND_SLACK_PTR + 1
+
 # Domain tag for the kernel commitment:
 # (KERNEL_COMMITMENT_DOMAIN_ID << 8) | version = (0x010000 << 8) | 1.
 # Must match miden_core::program::KERNEL_DOMAIN_TAG.
@@ -78,8 +82,8 @@ const FELTS_PER_KERNEL_DIGEST = 4
 # Must match KernelDescriptor::MAX_NUM_PROCEDURES.
 const MAX_NUM_KERNEL_PROCEDURES = 255
 
-#! Reads the VM layout tag after the four security parameters. Only tag 2 adds coefficients.
-#! For uniform grinding the extra count immediately follows the twelve-felt header.
+#! Reads the VM layout tag after the four security parameters. For tag 2 the extra
+#! coefficient count and private salt width follow the twelve-felt header.
 #! The PVM has no layout field in its advice stream.
 pub proc load_proof_layout()
     adv_push
@@ -87,7 +91,8 @@ pub proc load_proof_layout()
     dup.1 eq.0 dup.1 or assert.err="unsupported VM proof layout"
     # => [blinded, layout, ...]
     dup mem_store.BLINDED_PTR
-    mul.BLINDED_EXTRA_FINAL_COEFFICIENTS mem_store.SCHEDULE_AND_SLACK_PTR
+    dup mul.BLINDED_EXTRA_FINAL_COEFFICIENTS mem_store.SCHEDULE_AND_SLACK_PTR
+    mul.BLINDED_SALT_WIDTH mem_store.SALT_WIDTH_PTR
     mem_store.PROOF_LAYOUT_PTR
 end
 
@@ -256,10 +261,10 @@ end
 #! moves the registered proof package onto the advice stack before calling it.
 #!
 #! The verifier validates the four proof parameters and layout tag from advice. The tag selects
-#! the extra coefficient count bound by the Fiat-Shamir protocol parameters. Both layouts bind
-#! the original AIR heights and derive the maximum trace height from them. The relation fixes
-#! the remaining descriptor fields, except for the boundary count derived from the kernel
-#! witness authenticated against the claim. The verifier publishes these fields
+#! the extra coefficient count and private salt width bound by the Fiat-Shamir transcript.
+#! Both layouts bind the original AIR heights and derive the maximum trace height from them.
+#! The relation fixes the remaining descriptor fields, except for the boundary count derived
+#! from the kernel witness authenticated against the claim. The verifier publishes these fields
 #! in the advice map. The caller passes their commitment to `stark::security::compute_conjectured_security_level` or
 #! `stark::security::compute_proven_security_level`, then applies its own acceptance policy. The
 #! estimation formula and policy remain outside this procedure.

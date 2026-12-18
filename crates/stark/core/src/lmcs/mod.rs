@@ -195,9 +195,6 @@ pub trait Lmcs: Clone {
         self.build_aligned_with_optional_salt(leaves, salt)
     }
 
-    /// Width of a salt row for this commitment scheme. Zero disables hiding.
-    fn salt_width(&self) -> usize;
-
     /// Hash a sequence of field slices into a leaf hash.
     ///
     /// Inputs are absorbed in order. Each slice is padded independently to the hasher's

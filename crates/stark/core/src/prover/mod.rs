@@ -158,11 +158,14 @@ where
     prove_inner(config, witness, preprocessed, challenger, None)
 }
 
-/// Prove with fresh private randomness for trace masks, quotient masks and leaf salts.
+/// Prove with fresh private randomness for trace masks, quotient masks and optional leaf salts.
 ///
 /// The setup and challenger requirements are the same as for [`prove`]. Use a securely
 /// seeded RNG and never replay its state across proofs. The prover verifies the resulting
 /// proof locally and returns [`ProverError::SelfVerification`] if that check fails.
+///
+/// A salt width of zero leaves commitments unsalted. Choose a width that supplies
+/// enough entropy per private leaf for the required hiding level.
 ///
 /// Every AIR must satisfy the [liftability assumption](LiftedAir#liftability)
 /// and the [masked degree bound](LiftedAir#masked-degree-bound).

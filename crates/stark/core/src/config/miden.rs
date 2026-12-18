@@ -38,9 +38,6 @@ pub type MidenStarkConfig<L, Ch> =
 /// Number of inputs to the Merkle compression function.
 const COMPRESSION_INPUTS: usize = 2;
 
-/// Independent field elements appended to each private leaf. Public trees remain unsalted.
-pub const SALT_WIDTH: usize = 4;
-
 /// Relation digest absorbed into the Fiat-Shamir transcript domain separator.
 pub type RelationDigest = [Felt; 4];
 
@@ -99,10 +96,9 @@ pub fn blake3_256_config(
     grinding: GrindingSchedule,
     relation_digest: RelationDigest,
 ) -> Blake3Config {
-    let lmcs = LmcsConfig::new_with_salt(
+    let lmcs = LmcsConfig::new(
         ChainingHasher::new(Blake3Hasher),
         CompressionFunctionFromHasher::new(Blake3Hasher),
-        SALT_WIDTH,
     );
     let mut challenger = SerializingChallenger64::from_hasher(vec![], Blake3Hasher);
     challenger.observe_slice(&relation_digest);
@@ -174,7 +170,7 @@ pub fn keccak_config(
     let mmcs_sponge = KeccakMmcsSponge::new(KeccakF {});
     let compress = CompressionFunctionFromHasher::new(mmcs_sponge);
     let sponge = SerializingStatefulSponge::new(StatefulSponge::new(KeccakF {}));
-    let lmcs = LmcsConfig::new_with_salt(sponge, compress, SALT_WIDTH);
+    let lmcs = LmcsConfig::new(sponge, compress);
     let mut challenger = SerializingChallenger64::from_hasher(vec![], Keccak256Hash {});
     challenger.observe_slice(&relation_digest);
     GenericStarkConfig::new(params, grinding, lmcs, Radix2DitParallel::default(), challenger)

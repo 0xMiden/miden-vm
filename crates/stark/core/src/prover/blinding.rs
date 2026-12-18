@@ -10,7 +10,6 @@ use rand::{
 };
 
 use super::ProverError;
-use crate::StarkConfig;
 
 /// Capture the field sampler at the blinded entry point so ordinary proving
 /// remains generic over fields without a random sampling implementation.
@@ -44,19 +43,17 @@ impl<F: TwoAdicField> Blinding<'_, F> {
     }
 }
 
-/// Each tree gets a fresh key. Separate streams keep rejection sampling in
-/// one chunk independent of every other chunk and of worker scheduling.
-pub(super) fn salt_matrix<F, EF, SC>(
-    config: &SC,
+/// Skip unsalted leaves without drawing randomness. Each salted tree gets a fresh key.
+/// Separate streams keep rejection sampling independent of worker scheduling.
+pub(super) fn salt_matrix<F: TwoAdicField>(
+    width: u8,
     height: usize,
     blinding: &mut Blinding<'_, F>,
-) -> Result<RowMajorMatrix<F>, ProverError>
-where
-    F: TwoAdicField,
-    EF: ExtensionField<F>,
-    SC: StarkConfig<F, EF>,
-{
-    let width = config.blinding_salt_width();
+) -> Result<Option<RowMajorMatrix<F>>, ProverError> {
+    if width == 0 {
+        return Ok(None);
+    }
+    let width = usize::from(width);
     let len = height
         .checked_mul(width)
         .filter(|&n| n > 0)
@@ -73,7 +70,7 @@ where
             *value = sample(&mut stream);
         }
     });
-    Ok(RowMajorMatrix::new(values, width))
+    Ok(Some(RowMajorMatrix::new(values, width)))
 }
 
 #[cfg(test)]

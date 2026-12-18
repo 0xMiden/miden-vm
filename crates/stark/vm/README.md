@@ -127,7 +127,8 @@ lifted point and inverse generator for each log height, then reads them in
 AIR index order. In this example, Core and Chiplets share encoded log height
 13 but read selector inputs at log heights 10 and 8 respectively.
 
-The blinded VM binds 16 extra coefficients at the ordinary cap of 128.
+The blinded VM transcript binds 16 extra coefficients at the ordinary cap of 128
+and a salt width of four base-field elements per private leaf.
 The verifier derives the ordinary terminal length from the public height and
 folding schedule. A final fold down to 64 coefficients halves the extra count
 to eight. The resulting 72 or 144 coefficients fill 18 or 36 Eidos blocks.

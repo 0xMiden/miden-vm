@@ -15,7 +15,7 @@ use p3_field::{ExtensionField, Field, TwoAdicField};
 use crate::{
     air::{LiftedAir, MultiAir},
     log_quotient_degree,
-    pcs::PcsParams,
+    pcs::{PcsParams, ProofMode},
     shape::Masking,
 };
 
@@ -71,21 +71,19 @@ fn apply_safety_factor(bytes: u64) -> Option<u64> {
 
 /// Estimates peak proving memory from padded heights in [`MultiAir::airs`] order.
 ///
-/// Pass the LMCS salt width from [`crate::StarkConfig::blinding_salt_width`]. Clear proofs
-/// ignore this width. Zero heights are allowed for capacity calculations.
+/// Zero heights are allowed for capacity calculations.
 ///
 /// Returns `None` on overflow, a mismatch between heights and AIRs, or invalid blinding geometry.
 pub fn prover_peak_bytes<F, EF, const N: usize>(
     multi_air: &impl MultiAir<F, EF>,
     heights: &[usize; N],
     params: &PcsParams,
-    salt_width: usize,
 ) -> Option<u64>
 where
     F: TwoAdicField,
     EF: ExtensionField<F>,
 {
-    ProverMemoryModel::<N>::from_multi_air::<F, EF, _>(multi_air, params, salt_width)?
+    ProverMemoryModel::<N>::from_multi_air::<F, EF, _>(multi_air, params)?
         .prover_peak_bytes(heights)
 }
 
@@ -107,16 +105,8 @@ pub struct ProverMemoryModel<const N: usize> {
 impl<const N: usize> ProverMemoryModel<N> {
     /// Derives costs from AIR metadata and PCS parameters without constructing traces.
     ///
-    /// The PCS selects the proof mode. Pass [`crate::StarkConfig::blinding_salt_width`] for the
-    /// LMCS in use. Clear proofs ignore the width, even when the LMCS supports hiding.
-    ///
-    /// Returns `None` on overflow, an AIR count other than `N`, or unsupported masking parameters
-    /// (including a zero salt width for blinded proofs).
-    pub fn from_multi_air<F, EF, MA>(
-        multi_air: &MA,
-        params: &PcsParams,
-        salt_width: usize,
-    ) -> Option<Self>
+    /// Returns `None` on overflow, an AIR count other than `N`, or unsupported masking parameters.
+    pub fn from_multi_air<F, EF, MA>(multi_air: &MA, params: &PcsParams) -> Option<Self>
     where
         F: TwoAdicField,
         EF: ExtensionField<F>,
@@ -144,16 +134,14 @@ impl<const N: usize> ProverMemoryModel<N> {
         let dimension = u64::try_from(EF::DIMENSION).ok()?;
         let quotient_degree = 1u64.checked_shl(max_log_degree.into())?;
         let mut columns = dimension.checked_mul(quotient_degree)?;
-        let masking = if params.mode().is_blinded() {
-            if salt_width == 0 {
-                return None;
-            }
-            // Each private tree has independent salts. The DEEP mask adds one extension column.
-            let salts = u64::try_from(salt_width).ok()?.checked_mul(PROOF_LMCS_TREES_AT_PEAK)?;
-            columns = columns.checked_add(salts)?.checked_add(dimension)?;
-            Some(Masking::new::<F, EF>(params)?)
-        } else {
-            None
+        let masking = match params.mode() {
+            ProofMode::Clear => None,
+            ProofMode::Blinded { salt_width, .. } => {
+                // Each private tree has independent salts. The DEEP mask adds one extension column.
+                let salts = u64::from(salt_width) * PROOF_LMCS_TREES_AT_PEAK;
+                columns = columns.checked_add(salts)?.checked_add(dimension)?;
+                Some(Masking::new::<F, EF>(params)?)
+            },
         };
         // Three proof trees coexist. Each is built separately, so charge one leaf scratch buffer.
         let proof_bytes_per_max_row = field_bytes
@@ -410,7 +398,7 @@ mod tests {
     }
 
     fn estimate(multi_air: &TestMultiAir, heights: [usize; 2], params: PcsParams) -> Option<u64> {
-        prover_peak_bytes::<Felt, QuadFelt, _>(multi_air, &heights, &params, 0)
+        prover_peak_bytes::<Felt, QuadFelt, _>(multi_air, &heights, &params)
     }
 
     #[test]
@@ -418,31 +406,28 @@ mod tests {
         let mut multi_air = multi_air();
         multi_air.airs[0].constraint_degree = 9;
         let clear = PcsParams::new(3, 2, 7, 29).unwrap();
-        let blinded = clear.with_mode(crate::testing::params::blinded_mode(16)).unwrap();
+        let blinded =
+            |width| clear.with_mode(crate::testing::params::blinded_mode(16, width)).unwrap();
         let heights = [16, 8];
 
         // The two private traces have 40 bytes per row and repeat to 16_384 and 512 rows.
         // Only the first needs scratch (2 * 2_048 rows). The public trace stays at 8 rows.
         // Before the safety factor, traces cost 5_571_520 + 1_728 and setup costs 14_848.
         // Proof costs are 16_384 * 8 * (16 * 8 + 3 * 64 + 168 + 8 * (3 * salt_width + 2)).
-        for (params, salt_width, expected) in [
-            (clear, 0, Some(109_600)),
-            (clear, 4, Some(109_600)),
-            (blinded, 0, None),
-            (blinded, 2, Some(97_424_800)),
-            (blinded, 4, Some(105_289_120)),
+        for (params, expected) in [
+            (clear, 109_600),
+            (blinded(0), 89_560_480),
+            (blinded(2), 97_424_800),
+            (blinded(4), 105_289_120),
         ] {
-            let model = ProverMemoryModel::<2>::from_multi_air::<Felt, QuadFelt, _>(
-                &multi_air, &params, salt_width,
-            );
-            assert_eq!(model.map(|m| m.prover_peak_bytes(&heights).unwrap()), expected);
-            assert_eq!(
-                prover_peak_bytes::<Felt, QuadFelt, _>(&multi_air, &heights, &params, salt_width),
-                expected,
-            );
+            let model =
+                ProverMemoryModel::<2>::from_multi_air::<Felt, QuadFelt, _>(&multi_air, &params)
+                    .unwrap();
+            assert_eq!(model.prover_peak_bytes(&heights), Some(expected));
+            assert_eq!(estimate(&multi_air, heights, params), Some(expected));
         }
         let model =
-            ProverMemoryModel::<2>::from_multi_air::<Felt, QuadFelt, _>(&multi_air, &blinded, 4)
+            ProverMemoryModel::<2>::from_multi_air::<Felt, QuadFelt, _>(&multi_air, &blinded(4))
                 .unwrap();
         assert_eq!(model.prover_peak_bytes(&[0, 0]), Some(0));
         // With eight rows, repetition alone exhausts the 1/8 allowance for a full-degree AIR.
@@ -455,7 +440,7 @@ mod tests {
         let mut multi_air = multi_air();
         assert_eq!(estimate(&multi_air, [0; 2], params(3)), Some(0));
         assert_eq!(estimate(&multi_air, [1; 2], params(64)), None);
-        assert_eq!(prover_peak_bytes::<Felt, QuadFelt, _>(&multi_air, &[1], &params(3), 0), None);
+        assert_eq!(prover_peak_bytes::<Felt, QuadFelt, _>(&multi_air, &[1], &params(3)), None);
         // Overflow the byte calculation on both 32-bit and 64-bit hosts.
         multi_air.airs[0].width = usize::MAX;
         let overflowing_params = params(32);
@@ -464,7 +449,6 @@ mod tests {
             ProverMemoryModel::<2>::from_multi_air::<Felt, QuadFelt, _>(
                 &multi_air,
                 &overflowing_params,
-                0,
             )
             .is_none()
         );
@@ -544,7 +528,7 @@ mod tests {
         let mut multi_air = multi_air();
         let params = params(3);
         let model =
-            ProverMemoryModel::<2>::from_multi_air::<Felt, QuadFelt, _>(&multi_air, &params, 0)
+            ProverMemoryModel::<2>::from_multi_air::<Felt, QuadFelt, _>(&multi_air, &params)
                 .unwrap();
         for heights in [[0, 0], [1, 3], [16, 65_536], [1 << 20, 8]] {
             let budget = estimate(&multi_air, heights, params).unwrap();
@@ -553,7 +537,7 @@ mod tests {
         }
         multi_air.airs.reverse();
         let reversed =
-            ProverMemoryModel::<2>::from_multi_air::<Felt, QuadFelt, _>(&multi_air, &params, 0)
+            ProverMemoryModel::<2>::from_multi_air::<Felt, QuadFelt, _>(&multi_air, &params)
                 .unwrap();
         for budget in [0, 1, 1 << 20, u64::MAX] {
             let cap = model.max_any_height_for_budget(budget);
@@ -617,9 +601,9 @@ mod tests {
     fn empty_relations_and_zero_cost_airs_have_distinct_caps() {
         let empty = TestMultiAir { airs: [] };
         let params = params(64);
-        assert_eq!(prover_peak_bytes::<Felt, QuadFelt, _>(&empty, &[], &params, 0), Some(0));
-        let empty = ProverMemoryModel::<0>::from_multi_air::<Felt, QuadFelt, _>(&empty, &params, 0)
-            .unwrap();
+        assert_eq!(prover_peak_bytes::<Felt, QuadFelt, _>(&empty, &[], &params), Some(0));
+        let empty =
+            ProverMemoryModel::<0>::from_multi_air::<Felt, QuadFelt, _>(&empty, &params).unwrap();
         assert_eq!(empty.prover_peak_bytes(&[]), Some(0));
         assert_eq!(empty.max_any_height_for_budget(0), 0);
         let zero = model([0], 0);

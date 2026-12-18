@@ -474,10 +474,12 @@ fn render_vm_parameters(
     preprocessed_commitment: &[u64; 4],
 ) -> io::Result<String> {
     // The handwritten VM commitment-order pass solves Masking::size for these two
-    // quotient degrees and the deployed one-eighth slack. Revisit it if either changes.
+    // quotient degrees and the deployed one-eighth slack. The VM query reader consumes
+    // one word of salt per private leaf.
     let zk = config::zk_pcs_params();
     let expected_mode = ProofMode::Blinded {
         extra_final_coefficients: NonZeroU32::new(16).unwrap(),
+        salt_width: 4,
     };
     let degrees =
         miden_air::vm::AIRS.map(|air| miden_stark::log_quotient_degree::<Felt, QuadFelt, _>(&air));
@@ -488,7 +490,7 @@ fn render_vm_parameters(
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "VM geometry no longer matches compute_encoded_heights",
+            "VM parameters no longer match the recursive trace geometry or private leaf layout",
         ));
     }
     let mut output = String::from(
@@ -1169,6 +1171,7 @@ mod tests {
         }
         let blinded = |extra| ProofMode::Blinded {
             extra_final_coefficients: NonZeroU32::new(extra).unwrap(),
+            salt_width: 4,
         };
         let unaligned = vm.with_mode(blinded(10)).unwrap();
         assert!(render_fri_parameters(vm, unaligned, vm, 512).is_err());

@@ -202,7 +202,7 @@ end
 #!
 #! The caller must supply the digest returned by a successful MVM or PVM recursive verifier.
 #! The estimator authenticates all 32 felts and relies on the verifier to set the fixed FRI
-#! geometry, uniform schedule length, extra coefficient count and zero padding. It checks
+#! geometry, uniform schedule length, extra coefficient count, salt width and zero padding. It checks
 #! that it supports the layout and grinding mode before applying the arithmetic bounds.
 #!
 #! The lower bounds on height and the lookup coefficient support the proof that the other terms

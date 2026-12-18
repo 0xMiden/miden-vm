@@ -73,7 +73,7 @@ impl FriParams {
         let params = Self { fold, log_final_degree, mode };
         // E < 2^log_final_degree keeps a doubled interpolation prefix sufficient.
         // Compare logarithms so even caps larger than a machine word are well defined.
-        if let ProofMode::Blinded { extra_final_coefficients } = mode
+        if let ProofMode::Blinded { extra_final_coefficients, .. } = mode
             && (extra_final_coefficients.ilog2() >= u32::from(log_final_degree)
                 || !params.supports_every_trace_height())
         {
@@ -144,7 +144,7 @@ impl FriParams {
         // ceil(E / 2^shift) = 1 + floor((E - 1) / 2^shift) for positive E.
         let extra = match self.mode {
             ProofMode::Clear => 0,
-            ProofMode::Blinded { extra_final_coefficients } => {
+            ProofMode::Blinded { extra_final_coefficients, .. } => {
                 1 + (extra_final_coefficients.get() - 1).checked_shr(shift).unwrap_or(0)
             },
         };

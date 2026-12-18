@@ -54,7 +54,7 @@ pub trait BatchProofView<F, C> {
 
     /// Get the salt for a given leaf index.
     ///
-    /// Returns an empty slice for non-hiding configurations.
+    /// Returns an empty slice for an unsalted tree.
     fn salt(&self, index: usize) -> Option<&[F]>;
 
     /// Get the authentication path (bottom-to-top sibling hashes) for a given leaf index.
@@ -91,7 +91,7 @@ impl<F, C: Clone> BatchProofView<F, C> for BatchProof<F, C> {
 pub struct LeafOpening<F> {
     /// Opened rows for this query.
     pub(crate) rows: RowList<F>,
-    /// Salt for this leaf (zero-sized when the configuration is non-hiding).
+    /// Salt for this leaf, empty for an unsalted tree.
     pub(crate) salt: Vec<F>,
 }
 

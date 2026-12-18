@@ -14,8 +14,8 @@ mod miden;
 use core::marker::PhantomData;
 
 pub use miden::{
-    Blake3Config, EidosConfig, KeccakConfig, MidenStarkConfig, RelationDigest, SALT_WIDTH,
-    blake3_256_config, eidos_config, keccak_config, protocol_challenger, relation_digest,
+    Blake3Config, EidosConfig, KeccakConfig, MidenStarkConfig, RelationDigest, blake3_256_config,
+    eidos_config, keccak_config, protocol_challenger, relation_digest,
 };
 use miden_crypto::hash::eidos::{
     DIGEST_WIDTH, EidosLmcsCompressor, EidosLmcsHasher, PACKED_LANES, PackedFelt,
@@ -47,7 +47,7 @@ pub trait StarkConfig<F: TwoAdicField, EF: ExtensionField<F>>: Clone {
     /// Fiat-Shamir challenger.
     type Challenger: TranscriptChallenger<F, <Self::Lmcs as Lmcs>::Commitment>;
 
-    /// PCS geometry: LDE blowup, FRI folding, remainder cap, and query count.
+    /// Proof mode and PCS geometry, including the FRI parameters and query count.
     fn pcs(&self) -> &PcsParams;
     /// Proof-of-work difficulty before each verifier challenge.
     fn grinding(&self) -> &GrindingSchedule;
@@ -58,11 +58,6 @@ pub trait StarkConfig<F: TwoAdicField, EF: ExtensionField<F>>: Clone {
     /// Returns the configuration's initial challenger. Miden factories seed it with the relation
     /// digest. Use [`protocol_challenger`] to bind the PCS geometry and grinding schedule as well.
     fn challenger(&self) -> Self::Challenger;
-
-    /// Width of private commitment salts. Zero disables blinded proving and verification.
-    fn blinding_salt_width(&self) -> usize {
-        self.lmcs().salt_width()
-    }
 
     /// Hash completed blocks of the final trace LDE during its computation.
     ///
@@ -173,7 +168,7 @@ pub type EidosLmcs = LmcsConfig<
 
 /// Creates the Eidos LMCS configuration used by Miden STARK proofs.
 pub(crate) const fn lmcs_config() -> EidosLmcs {
-    LmcsConfig::new_with_salt(EidosLmcsHasher, EidosLmcsCompressor, SALT_WIDTH)
+    LmcsConfig::new(EidosLmcsHasher, EidosLmcsCompressor)
 }
 
 #[cfg(test)]
@@ -215,16 +210,16 @@ mod tests {
             assert_eq!(protocol_challenger(&config).finalize(), expected_challenger.finalize());
 
             let blinded = blake3_256_config(
-                params.with_mode(blinded_mode(8)).unwrap(),
+                params.with_mode(blinded_mode(8, 4)).unwrap(),
                 grinding,
                 [Felt::ONE; 4],
             );
             let suffix: &[u64] = match length_and_entries.len() {
-                1 => &[8, 0, 0, 0],
-                2 => &[8, 0, 0],
-                3 => &[8, 0],
-                4 => &[8],
-                5 => &[8, 0, 0, 0, 0, 0, 0, 0],
+                1 => &[8, 4, 0, 0],
+                2 => &[8, 4, 0],
+                3 => &[8, 4],
+                4 => &[8, 4, 0, 0, 0, 0, 0, 0, 0],
+                5 => &[8, 4, 0, 0, 0, 0, 0, 0],
                 _ => unreachable!(),
             };
             let mut expected = blinded.challenger();
@@ -286,8 +281,7 @@ mod tests {
                 (1..=2 * PACKED_LANES * 9).map(Felt::from_usize).collect(),
                 9,
             ));
-            let salt =
-                RowMajorMatrix::rand(&mut rng, matrices.last().unwrap().height(), SALT_WIDTH);
+            let salt = RowMajorMatrix::rand(&mut rng, matrices.last().unwrap().height(), 4);
             let expected =
                 lmcs.build_aligned_with_optional_salt(matrices.clone(), Some(salt.clone()));
             let expected_root = expected.root();

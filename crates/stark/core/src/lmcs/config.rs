@@ -27,7 +27,7 @@ use crate::{
 /// [`LmcsTree::prove_batch`](crate::lmcs::LmcsTree::prove_batch) and consumed by
 /// [`Lmcs::open_batch_with_salt`] and [`Lmcs::read_batch_proof`]:
 /// - For each distinct tree index (sorted ascending): one row per committed matrix (in committed
-///   matrix order), then the configured field elements of salt when present.
+///   matrix order), then the raw salt elements when present.
 /// - After all leaves: missing sibling hashes, level-by-level, left-to-right, bottom-to-top.
 ///
 /// Hints are not observed into the Fiat-Shamir challenger.
@@ -71,8 +71,6 @@ pub struct LmcsConfig<PF, PD, H, C, const WIDTH: usize, const DIGEST: usize> {
     pub(crate) sponge: H,
     /// 2-to-1 compression function for building internal tree nodes.
     pub(crate) compress: C,
-    /// Number of salt elements per leaf (0 = non-hiding, >0 permits hiding).
-    salt_width: usize,
     _phantom: PhantomData<(PF, PD)>,
 }
 
@@ -82,36 +80,18 @@ impl<PF, PD, H, C, const WIDTH: usize, const DIGEST: usize>
     /// Create a new LMCS configuration.
     #[inline]
     pub const fn new(sponge: H, compress: C) -> Self {
-        Self::new_with_salt(sponge, compress, 0)
+        Self { sponge, compress, _phantom: PhantomData }
     }
 
-    /// Configure the number of salt elements per leaf for hiding commitments.
-    /// The same configuration can still commit unsalted public tables.
-    pub const fn new_with_salt(sponge: H, compress: C, salt_width: usize) -> Self {
-        Self {
-            sponge,
-            compress,
-            salt_width,
-            _phantom: PhantomData,
-        }
-    }
-
-    /// Set the salt width of hiding commitments made by this configuration.
-    pub const fn with_salt_width(mut self, width: usize) -> Self {
-        self.salt_width = width;
-        self
-    }
-
-    fn validate_salt(&self, salt: Option<&RowMajorMatrix<PF::Value>>, height: usize)
+    fn validate_salt(salt: Option<&RowMajorMatrix<PF::Value>>, height: usize)
     where
         PF: PackedValue,
     {
         if let Some(salt) = salt {
-            assert!(self.salt_width > 0);
-            assert_eq!(salt.width, self.salt_width);
+            assert!(salt.width > 0);
             assert_eq!(
                 salt.values.len(),
-                height.checked_mul(self.salt_width).expect("salt dimensions fit")
+                height.checked_mul(salt.width).expect("salt dimensions fit")
             );
         }
     }
@@ -230,14 +210,14 @@ where
     /// # Panics
     ///
     /// Panics if `leaves` is empty or if the supplied salt does not have one row
-    /// per leaf with the configured nonzero salt width.
+    /// per leaf with nonzero width.
     fn build_aligned_with_optional_salt(
         &self,
         leaves: Vec<RowMajorMatrix<Self::F>>,
         salt: Option<RowMajorMatrix<Self::F>>,
     ) -> Self::Tree<RowMajorMatrix<Self::F>> {
         use p3_matrix::bitrev::BitReversibleMatrix;
-        self.validate_salt(salt.as_ref(), leaves.last().expect("nonempty tree").height());
+        Self::validate_salt(salt.as_ref(), leaves.last().expect("nonempty tree").height());
         LiftedMerkleTree::build_with_alignment::<_, PF, PD, H, C, WIDTH>(
             &self.sponge,
             &self.compress,
@@ -257,7 +237,7 @@ where
     where
         P: FnOnce(Option<BlockConsumerFactory<'_, Self::F>>) -> RowMajorMatrix<Self::F>,
     {
-        self.validate_salt(salt.as_ref(), dimensions.height);
+        Self::validate_salt(salt.as_ref(), dimensions.height);
         LiftedMerkleTree::build_aligned_with_blocks::<PF, PD, H, C, P, WIDTH>(
             &self.sponge,
             &self.compress,
@@ -266,10 +246,6 @@ where
             produce,
             salt,
         )
-    }
-
-    fn salt_width(&self) -> usize {
-        self.salt_width
     }
 
     fn hash<'a, I>(&self, rows: I) -> Self::Commitment
@@ -313,7 +289,7 @@ where
     where
         Ch: VerifierChannel<F = Self::F, Commitment = Self::Commitment>,
     {
-        if indices.is_empty() || (salt_width != 0 && salt_width != self.salt_width) {
+        if indices.is_empty() {
             return Err(LmcsError::InvalidProof);
         }
 
@@ -365,9 +341,6 @@ where
     where
         Ch: VerifierChannel<F = Self::F, Commitment = Self::Commitment>,
     {
-        if salt_width != 0 && salt_width != self.salt_width {
-            return Err(LmcsError::InvalidProof);
-        }
         let mut openings = BTreeMap::new();
         let mut leaf_hashes: Vec<(usize, Self::Commitment)> = Vec::with_capacity(indices.len());
         // Every opening in the batch has the same shape.
@@ -527,7 +500,7 @@ mod tests {
     }
 
     fn check_lifted_indices(salt: Option<RowMajorMatrix<gl::Felt>>) {
-        let lmcs = gl::test_lmcs().with_salt_width(4);
+        let lmcs = gl::test_lmcs();
         let salt_width = salt.as_ref().map_or(0, Matrix::width);
         let tree = lmcs.build_aligned_with_optional_salt(vec![small_matrix(4, 2, 0)], salt);
         let widths = tree.aligned_widths();

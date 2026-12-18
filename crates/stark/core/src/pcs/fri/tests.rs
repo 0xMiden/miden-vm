@@ -219,7 +219,7 @@ fn extra_coefficients_roundtrip_non_power_of_two_final_lengths() {
     let lmcs = test_lmcs();
     let pcs = crate::pcs::PcsParams::new(3, 2, 7, 3)
         .unwrap()
-        .with_mode(blinded_mode(9))
+        .with_mode(blinded_mode(9, 4))
         .unwrap();
     let folding = FoldingGrinding::uniform(0);
     for (log_rows, expected) in [(8, 69), (9, 137)] {

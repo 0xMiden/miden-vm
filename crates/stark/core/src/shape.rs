@@ -24,7 +24,7 @@ pub(crate) struct Masking {
 
 impl Masking {
     pub fn new<F: TwoAdicField, EF: ExtensionField<F>>(params: &PcsParams) -> Option<Self> {
-        let ProofMode::Blinded { extra_final_coefficients } = params.mode() else {
+        let ProofMode::Blinded { extra_final_coefficients, .. } = params.mode() else {
             return None;
         };
         // Reserve the root for the odd half of the doubled quotient domain.
@@ -122,7 +122,7 @@ impl<F: TwoAdicField> ProofShape<F> {
             }
             .into());
         }
-        if blinded != params.mode().is_blinded() || (blinded && config.blinding_salt_width() == 0) {
+        if blinded != params.mode().is_blinded() {
             return Err(ShapeError::UnsupportedBlinding);
         }
         let mut encoded_heights = trace_shape.log_heights().to_vec();
@@ -195,7 +195,7 @@ mod tests {
         assert_eq!(mask.size(1 << 29, 3, 3), None);
 
         // At 64 rows the 10-coefficient mask has only floor(64 * 19 / 128) = 9 slots.
-        let pcs = PcsParams::new(3, 2, 7, 2).unwrap().with_mode(blinded_mode(19)).unwrap();
+        let pcs = PcsParams::new(3, 2, 7, 2).unwrap().with_mode(blinded_mode(19, 4)).unwrap();
         let mask = Masking::new::<Felt, QuadFelt>(&pcs).unwrap();
         assert_eq!(mask.size(64, 0, 1), Some((128, 21)));
     }
@@ -205,8 +205,10 @@ mod tests {
         // The recursive VM derives capacity from original heights, including its fixed And8 AIR.
         const AND8_ROWS: usize = 1 << 16;
         for queries in 7..=150 {
-            let pcs =
-                PcsParams::new(3, 2, 7, queries).unwrap().with_mode(blinded_mode(16)).unwrap();
+            let pcs = PcsParams::new(3, 2, 7, queries)
+                .unwrap()
+                .with_mode(blinded_mode(16, 4))
+                .unwrap();
             let mask = Masking::new::<Felt, QuadFelt>(&pcs).unwrap();
             for log_rows in 6..=28 {
                 let rows = 1 << log_rows;

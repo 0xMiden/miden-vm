@@ -13,6 +13,7 @@ use rand::{SeedableRng, rngs::StdRng};
 
 const BLINDED_MODE: ProofMode = ProofMode::Blinded {
     extra_final_coefficients: NonZeroU32::new(16).unwrap(),
+    salt_width: 4,
 };
 
 #[test]

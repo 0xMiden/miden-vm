@@ -275,8 +275,7 @@ fn blinded_configs() -> [TestConfig; 2] {
     [4, 5].map(|extra| {
         let mut config = test_config();
         config.pcs.fri.log_final_degree = 4;
-        config.pcs = config.pcs.with_mode(blinded_mode(extra)).unwrap();
-        config.lmcs = config.lmcs.with_salt_width(4);
+        config.pcs = config.pcs.with_mode(blinded_mode(extra, 4)).unwrap();
         config
     })
 }

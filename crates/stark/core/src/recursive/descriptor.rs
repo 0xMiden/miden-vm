@@ -37,7 +37,7 @@ impl SecurityDescriptor {
     pub fn to_elements(&self) -> [Felt; Self::NUM_ELEMENTS] {
         let mut elements = [Felt::ZERO; Self::NUM_ELEMENTS];
         let (prefix, metadata) = elements.split_at_mut(24);
-        // The uniform schedule occupies 12 felts, or 16 with the extra coefficient count.
+        // The uniform schedule occupies 12 felts, or 16 with the blinded parameters.
         for (i, value) in self.params.to_elements().enumerate() {
             prefix[i] = value;
         }
@@ -70,7 +70,7 @@ pub enum SecurityDescriptorError {
     UnsupportedHashFunction(HashFunction),
     #[error("unsupported recursive PCS parameters or grinding schedule")]
     UnsupportedProtocol,
-    #[error("unsupported recursive proof layout or extra FRI coefficient count")]
+    #[error("unsupported recursive proof layout, extra FRI coefficient count or salt width")]
     UnsupportedLayout,
     #[error("unsupported recursive instance or AIR shape")]
     UnsupportedShape,
@@ -136,7 +136,7 @@ mod tests {
     fn parameters(blinded: bool, height: u32) -> ProofSecurityParameters {
         let pcs = PcsParams::new(3, 2, 7, 29).unwrap();
         let pcs = if blinded {
-            pcs.with_mode(blinded_mode(16)).unwrap()
+            pcs.with_mode(blinded_mode(16, 4)).unwrap()
         } else {
             pcs
         };
@@ -176,6 +176,7 @@ mod tests {
                 let mut expected = [0; 32];
                 expected[..8].copy_from_slice(&[29, 16, 12, 4, 3, 7, 4, 0]);
                 expected[12] = extra;
+                expected[13] = if blinded { 4 } else { 0 };
                 expected[24..].copy_from_slice(&[512, 9, 300, 16, 3, 73, height, layout]);
                 let elements = expected.map(Felt::from_u32);
                 assert_eq!(descriptor.to_elements(), elements);
@@ -215,9 +216,11 @@ mod tests {
         let mut proof = base;
         proof.hash_fn = HashFunction::Keccak;
         check(proof, UnsupportedHashFunction(HashFunction::Keccak));
-        let mut proof = base;
-        proof.protocol_params.mode = blinded_mode(15);
-        check(proof, UnsupportedLayout);
+        for mode in [blinded_mode(15, 4), blinded_mode(16, 0), blinded_mode(16, 2)] {
+            let mut proof = base;
+            proof.protocol_params.mode = mode;
+            check(proof, UnsupportedLayout);
+        }
         check(parameters(true, 29), UnsupportedShape);
         // Even schedules that fit in the record require an explicit-schedule verifier.
         for entries in [&[][..], &[4; 11], &[4; 12]] {

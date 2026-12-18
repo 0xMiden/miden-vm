@@ -165,6 +165,7 @@ mod tests {
             let pcs = base
                 .with_mode(ProofMode::Blinded {
                     extra_final_coefficients: NonZeroU32::new(extra).unwrap(),
+                    salt_width: 4,
                 })
                 .unwrap();
             let accepted = terminal * 4usize.pow(5);

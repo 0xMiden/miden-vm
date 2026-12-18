@@ -24,7 +24,7 @@ use miden::core::stark::utils
 #! Before calling this procedure, a relation wrapper must:
 #!
 #! - initialize the descriptor's proof parameters with `utils::load_security_params`, then set the
-#!   validated layout flag and the corresponding extra coefficient count;
+#!   validated layout flag, extra coefficient count and private salt width;
 #! - store its relation digest, preprocessed commitment at `PREPROCESSED_TRACE_COM_PTR`, and
 #!   canonical AIR heights; and
 #! - supply the five hooks listed above in the documented ABI order.

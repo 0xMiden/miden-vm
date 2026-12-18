@@ -303,7 +303,7 @@ where
             salt_width: 0,
         });
     }
-    let salt_width = if blinded { config.blinding_salt_width() } else { 0 };
+    let salt_width = usize::from(config.pcs().mode().salt_width());
     groups.extend([
         CommitmentGroup {
             root: main,

@@ -173,7 +173,7 @@ where
     let mut tails = Vec::new();
 
     // With block hashing, the LMCS consumes the last trace's LDE blocks as the DFT
-    // produces them. Blinded proofs also need the mask coefficients and leaf salts.
+    // produces them. Blinded proofs also need the mask coefficients.
     let last = (blinding.is_none() && config.hash_lde_blocks()).then(|| traces.pop().unwrap());
     let mut ldes = Vec::with_capacity(domains.len());
     for (idx, (trace, air)) in traces.into_iter().zip(domains).enumerate() {
@@ -235,7 +235,10 @@ where
                 .bit_reverse_rows()
         })
     } else {
-        let salt = blinding.map(|b| salt_matrix(config, height, b)).transpose()?;
+        let salt = match blinding {
+            Some(rng) => salt_matrix(config.pcs().mode().salt_width(), height, rng)?,
+            None => None,
+        };
         config.lmcs().build_aligned_with_optional_salt(ldes, salt)
     };
     Ok(TraceCommitment {

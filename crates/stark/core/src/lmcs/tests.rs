@@ -166,7 +166,7 @@ fn hiding_roundtrip() {
         let matrices: Vec<_> =
             matrices.iter().map(|&(h, w)| RowMajorMatrix::rand(&mut rng, h, w)).collect();
 
-        let config = gl::test_lmcs().with_salt_width(SALT);
+        let config = gl::test_lmcs();
         let height = matrices.last().unwrap().height();
         let tree = config.build_aligned_with_optional_salt(
             matrices,
@@ -186,7 +186,7 @@ fn hiding_roundtrip() {
     let matrices1 = vec![RowMajorMatrix::rand(&mut SmallRng::seed_from_u64(100), 4, 3)];
     let matrices2 = matrices1.clone();
 
-    let config = gl::test_lmcs().with_salt_width(SALT);
+    let config = gl::test_lmcs();
     let mut rng = SmallRng::seed_from_u64(1);
     let tree1 = config
         .build_aligned_with_optional_salt(matrices1, Some(RowMajorMatrix::rand(&mut rng, 4, SALT)));
@@ -239,7 +239,7 @@ fn typed_batch_proof_matches_streamed_openings() {
     let matrices =
         vec![RowMajorMatrix::rand(&mut rng, 8, 3), RowMajorMatrix::rand(&mut rng, 64, 5)];
     // Public tables use no salt even when the same configuration also commits private rows.
-    let lmcs = gl::test_lmcs().with_salt_width(SALT);
+    let lmcs = gl::test_lmcs();
     let tree = lmcs.build_aligned_tree(matrices.clone());
     assert_typed_streamed_parity(&lmcs, &tree, &[63, 1, 17, 1, 32, 0], 6);
     assert_typed_streamed_parity(&lmcs, &tree, &[127, 63, 64, 0, 65], 7);
@@ -377,7 +377,7 @@ fn block_consumer_preserves_salted_openings() {
             .into_iter()
             .map(|(height, width)| RowMajorMatrix::rand(&mut rng, height, width))
             .collect();
-        let lmcs = gl::test_lmcs().with_salt_width(SALT);
+        let lmcs = gl::test_lmcs();
         let salt = RowMajorMatrix::rand(&mut rng, matrices.last().unwrap().height(), SALT);
         let expected = lmcs.build_aligned_with_optional_salt(matrices.clone(), Some(salt.clone()));
         let expected_root = expected.root();

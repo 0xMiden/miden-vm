@@ -39,6 +39,7 @@ pub fn pcs_params() -> PcsParams {
     params_with_queries(NUM_QUERIES)
 }
 
+/// Private leaves use four independent salt elements.
 /// Blinded proofs extend a 128-coefficient FRI remainder to 144. If folding leaves only
 /// 64 ordinary coefficients, the prover adds eight for a total of 72.
 /// With 29 queries and three quadratic-extension openings, each private column needs
@@ -47,6 +48,7 @@ pub fn zk_pcs_params() -> PcsParams {
     params_with_queries(29)
         .with_mode(ProofMode::Blinded {
             extra_final_coefficients: NonZeroU32::new(16).unwrap(),
+            salt_width: 4,
         })
         .expect("valid blinded VM remainder bound")
 }

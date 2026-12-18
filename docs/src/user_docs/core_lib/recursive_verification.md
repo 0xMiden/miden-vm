@@ -42,12 +42,13 @@ form a `ProofParameters` record in STARK transcript order.
 | 28–31 | `num_lookup_boundary_terms`, `lookup_fractions_per_row`, `log_max_height`, `layout` |
 
 The suffix starts with one difficulty per explicit folding round. Blinded proofs append
-`extra_final_coefficients` immediately after those entries and complete the Eidos block with zeros.
+`extra_final_coefficients` and `salt_width` in that order, then complete the Eidos block with zeros.
 The recursive verifiers currently support uniform folding only, so `explicit_schedule` and
 `schedule_len` are zero. Ordinary proofs absorb 12 parameter felts. Blinded proofs absorb
-16, including the suffix word `[16, 0, 0, 0]`. The first felt allows 16 extra coefficients
+16, including the suffix word `[16, 4, 0, 0]`. The first felt allows 16 extra coefficients
 at the ordinary FRI remainder cap of 128. If folding leaves only 64 ordinary coefficients,
-the verifier allows eight extra coefficients.
+the verifier allows eight extra coefficients. The second felt specifies four salt elements
+per private commitment leaf at either length.
 
 To inspect the fields directly, pass `[S, dst, ...]` to `stark::security_descriptor::open`.
 Reserve 32 writable felts at an address divisible by eight. The procedure authenticates the
@@ -69,8 +70,8 @@ parameters constructed independently of verification.
 
 Pass the returned `S` directly to the estimator. It authenticates all 32 felts and checks
 the supported layouts, grinding modes, and arithmetic bounds. It relies on the verifier to
-set the FRI geometry, uniform schedule length, extra coefficient count, and padding. A caller-supplied
-digest alone cannot establish that a proof was verified.
+set the FRI geometry, uniform schedule length, extra coefficient count, salt width, and padding.
+A caller-supplied digest alone cannot establish that a proof was verified.
 
 Both estimators accept ordinary proofs (layout 0) and blinded MVM proofs (layout 2).
 For blinded proofs they charge the larger FRI remainder and the extra DEEP batching term.

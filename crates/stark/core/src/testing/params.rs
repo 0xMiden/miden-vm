@@ -56,9 +56,10 @@ pub const PARALLEL_STR: &str = if cfg!(feature = "concurrent") {
 
 /// Blinded mode for test cases with a known positive coefficient count.
 #[cfg(test)]
-pub(crate) fn blinded_mode(extra: u32) -> crate::ProofMode {
+pub(crate) fn blinded_mode(extra: u32, salt_width: u8) -> crate::ProofMode {
     crate::ProofMode::Blinded {
         extra_final_coefficients: core::num::NonZeroU32::new(extra).unwrap(),
+        salt_width,
     }
 }
 

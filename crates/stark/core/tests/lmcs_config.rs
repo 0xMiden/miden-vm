@@ -3,9 +3,10 @@
 //! Downstream crates use the same configuration for unsalted and salted commitments.
 
 use miden_crypto::hash::stateful::StatefulSponge;
-use miden_stark::lmcs::{Lmcs, config::LmcsConfig};
+use miden_stark::lmcs::{Lmcs, LmcsTree, config::LmcsConfig};
 use p3_field::Field;
 use p3_goldilocks::{Goldilocks, Poseidon2Goldilocks};
+use p3_matrix::dense::RowMajorMatrix;
 use p3_symmetric::TruncatedPermutation;
 use rand::{SeedableRng, rngs::SmallRng};
 
@@ -21,8 +22,11 @@ fn constructs_public_lmcs_configs_from_external_crate() {
     let perm = Perm::new_from_rng_128(&mut rng);
     let sponge = Sponge::new(perm.clone());
     let compress = Compress::new(perm);
-    let config = Config::new(sponge.clone(), compress.clone());
-    assert_eq!(config.salt_width(), 0);
-    assert_eq!(config.with_salt_width(4).salt_width(), 4);
-    assert_eq!(Config::new_with_salt(sponge, compress, 4).salt_width(), 4);
+    let config = Config::new(sponge, compress);
+    for width in [0, 2, 4] {
+        let leaves = vec![RowMajorMatrix::rand(&mut rng, 8, 2)];
+        let salt = (width > 0).then(|| RowMajorMatrix::rand(&mut rng, 8, width));
+        let tree = config.build_aligned_with_optional_salt(leaves, salt);
+        assert_eq!(tree.salt_width(), width);
+    }
 }

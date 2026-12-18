@@ -915,7 +915,7 @@ mod tests {
     /// lifting, alignment, salt) would produce an invalid proof.
     #[test]
     fn pruned_trees_open_against_their_roots() {
-        let lmcs = gl::test_lmcs().with_salt_width(4);
+        let lmcs = gl::test_lmcs();
         let mut rng = SmallRng::seed_from_u64(2);
 
         // Lifted matrices, 2^8 leaves. The queries share a pruned subtree (16, 17, 30), sit alone

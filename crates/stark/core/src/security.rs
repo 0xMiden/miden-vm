@@ -33,7 +33,7 @@ pub struct ProtocolParams {
     pub log_folding_arity: u32,
     /// Log2 of the ordinary final polynomial coefficient cap.
     pub log_final_degree: u32,
-    /// Proof mode and, for blinded proofs, the extra count at the full FRI cap.
+    /// Proof mode, including the extra coefficient count and salt width for blinded proofs.
     pub mode: ProofMode,
     /// Number of FRI query repetitions.
     pub num_queries: u32,
@@ -59,7 +59,7 @@ impl ProtocolParams {
     /// including unused rounds. Its flag distinguishes an empty schedule from uniform grinding.
     ///
     /// Ordinary proofs end after the schedule. Blinded proofs append the extra coefficient
-    /// count at the full cap and enough zeros to complete its eight-felt Eidos block.
+    /// count at the full cap and the private salt width, then pad to an eight-felt Eidos block.
     pub fn to_elements(&self) -> impl Iterator<Item = Felt> + '_ {
         use miden_crypto::hash::eidos::BLOCK_LEN;
 
@@ -79,13 +79,17 @@ impl ProtocolParams {
             Felt::from_u32(self.ood_pow_bits),
             Felt::from_u32(entries.len() as u32),
         ];
-        let mut suffix = [Felt::ZERO; BLOCK_LEN];
-        let suffix_len = if let ProofMode::Blinded { extra_final_coefficients } = self.mode {
-            suffix[0] = Felt::from_u32(extra_final_coefficients.get());
-            BLOCK_LEN - (header.len() + entries.len()) % BLOCK_LEN
-        } else {
-            0
-        };
+        // With one slot left in the current block, the salt width starts a new block.
+        let mut suffix = [Felt::ZERO; BLOCK_LEN + 1];
+        let suffix_len =
+            if let ProofMode::Blinded { extra_final_coefficients, salt_width } = self.mode {
+                suffix[0] = Felt::from_u32(extra_final_coefficients.get());
+                suffix[1] = Felt::from_u8(salt_width);
+                let prefix_len = header.len() + entries.len();
+                (prefix_len + 2).next_multiple_of(BLOCK_LEN) - prefix_len
+            } else {
+                0
+            };
         header
             .into_iter()
             .chain(entries.iter().copied().map(Felt::from_u8))
@@ -802,17 +806,17 @@ mod tests {
     }
 
     #[test]
-    fn protocol_elements_bind_long_schedules_and_the_full_cap_count() {
+    fn protocol_elements_bind_long_schedules_coefficient_count_and_salt_width() {
         let pcs = PcsParams::new(3, 2, 7, 29).unwrap();
-        let first = pcs.with_mode(blinded_mode(15)).unwrap();
-        let second = pcs.with_mode(blinded_mode(16)).unwrap();
+        let first = pcs.with_mode(blinded_mode(15, 4)).unwrap();
+        let second = pcs.with_mode(blinded_mode(16, 4)).unwrap();
         // At height 2^16 both remainders have 72 coefficients. The transcript still
         // distinguishes their respective full lengths of 143 and 144.
         assert_eq!(first.coefficient_bound(16), second.coefficient_bound(16));
         assert_ne!(first.coefficient_bound(17), second.coefficient_bound(17));
 
-        // Eleven entries fit the recursive record. Native transcripts bind up to 63.
-        for (entries, padded_len) in [(&[3; 11][..], 24), (&[7; 63][..], 80)] {
+        // Ten entries leave two slots in the third block. Eleven push the width into the fourth.
+        for (entries, padded_len) in [(&[3; 10][..], 24), (&[3; 11][..], 32), (&[7; 63][..], 80)] {
             let folding = FoldingGrinding::per_round(entries).unwrap();
             let grinding = GrindingSchedule::from_pcs(PcsGrinding::new(11, folding, 13).unwrap());
             let mut expected = [29, 13, 11, 0, 3, 7, 4, 1, 0, 0, 0, entries.len() as u32]
@@ -824,9 +828,10 @@ mod tests {
             };
             assert_eq!(elements(&pcs), expected);
 
-            for (params, extra) in [(first, 15), (second, 16)] {
+            let unsalted = pcs.with_mode(blinded_mode(16, 0)).unwrap();
+            for (params, extra, width) in [(first, 15, 4), (second, 16, 4), (unsalted, 16, 0)] {
                 let mut blinded = expected.clone();
-                blinded.push(Felt::from_u32(extra));
+                blinded.extend([Felt::from_u32(extra), Felt::from_u8(width)]);
                 blinded.resize(padded_len, Felt::ZERO);
                 assert_eq!(elements(&params), blinded);
             }
@@ -836,7 +841,7 @@ mod tests {
     #[test]
     fn invalid_remainder_extension_earns_zero_bits() {
         let mut parameters = parameters();
-        parameters.protocol_params.mode = blinded_mode(128);
+        parameters.protocol_params.mode = blinded_mode(128, 4);
         assert_eq!(parameters.conjectured_security_level(), 0);
         assert_eq!(parameters.proven_security_level(), 0);
     }

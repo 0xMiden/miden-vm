@@ -3,15 +3,11 @@
 use miden_air::vm::{MIDEN_AIR_COUNT, MidenMultiAir};
 use miden_core::{Felt, field::QuadFelt};
 pub use miden_stark::memory::{ProverMemoryModel, ProvingBudget};
-use miden_stark::{config::SALT_WIDTH, pcs::PcsParams};
+use miden_stark::pcs::PcsParams;
 
 /// Derives the shared STARK model from generated production AIR metadata.
 pub fn memory_model(params: &PcsParams) -> Option<ProverMemoryModel<MIDEN_AIR_COUNT>> {
-    ProverMemoryModel::from_multi_air::<Felt, QuadFelt, _>(
-        &MidenMultiAir::new(),
-        params,
-        SALT_WIDTH,
-    )
+    ProverMemoryModel::from_multi_air::<Felt, QuadFelt, _>(&MidenMultiAir::new(), params)
 }
 
 /// Estimates peak proving memory from padded heights in VM AIR order.

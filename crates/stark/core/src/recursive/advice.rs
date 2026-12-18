@@ -72,9 +72,9 @@ const RECURSIVE_QUERIES: core::ops::RangeInclusive<u32> = 7..=150;
 /// Returns the MASM security header `[queries, query grinding, DEEP grinding, fold grinding]`.
 ///
 /// The recursive verifier uses blowup 8, arity-four FRI and an ordinary remainder cap of 128
-/// coefficients. The blinded layout adds exactly 16 coefficients at that cap.
-/// The verifier accepts 7 to 150 queries and uniform FRI grinding. The Rust proof parser
-/// checks that the auxiliary, constraint-composition and OOD grinding witnesses are zero,
+/// coefficients. The blinded layout adds 16 coefficients at that cap and four salt elements per
+/// private leaf. The verifier accepts 7 to 150 queries and uniform FRI grinding. The Rust proof
+/// parser checks that the auxiliary, constraint-composition and OOD grinding witnesses are zero,
 /// so advice omits them.
 ///
 /// # Errors
@@ -92,14 +92,15 @@ pub fn security_parameter_words(
     Ok(core::array::from_fn(|_| elements.next().expect("four-felt protocol header")))
 }
 
-/// MASM recovers the full-cap count from the layout tag alone. The transcript binds that
-/// count even when rounding gives two different modes the same terminal length.
+/// MASM derives both blinded parameters from the layout tag. They must match the
+/// native transcript even when two modes have the same terminal length.
 pub(super) fn recursive_layout(mode: ProofMode) -> Option<ProofLayout> {
     match mode {
         ProofMode::Clear => Some(ProofLayout::Ordinary),
-        ProofMode::Blinded { extra_final_coefficients: extra } if extra.get() == 16 => {
-            Some(ProofLayout::Blinded)
-        },
+        ProofMode::Blinded {
+            extra_final_coefficients: extra,
+            salt_width: 4,
+        } if extra.get() == 16 => Some(ProofLayout::Blinded),
         ProofMode::Blinded { .. } => None,
     }
 }
@@ -286,18 +287,20 @@ mod tests {
         let params = PcsParams::new(3, 2, 7, 19).unwrap();
         let pcs = PcsGrinding::new(11, FoldingGrinding::uniform(5), 13).unwrap();
         let grinding = GrindingSchedule::from_pcs(pcs);
-        let blinded = params.with_mode(blinded_mode(16)).unwrap();
+        let blinded = params.with_mode(blinded_mode(16, 4)).unwrap();
         let header = [19, 13, 11, 5].map(Felt::new_unchecked);
         for supported in [params, blinded] {
             assert_eq!(security_parameter_words(&supported, &grinding), Ok(header));
         }
-        // At height 2^16 both modes have a 72-coefficient remainder.
-        let unsupported = params.with_mode(blinded_mode(15)).unwrap();
-        assert_eq!(unsupported.coefficient_bound(16), blinded.coefficient_bound(16));
-        assert_eq!(
-            security_parameter_words(&unsupported, &grinding),
-            Err(AdviceError::UnsupportedParameters)
-        );
+        // All have a 72-coefficient remainder at height 2^16 but a different transcript.
+        for mode in [blinded_mode(15, 4), blinded_mode(16, 0), blinded_mode(16, 2)] {
+            let unsupported = params.with_mode(mode).unwrap();
+            assert_eq!(unsupported.coefficient_bound(16), blinded.coefficient_bound(16));
+            assert_eq!(
+                security_parameter_words(&unsupported, &grinding),
+                Err(AdviceError::UnsupportedParameters)
+            );
+        }
         for outer in [[1, 0, 0], [0, 1, 0], [0, 0, 1]] {
             let [auxiliary, composition, ood] = outer;
             let grinding = GrindingSchedule::new(auxiliary, composition, ood, pcs).unwrap();
