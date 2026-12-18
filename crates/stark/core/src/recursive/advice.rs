@@ -16,10 +16,11 @@ use miden_core::{
 use miden_crypto::field::BasedVectorSpace;
 
 use crate::{
+    ProofMode,
     grinding::GrindingSchedule,
     lmcs::{Lmcs, proof::BatchProofView},
     pcs::{OpenedValues, PcsParams},
-    proof::StarkProof,
+    proof::{ProofLayout, StarkProof},
     security::{ProtocolParams, protocol_params},
 };
 
@@ -43,7 +44,7 @@ impl AdviceError {
     pub fn message(self) -> &'static str {
         match self {
             Self::UnsupportedParameters => {
-                "PCS geometry or query count is unsupported by the MASM verifier"
+                "PCS geometry, proof mode or query count is unsupported by the MASM verifier"
             },
             Self::UnsupportedGrinding => "grinding settings are unsupported by the MASM verifier",
             Self::InvalidOodMatrix => "OOD matrix must hold exactly one or two rows",
@@ -71,26 +72,39 @@ const RECURSIVE_QUERIES: core::ops::RangeInclusive<u32> = 7..=150;
 /// Returns the MASM security header `[queries, query grinding, DEEP grinding, fold grinding]`.
 ///
 /// The recursive verifier uses blowup 8, arity-four FRI and an ordinary remainder cap of 128
-/// coefficients. The layout selects the extra coefficient count. The verifier accepts 7 to 150
-/// queries and uniform FRI grinding. The Rust proof parser checks that the auxiliary,
-/// constraint-composition and OOD grinding witnesses are zero, so advice omits them.
+/// coefficients. The blinded layout adds exactly 16 coefficients at that cap.
+/// The verifier accepts 7 to 150 queries and uniform FRI grinding. The Rust proof parser
+/// checks that the auxiliary, constraint-composition and OOD grinding witnesses are zero,
+/// so advice omits them.
 ///
 /// # Errors
 ///
-/// - [`AdviceError::UnsupportedParameters`] for any other geometry or query count.
+/// - [`AdviceError::UnsupportedParameters`] for any other geometry, proof mode or query count.
 /// - [`AdviceError::UnsupportedGrinding`] for any other grinding schedule.
 pub fn security_parameter_words(
     params: &PcsParams,
     grinding: &GrindingSchedule,
 ) -> Result<[Felt; 4], AdviceError> {
     let params = protocol_params(params, grinding);
-    check_protocol(&params)?;
+    check_geometry_and_grinding(&params)?;
+    recursive_layout(params.mode).ok_or(AdviceError::UnsupportedParameters)?;
     let mut elements = params.to_elements();
     Ok(core::array::from_fn(|_| elements.next().expect("four-felt protocol header")))
 }
 
-/// Both the advice input and the descriptor output must describe a supported recursive proof.
-pub(super) fn check_protocol(params: &ProtocolParams) -> Result<(), AdviceError> {
+/// MASM recovers the full-cap count from the layout tag alone. The transcript binds that
+/// count even when rounding gives two different modes the same terminal length.
+pub(super) fn recursive_layout(mode: ProofMode) -> Option<ProofLayout> {
+    match mode {
+        ProofMode::Clear => Some(ProofLayout::Ordinary),
+        ProofMode::Blinded { extra_final_coefficients: extra } if extra.get() == 16 => {
+            Some(ProofLayout::Blinded)
+        },
+        ProofMode::Blinded { .. } => None,
+    }
+}
+
+pub(super) fn check_geometry_and_grinding(params: &ProtocolParams) -> Result<(), AdviceError> {
     let supported_geometry = params.log_blowup == RECURSIVE_LOG_BLOWUP
         && params.log_folding_arity == RECURSIVE_LOG_FOLDING_ARITY
         && params.log_final_degree == RECURSIVE_LOG_FINAL_DEGREE
@@ -264,14 +278,25 @@ mod tests {
     /// and reject settings the recursive verifier does not implement.
     #[test]
     fn security_parameter_header_uses_the_supplied_pcs_params() {
-        use crate::grinding::{FoldingGrinding, PcsGrinding};
+        use crate::{
+            grinding::{FoldingGrinding, PcsGrinding},
+            testing::params::blinded_mode,
+        };
 
         let params = PcsParams::new(3, 2, 7, 19).unwrap();
         let pcs = PcsGrinding::new(11, FoldingGrinding::uniform(5), 13).unwrap();
         let grinding = GrindingSchedule::from_pcs(pcs);
+        let blinded = params.with_mode(blinded_mode(16)).unwrap();
+        let header = [19, 13, 11, 5].map(Felt::new_unchecked);
+        for supported in [params, blinded] {
+            assert_eq!(security_parameter_words(&supported, &grinding), Ok(header));
+        }
+        // At height 2^16 both modes have a 72-coefficient remainder.
+        let unsupported = params.with_mode(blinded_mode(15)).unwrap();
+        assert_eq!(unsupported.coefficient_bound(16), blinded.coefficient_bound(16));
         assert_eq!(
-            security_parameter_words(&params, &grinding).unwrap(),
-            [19, 13, 11, 5].map(Felt::new_unchecked)
+            security_parameter_words(&unsupported, &grinding),
+            Err(AdviceError::UnsupportedParameters)
         );
         for outer in [[1, 0, 0], [0, 1, 0], [0, 0, 1]] {
             let [auxiliary, composition, ood] = outer;

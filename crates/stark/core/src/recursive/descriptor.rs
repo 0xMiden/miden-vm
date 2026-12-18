@@ -1,9 +1,8 @@
 use miden_core::{Felt, Word, program::domain::SECURITY_DESCRIPTOR, proof::HashFunction};
 use miden_crypto::hash::eidos::Eidos;
 
-use super::advice::check_protocol;
+use super::advice::{check_geometry_and_grinding, recursive_layout};
 use crate::{
-    ProofMode,
     proof::ProofLayout,
     security::{
         CHALLENGE_FIELD_BITS, COLLISION_RESISTANCE, LookupShape, ProofSecurityParameters,
@@ -85,16 +84,13 @@ impl TryFrom<&ProofSecurityParameters> for SecurityDescriptor {
             return Err(Self::Error::UnsupportedHashFunction(proof.hash_fn));
         }
         let params = proof.protocol_params;
-        check_protocol(&params).map_err(|_| Self::Error::UnsupportedProtocol)?;
+        check_geometry_and_grinding(&params).map_err(|_| Self::Error::UnsupportedProtocol)?;
+        let layout = recursive_layout(params.mode).ok_or(Self::Error::UnsupportedLayout)?;
 
-        // The transcript binds the extra count at the full cap even for a half-size remainder.
         // Blinded quotient evaluation needs one more bit of two-adicity than the LDE.
-        let (layout, max_height) = match params.mode {
-            ProofMode::Clear => (ProofLayout::Ordinary, 29),
-            ProofMode::Blinded { extra_final_coefficients: extra } if extra.get() == 16 => {
-                (ProofLayout::Blinded, 28)
-            },
-            ProofMode::Blinded { .. } => return Err(Self::Error::UnsupportedLayout),
+        let max_height = match layout {
+            ProofLayout::Ordinary => 29,
+            ProofLayout::Blinded => 28,
         };
         let instance = proof.instance_shape;
         let log_max_height = instance.log_max_height;
