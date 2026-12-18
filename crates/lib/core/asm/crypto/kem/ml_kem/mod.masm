@@ -1,0 +1,9 @@
+#! Shared ML-KEM row checks, ciphertext encoding and commitments, with FIPS and Eidos hash suites.
+
+pub mod common
+pub mod compress
+pub mod eidos_hashes
+pub mod fips_hashes
+pub mod set_512
+pub mod set_768
+pub mod set_1024

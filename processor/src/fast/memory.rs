@@ -217,6 +217,15 @@ impl Memory {
     // TEST HELPERS
     // --------------------------------------------------------------------------------------------
 
+    /// Returns the contexts that wrote the word containing `addr`, in context ID order.
+    #[cfg(feature = "testing")]
+    pub fn contexts_at(&self, addr: u32) -> impl Iterator<Item = ContextId> + '_ {
+        let (word_addr, _) = split_addr(addr);
+        self.memory
+            .keys()
+            .filter_map(move |&(ctx, address)| (address == word_addr).then_some(ctx))
+    }
+
     /// Returns the number of words that were accessed at least once across all contexts.
     #[cfg(test)]
     pub(crate) fn num_accessed_words(&self) -> usize {

@@ -117,7 +117,7 @@ miden_crypto::eidos_domain_registry! {
                 version: DomainVersion::numbered(1),
                 encoding: Custom,
                 description: "FIPS 202 deferred hash claims.",
-                schema: "params = [1 (SHAKE256), input bytes, output bytes]; payload = input then output, each independently padded with zeros to at least one 32-byte chunk",
+                schema: "params = [1 (SHAKE256), input bytes, output bytes] or [2 (SHA3-512), input bytes, 64]; payload = input then output, each independently padded with zeros to at least one 32-byte chunk",
             }
         }
     }

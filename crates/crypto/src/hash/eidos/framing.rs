@@ -66,7 +66,7 @@ pub(super) fn init_packed_u64_cv(
 /// contract for iterators with dishonest exact size hints.
 #[inline]
 pub(super) fn fold_blocks<const BLOCK_LEN: usize, I, State>(
-    iter: I,
+    mut iter: I,
     expected_len: usize,
     mut state: State,
     zero: I::Item,
@@ -80,7 +80,7 @@ where
     let mut pos = 0usize;
     let mut count = 0usize;
 
-    for value in iter {
+    for value in iter.by_ref().take(expected_len) {
         block[pos] = value;
         pos += 1;
         count += 1;
@@ -91,7 +91,10 @@ where
         }
     }
 
-    assert_eq!(count, expected_len, "iterator yielded a different length than its size_hint");
+    assert!(
+        count == expected_len && iter.next().is_none(),
+        "iterator length differs from the declared input length"
+    );
 
     if pos != 0 {
         block[pos..].fill(zero);
@@ -166,13 +169,13 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "iterator yielded a different length than its size_hint")]
+    #[should_panic(expected = "iterator length differs from the declared input length")]
     fn block_schedule_rejects_too_few_items() {
         fold_blocks::<8, _, _>([1, 2].into_iter(), 3, (), 0, |(), _| ());
     }
 
     #[test]
-    #[should_panic(expected = "iterator yielded a different length than its size_hint")]
+    #[should_panic(expected = "iterator length differs from the declared input length")]
     fn block_schedule_rejects_too_many_items() {
         fold_blocks::<8, _, _>([1, 2, 3].into_iter(), 2, (), 0, |(), _| ());
     }
