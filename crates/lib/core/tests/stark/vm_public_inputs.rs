@@ -2,16 +2,14 @@
 
 use std::array;
 
-use miden_air::vm::{MIDEN_AIR_COUNT, MidenMultiAir, config};
+use miden_air::vm::{MIDEN_AIR_COUNT, config};
 use miden_air_definitions::vm::logup::MIDEN_MAX_MESSAGE_WIDTH;
 use miden_core::{
     Felt, WORD_SIZE, Word,
     field::{BasedVectorSpace, Field, PrimeCharacteristicRing, QuadFelt},
     program::{KernelDescriptor, NUM_CLAIM_ELEMENTS},
 };
-use miden_stark::{
-    Preprocessed, StarkConfig, air::Statement, recursive::advice::packed_proof_parameters,
-};
+use miden_stark::StarkConfig;
 use miden_vm_stark::setup::config::eidos_config;
 use p3_challenger::{CanObserve, FieldChallenger};
 use rand::{Rng, SeedableRng};
@@ -19,22 +17,10 @@ use rand_chacha::ChaCha20Rng;
 use rstest::rstest;
 
 use super::{AND8_LOOKUP_LOG_HEIGHT, COPY_ADVICE_TO_MEM, vm_layout_const};
-use crate::helpers::{read_memory_felt, read_memory_word, stark_constant};
-
-fn and8_preprocessed_commitment() -> [Felt; WORD_SIZE] {
-    let config = eidos_config(config::pcs_params(), config::grinding(), config::RELATION_DIGEST);
-    let statement = Statement::<Felt, QuadFelt, MidenMultiAir>::new(
-        MidenMultiAir::new(),
-        vec![(0, vec![Felt::ZERO; miden_air::vm::NUM_PUBLIC_VALUES])],
-        vec![],
-    )
-    .expect("zero public inputs satisfy the Miden statement shape");
-    let commitment: [u64; WORD_SIZE] = Preprocessed::build(&statement, &config)
-        .expect("the Miden relation declares the AND8 preprocessed table")
-        .commitment()
-        .into();
-    commitment.map(Felt::new_unchecked)
-}
+use crate::{
+    helpers::{read_memory_felt, read_memory_word, stark_constant},
+    support::security::vm_proof_parameter_advice,
+};
 
 /// Step-I transcript parity: the MASM Fiat-Shamir schedule (relation digest, proof parameters,
 /// and preprocessed commitment via `random_coin::init_seed`, `[CLAIM_HASH | D]`, AIR shape as
@@ -55,20 +41,16 @@ fn public_input_transcript_matches_rust_challenger() {
     let deferred_root: [u64; WORD_SIZE] = array::from_fn(|_| rng.next_u32() as u64);
     let main_trace_commitment: [u64; WORD_SIZE] = array::from_fn(|_| rng.next_u32() as u64);
 
-    let mut advice_stack = log_heights.to_vec();
+    let mut advice_stack = vm_proof_parameter_advice(config::pcs_params()).to_vec();
+    advice_stack.extend_from_slice(&log_heights);
     advice_stack.extend_from_slice(&claim);
     advice_stack.extend_from_slice(&deferred_root);
     advice_stack.extend_from_slice(&main_trace_commitment);
 
-    let params = config::pcs_params();
-    let [stark_params, fri_grinding] = packed_proof_parameters(&params, &config::grinding())
-        .expect("the MVM preset fits the recursive verifier");
     let source = format!(
         "
         use miden::core::sys::vm
-        use {{
-            MAIN_TRACE_COM_PTR, PROOF_FRI_GRINDING_PTR, PROOF_STARK_PARAMS_PTR
-        }} from miden::core::stark::constants
+        use {{MAIN_TRACE_COM_PTR}} from miden::core::stark::constants
         use miden::core::stark::random_coin
         use miden::core::stark::utils
         use {{CLAIM_COMMITMENT_PTR, CLAIM_PTR}} from miden::core::sys::vm::layout
@@ -77,8 +59,7 @@ fn public_input_transcript_matches_rust_challenger() {
         {COPY_ADVICE_TO_MEM}
 
         begin
-            push.{stark_params} mem_store.PROOF_STARK_PARAMS_PTR
-            push.{fri_grinding} mem_store.PROOF_FRI_GRINDING_PTR
+            exec.utils::load_proof_parameters
             exec.vm::load_air_context
 
             # Stage the claim region and commitment the way `vm::verify_proof` leaves them.
@@ -87,7 +68,6 @@ fn public_input_transcript_matches_rust_challenger() {
             push.CLAIM_COMMITMENT_PTR mem_storew_le dropw
             exec.public_inputs::stage_boundary_inputs
 
-            exec.utils::validate_inputs
             exec.random_coin::init_seed
             exec.public_inputs::process_public_inputs
 
@@ -110,9 +90,9 @@ fn public_input_transcript_matches_rust_challenger() {
     let (output, _host) = test.execute_for_output().expect("execution failed");
 
     // Rust mirror over the identical observation stream.
-    let config = eidos_config(params, config::grinding(), config::RELATION_DIGEST);
+    let config = eidos_config(config::pcs_params(), config::grinding(), config::RELATION_DIGEST);
     let mut challenger = miden_stark::config::protocol_challenger(&config);
-    for element in and8_preprocessed_commitment() {
+    for element in config::EIDOS_PREPROCESSED_COMMITMENT.map(Felt::new_unchecked) {
         challenger.observe(element);
     }
     for &element in claim_hash.iter().chain(deferred_root.iter()) {
@@ -150,10 +130,14 @@ fn eidos_relation_digest_seed_matches_rust_challenger() {
     // `EIDOS_TRANSCRIPT_INIT_CV_*` constants in `stark/random_coin.masm`.
     let source = "
         use miden::core::sys::vm
-        use {RELATION_DIGEST_PTR} from miden::core::stark::constants
+        use {
+            LOG_BLOWUP_FACTOR_PTR, LOG_BLOWUP_MIN, RELATION_DIGEST_PTR
+        } from miden::core::stark::constants
         use miden::core::stark::random_coin
 
         begin
+            # `load_air_context` reads the log blowup that `utils::load_proof_parameters` stores.
+            push.LOG_BLOWUP_MIN mem_store.LOG_BLOWUP_FACTOR_PTR
             exec.vm::load_air_context
             push.6620516959492505600.11170449401267093504.11912009168875159552.13503953893964383489
             padw mem_loadw_le.RELATION_DIGEST_PTR
@@ -196,8 +180,6 @@ fn boundary_inputs_and_outer_logup_boundary(#[case] num_kernel_procedures: usize
 
     let initial_stack = vec![num_kernel_procedures as u64];
 
-    // Advice order: kernel digests (4N), claim encoding (P, K, I, O), deferred root, then the
-    // auxiliary randomness used by `compute_outer_logup_correction`.
     let digest_felts: Vec<Felt> =
         kernel_digest_felts.iter().map(|&v| Felt::new_unchecked(v)).collect();
     let expected_kernel_h = miden_air_definitions::vm::hash_kernel_digests(&digest_felts);
@@ -212,7 +194,7 @@ fn boundary_inputs_and_outer_logup_boundary(#[case] num_kernel_procedures: usize
             .into_elements()
             .map(|felt| felt.as_canonical_u64());
 
-    let mut advice_stack = Vec::new();
+    let mut advice_stack = vm_proof_parameter_advice(config::pcs_params()).to_vec();
     advice_stack.extend_from_slice(&kernel_digest_felts);
     advice_stack.extend_from_slice(&program_digest);
     advice_stack.extend(expected_kernel_h.iter().map(Felt::as_canonical_u64));
@@ -226,6 +208,7 @@ fn boundary_inputs_and_outer_logup_boundary(#[case] num_kernel_procedures: usize
     let source = format!(
         "
         use miden::core::stark::random_coin
+        use miden::core::stark::utils
         use {{LOG_TRACE_LENGTH_PTR, RELATION_DIGEST_PTR}} from miden::core::stark::constants
         use miden::core::sys::vm::layout
         use {{
@@ -237,6 +220,7 @@ fn boundary_inputs_and_outer_logup_boundary(#[case] num_kernel_procedures: usize
 
         begin
             # Initial stack: [num_kernel_procedures].
+            exec.utils::load_proof_parameters
 
             # Copy kernel digests (4·num_kernel_procedures felts) from advice into the witness
             # region. Build [dst=KERNEL_WITNESS_PTR, count=4N].

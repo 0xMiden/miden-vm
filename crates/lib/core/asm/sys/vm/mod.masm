@@ -1,15 +1,12 @@
 use {
+    LOG_BLOWUP_FACTOR_PTR,
+    LOG_HEIGHT_MAX,
     LOG_TRACE_LENGTH_PTR,
-    PREPROCESSED_TRACE_COM_PTR,
     RELATION_DIGEST_PTR,
 } from miden::core::stark::constants
 use miden::core::stark::types
 use {
     AND8_LOOKUP_LOG_HEIGHT,
-    AND8_PREPROCESSED_TRACE_COM_0,
-    AND8_PREPROCESSED_TRACE_COM_1,
-    AND8_PREPROCESSED_TRACE_COM_2,
-    AND8_PREPROCESSED_TRACE_COM_3,
     LOOKUP_FRACTIONS_PER_ROW,
     MAX_CONSTRAINT_DEGREE,
     MAX_MESSAGE_WIDTH,
@@ -44,11 +41,11 @@ pub mod public_inputs
 # Number of fixed boundary lookup fractions.
 const FIXED_LOOKUP_ERROR_TERMS = 3
 
-# Bounds on an AIR log trace height, matching `assert_shape_log`. They reject invalid relation
-# shapes before a security descriptor is constructed and keep its fixed-point arithmetic in the
-# common estimator's supported u32 domain.
+# Lower bound on an AIR log trace height. With the generic `LOG_HEIGHT_MAX`, it gives the range
+# that `assert_shape_log` accepts. The range rejects invalid relation shapes before a security
+# descriptor is constructed and keeps its fixed-point arithmetic in the common estimator's
+# supported u32 domain.
 const LOG_HEIGHT_MIN = 6
-const LOG_HEIGHT_MAX = 29
 
 # Domain tag for the kernel commitment:
 # (KERNEL_COMMITMENT_DOMAIN_ID << 8) | version = (0x010000 << 8) | 1.
@@ -62,12 +59,17 @@ const MAX_NUM_KERNEL_PROCEDURES = 255
 
 #! Loads the VM-specific AIR context used by the generic STARK verifier.
 #!
+#! First call `stark::utils::load_proof_parameters` for this proof in the same execution context.
+#! The stored log blowup selects the preprocessed commitment, the quotient's first shift
+#! and weight, and the preprocessed tree's index mask and depth.
+#!
 #! Advice supplies log heights in fixed instance order:
 #!   [log_core, log_chiplets, log_eidos_compression]
 #!
-#! The And8 lookup height is fixed verifier setup.
+#! The And8 lookup height is fixed by the preprocessed table.
 #!
-#! Writes the trace shape, proof-order routing, and relation commitments to verifier memory.
+#! Writes the trace shape, proof-order routing, relation commitments, and blowup constants to
+#! verifier memory.
 pub proc load_air_context()
     adv_push
     exec.assert_shape_log
@@ -100,7 +102,10 @@ pub proc load_air_context()
     exec.ood_frames::stage_ood_scatter_table
 
     exec.store_relation_digest
-    exec.store_and8_preprocessed_trace_commitment
+
+    mem_load.LOG_BLOWUP_FACTOR_PTR
+    exec.parameters::blowup_constants
+    exec.utils::store_blowup_constants
 end
 
 proc assert_shape_log(height: felt) -> u8
@@ -114,12 +119,6 @@ proc store_relation_digest()
     push.RELATION_DIGEST_3.RELATION_DIGEST_2.RELATION_DIGEST_1.RELATION_DIGEST_0
     mem_storew_le.RELATION_DIGEST_PTR
     # Relation metadata is memory-only; leave the caller stack unchanged.
-    dropw
-end
-
-proc store_and8_preprocessed_trace_commitment
-    push.AND8_PREPROCESSED_TRACE_COM_3.AND8_PREPROCESSED_TRACE_COM_2.AND8_PREPROCESSED_TRACE_COM_1.AND8_PREPROCESSED_TRACE_COM_0
-    mem_storew_le.PREPROCESSED_TRACE_COM_PTR
     dropw
 end
 
@@ -206,10 +205,10 @@ end
 #! root. A change to the proof format or to any value supplied by the verifier still changes this
 #! procedure.
 #!
-#! This verifier accepts 7..=150 queries, difficulties of 0..=31 bits at every grinding site, a
-#! uniform or explicit FRI schedule that covers the proof's folds in at most eleven entries,
-#! 6..=29 for non-fixed AIR log heights, and 0..=255 kernel procedures. The And8 lookup height is
-#! fixed at 16.
+#! This verifier accepts log blowups 3..=6, 7..=150 queries, difficulties of 0..=31 bits at every
+#! grinding site, a uniform or explicit FRI schedule that covers the proof's folds in at most
+#! eleven entries, non-fixed AIR log heights from 6 through `32 - b` at log blowup `b`, and
+#! 0..=255 kernel procedures. The And8 lookup height is fixed at 16.
 #!
 #! The claim preimage is encoded as `P (+0) | K (+4) | I (+8) | O (+24)`. The verifier checks its
 #! commitment before using these values as AIR public inputs.

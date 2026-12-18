@@ -20,7 +20,7 @@ use p3_security::{
 
 use crate::{
     grinding::{FoldingGrinding, GrindingSchedule},
-    pcs::{PcsParams, fri::fold::FriFold},
+    pcs::{PcsParams, PcsParamsError, fri::fold::FriFold},
 };
 
 /// Transcript parameters used to grade a verified proof.
@@ -198,6 +198,47 @@ pub const CHALLENGE_FIELD_BITS: u64 = EXTENSION_DEGREE as u64 * fixed::floor_log
 /// so the support has `2^126` elements. Root-counting bounds use this size; the FRI query rate uses
 /// the cardinality of the field in which the polynomials are defined instead.
 pub const EIDOS_CHALLENGE_SAMPLE_BITS: u64 = fixed::from_bits(63 * EXTENSION_DEGREE as u32);
+
+/// Fractional bits of the Q16 fixed-point format shared by the native and MASM estimators.
+pub const FIXED_POINT_FRACTIONAL_BITS: u32 = fixed::FRACTIONAL_BITS;
+
+/// One in the shared Q16 fixed-point format.
+pub const FIXED_POINT_ONE: u64 = fixed::ONE;
+
+/// `log2(e)`, rounded up, in Q16 bits.
+pub const LOG2_E: u64 = fixed::LOG2_E;
+
+/// Security cap for Eidos proofs, in Q16 bits. It is the smaller of the challenge-field bit
+/// length and the Eidos commitment's collision resistance.
+pub const SECURITY_CAP: u64 = InstanceShape {
+    log_max_height: 0,
+    field_bits: CHALLENGE_FIELD_BITS,
+    collision_resistance: COLLISION_RESISTANCE,
+}
+.cap();
+
+/// Conjectured security contributed by one FRI query at `log_blowup`, in Q16 bits.
+///
+/// The rate uses the cardinality of the challenge field, in which the polynomials are defined.
+pub const fn bits_per_query(log_blowup: u32) -> u64 {
+    fixed::bits_per_query(log_blowup, CHALLENGE_FIELD_BITS)
+}
+
+/// Returns the Eidos challenge-support bound minus the log of the FRI folding round's error
+/// coefficient, in Q16 bits.
+///
+/// Subtract the folded layer's log height and the log blowup, both converted to Q16, to obtain
+/// the round bound before grinding.
+///
+/// # Errors
+///
+/// Returns [`PcsParamsError::InvalidFoldingArity`] for a log arity outside 1 through 3.
+pub const fn folding_base(log_folding_arity: u8) -> Result<u64, PcsParamsError> {
+    let Some(fold) = FriFold::new(log_folding_arity) else {
+        return Err(PcsParamsError::InvalidFoldingArity(log_folding_arity));
+    };
+    Ok(EIDOS_CHALLENGE_SAMPLE_BITS - fixed::ceil_log2(2 * (fold.arity() as u64 - 1)))
+}
 
 /// Computes conjectured security bounds for the proof's hash and challenger configuration.
 ///
@@ -653,6 +694,30 @@ mod tests {
             },
             num_ood_points: 2,
             num_lookup_boundary_terms: 0,
+        }
+    }
+
+    /// The shared constants, checked against a fixed numeric snapshot so that a change to any of
+    /// them is reviewed with the MASM estimator's literals.
+    #[test]
+    fn shared_security_constants_match_snapshot() {
+        assert_eq!(FIXED_POINT_FRACTIONAL_BITS, 16);
+        assert_eq!(FIXED_POINT_ONE, 65_536);
+        assert_eq!(LOG2_E, 94_549);
+        assert_eq!(SECURITY_CAP, 8_257_536);
+        assert_eq!([3, 4, 5, 6].map(bits_per_query), [193_381, 258_205, 323_035, 387_871]);
+        assert_eq!(
+            [1, 2, 3].map(|arity| folding_base(arity).unwrap()),
+            [8_192_000, 8_088_127, 8_008_017]
+        );
+    }
+
+    #[test]
+    fn folding_base_rejects_unsupported_arities() {
+        for arity in [0, 4, u8::MAX] {
+            assert!(
+                matches!(folding_base(arity), Err(PcsParamsError::InvalidFoldingArity(n)) if n == arity)
+            );
         }
     }
 

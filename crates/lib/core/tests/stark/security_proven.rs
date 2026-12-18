@@ -7,16 +7,19 @@ use miden_vm_stark::security;
 
 use super::security::{CONJECTURED, PROVEN, descriptor, estimator_grid};
 use crate::support::security::{
-    ESTIMATOR_LOG_HEIGHT_MIN, LOG_HEIGHT_MAX, NUM_QUERIES_MAX, POW_BITS_MAX, PVM_LOG_HEIGHT_MIN,
-    ProofParameters,
+    ESTIMATOR_LOG_HEIGHT_MIN, LOG_BLOWUPS, LOG_HEIGHT_MAX, MAX_COMPOSED_CONSTRAINTS,
+    MAX_CONSTRAINT_DEGREE, MAX_DEEP_TERMS, NUM_QUERIES_MAX, POW_BITS_MAX, PVM_LOG_HEIGHT_MIN,
+    ProofParameters, at_log_blowup, log_height_max,
 };
 
-/// The estimator's bound on the number of composed constraints.
-const MAX_COMPOSED_CONSTRAINTS: u32 = 8192;
+/// The log blowup of both deployed presets.
+const PRESET_LOG_BLOWUP: u64 = config::LOG_BLOWUP as u64;
 
-fn vm_parameters(height: u32) -> security::ProofSecurityParameters {
+/// The native security parameters of an MVM proof at `log_blowup` and `height`, with the preset's
+/// other PCS parameters and its grinding.
+fn vm_parameters(log_blowup: u64, height: u32) -> security::ProofSecurityParameters {
     security::proof_security_parameters(
-        &config::pcs_params(),
+        &at_log_blowup(config::pcs_params(), log_blowup as u8),
         &config::grinding(),
         height,
         0,
@@ -29,14 +32,16 @@ fn vm_parameters(height: u32) -> security::ProofSecurityParameters {
 /// only unique decoding would respectively overstate or lose this 57-bit bound.
 #[test]
 fn deployed_preset_selects_the_complete_list_decoding_bound() {
-    let parameters = vm_parameters(20);
+    let parameters = vm_parameters(PRESET_LOG_BLOWUP, 20);
     assert_eq!(parameters.proven_security_level(), 57);
     assert_eq!(run_estimator(PROVEN, &[parameters]), [57]);
 }
 
-fn pvm_parameters(height: u32) -> security::ProofSecurityParameters {
+/// The native security parameters of a PVM proof at `log_blowup` and `height`, with the preset's
+/// other PCS parameters and its grinding.
+fn pvm_parameters(log_blowup: u64, height: u32) -> security::ProofSecurityParameters {
     miden_precompiles_stark::setup::security::proof_security_parameters(
-        &miden_air::precompiles::policy::precompile_pcs_params(),
+        &at_log_blowup(miden_air::precompiles::policy::precompile_pcs_params(), log_blowup as u8),
         &miden_air::precompiles::policy::precompile_grinding(),
         height,
         COMMITMENT_ALIGNMENT,
@@ -78,25 +83,24 @@ fn run_estimator(estimator: &str, parameters: &[security::ProofSecurityParameter
 
 fn cycle_budget(estimator: &str, params: &security::ProtocolParams) -> u64 {
     let explicit = params.folding_grinding.per_round_bits().is_some();
+    // The matrix includes all four blowups. Explicit schedules require a scan of the active
+    // folds for the conjectured estimate and a second scan for proven list decoding.
     match (estimator, explicit) {
-        (CONJECTURED, false) => 850,
+        (CONJECTURED, false) => 950,
+        (CONJECTURED, true) => 1_400,
         (PROVEN, false) => {
-            // Uniform schedules peak at 2,374 cycles when grinding is confined to the PCS
-            // and 2,619 cycles when the earlier rounds also use grinding.
+            // Uniform schedules peak at 2,535 cycles with PCS grinding alone and 2,810 when
+            // the earlier rounds also use grinding.
             if params.lookup_pow_bits == 0
                 && params.composition_pow_bits == 0
                 && params.ood_pow_bits == 0
             {
-                2_450
+                2_600
             } else {
-                2_700
+                2_900
             }
         },
-        // At log height 29 with the MVM preset, encoding all eleven folds explicitly adds 689
-        // cycles to the conjectured estimate. The proven estimate also scans the folds for list
-        // decoding, bringing the total overhead to 1,541 cycles.
-        (CONJECTURED, true) => 1_325,
-        (PROVEN, true) => 4_000,
+        (PROVEN, true) => 4_100,
         _ => unreachable!("unknown security estimator"),
     }
 }
@@ -174,13 +178,16 @@ fn exhaustive_level(parameters: &security::ProofSecurityParameters) -> u64 {
     let protocol = &parameters.protocol_params;
     let air = &parameters.air_shape;
     let h = parameters.instance_shape.log_max_height;
+    let b = protocol.log_blowup;
     let height = (1u64 << h) as f64;
+    let blowup = (1u64 << b) as f64;
     let n = air.num_deep_terms.unwrap();
     let cap = i64::from(parameters.conjectured_security_level()) * ONE;
     let batch_pow = i64::from(protocol.deep_pow_bits) * ONE;
     let query_pow = i64::from(protocol.query_pow_bits) * ONE;
     let queries = i64::from(protocol.num_queries);
-    // Each active fold's layer log height and difficulty.
+    // Each active fold's layer log height and difficulty. Fold count depends only on trace height,
+    // arity, and final degree, so the preset PCS parameters apply at every log blowup.
     let folds: Vec<(f64, i64)> = (0..super::grinding::num_folds(config::pcs_params(), h as usize))
         .map(|fold| {
             let bits = protocol.folding_grinding.bits(fold).expect("the schedule covers its folds");
@@ -204,29 +211,34 @@ fn exhaustive_level(parameters: &security::ProofSecurityParameters) -> u64 {
         .unwrap();
     let base = composition.min(ood).min(lookup);
 
-    // Unique decoding. A fold on a layer of 2^h' rows errs with probability 3(2^(h'+3)+1)/2^125.
+    // Unique decoding at blowup B = 2^b. A query earns log2(2B * H / ((B + 1) * H + 2)) bits, and
+    // a fold on a layer of 2^h' rows errs with probability 3(2^(h'+b)+1)/2^125.
     let mut best = queries
-        * ((f64::from(h) + 4.0) * ONE as f64 - (9.0 * height + 2.0).log2() * ONE as f64).floor()
+        * ((f64::from(h + b + 1) - ((blowup + 1.0) * height + 2.0).log2()) * ONE as f64).floor()
             as i64
         + query_pow;
     if n > 1 {
         best =
-            best.min(125 * ONE + batch_pow - i64::from(h + 3) * ONE - upper_log(f64::from(n - 1)));
+            best.min(125 * ONE + batch_pow - i64::from(h + b) * ONE - upper_log(f64::from(n - 1)));
     }
     for &(layer, fold_pow) in &folds {
-        best = best.min(125 * ONE + fold_pow - upper_log(3.0 * (2f64.powf(layer + 3.0) + 1.0)));
+        let lde_size = 2f64.powf(layer + f64::from(b));
+        best = best.min(125 * ONE + fold_pow - upper_log(3.0 * (lde_size + 1.0)));
     }
     best = best.min(base).min(cap);
 
-    // List decoding with list parameter m. A layer of 2^h' rows loses `line_count(h', 2m+1)`.
+    // List decoding with list parameter m, where the list has (2m+1) * 2^(b/2-1) codewords and a
+    // query earns b/2 - log2(1 + 1/(2m)) bits. A layer of 2^h' rows loses `line_count(h', 2m+1)`.
     let line_count = |layer: f64, u: f64| {
-        ((2.0 * layer + 6.0 + 3.0 * u.log2() - (2f64.powf(layer) - 1.0).log2()) * ONE as f64).ceil()
-            as i64
+        ((2.0 * (layer + f64::from(b)) + 3.0 * u.log2() - (2f64.powf(layer) - 1.0).log2())
+            * ONE as f64)
+            .ceil() as i64
     };
     for m in 3..=1000.min((1usize << h) / 2) {
         let u = (2 * m + 1) as f64;
-        let list = upper_log(u) + ONE / 2;
-        let rate = ((1.5 - (1.0 + 1.0 / (2 * m) as f64).log2()) * ONE as f64).floor() as i64;
+        let list = upper_log(u) + i64::from(b - 2) * ONE / 2;
+        let rate = ((f64::from(b) / 2.0 - (1.0 + 1.0 / (2 * m) as f64).log2()) * ONE as f64).floor()
+            as i64;
         let mut candidate = (queries * rate + query_pow).min(base - list).min(cap);
         if n > 1 {
             candidate = candidate.min(
@@ -243,37 +255,40 @@ fn exhaustive_level(parameters: &security::ProofSecurityParameters) -> u64 {
     (best / ONE) as u64
 }
 
-/// Check both AIR shapes across query counts and grinding extremes. Synthetic MVM descriptors
-/// at h=6..=11 cover the no-fold cases and every fixed LDR endpoint. Both verifiers return
-/// h=16..=29. Each result must be conservative and within one bit of native.
+/// Exercise the MVM and PVM shapes at every supported blowup, including synthetic MVM heights
+/// below the And8 table. These cover the no-fold cases and every fixed LDR endpoint. The proven
+/// estimate must be conservative and within one bit of native.
 #[test]
 fn deployed_shapes_are_conservative_and_track_exhaustive_search() {
     let mut cases = Vec::new();
-    for base in [
-        vm_parameters(6),
-        vm_parameters(7),
-        vm_parameters(8),
-        vm_parameters(9),
-        vm_parameters(10),
-        vm_parameters(11),
-        vm_parameters(16),
-        vm_parameters(20),
-        vm_parameters(29),
-        pvm_parameters(16),
-        pvm_parameters(20),
-        pvm_parameters(29),
-    ] {
-        for queries in 0..=150 {
-            for (query_pow, deep_pow, folding_pow) in
-                [(0, 0, 0), (31, 0, 0), (0, 31, 0), (0, 0, 31), (31, 31, 31), (17, 12, 4)]
-            {
-                let mut parameters = base;
-                parameters.protocol_params.num_queries = queries;
-                parameters.protocol_params.query_pow_bits = query_pow;
-                parameters.protocol_params.deep_pow_bits = deep_pow;
-                parameters.protocol_params.folding_grinding =
-                    FoldingGrinding::uniform(folding_pow as u8);
-                cases.push(parameters);
+    for log_blowup in LOG_BLOWUPS {
+        let largest = log_height_max(log_blowup) as u32;
+        for base in [
+            vm_parameters(log_blowup, 6),
+            vm_parameters(log_blowup, 7),
+            vm_parameters(log_blowup, 8),
+            vm_parameters(log_blowup, 9),
+            vm_parameters(log_blowup, 10),
+            vm_parameters(log_blowup, 11),
+            vm_parameters(log_blowup, 16),
+            vm_parameters(log_blowup, 20),
+            vm_parameters(log_blowup, largest),
+            pvm_parameters(log_blowup, 16),
+            pvm_parameters(log_blowup, 20),
+            pvm_parameters(log_blowup, largest),
+        ] {
+            for queries in 0..=150 {
+                for (query_pow, deep_pow, folding_pow) in
+                    [(0, 0, 0), (31, 0, 0), (0, 31, 0), (0, 0, 31), (31, 31, 31), (17, 12, 4)]
+                {
+                    let mut parameters = base;
+                    parameters.protocol_params.num_queries = queries;
+                    parameters.protocol_params.query_pow_bits = query_pow;
+                    parameters.protocol_params.deep_pow_bits = deep_pow;
+                    parameters.protocol_params.folding_grinding =
+                        FoldingGrinding::uniform(folding_pow as u8);
+                    cases.push(parameters);
+                }
             }
         }
     }
@@ -298,24 +313,26 @@ fn deployed_shapes_are_conservative_and_track_exhaustive_search() {
 #[test]
 fn envelope_without_batching_remains_conservative() {
     let mut cases = Vec::new();
-    for h in [6, 7, 8, 29] {
-        for degree in [0, 1, 7, 8, 9] {
-            let mut parameters = vm_parameters(h);
-            parameters.air_shape.num_composed_constraints = 1;
-            parameters.air_shape.max_constraint_degree = degree;
-            parameters.air_shape.num_quotient_chunks =
-                degree.saturating_sub(1).max(1).next_power_of_two();
-            parameters.air_shape.num_deep_terms = Some(1);
-            parameters.air_shape.lookup = Some(security::LookupShape {
-                fractions_per_row: 1,
-                max_message_width: 255,
-            });
-            parameters.num_lookup_boundary_terms = 0;
-            parameters.protocol_params.num_queries = 67;
-            parameters.protocol_params.query_pow_bits = 12;
-            parameters.protocol_params.deep_pow_bits = 0;
-            parameters.protocol_params.folding_grinding = FoldingGrinding::uniform(0);
-            cases.push(parameters);
+    for log_blowup in LOG_BLOWUPS {
+        for h in [6, 7, 8, log_height_max(log_blowup) as u32] {
+            for degree in [0, 1, 7, 8, 9] {
+                let mut parameters = vm_parameters(log_blowup, h);
+                parameters.air_shape.num_composed_constraints = 1;
+                parameters.air_shape.max_constraint_degree = degree;
+                parameters.air_shape.num_quotient_chunks =
+                    degree.saturating_sub(1).max(1).next_power_of_two();
+                parameters.air_shape.num_deep_terms = Some(1);
+                parameters.air_shape.lookup = Some(security::LookupShape {
+                    fractions_per_row: 1,
+                    max_message_width: 255,
+                });
+                parameters.num_lookup_boundary_terms = 0;
+                parameters.protocol_params.num_queries = 67;
+                parameters.protocol_params.query_pow_bits = 12;
+                parameters.protocol_params.deep_pow_bits = 0;
+                parameters.protocol_params.folding_grinding = FoldingGrinding::uniform(0);
+                cases.push(parameters);
+            }
         }
     }
     for (parameters, actual) in cases.iter().zip(run_estimator(PROVEN, &cases)) {
@@ -326,19 +343,21 @@ fn envelope_without_batching_remains_conservative() {
 }
 
 /// The largest accepted lookup coefficient and boundary correction leave the least room for
-/// the list-scaled lookup round. Its subtractions must stay in range and remain conservative.
+/// the list-scaled lookup round, and the list grows with the log blowup. Its subtractions must
+/// stay in range and remain conservative at every log blowup.
 #[test]
 fn list_scaled_lookup_stays_in_range_at_the_envelope_corner() {
-    let cases: Vec<_> = [6, 7, 11, 29]
-        .into_iter()
-        .map(|h| {
-            let mut parameters = vm_parameters(h);
-            parameters.air_shape.lookup = Some(security::LookupShape {
-                fractions_per_row: 1,
-                max_message_width: 65534,
-            });
-            parameters.num_lookup_boundary_terms = 4096;
-            parameters
+    let cases: Vec<_> = LOG_BLOWUPS
+        .flat_map(|log_blowup| {
+            [6, 7, 11, log_height_max(log_blowup) as u32].map(|h| {
+                let mut parameters = vm_parameters(log_blowup, h);
+                parameters.air_shape.lookup = Some(security::LookupShape {
+                    fractions_per_row: 1,
+                    max_message_width: 65534,
+                });
+                parameters.num_lookup_boundary_terms = 4096;
+                parameters
+            })
         })
         .collect();
     for (parameters, actual) in cases.iter().zip(run_estimator(PROVEN, &cases)) {
@@ -348,10 +367,9 @@ fn list_scaled_lookup_stays_in_range_at_the_envelope_corner() {
     }
 }
 
-/// Grinding at every site and explicit FRI schedules, including later folds with less grinding
-/// than earlier ones. Each schedule lists eleven entries, which covers every accepted height; the
-/// entries past a proof's folds are bound but earn no credit. The conjectured estimator must match
-/// native exactly, and the proven estimator must stay conservative and within one bit of native.
+/// Exercise each grinding site at every log blowup. Explicit schedules include later folds with
+/// less grinding than earlier ones. The transcript binds all eleven entries, but only active
+/// folds earn credit.
 #[test]
 fn grinding_schedules_match_native_estimates() {
     let schedules: [[u8; 11]; 5] = [
@@ -362,14 +380,18 @@ fn grinding_schedules_match_native_estimates() {
         [12, 7, 31, 3, 18, 0, 25, 9, 30, 1, 16],
     ];
     let mut cases = Vec::new();
-    for base in [
-        vm_parameters(8),
-        vm_parameters(10),
-        vm_parameters(16),
-        vm_parameters(29),
-        pvm_parameters(16),
-        pvm_parameters(29),
-    ] {
+    let bases = LOG_BLOWUPS.flat_map(|log_blowup| {
+        let largest = log_height_max(log_blowup) as u32;
+        [
+            vm_parameters(log_blowup, 8),
+            vm_parameters(log_blowup, 10),
+            vm_parameters(log_blowup, 16),
+            vm_parameters(log_blowup, largest),
+            pvm_parameters(log_blowup, 16),
+            pvm_parameters(log_blowup, largest),
+        ]
+    });
+    for base in bases {
         let folds = [FoldingGrinding::uniform(0), FoldingGrinding::uniform(31)]
             .into_iter()
             .chain(schedules.iter().map(|entries| FoldingGrinding::per_round(entries).unwrap()));
@@ -411,10 +433,10 @@ fn grinding_schedules_match_native_estimates() {
         assert_matches_native(parameters, conjectured, proven, "schedule case");
     }
 
-    // A later fold with less grinding than the first lowers both estimates. At height 10 the
-    // second fold folds a layer of height 8, so without grinding its round is 120 - 8 = 112 bits,
-    // below every round of the uniform 31-bit schedule.
-    let mut later_low = vm_parameters(10);
+    // At log height 10 and log blowup 3, the second fold acts on a layer of log height 8.
+    // Without grinding it contributes 123 - 3 - 8 = 112 bits, below every round of the
+    // uniform 31-bit schedule.
+    let mut later_low = vm_parameters(PRESET_LOG_BLOWUP, 10);
     let protocol = &mut later_low.protocol_params;
     (protocol.lookup_pow_bits, protocol.composition_pow_bits, protocol.ood_pow_bits) = (31, 31, 31);
     (protocol.num_queries, protocol.query_pow_bits, protocol.deep_pow_bits) = (150, 31, 31);
@@ -431,24 +453,36 @@ fn grinding_schedules_match_native_estimates() {
 // LINE SWEEPS
 // ================================================================================================
 
-/// Native parameters and the log heights to exercise for each relation's AIR shape.
+/// Native security parameters for an AIR shape and the lowest descriptor height tested.
 struct Relation {
     name: &'static str,
-    parameters: fn(u32) -> security::ProofSecurityParameters,
-    heights: core::ops::RangeInclusive<u64>,
+    parameters: fn(u64, u32) -> security::ProofSecurityParameters,
+    log_height_min: u64,
+}
+
+impl Relation {
+    /// The descriptor heights tested at `log_blowup`.
+    fn heights(&self, log_blowup: u64) -> core::ops::RangeInclusive<u64> {
+        self.log_height_min..=log_height_max(log_blowup)
+    }
+
+    /// The relation's native security parameters at `log_blowup` and `height`.
+    fn parameters(&self, log_blowup: u64, height: u64) -> security::ProofSecurityParameters {
+        (self.parameters)(log_blowup, height as u32)
+    }
 }
 
 const RELATIONS: [Relation; 2] = [
     Relation {
         name: "MVM",
         parameters: vm_parameters,
-        // Use the MVM shape for synthetic heights below the fixed And8 table as well.
-        heights: ESTIMATOR_LOG_HEIGHT_MIN..=LOG_HEIGHT_MAX,
+        // Include synthetic descriptors below the fixed And8 height.
+        log_height_min: ESTIMATOR_LOG_HEIGHT_MIN,
     },
     Relation {
         name: "PVM",
         parameters: pvm_parameters,
-        heights: PVM_LOG_HEIGHT_MIN..=LOG_HEIGHT_MAX,
+        log_height_min: PVM_LOG_HEIGHT_MIN,
     },
 ];
 
@@ -498,12 +532,13 @@ impl Swept {
     }
 }
 
-/// The base points of [`line_sweeps_match_native_estimates`]: a relation's deployed preset
-/// (`None`), and the upper corner of the parameter space with a uniform and with an explicit
-/// schedule.
-fn base_points() -> [Option<ProofParameters>; 3] {
+/// The base points of [`line_sweeps_match_native_estimates`] at `log_blowup`: a relation's
+/// deployed preset (`None`), and the upper corner of the parameter space with a uniform and with
+/// an explicit schedule.
+fn base_points(log_blowup: u64) -> [Option<ProofParameters>; 3] {
     let maximum = POW_BITS_MAX as u32;
     let corner = ProofParameters {
+        log_blowup: log_blowup as u32,
         num_queries: NUM_QUERIES_MAX as u32,
         query_pow_bits: maximum,
         deep_pow_bits: maximum,
@@ -522,8 +557,8 @@ fn base_points() -> [Option<ProofParameters>; 3] {
     ]
 }
 
-/// Moves one proof parameter at a time through its whole range at each test height, starting
-/// from one base point.
+/// Moves one proof parameter at a time through its whole range at each tested descriptor height,
+/// starting from one base point for the selected AIR shape and log blowup.
 ///
 /// A line crosses every boundary along its axis: the values at which the swept round starts or
 /// stops binding, reaches a cap, or changes the list-decoding optimum. At every cell the
@@ -536,17 +571,19 @@ fn base_points() -> [Option<ProofParameters>; 3] {
 fn line_sweeps_match_native_estimates(
     #[values(0, 1)] relation_index: usize,
     #[values(0, 1, 2)] point_index: usize,
+    #[values(3, 4, 5, 6)] log_blowup: u64,
 ) {
     let relation = &RELATIONS[relation_index];
-    let point = &base_points()[point_index];
+    let point = &base_points(log_blowup)[point_index];
     let base = |height: u64| {
-        let mut parameters = (relation.parameters)(height as u32);
+        let mut parameters = relation.parameters(log_blowup, height);
         if let Some(point) = point {
             point.apply(&mut parameters.protocol_params);
         }
         parameters
     };
-    let schedule_len = base(*relation.heights.start())
+    let relation_heights = relation.heights(log_blowup);
+    let schedule_len = base(*relation_heights.start())
         .protocol_params
         .folding_grinding
         .per_round_bits()
@@ -564,8 +601,8 @@ fn line_sweeps_match_native_estimates(
         Some(len) => lines.extend((0..len).map(Swept::Fold)),
     }
 
-    let first_height = *relation.heights.start();
-    let heights = relation.heights.end() - first_height + 1;
+    let first_height = *relation_heights.start();
+    let heights = relation_heights.end() - first_height + 1;
     for swept in lines {
         let cell = |height: u64, value: u64| {
             let mut parameters = base(first_height + height);
@@ -588,7 +625,8 @@ fn line_sweeps_match_native_estimates(
                 let (conjectured, proven) = (*conjectured, *proven);
                 let context = || {
                     format!(
-                        "{} at height {height}, {swept:?} = {value}, from {point:?}",
+                        "{} at log blowup {log_blowup}, height {height}, {swept:?} = {value}, \
+                         from {point:?}",
                         relation.name
                     )
                 };
@@ -619,25 +657,27 @@ fn line_sweeps_match_native_estimates(
 fn explicit_schedules_are_graded_at_the_fold_count_and_rejected_below_it() {
     // Distinct difficulties, so that dropping or misplacing an entry changes the level.
     const ENTRIES: [u8; 11] = [12, 7, 31, 3, 18, 0, 25, 9, 30, 1, 16];
-    let corner = base_points()[1].expect("the uniform corner");
     let mut accepted = Vec::new();
     let mut rejected = Vec::new();
-    for relation in &RELATIONS {
-        for height in relation.heights.clone() {
-            let folds = super::grinding::num_folds(config::pcs_params(), height as usize);
-            let with_entries = |len: usize| {
-                let mut parameters = (relation.parameters)(height as u32);
-                corner.apply(&mut parameters.protocol_params);
-                parameters.protocol_params.folding_grinding =
-                    FoldingGrinding::per_round(&ENTRIES[..len]).unwrap();
-                parameters
-            };
-            accepted.push(with_entries(folds));
-            if folds < ENTRIES.len() {
-                accepted.push(with_entries(folds + 1));
-            }
-            if folds > 0 {
-                rejected.push(with_entries(folds - 1));
+    for log_blowup in LOG_BLOWUPS {
+        let corner = base_points(log_blowup)[1].expect("the uniform corner");
+        for relation in &RELATIONS {
+            for height in relation.heights(log_blowup) {
+                let folds = super::grinding::num_folds(config::pcs_params(), height as usize);
+                let with_entries = |len: usize| {
+                    let mut parameters = relation.parameters(log_blowup, height);
+                    corner.apply(&mut parameters.protocol_params);
+                    parameters.protocol_params.folding_grinding =
+                        FoldingGrinding::per_round(&ENTRIES[..len]).unwrap();
+                    parameters
+                };
+                accepted.push(with_entries(folds));
+                if folds < ENTRIES.len() {
+                    accepted.push(with_entries(folds + 1));
+                }
+                if folds > 0 {
+                    rejected.push(with_entries(folds - 1));
+                }
             }
         }
     }
@@ -664,9 +704,9 @@ fn explicit_schedules_are_graded_at_the_fold_count_and_rejected_below_it() {
 /// The other rounds are at their maximum, so the composition or the
 /// OOD round binds wherever it can. The conjectured estimate must equal native, and the proven
 /// estimate must stay within one bit below the exhaustive reference.
-#[test]
-fn composition_round_is_graded_wherever_it_can_bind() {
-    let corner = base_points()[1].expect("the uniform corner");
+#[rstest::rstest]
+fn composition_round_is_graded_wherever_it_can_bind(#[values(3, 4, 5, 6)] log_blowup: u64) {
+    let corner = base_points(log_blowup)[1].expect("the uniform corner");
     let at_corner = |mut parameters: security::ProofSecurityParameters| {
         corner.apply(&mut parameters.protocol_params);
         parameters.protocol_params.composition_pow_bits = 0;
@@ -675,15 +715,15 @@ fn composition_round_is_graded_wherever_it_can_bind() {
     };
     let mut shapes = Vec::new();
     for relation in &RELATIONS {
-        for height in relation.heights.clone() {
-            shapes.push(at_corner((relation.parameters)(height as u32)));
+        for height in relation.heights(log_blowup) {
+            shapes.push(at_corner(relation.parameters(log_blowup, height)));
         }
     }
     for height in ESTIMATOR_LOG_HEIGHT_MIN as u32..=10 {
         let eight_per_row = 8 << height;
         for composed in [eight_per_row - 1, eight_per_row, eight_per_row + 1] {
             if composed <= MAX_COMPOSED_CONSTRAINTS {
-                let mut parameters = at_corner(vm_parameters(height));
+                let mut parameters = at_corner(vm_parameters(log_blowup, height));
                 parameters.air_shape.num_composed_constraints = composed;
                 shapes.push(parameters);
             }
@@ -727,8 +767,10 @@ fn composition_round_is_graded_wherever_it_can_bind() {
 /// it. The proven estimator then returns the conjectured level.
 #[test]
 fn proven_estimate_is_capped_at_the_conjectured_level() {
-    let corner = base_points()[1].expect("the uniform corner");
-    let mut parameters = vm_parameters(LOG_HEIGHT_MAX as u32);
+    // Only the smallest log blowup admits the largest height.
+    let log_blowup = *LOG_BLOWUPS.start();
+    let corner = base_points(log_blowup)[1].expect("the uniform corner");
+    let mut parameters = vm_parameters(log_blowup, LOG_HEIGHT_MAX as u32);
     parameters.air_shape.num_deep_terms = Some(1);
     ProofParameters { deep_pow_bits: 0, ..corner }.apply(&mut parameters.protocol_params);
 
@@ -743,9 +785,9 @@ fn proven_estimate_is_capped_at_the_conjectured_level() {
 }
 
 /// Seeded descriptors over AIR shapes that neither deployed relation has: every accepted
-/// constraint degree, one or more DEEP terms, and lookup coefficients across the envelope, at the
-/// extreme heights, query counts, and difficulties as well as between them. The line sweeps cover
-/// the deployed shapes only.
+/// constraint degree, one or more DEEP terms, and lookup coefficients across the envelope, at
+/// every log blowup and at the extreme heights, query counts, and difficulties as well as between
+/// them. The line sweeps cover the deployed shapes only.
 ///
 /// The estimators accept every query count up to 150. A verifier returns at least seven, so the
 /// cases below that exercise the estimator envelope only.
@@ -767,16 +809,19 @@ fn synthetic_shapes_stay_conservative() {
     }
 
     let mut rng = ChaCha20Rng::seed_from_u64(2026);
-    let cases: Vec<_> = (0..512)
+    let cases: Vec<_> = (0..1024)
         .map(|_| {
-            let height = pick(&mut rng, &[6, 7, 29], 6..=29);
-            let mut parameters = vm_parameters(height);
-            let degree = pick(&mut rng, &[0, 1, 9], 0..=9);
+            let log_blowup = rng.random_range(LOG_BLOWUPS);
+            let largest = log_height_max(log_blowup) as u32;
+            let height = pick(&mut rng, &[6, 7, largest], 6..=largest);
+            let mut parameters = vm_parameters(log_blowup, height);
+            let degree = pick(&mut rng, &[0, 1, MAX_CONSTRAINT_DEGREE], 0..=MAX_CONSTRAINT_DEGREE);
             let air = &mut parameters.air_shape;
             air.max_constraint_degree = degree;
             air.num_quotient_chunks = degree.saturating_sub(1).max(1).next_power_of_two();
-            air.num_composed_constraints = pick(&mut rng, &[1, MAX_COMPOSED_CONSTRAINTS], 1..=8192);
-            air.num_deep_terms = Some(pick(&mut rng, &[1, 2, 8192], 1..=8192));
+            air.num_composed_constraints =
+                pick(&mut rng, &[1, MAX_COMPOSED_CONSTRAINTS], 1..=MAX_COMPOSED_CONSTRAINTS);
+            air.num_deep_terms = Some(pick(&mut rng, &[1, 2, MAX_DEEP_TERMS], 1..=MAX_DEEP_TERMS));
             // A lookup coefficient (width + 2) * fractions inside 257..=65536.
             let fractions = pick(&mut rng, &[1, 4096], 1..=4096);
             let widths = 257u32.div_ceil(fractions).max(2)..=65536 / fractions;
@@ -800,6 +845,7 @@ fn synthetic_shapes_stay_conservative() {
                 FoldingGrinding::per_round(&entries).unwrap()
             };
             ProofParameters {
+                log_blowup: log_blowup as u32,
                 num_queries: pick(&mut rng, &[0, 7, 150], 0..=150),
                 query_pow_bits: bits(&mut rng),
                 deep_pow_bits: bits(&mut rng),

@@ -5,10 +5,6 @@ pub const RELATION_DIGEST_0 = 1711101849943531846
 pub const RELATION_DIGEST_1 = 2869618498248604217
 pub const RELATION_DIGEST_2 = 6764713486846565819
 pub const RELATION_DIGEST_3 = 1547072685243089758
-pub const PREPROCESSED_COMMITMENT_0 = 1070440981155119101
-pub const PREPROCESSED_COMMITMENT_1 = 2022626773377316756
-pub const PREPROCESSED_COMMITMENT_2 = 6941685244114430330
-pub const PREPROCESSED_COMMITMENT_3 = 5172579525468662096
 
 # Security descriptor from miden_air::precompiles::protocol.
 pub const MAX_MESSAGE_WIDTH = 18
@@ -22,10 +18,34 @@ pub const FIXED_LOOKUP_ERROR_TERMS = 19
 pub const UINT_VAL_BUS_SCALE = 11
 pub const EC_GROUP_BUS_SCALE = 15
 
-# BytePairLut setup height and PCS-expanded Merkle tree.
+# BytePairLut preprocessed height.
 pub const PREPROCESSED_TRACE_LOG_HEIGHT = 16
-pub const PREPROCESSED_TREE_DEPTH = 19
-pub const PREPROCESSED_INDEX_MASK = 524287
+
+# Preprocessed commitment, quotient's first coset shift and first recomposition weight,
+# and preprocessed tree index mask and depth at each log blowup.
+const PREPROCESSED_TRACE_COM_LOG_BLOWUP_3 = [1070440981155119101, 2022626773377316756, 6941685244114430330, 5172579525468662096]
+const QUOTIENT_FIRST_SHIFT_LOG_BLOWUP_3 = 5473358340599679662
+const QUOTIENT_FIRST_WEIGHT_LOG_BLOWUP_3 = 2704820172613542122
+const PREPROCESSED_INDEX_MASK_LOG_BLOWUP_3 = 524287
+const PREPROCESSED_TREE_DEPTH_LOG_BLOWUP_3 = 19
+
+const PREPROCESSED_TRACE_COM_LOG_BLOWUP_4 = [6996842398023604449, 3401346607419917221, 1128004831333890330, 5760773401096804541]
+const QUOTIENT_FIRST_SHIFT_LOG_BLOWUP_4 = 17666966662873528270
+const QUOTIENT_FIRST_WEIGHT_LOG_BLOWUP_4 = 10073133581235201670
+const PREPROCESSED_INDEX_MASK_LOG_BLOWUP_4 = 1048575
+const PREPROCESSED_TREE_DEPTH_LOG_BLOWUP_4 = 20
+
+const PREPROCESSED_TRACE_COM_LOG_BLOWUP_5 = [4084399661674622862, 784734303695419545, 3568696037564673938, 6246578179339031967]
+const QUOTIENT_FIRST_SHIFT_LOG_BLOWUP_5 = 14445320067108370181
+const QUOTIENT_FIRST_WEIGHT_LOG_BLOWUP_5 = 4204234679700982286
+const PREPROCESSED_INDEX_MASK_LOG_BLOWUP_5 = 2097151
+const PREPROCESSED_TREE_DEPTH_LOG_BLOWUP_5 = 21
+
+const PREPROCESSED_TRACE_COM_LOG_BLOWUP_6 = [4161201693518767835, 5056958084067190998, 1588163960628185276, 4120447645970032748]
+const QUOTIENT_FIRST_SHIFT_LOG_BLOWUP_6 = 4919185416341570378
+const QUOTIENT_FIRST_WEIGHT_LOG_BLOWUP_6 = 14040341717430539579
+const PREPROCESSED_INDEX_MASK_LOG_BLOWUP_6 = 4194303
+const PREPROCESSED_TREE_DEPTH_LOG_BLOWUP_6 = 22
 
 # Minimum log2 heights for non-fixed AIRs, indexed in ChipletAir::all() order.
 # The row bound is max(2, longest periodic cycle, preprocessed trace height).
@@ -51,3 +71,49 @@ pub const AUX_ROW_DOUBLE_WORDS = 28
 pub const AUX_LMCS_INIT_CV = [13503953893947607809, 11912009168875159776, 11170449401267093504, 6620516959492505600]
 pub const QUOTIENT_ROW_DOUBLE_WORDS = 1
 pub const QUOTIENT_LMCS_INIT_CV = [13503953893947607809, 11912009168875159560, 11170449401267093504, 6620516959492505600]
+
+#! Returns the preprocessed commitment, the quotient's first coset shift and first
+#! recomposition weight, and the preprocessed tree's index mask and depth. Fails if the
+#! relation has no preprocessed commitment pinned for this log blowup.
+#!
+#! Inputs:  [log_blowup, ...]
+#! Outputs: [PREPROCESSED_TRACE_COM, quotient_first_shift, quotient_first_weight,
+#!           index_mask, tree_depth, ...]
+pub proc blowup_constants(log_blowup: u8) -> (word, felt, felt, u32, u8)
+    dup eq.3
+    if.true
+        drop
+        push.PREPROCESSED_TREE_DEPTH_LOG_BLOWUP_3
+        push.PREPROCESSED_INDEX_MASK_LOG_BLOWUP_3
+        push.QUOTIENT_FIRST_WEIGHT_LOG_BLOWUP_3
+        push.QUOTIENT_FIRST_SHIFT_LOG_BLOWUP_3
+        push.PREPROCESSED_TRACE_COM_LOG_BLOWUP_3
+    else
+        dup eq.4
+        if.true
+            drop
+            push.PREPROCESSED_TREE_DEPTH_LOG_BLOWUP_4
+            push.PREPROCESSED_INDEX_MASK_LOG_BLOWUP_4
+            push.QUOTIENT_FIRST_WEIGHT_LOG_BLOWUP_4
+            push.QUOTIENT_FIRST_SHIFT_LOG_BLOWUP_4
+            push.PREPROCESSED_TRACE_COM_LOG_BLOWUP_4
+        else
+            dup eq.5
+            if.true
+                drop
+                push.PREPROCESSED_TREE_DEPTH_LOG_BLOWUP_5
+                push.PREPROCESSED_INDEX_MASK_LOG_BLOWUP_5
+                push.QUOTIENT_FIRST_WEIGHT_LOG_BLOWUP_5
+                push.QUOTIENT_FIRST_SHIFT_LOG_BLOWUP_5
+                push.PREPROCESSED_TRACE_COM_LOG_BLOWUP_5
+            else
+                eq.6 assert.err="no pinned preprocessed commitment for the proof's log blowup"
+                push.PREPROCESSED_TREE_DEPTH_LOG_BLOWUP_6
+                push.PREPROCESSED_INDEX_MASK_LOG_BLOWUP_6
+                push.QUOTIENT_FIRST_WEIGHT_LOG_BLOWUP_6
+                push.QUOTIENT_FIRST_SHIFT_LOG_BLOWUP_6
+                push.PREPROCESSED_TRACE_COM_LOG_BLOWUP_6
+            end
+        end
+    end
+end

@@ -1,5 +1,6 @@
 //! Parameter validation and VM AIR-context contracts.
 
+use miden_air::vm::config;
 use miden_core::Felt;
 use miden_processor::ExecutionOutput;
 use rstest::rstest;
@@ -7,16 +8,20 @@ use rstest::rstest;
 use crate::{
     helpers::{read_memory_felt, stark_constant},
     support::security::{
-        LOG_HEIGHT_MAX, MVM_AIR_LOG_HEIGHT_MIN, MVM_LOG_HEIGHT_MIN, NUM_QUERIES_MAX,
-        NUM_QUERIES_MIN, POW_BITS_MAX,
+        LOG_BLOWUPS, LOG_HEIGHT_MAX, LOG_LDE_SIZE_MAX, MVM_AIR_LOG_HEIGHT_MIN, MVM_LOG_HEIGHT_MIN,
+        NUM_QUERIES_MAX, NUM_QUERIES_MIN, POW_BITS_MAX, at_log_blowup, vm_proof_parameter_advice,
     },
 };
 
 mod fold_coefficients;
 mod memory_layout;
 
-const LOAD_AIR_CONTEXT: &str = "use miden::core::sys::vm
+/// Stores a log blowup as `utils::load_proof_parameters` does, then loads the VM AIR context.
+const LOAD_AIR_CONTEXT: &str =
+    "use {LOG_BLOWUP_FACTOR_PTR, LOG_BLOWUP_MIN} from miden::core::stark::constants
+     use miden::core::sys::vm
      begin
+         push.LOG_BLOWUP_MIN mem_store.LOG_BLOWUP_FACTOR_PTR
          exec.vm::load_air_context
      end";
 
@@ -41,15 +46,15 @@ fn execute_load_air_context(
 }
 
 #[rstest]
-#[case::core_upper([LOG_HEIGHT_MAX + 1, 10, 10])]
-#[case::core_lower([MVM_AIR_LOG_HEIGHT_MIN - 1, 10, 10])]
-#[case::chiplets_upper([10, LOG_HEIGHT_MAX + 1, 10])]
-#[case::chiplets_lower([10, MVM_AIR_LOG_HEIGHT_MIN - 1, 10])]
-#[case::eidos_compression_upper([10, 10, LOG_HEIGHT_MAX + 1])]
-#[case::eidos_compression_lower([10, 10, MVM_AIR_LOG_HEIGHT_MIN - 1])]
-fn load_air_context_rejects_out_of_range_height(#[case] heights: [u64; 3]) {
+#[case::core_upper([LOG_HEIGHT_MAX + 1, 10, 10], "AIR log height above maximum")]
+#[case::core_lower([MVM_AIR_LOG_HEIGHT_MIN - 1, 10, 10], "AIR log height below minimum")]
+#[case::chiplets_upper([10, LOG_HEIGHT_MAX + 1, 10], "AIR log height above maximum")]
+#[case::chiplets_lower([10, MVM_AIR_LOG_HEIGHT_MIN - 1, 10], "AIR log height below minimum")]
+#[case::eidos_compression_upper([10, 10, LOG_HEIGHT_MAX + 1], "AIR log height above maximum")]
+#[case::eidos_compression_lower([10, 10, MVM_AIR_LOG_HEIGHT_MIN - 1], "AIR log height below minimum")]
+fn load_air_context_rejects_out_of_range_height(#[case] heights: [u64; 3], #[case] reason: &str) {
     let test = build_test!(LOAD_AIR_CONTEXT, &[], &heights);
-    expect_assert_error_message!(test);
+    expect_assert_error_code_from_msg!(test, reason);
 }
 
 #[test]
@@ -79,28 +84,41 @@ fn load_air_context_stores_shape_and_max_height() {
     assert_eq!(read_memory(&output, stark_constant("LOG_TRACE_LENGTH_PTR")), 16);
 }
 
-/// Runs `utils::validate_inputs` on the two proof-parameter felts given as advice.
-const VALIDATE_INPUTS: &str = "use miden::core::stark::utils
-    begin exec.utils::load_proof_parameters exec.utils::validate_inputs end";
+/// Runs `utils::load_proof_parameters` on the two proof-parameter felts given as advice.
+const LOAD_PROOF_PARAMETERS: &str =
+    "use miden::core::stark::utils begin exec.utils::load_proof_parameters end";
 
 #[test]
-fn validate_inputs_accepts_query_count_and_difficulty_boundaries() {
+fn load_proof_parameters_accepts_query_count_and_difficulty_boundaries() {
     let difficulties = POW_BITS_MAX * ((1 << 24) | (1 << 32) | (1 << 40) | (1 << 48));
     let fri_grinding = POW_BITS_MAX | (POW_BITS_MAX << 55);
-    for num_queries in [NUM_QUERIES_MIN, NUM_QUERIES_MAX] {
-        let stark_params = 3 | (num_queries << 8) | difficulties;
-        build_test!(VALIDATE_INPUTS, &[], &[stark_params, fri_grinding])
-            .execute()
-            .unwrap_or_else(|err| panic!("num_queries={num_queries} must be accepted: {err}"));
+    for log_blowup in LOG_BLOWUPS {
+        for num_queries in [NUM_QUERIES_MIN, NUM_QUERIES_MAX] {
+            let stark_params = log_blowup | (num_queries << 8) | difficulties;
+            build_test!(LOAD_PROOF_PARAMETERS, &[], &[stark_params, fri_grinding])
+                .execute()
+                .unwrap_or_else(|err| {
+                    panic!("log_blowup={log_blowup}, num_queries={num_queries}: {err}")
+                });
+        }
     }
 }
 
 #[test]
-fn validate_inputs_rejects_noncanonical_or_unsupported_parameters() {
+fn load_proof_parameters_rejects_noncanonical_or_unsupported_parameters() {
     let base = 3 | (27 << 8);
     let above = POW_BITS_MAX + 1;
     for (stark_params, fri_grinding, reason) in [
-        (4 | (27 << 8), 0, "unsupported recursive verification blowup"),
+        (
+            (LOG_BLOWUPS.start() - 1) | (27 << 8),
+            0,
+            "unsupported recursive verification blowup",
+        ),
+        (
+            (LOG_BLOWUPS.end() + 1) | (27 << 8),
+            0,
+            "unsupported recursive verification blowup",
+        ),
         (3 | ((NUM_QUERIES_MIN - 1) << 8), 0, "query count below verifier minimum"),
         (3 | ((NUM_QUERIES_MAX + 1) << 8), 0, "query count exceeds verifier limit"),
         (base | (above << 24), 0, "invalid auxiliary difficulty"),
@@ -112,76 +130,156 @@ fn validate_inputs_rejects_noncanonical_or_unsupported_parameters() {
         (base, 1 << 5, "unused FRI fold slots must be zero"),
         (base | (2 << 56), 1 << 5, "unused FRI fold slots must be zero"),
     ] {
-        let test = build_test!(VALIDATE_INPUTS, &[], &[stark_params, fri_grinding]);
+        let test = build_test!(LOAD_PROOF_PARAMETERS, &[], &[stark_params, fri_grinding]);
         expect_assert_error_code_from_msg!(test, reason);
     }
 }
 
 #[test]
 fn explicit_fold_schedule_must_cover_every_fold() {
-    // The one-entry schedule of tag 2, whose entry is zero, against `layers` FRI layers.
-    let source = |layers: u64| {
+    // Tag 2 denotes an explicit schedule with one entry. A half-sized remainder has log height
+    // log_final_degree - 1. Add two to the starting log height for each fold of arity four.
+    let log_final_degree = u64::from(config::pcs_params().log_final_degree());
+    let source = |layers: u64, after: &str| {
+        let log_height = log_final_degree - 1 + 2 * layers;
         format!(
             "
             use miden::core::pcs::fri::helper
-            use {{FOLD_SCHEDULE_TAG_PTR, NUM_FRI_LAYERS_PTR}} from miden::core::stark::constants
+            use {{FOLD_SCHEDULE_TAG_PTR, LOG_TRACE_LENGTH_PTR}} from miden::core::stark::constants
             begin
-                push.{layers} mem_store.NUM_FRI_LAYERS_PTR
+                push.{log_height} mem_store.LOG_TRACE_LENGTH_PTR
                 push.2 mem_store.FOLD_SCHEDULE_TAG_PTR
-                exec.helper::load_fri_layer_commitments
+                exec.helper::generate_fri_parameters
+                {after}
             end
             "
         )
     };
     // One layer is covered: the loop reads its commitment and its zero witness.
-    let (covered, uncovered) = (source(1), source(2));
+    let covered = source(1, "exec.helper::load_fri_layer_commitments");
     build_test!(covered.as_str(), &[], &[1, 2, 3, 4, 0])
         .execute()
         .expect("a schedule with one entry per layer must be accepted");
+
+    // A short schedule must fail before the verifier reads any layer commitment.
+    let uncovered = source(2, "");
     let test = build_test!(uncovered.as_str(), &[]);
     expect_assert_error_code_from_msg!(test, "FRI schedule does not cover every fold");
 }
 
+/// `validate_inputs` accepts a trace as long as the half-sized FRI remainder and rejects the next
+/// shorter one.
 #[test]
-fn init_seed_trace_length_too_large_has_message() {
-    // A trace length of 2^32 fails init_seed's u32 range check.
-    let source = "
-        use {RELATION_DIGEST_PTR, LOG_TRACE_LENGTH_PTR} from miden::core::stark::constants
-        use miden::core::stark::random_coin
-        begin
-            push.32 mem_store.LOG_TRACE_LENGTH_PTR
-            push.0.0.0.0 mem_storew_le.RELATION_DIGEST_PTR dropw
-            exec.random_coin::init_seed
-        end
-    ";
-    let test = build_test!(source, &[]);
-    expect_assert_error_message!(test);
+fn validate_inputs_bounds_the_trace_length_from_below() {
+    let source = |log_height: u64| {
+        format!(
+            "
+            use {{LOG_TRACE_LENGTH_PTR}} from miden::core::stark::constants
+            use miden::core::stark::utils
+            begin
+                exec.utils::load_proof_parameters
+                push.{log_height} mem_store.LOG_TRACE_LENGTH_PTR
+                exec.utils::validate_inputs
+            end
+            "
+        )
+    };
+    let advice = vm_proof_parameter_advice(config::pcs_params());
+    let smallest = u64::from(config::pcs_params().log_final_degree()) - 1;
+    let accepted = source(smallest);
+    build_test!(accepted.as_str(), &[], &advice)
+        .execute()
+        .expect("a trace as long as the half-sized remainder must be accepted");
+    let rejected = source(smallest - 1);
+    let test = build_test!(rejected.as_str(), &[], &advice);
+    expect_assert_error_code_from_msg!(test, "trace length below verifier minimum");
+}
+
+/// `validate_inputs` accepts a trace whose LDE domain has 2^32 points and rejects the next height,
+/// at every log blowup. The wrappers' height bound alone admits 2^29 rows at each of them.
+#[test]
+fn validate_inputs_bounds_the_lde_domain_at_every_blowup() {
+    let source = |log_height: u64| {
+        format!(
+            "
+            use {{LOG_TRACE_LENGTH_PTR}} from miden::core::stark::constants
+            use miden::core::stark::random_coin
+            use miden::core::stark::utils
+            begin
+                exec.utils::load_proof_parameters
+                push.{log_height} mem_store.LOG_TRACE_LENGTH_PTR
+                exec.utils::validate_inputs
+                exec.random_coin::init_seed
+            end
+            "
+        )
+    };
+    for log_blowup in miden_stark::recursive::advice::RECURSIVE_LOG_BLOWUPS {
+        let advice = vm_proof_parameter_advice(at_log_blowup(config::pcs_params(), log_blowup));
+        let largest = LOG_LDE_SIZE_MAX - u64::from(log_blowup);
+        assert!(largest <= LOG_HEIGHT_MAX, "the wrappers admit the largest trace");
+        let accepted = source(largest);
+        build_test!(accepted.as_str(), &[], &advice).execute().unwrap_or_else(|err| {
+            panic!("log blowup {log_blowup} must admit log height {largest}: {err}")
+        });
+        let rejected = source(largest + 1);
+        let test = build_test!(rejected.as_str(), &[], &advice);
+        expect_assert_error_code_from_msg!(test, "LDE domain exceeds 2^32 points");
+    }
+}
+
+/// `verifier::verify` applies both bounds of `validate_inputs` to the maximum trace height before
+/// it reads the proof: the advice holds the proof parameters and nothing else.
+#[test]
+fn verify_bounds_the_trace_height_before_reading_the_proof() {
+    let source = |log_height: u64| {
+        format!(
+            "
+            use {{LOG_TRACE_LENGTH_PTR}} from miden::core::stark::constants
+            use miden::core::stark::utils
+            use miden::core::stark::verifier
+            begin
+                exec.utils::load_proof_parameters
+                push.{log_height} mem_store.LOG_TRACE_LENGTH_PTR
+                padw padw padw padw padw
+                exec.verifier::verify
+            end
+            "
+        )
+    };
+
+    let advice = vm_proof_parameter_advice(config::pcs_params());
+    let too_short = source(u64::from(config::pcs_params().log_final_degree()) - 2);
+    let test = build_test!(too_short.as_str(), &[], &advice);
+    expect_assert_error_code_from_msg!(test, "trace length below verifier minimum");
+
+    // The wrappers admit this height at every log blowup.
+    let log_blowup = *miden_stark::recursive::advice::RECURSIVE_LOG_BLOWUPS.end();
+    let advice = vm_proof_parameter_advice(at_log_blowup(config::pcs_params(), log_blowup));
+    let log_height = LOG_LDE_SIZE_MAX - u64::from(log_blowup) + 1;
+    assert!(log_height <= LOG_HEIGHT_MAX);
+    let too_tall = source(log_height);
+    let test = build_test!(too_tall.as_str(), &[], &advice);
+    expect_assert_error_code_from_msg!(test, "LDE domain exceeds 2^32 points");
 }
 
 #[test]
 fn check_pow_invalid_has_message() {
-    // Store query_pow_bits = 16 so check_pow actually exercises the PoW path.
-    // Use a valid trace height so init_seed succeeds.
-    // The advice nonce (0) will fail the PoW check.
     let source = "
+        use {LOG_TRACE_LENGTH_PTR} from miden::core::stark::constants
         use miden::core::stark::random_coin
-        use {DEEP_POW_BITS_PTR, FOLDING_POW_BITS_PTR} from miden::core::stark::constants
-        use {NUM_QUERIES_PTR, QUERY_POW_BITS_PTR} from miden::core::stark::constants
-        use {RELATION_DIGEST_PTR, LOG_TRACE_LENGTH_PTR} from miden::core::stark::constants
+        use miden::core::stark::utils
         begin
-            push.27 mem_store.NUM_QUERIES_PTR
-            push.16 mem_store.QUERY_POW_BITS_PTR
-            push.0  mem_store.DEEP_POW_BITS_PTR
-            push.16 mem_store.FOLDING_POW_BITS_PTR
+            exec.utils::load_proof_parameters
             push.10 mem_store.LOG_TRACE_LENGTH_PTR
-            push.0.0.0.0 mem_storew_le.RELATION_DIGEST_PTR dropw
             exec.random_coin::init_seed
             exec.random_coin::check_query_pow
         end
     ";
-    let advice_stack = &[0_u64];
-    let test = build_test!(source, &[], advice_stack);
-    expect_assert_error_message!(test);
+    let [stark_params, fri_grinding] = vm_proof_parameter_advice(config::pcs_params());
+    let nonce = 0;
+    let test = build_test!(source, &[], &[stark_params, fri_grinding, nonce]);
+    expect_assert_error_code_from_msg!(test, "proof-of-work check failed");
 }
 
 /// Proof ordering and selector setup read the height array in canonical AIR order.

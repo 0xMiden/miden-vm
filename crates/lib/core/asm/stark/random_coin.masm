@@ -33,7 +33,7 @@ use {
     FRI_QUERIES_ADDRESS_PTR,
     LDE_DOMAIN_INFO_PTR,
     LDE_DOMAIN_SIZE_PTR,
-    LOG_BLOWUP_FACTOR,
+    LOG_BLOWUP_FACTOR_PTR,
     LOG_FINAL_DEGREE,
     LOG_LDE_DOMAIN_SIZE_PTR,
     LOG_TRACE_LENGTH_PTR,
@@ -465,7 +465,7 @@ end
 
 #! Absorbs the validated proof parameters, as `miden_stark::config::protocol_challenger` does.
 #!
-#! Reads the decoded parameters that `utils::validate_inputs` stored and absorbs twelve felts:
+#! Reads the decoded parameters that `utils::load_proof_parameters` stored and absorbs twelve felts:
 #!
 #! 1. the number of queries;
 #! 2. the query difficulty;
@@ -507,7 +507,7 @@ proc observe_proof_parameters
         #     ood_pow, 0, ...]
 
         # Insert felts 5 through 8, with flag zero, and absorb felts 1 through 8 as one block.
-        push.0.FRI_FOLD_ARITY.LOG_FINAL_DEGREE.LOG_BLOWUP_FACTOR
+        push.0.FRI_FOLD_ARITY.LOG_FINAL_DEGREE mem_load.LOG_BLOWUP_FACTOR_PTR
         swapw
         # => [num_queries, query_pow, deep_pow, difficulty, log_blowup, log_final_degree, arity,
         #     0, auxiliary_pow, composition_pow, ood_pow, 0, ...]
@@ -536,7 +536,7 @@ proc observe_proof_parameters
         #     fold_slots, ...]
 
         # Insert felts 5 through 8, with flag one, and absorb felts 1 through 8 as one block.
-        push.1.FRI_FOLD_ARITY.LOG_FINAL_DEGREE.LOG_BLOWUP_FACTOR
+        push.1.FRI_FOLD_ARITY.LOG_FINAL_DEGREE mem_load.LOG_BLOWUP_FACTOR_PTR
         swapw
         # => [num_queries, query_pow, deep_pow, 0, log_blowup, log_final_degree, arity, 1,
         #     auxiliary_pow, composition_pow, ood_pow, n, fold_slots, ...]
@@ -572,11 +572,9 @@ end
 #! commitment, in that order. The instance-specific wrapper stores the relation digest in memory
 #! before calling the generic verifier.
 #!
-#! The blowup factor is fixed to 8.
-#!
-#! Precondition: the proof parameters validated by `utils::validate_inputs`, the relation digest,
-#! the preprocessed-trace commitment, and trace-height metadata must already be stored in memory
-#! before calling this procedure.
+#! Precondition: the proof parameters checked by `utils::load_proof_parameters`, the relation
+#! digest, the preprocessed-trace commitment, and trace-height metadata must already be stored in
+#! memory, and `utils::validate_inputs` must have accepted the maximum trace height.
 #!
 #! Input: [...]
 #! Output: [...]
@@ -611,7 +609,6 @@ pub proc init_seed()
     ## Compute trace_length = 2^log(trace_length)
     dup
     pow2
-    u32test assert.err="trace length overflows u32"
     #=> [trace_length, log(trace_length), ...]
 
     ## Save the trace length to memory
@@ -620,7 +617,7 @@ pub proc init_seed()
 
     ## Compute log size of LDE domain
     swap
-    push.LOG_BLOWUP_FACTOR
+    mem_load.LOG_BLOWUP_FACTOR_PTR
     add
     #=> [log(lde_size), trace_length, ...]
 
@@ -651,14 +648,15 @@ pub proc init_seed()
     mem_storew_le.LDE_DOMAIN_INFO_PTR
     #=> [lde_size, log(lde_size), lde_g, 0, trace_length, ...]
 
-    # clean stack
-    drop drop
-    #=> [lde_g, 0, trace_length, ...]
+    # The LDE size and the trace length are powers of two below the field modulus, so their field
+    # quotient is the blowup factor.
+    dup.4 div
+    swap drop
+    #=> [blowup_factor, lde_g, 0, trace_length, ...]
 
-    # Compute trace generator `trace_g` = `lde_g^blowup_factor`
-    repeat.3
-        dup mul
-    end
+    # Compute trace generator `trace_g` = `lde_g^blowup_factor`. LOG_BLOWUP_MAX is at most six, so
+    # the blowup factor fits a seven-bit exponent.
+    exp.u7
     #=> [trace_g, 0, trace_length, ...]
 
     # Save `trace_g` to memory

@@ -92,6 +92,8 @@ end
 #! The stored log trace height must be at least LOG_FINAL_DEGREE - 1. Fold-by-four reduces it
 #! by two per round, leaving a remainder of the configured maximum length or half that length.
 #!
+#! An explicit fold schedule must have an entry for every fold.
+#!
 #! Input: [...]
 #! Output: [...]
 pub proc generate_fri_parameters()
@@ -108,8 +110,15 @@ pub proc generate_fri_parameters()
     end
     # => [remainder_coefficients, twice_num_fri_layers, ...]
     mem_store.REMAINDER_POLY_SIZE_PTR
-    div.2 mem_store.NUM_FRI_LAYERS_PTR
-    # => [...]
+    div.2 dup mem_store.NUM_FRI_LAYERS_PTR
+    # => [num_fri_layers, ...]
+
+    # A uniform schedule has tag zero, and an explicit schedule of n entries has tag n + 1.
+    mem_load.FOLD_SCHEDULE_TAG_PTR dup eq.0
+    # => [tag == 0, tag, num_fri_layers, ...]
+    movdn.2 u32lt
+    # => [num_fri_layers < tag, tag == 0, ...]
+    or assert.err="FRI schedule does not cover every fold"
 end
 
 #! Get FRI layer commitments and reseed with them in order to draw folding challenges.
@@ -119,9 +128,9 @@ end
 #! and samples the folding challenge. Each fold stores eight cells from `FRI_COM_PTR` on: the
 #! commitment, then the next layer's domain size, its log, and the challenge.
 #!
-#! Each fold's difficulty comes from the fold schedule that `utils::validate_inputs` stores. A
-#! uniform schedule gives every fold the same difficulty. An explicit schedule gives each fold its
-#! own entry, and must have an entry for every fold.
+#! Each fold's difficulty comes from the fold schedule that `utils::load_proof_parameters`
+#! stores. A uniform schedule gives every fold the same difficulty. An explicit schedule gives each
+#! fold its own entry, and `generate_fri_parameters` requires it to have an entry for every fold.
 #!
 #! Input: [...]
 #! Output: [...]
@@ -147,10 +156,6 @@ pub proc load_fri_layer_commitments()
             exec.fold_layer
         end
     else
-        # The tag - 1 explicit entries must cover every fold before the loop reads a fold witness;
-        # past the last entry the cursor would give difficulty zero.
-        mem_load.FOLD_SCHEDULE_TAG_PTR sub.1 dup.1 u32gte
-        assert.err="FRI schedule does not cover every fold"
         dup neq.0
         while.true
             exec.store_layer_commitment

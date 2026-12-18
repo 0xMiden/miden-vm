@@ -15,21 +15,21 @@ use miden_stark::{
     config::{blake3_256_config, keccak_config, protocol_challenger},
     grinding::GrindingSchedule,
     lmcs::Lmcs,
+    pcs::PcsParams,
     proof::{StarkOutput, StarkProofData},
 };
 use serde_wincode::{SerdeCompat, wincode};
 use tracing::instrument;
 
-use crate::setup::config::eidos_config;
-#[cfg(feature = "std")]
-use crate::setup::preprocessed::cached_preprocessed_setup;
+use crate::setup::{config::eidos_config, preprocessed};
 
 /// Failure while producing a VM STARK proof.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub struct ProvingError(pub(crate) alloc::string::String);
 
-/// Proves a completed VM trace using the selected commitment hash.
+/// Proves a completed VM trace with the selected commitment hash and the deployed PCS parameters
+/// and grinding schedule.
 ///
 /// `hash_lde_blocks` hashes completed blocks during the final trace LDE when supported by the
 /// commitment scheme. It changes scheduling while preserving commitments and proof bytes.
@@ -39,30 +39,53 @@ pub fn prove(
     hash_fn: HashFunction,
     hash_lde_blocks: bool,
 ) -> Result<VmProof, ProvingError> {
-    prove_trace(trace, hash_fn, hash_lde_blocks, config::grinding())
+    prove_trace(trace, hash_fn, hash_lde_blocks, config::pcs_params(), config::grinding())
 }
 
-/// Proves a completed VM trace with Eidos commitments and `grinding` in place of the preset
-/// schedule.
+/// Proves a completed VM trace with Eidos commitments and the supplied PCS parameters and
+/// grinding schedule.
 ///
-/// The deployed relation always proves with [`config::grinding`]. This exists to test verifiers
-/// against the other schedules they accept.
+/// # Errors
+///
+/// Returns an error if the estimated peak memory at `params` exceeds
+/// [the default VM budget](crate::memory::DEFAULT_MAX_PROVER_MEMORY_BYTES), the estimate
+/// overflows, or proving fails.
 #[cfg(feature = "testing")]
-pub fn prove_with_grinding(
+pub fn prove_with_parameters(
     trace: VmTrace,
+    params: PcsParams,
     grinding: GrindingSchedule,
 ) -> Result<VmProof, ProvingError> {
-    prove_trace(trace, HashFunction::Eidos, false, grinding)
+    check_proving_budget(&trace.trace_len_summary().padded_heights(), params)?;
+    prove_trace(trace, HashFunction::Eidos, false, params, grinding)
+}
+
+#[cfg(feature = "testing")]
+fn check_proving_budget(
+    heights: &[usize; miden_air::vm::MIDEN_AIR_COUNT],
+    params: PcsParams,
+) -> Result<(), ProvingError> {
+    use crate::memory::{DEFAULT_MAX_PROVER_MEMORY_BYTES, prover_peak_bytes};
+
+    let bytes = prover_peak_bytes(heights, &params)
+        .ok_or_else(|| ProvingError("VM prover memory estimate overflow".into()))?;
+    if bytes > DEFAULT_MAX_PROVER_MEMORY_BYTES {
+        return Err(ProvingError(alloc::format!(
+            "estimated VM prover memory of {bytes} bytes exceeds the limit of \
+             {DEFAULT_MAX_PROVER_MEMORY_BYTES} bytes"
+        )));
+    }
+    Ok(())
 }
 
 fn prove_trace(
     trace: VmTrace,
     hash_fn: HashFunction,
     hash_lde_blocks: bool,
+    params: PcsParams,
     grinding: GrindingSchedule,
 ) -> Result<VmProof, ProvingError> {
     let trace_len_summary = trace.trace_len_summary();
-    let params = config::pcs_params();
     tracing::event!(
         target: "miden::vm::prove",
         tracing::Level::TRACE,
@@ -148,7 +171,7 @@ pub(crate) fn prove_stark<SC>(
 where
     SC: StarkConfig<Felt, QuadFelt> + 'static,
     <SC::Lmcs as Lmcs>::Commitment: Serialize,
-    Preprocessed<Felt, SC::Lmcs>: Send + Sync,
+    Preprocessed<Felt, SC::Lmcs>: Send + Sync + 'static,
 {
     let challenger = protocol_challenger(config);
 
@@ -166,17 +189,14 @@ where
     )
     .map_err(|e| ProvingError(e.to_string()))?;
 
-    #[cfg(feature = "std")]
-    let preprocessed_arc = cached_preprocessed_setup(prover_statement.statement(), config);
-    #[cfg(feature = "std")]
-    let preprocessed = preprocessed_arc.as_deref();
-    #[cfg(not(feature = "std"))]
-    let preprocessed_owned = Preprocessed::build(prover_statement.statement(), config);
-    #[cfg(not(feature = "std"))]
-    let preprocessed = preprocessed_owned.as_ref();
+    prover_statement
+        .check_lde_domain(config.pcs().log_blowup())
+        .map_err(|e| ProvingError(e.to_string()))?;
+    let preprocessed = preprocessed::setup(prover_statement.statement(), config)
+        .map_err(|e| ProvingError(e.to_string()))?;
 
     let (output, _statement): (StarkOutput<Felt, QuadFelt, SC>, _) =
-        ProverInstance::new(config, prover_statement, preprocessed)
+        ProverInstance::new(config, prover_statement, Some(&preprocessed))
             .map_err(|e| ProvingError(e.to_string()))?
             .prove(challenger)
             .map_err(|e| ProvingError(e.to_string()))?;
@@ -189,4 +209,64 @@ where
         )
         .map_err(|e| ProvingError(e.to_string()))?;
     Ok(proof_bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use miden_air::vm::{AIRS, NUM_PUBLIC_VALUES};
+    use miden_air_definitions::vm::trace::{
+        MIN_TRACE_LEN, and8_lookup::LOG_AND8_LOOKUP_TRACE_HEIGHT,
+    };
+    use miden_core::field::TwoAdicField;
+    use miden_stark::{DomainError, air::BaseAir};
+
+    use super::*;
+
+    #[cfg(feature = "testing")]
+    #[test]
+    fn proving_budget_uses_the_selected_blowup() {
+        let params = |log_blowup| PcsParams::new(log_blowup, 2, 7, 27).unwrap();
+        // The same padded traces fit at blowup 8 but exceed 64 GiB at blowup 64.
+        let heights = [1 << 18, 1 << 17, 1 << 19, 1 << 16];
+        check_proving_budget(&heights, params(3)).unwrap();
+        let error = check_proving_budget(&heights, params(6)).unwrap_err();
+        assert!(error.to_string().contains("exceeds the limit"), "{error}");
+        let error = check_proving_budget(&heights, params(u64::BITS as u8)).unwrap_err();
+        assert!(error.to_string().contains("overflow"), "{error}");
+    }
+
+    #[test]
+    fn trace_lde_order_is_checked_before_the_setup() {
+        // Both LDEs exceed the limit. Their different heights identify which check ran first.
+        let bound = Felt::TWO_ADICITY.min((usize::BITS - 1) as usize);
+        let log_core_height = LOG_AND8_LOOKUP_TRACE_HEIGHT + 1;
+        let log_blowup = bound as u8 + 1 - LOG_AND8_LOOKUP_TRACE_HEIGHT;
+        let preset = config::pcs_params();
+        let params = PcsParams::new(
+            log_blowup,
+            preset.log_folding_arity(),
+            preset.log_final_degree(),
+            preset.num_queries(),
+        )
+        .expect("valid PCS parameters");
+        let config = eidos_config(params, config::grinding(), config::RELATION_DIGEST);
+        let zeros = |air: usize, height: usize| {
+            let width = BaseAir::<Felt>::width(&AIRS[air]);
+            RowMajorMatrix::new(vec![Felt::ZERO; width * height], width)
+        };
+
+        let error = prove_stark(
+            &config,
+            zeros(0, 1 << log_core_height),
+            zeros(1, MIN_TRACE_LEN),
+            zeros(2, MIN_TRACE_LEN),
+            zeros(3, 1 << LOG_AND8_LOOKUP_TRACE_HEIGHT),
+            &[Felt::ZERO; NUM_PUBLIC_VALUES],
+            &[],
+        )
+        .expect_err("the LDE of the core trace exceeds the field's two-adicity");
+
+        let expected = DomainError::LdeOrderTooLarge { log_lde_order: bound + 2, bound };
+        assert_eq!(error.to_string(), expected.to_string());
+    }
 }

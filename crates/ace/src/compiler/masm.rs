@@ -1,10 +1,10 @@
 //! Rendering support for the relation-local MASM ACE evaluator wrapper.
 
-use std::{format, string::String};
+use std::{format, string::String, vec::Vec};
 
 use miden_core::{Felt, Word, crypto::hash::Eidos};
 use miden_crypto::hash::eidos::domains::GENERIC_FELT_SEQUENCE;
-use miden_stark::QuotientRecompositionInputs;
+use miden_stark::{quotient_recomposition_inputs, recursive::advice::RECURSIVE_LOG_BLOWUPS};
 
 use crate::AceError;
 
@@ -29,8 +29,10 @@ pub struct MasmConstraintsEvalConfig<'a> {
     /// Felt offset of AIR 0's fold coefficient from `AUXILIARY_ACE_INPUTS_PTR`.
     /// AIR k's slot is `2k` felts further, in canonical AIR order.
     pub fold_coefficient_offset: usize,
-    /// Relation-local inputs for reconstructing the quotient from its chunks.
-    pub quotient_inputs: QuotientRecompositionInputs<Felt>,
+    /// Primitive root of unity whose order is the relation's quotient chunk count.
+    /// Supply [`MasmBlowupConstantsTable::quotient_shift_ratio`] from
+    /// [`render_masm_blowup_constants`].
+    pub quotient_shift_ratio: Felt,
     /// Eidos digest of the circuit-stream the relation accepts.
     pub circuit_digest: Word,
 }
@@ -108,7 +110,6 @@ pub fn render_masm_constraints_eval(
         })?;
     let stream_init_cv = Eidos::init_chaining_word(GENERIC_FELT_SEQUENCE, stream_felts);
     let circuit_digest = config.circuit_digest;
-    let quotient = config.quotient_inputs;
     let fold_coefficient_proc =
         render_fold_coefficient_staging(config.fold_coefficient_offset, config.num_airs);
 
@@ -120,6 +121,8 @@ pub fn render_masm_constraints_eval(
             "    CONSTRAINT_COMPOSITION_COEFS_PTR,\n",
             "    LOG_AIR_TRACE_LENGTHS_PTR,\n",
             "    PROOF_ORDER_IDS_PTR,\n",
+            "    QUOTIENT_FIRST_SHIFT_PTR,\n",
+            "    QUOTIENT_FIRST_WEIGHT_PTR,\n",
             "}} from miden::core::stark::constants\n",
             "use miden::core::stark::constraints_eval_inputs\n",
             "use {{\n",
@@ -144,13 +147,8 @@ pub fn render_masm_constraints_eval(
             "const ACE_STREAM_INIT_CV_1 = {stream_init_cv_1}\n",
             "const ACE_STREAM_INIT_CV_2 = {stream_init_cv_2}\n",
             "const ACE_STREAM_INIT_CV_3 = {stream_init_cv_3}\n\n",
-            "# Quotient recomposition inputs derived from the circuit's quotient arity and the\n",
-            "# relation's PCS configuration. QUOTIENT_SHIFT_RATIO depends on arity;\n",
-            "# QUOTIENT_FIRST_SHIFT depends on the canonical LDE shift and blowup; and\n",
-            "# QUOTIENT_FIRST_WEIGHT depends on both.\n",
-            "const QUOTIENT_SHIFT_RATIO = {quotient_shift_ratio}\n",
-            "const QUOTIENT_FIRST_SHIFT = {quotient_first_shift}\n",
-            "const QUOTIENT_FIRST_WEIGHT = {quotient_first_weight}\n\n",
+            "# A primitive root of unity whose order is the circuit's quotient chunk count.\n",
+            "const QUOTIENT_SHIFT_RATIO = {quotient_shift_ratio}\n\n",
             "# Eidos digest of the ACE circuit stream this relation accepts. One circuit serves\n",
             "# every proof order, so it is the advice-map key and the value the loader pins.\n",
             "const ACE_CIRCUIT_DIGEST_0 = {circuit_digest_0}\n",
@@ -174,8 +172,8 @@ pub fn render_masm_constraints_eval(
             "pub proc execute_constraint_evaluation_check()\n",
             "    push.PROOF_ORDER_IDS_PTR\n",
             "    push.QUOTIENT_SHIFT_RATIO\n",
-            "    push.QUOTIENT_FIRST_SHIFT\n",
-            "    push.QUOTIENT_FIRST_WEIGHT\n",
+            "    mem_load.QUOTIENT_FIRST_SHIFT_PTR\n",
+            "    mem_load.QUOTIENT_FIRST_WEIGHT_PTR\n",
             "    push.AUXILIARY_ACE_INPUTS_PTR\n",
             "    push.LOG_AIR_TRACE_LENGTHS_PTR\n",
             "    push.NUM_AIRS\n",
@@ -220,9 +218,7 @@ pub fn render_masm_constraints_eval(
         max_cycle_len_log = config.max_cycle_len_log,
         num_airs = config.num_airs,
         stream_blocks = stream_blocks,
-        quotient_shift_ratio = quotient.shift_ratio.as_canonical_u64(),
-        quotient_first_shift = quotient.first_shift.as_canonical_u64(),
-        quotient_first_weight = quotient.first_weight.as_canonical_u64(),
+        quotient_shift_ratio = config.quotient_shift_ratio.as_canonical_u64(),
         fold_coefficient_proc = fold_coefficient_proc,
         stream_init_cv_0 = stream_init_cv[0].as_canonical_u64(),
         stream_init_cv_1 = stream_init_cv[1].as_canonical_u64(),
@@ -235,12 +231,146 @@ pub fn render_masm_constraints_eval(
     ))
 }
 
+/// A relation's `blowup_constants` table and common quotient shift ratio, rendered for its
+/// parameters module.
+#[derive(Clone, Debug, Default)]
+pub struct MasmBlowupConstantsTable {
+    /// The named constants of every supported log blowup, to place with the module's other
+    /// constants.
+    pub constants: String,
+    /// The `blowup_constants` procedure, which pushes one row's constants by name.
+    pub procedure: String,
+    /// Primitive root of unity whose order is the relation's quotient chunk count, shared across
+    /// every supported log blowup.
+    pub quotient_shift_ratio: Felt,
+}
+
+/// Renders the constants, lookup procedure, and common quotient shift ratio for a relation's
+/// `blowup_constants` table across [`RECURSIVE_LOG_BLOWUPS`].
+///
+/// Each row contains the pinned preprocessed commitment, the quotient's first coset shift and
+/// first recomposition weight, and the preprocessed tree's index mask and depth. The depth is
+/// `preprocessed_log_height + log_blowup`. The rendered procedure rejects any log blowup outside
+/// [`RECURSIVE_LOG_BLOWUPS`].
+///
+/// `preprocessed_commitment` must return the pinned commitment to the relation's preprocessed
+/// trace extended at the requested blowup. The verifier uses that value to authenticate openings.
+///
+/// # Errors
+///
+/// Returns an error if any supported log blowup lacks a commitment, contains a non-canonical
+/// commitment limb, is smaller than `log_quotient_degree`, or has a preprocessed tree depth
+/// exceeding the 32 bits available in a query index.
+pub fn render_masm_blowup_constants(
+    log_quotient_degree: u8,
+    preprocessed_log_height: u8,
+    preprocessed_commitment: impl Fn(u8) -> Option<[u64; 4]>,
+) -> Result<MasmBlowupConstantsTable, AceError> {
+    let invalid = |message: String| AceError::InvalidInputLayout { message };
+    let (first, last) = (*RECURSIVE_LOG_BLOWUPS.start(), *RECURSIVE_LOG_BLOWUPS.end());
+    // The ratio depends only on the quotient degree.
+    let quotient_shift_ratio = quotient_recomposition_inputs::<Felt>(log_quotient_degree, first)
+        .map_err(|err| invalid(err.to_string()))?
+        .shift_ratio;
+
+    let mut constants = String::from(
+        "\n# Preprocessed commitment, quotient's first coset shift and first recomposition weight,\n\
+         # and preprocessed tree index mask and depth at each log blowup.\n",
+    );
+
+    for (index, log_blowup) in RECURSIVE_LOG_BLOWUPS.enumerate() {
+        let raw_commitment = preprocessed_commitment(log_blowup).ok_or_else(|| {
+            invalid(format!("no pinned preprocessed commitment for log blowup {log_blowup}"))
+        })?;
+        let commitment = Word::try_from(raw_commitment).map_err(|err| {
+            invalid(format!("invalid preprocessed commitment for log blowup {log_blowup}: {err}"))
+        })?;
+        let quotient_inputs =
+            quotient_recomposition_inputs::<Felt>(log_quotient_degree, log_blowup)
+                .map_err(|err| invalid(err.to_string()))?;
+
+        // The DEEP query procedure masks u32 query indices to the preprocessed tree's depth.
+        let tree_depth = u32::from(preprocessed_log_height) + u32::from(log_blowup);
+        if tree_depth > u32::BITS {
+            return Err(invalid(format!(
+                "log blowup {log_blowup}: preprocessed tree depth {tree_depth} exceeds u32 indices"
+            )));
+        }
+
+        if index > 0 {
+            constants.push('\n');
+        }
+        constants.push_str(&format!(
+            "const PREPROCESSED_TRACE_COM_LOG_BLOWUP_{b} = [{c0}, {c1}, {c2}, {c3}]\n\
+             const QUOTIENT_FIRST_SHIFT_LOG_BLOWUP_{b} = {shift}\n\
+             const QUOTIENT_FIRST_WEIGHT_LOG_BLOWUP_{b} = {weight}\n\
+             const PREPROCESSED_INDEX_MASK_LOG_BLOWUP_{b} = {index_mask}\n\
+             const PREPROCESSED_TREE_DEPTH_LOG_BLOWUP_{b} = {tree_depth}\n",
+            b = log_blowup,
+            c0 = commitment[0].as_canonical_u64(),
+            c1 = commitment[1].as_canonical_u64(),
+            c2 = commitment[2].as_canonical_u64(),
+            c3 = commitment[3].as_canonical_u64(),
+            shift = quotient_inputs.first_shift.as_canonical_u64(),
+            weight = quotient_inputs.first_weight.as_canonical_u64(),
+            index_mask = (1u64 << tree_depth) - 1,
+        ));
+    }
+
+    let mut procedure = String::from(
+        "\n#! Returns the preprocessed commitment, the quotient's first coset shift and first\n\
+         #! recomposition weight, and the preprocessed tree's index mask and depth. Fails if the\n\
+         #! relation has no preprocessed commitment pinned for this log blowup.\n\
+         #!\n\
+         #! Inputs:  [log_blowup, ...]\n\
+         #! Outputs: [PREPROCESSED_TRACE_COM, quotient_first_shift, quotient_first_weight,\n\
+         #!           index_mask, tree_depth, ...]\n\
+         pub proc blowup_constants(log_blowup: u8) -> (word, felt, felt, u32, u8)\n",
+    );
+    let render_row = |log_blowup: u8, indent: &str| {
+        format!(
+            "{indent}push.PREPROCESSED_TREE_DEPTH_LOG_BLOWUP_{log_blowup}\n\
+             {indent}push.PREPROCESSED_INDEX_MASK_LOG_BLOWUP_{log_blowup}\n\
+             {indent}push.QUOTIENT_FIRST_WEIGHT_LOG_BLOWUP_{log_blowup}\n\
+             {indent}push.QUOTIENT_FIRST_SHIFT_LOG_BLOWUP_{log_blowup}\n\
+             {indent}push.PREPROCESSED_TRACE_COM_LOG_BLOWUP_{log_blowup}\n"
+        )
+    };
+
+    // Check the last row explicitly so an unsupported log blowup cannot select it by default.
+    for (depth, log_blowup) in (first..last).enumerate() {
+        let indent = "    ".repeat(depth + 1);
+        procedure.push_str(&format!("{indent}dup eq.{log_blowup}\n{indent}if.true\n"));
+        procedure.push_str(&format!("{indent}    drop\n"));
+        procedure.push_str(&render_row(log_blowup, &format!("{indent}    ")));
+        procedure.push_str(&format!("{indent}else\n"));
+    }
+    let indent = "    ".repeat(usize::from(last - first) + 1);
+    procedure.push_str(&format!(
+        "{indent}eq.{last} assert.err=\"no pinned preprocessed commitment for the proof's \
+         log blowup\"\n"
+    ));
+    procedure.push_str(&render_row(last, &indent));
+    for depth in (1..=usize::from(last - first)).rev() {
+        procedure.push_str(&format!("{}end\n", "    ".repeat(depth)));
+    }
+    procedure.push_str("end\n");
+
+    Ok(MasmBlowupConstantsTable {
+        constants,
+        procedure,
+        quotient_shift_ratio,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use miden_core::Felt;
-    use miden_stark::QuotientRecompositionInputs;
+    use miden_stark::recursive::advice::RECURSIVE_LOG_BLOWUPS;
 
-    use super::{MasmConstraintsEvalConfig, render_masm_constraints_eval};
+    use super::{
+        MasmConstraintsEvalConfig, render_masm_blowup_constants, render_masm_constraints_eval,
+    };
 
     fn config() -> MasmConstraintsEvalConfig<'static> {
         MasmConstraintsEvalConfig {
@@ -252,11 +382,7 @@ mod tests {
             max_cycle_len_log: 5,
             num_airs: 4,
             fold_coefficient_offset: 44,
-            quotient_inputs: QuotientRecompositionInputs {
-                shift_ratio: Felt::new_unchecked(2),
-                first_shift: Felt::new_unchecked(3),
-                first_weight: Felt::new_unchecked(5),
-            },
+            quotient_shift_ratio: Felt::new_unchecked(2),
             circuit_digest: [7, 11, 13, 17].map(Felt::new_unchecked).into(),
         }
     }
@@ -267,5 +393,36 @@ mod tests {
         let mut config = config();
         config.stream_len = 60;
         assert!(render_masm_constraints_eval(&config).is_err());
+    }
+
+    /// Rejects missing commitments, non-canonical limbs, incompatible quotient degrees, and
+    /// preprocessed trees whose depth exceeds u32 query indices.
+    #[test]
+    fn invalid_blowup_table_inputs_are_refused() {
+        let min_blowup = *RECURSIVE_LOG_BLOWUPS.start();
+        let max_blowup = *RECURSIVE_LOG_BLOWUPS.end();
+        let valid_commitment = |log_blowup: u8| Some([u64::from(log_blowup), 1, 2, 3]);
+
+        // Missing commitment for one supported blowup.
+        assert!(
+            render_masm_blowup_constants(min_blowup, 16, |b| (b != max_blowup).then_some([0; 4]))
+                .is_err()
+        );
+        // Non-canonical field element in a commitment limb.
+        assert!(
+            render_masm_blowup_constants(min_blowup, 16, |b| {
+                Some(if b == min_blowup { [u64::MAX, 0, 0, 0] } else { [0; 4] })
+            })
+            .is_err()
+        );
+        // Quotient degree exceeds the smallest supported blowup.
+        assert!(render_masm_blowup_constants(min_blowup + 1, 16, valid_commitment).is_err());
+        // Preprocessed tree depth exceeds 32 bits at the largest supported blowup.
+        let max_valid_height = u32::BITS as u8 - max_blowup;
+        assert!(
+            render_masm_blowup_constants(min_blowup, max_valid_height + 1, valid_commitment)
+                .is_err()
+        );
+        render_masm_blowup_constants(min_blowup, max_valid_height, valid_commitment).unwrap();
     }
 }

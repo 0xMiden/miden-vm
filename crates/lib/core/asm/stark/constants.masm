@@ -9,8 +9,17 @@
 # General constants
 pub const ROOT_UNITY = 1753635133440165772
 
-# Log2 of the blowup factor: the LDE domain is 8 times the trace length.
-pub const LOG_BLOWUP_FACTOR = 3
+# Log blowups accepted by the recursive verifier. A proof's LDE domain is 2^log_blowup times its
+# trace length.
+pub const LOG_BLOWUP_MIN = 3
+pub const LOG_BLOWUP_MAX = 6
+
+# Largest log size of an LDE domain. The domain is a coset of a subgroup of the field's two-adic
+# subgroup, which has 2^32 elements.
+pub const LOG_LDE_SIZE_MAX = 32
+
+# Largest log height of an AIR trace, which only the smallest log blowup reaches.
+pub const LOG_HEIGHT_MAX = LOG_LDE_SIZE_MAX - LOG_BLOWUP_MIN
 
 pub use {LOG_FINAL_DEGREE, FRI_FOLD_ARITY} from miden::core::pcs::fri::parameters
 
@@ -159,7 +168,14 @@ pub const HOOK_OBSERVE_AUX_TRACE_PTR = 3223322728
 
 ### Relation metadata for this verifier instance.
 pub const RELATION_DIGEST_PTR = 3223322732
-### Unused after the relation digest: 4 felts at 3223322736..3223322740.
+### The quotient's first coset shift and first recomposition weight, followed by the preprocessed
+### tree's index mask and depth. `utils::store_blowup_constants` stores the preprocessed commitment
+### separately at `PREPROCESSED_TRACE_COM_PTR`.
+pub const BLOWUP_CONSTANTS_PTR = 3223322736
+pub const QUOTIENT_FIRST_SHIFT_PTR = BLOWUP_CONSTANTS_PTR
+pub const QUOTIENT_FIRST_WEIGHT_PTR = BLOWUP_CONSTANTS_PTR + 1
+pub const PREPROCESSED_INDEX_MASK_PTR = BLOWUP_CONSTANTS_PTR + 2
+pub const PREPROCESSED_TREE_DEPTH_PTR = BLOWUP_CONSTANTS_PTR + 3
 pub const PREPROCESSED_TRACE_COM_PTR = 3223322740
 
 ### Per-AIR log-height scratch, with sixteen scalar cells. Each relation assigns meaning to
@@ -167,12 +183,15 @@ pub const PREPROCESSED_TRACE_COM_PTR = 3223322740
 ### miden_ace::MAX_ORDER_AIRS (u32 permutation tags).
 pub const LOG_AIR_TRACE_LENGTHS_PTR = 3223322744
 
-### The two packed proof-parameter felts read from advice. `utils::validate_inputs` decodes
+### The two packed proof-parameter felts read from advice. `utils::load_proof_parameters` decodes
 ### them, and the generic verifier returns them unchanged for the security descriptor.
 pub const PROOF_STARK_PARAMS_PTR = 3223322760
 pub const PROOF_FRI_GRINDING_PTR = 3223322761
 
-### Unused after the proof-parameter felts: 4 felts at 3223322762..3223322766.
+### The proof's log blowup, which `utils::load_proof_parameters` decodes from `stark_params`.
+pub const LOG_BLOWUP_FACTOR_PTR = 3223322762
+
+### Unused after the log blowup: 3 felts at 3223322763..3223322766.
 
 ### Difficulty of the FRI fold being processed.
 pub const FOLDING_POW_BITS_PTR = 3223322766
@@ -186,12 +205,12 @@ pub const RANDOM_COIN_COUNTER_PTR = 3223322769
 
 ### Unused after the random-coin state: 2 felts at 3223322770..3223322772.
 
-### The decoded proof parameters: the eight felts that `proof_parameters::decode` returns, which
-### `utils::validate_inputs` stores as two words. `PROOF_PARAMETER_WORDS_PTR` is the base of the
-### block, and `FOLD_SCHEDULE_PTR` names its first cell. That cell holds a uniform schedule's
-### difficulty, or the five-bit difficulties of an explicit schedule, first fold in the low bits.
-### `load_fri_layer_commitments` consumes an explicit schedule in place, one entry per fold. The
-### tag is zero for a uniform schedule and n + 1 for n explicit entries.
+### The decoded proof parameters: the first eight felts that `proof_parameters::decode` returns,
+### which `utils::load_proof_parameters` stores as two words. `PROOF_PARAMETER_WORDS_PTR` is the
+### base of the block, and `FOLD_SCHEDULE_PTR` names its first cell. That cell holds a uniform
+### schedule's difficulty, or the five-bit difficulties of an explicit schedule, first fold in the
+### low bits. `load_fri_layer_commitments` consumes an explicit schedule in place, one entry per
+### fold. The tag is zero for a uniform schedule and n + 1 for n explicit entries.
 pub const PROOF_PARAMETER_WORDS_PTR = 3223322772
 pub const FOLD_SCHEDULE_PTR = 3223322772
 pub const QUERY_POW_BITS_PTR = 3223322773

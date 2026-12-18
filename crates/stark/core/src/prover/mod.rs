@@ -76,6 +76,7 @@ use periodic::PeriodicLde;
 use thiserror::Error;
 use tracing::{instrument, trace_span};
 
+pub use crate::preprocessed::PreprocessedCache;
 use crate::{
     StarkConfig,
     air::{

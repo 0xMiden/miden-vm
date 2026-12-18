@@ -18,7 +18,8 @@ deferred root.
 | `stark::security::compute_conjectured_security_level` | `[security_descriptor(12), ...]` | `[level, ...]` |
 | `stark::security::compute_proven_security_level` | `[security_descriptor(12), ...]` | `[level, ...]` |
 
-Both verifiers consume their proof data from the advice stack.
+Both verifiers read their proofs from the advice stack. They accept log blowups `b` from 3
+through 6 (blowup factors 8 through 64). Each AIR trace can have at most `2^(32 - b)` rows.
 
 `D = TRUE_DIGEST` (`[0, 0, 0, 0]`) means the execution left no deferred work,
 so no PVM proof is needed.
@@ -44,11 +45,11 @@ Pass the descriptor unchanged to `compute_conjectured_security_level` or
 `compute_proven_security_level` and check the returned bit count against your required minimum
 security target for each MVM and PVM proof. The proven estimator selects the stronger complete
 unique- or list-decoding bound, rounded conservatively to whole bits. It retains the hash and
-Fiat-Shamir assumptions, including Eidos pseudorandomness. Because the descriptor omits the
-quotient-chunk count, the MASM estimate conservatively uses the verifier's maximum of eight
-chunks and constraint degree nine. Its arithmetic bounds can also make it slightly lower than
-the native proven estimate. Estimation is optional and does not change either verifier's
-root. Hosts can identify the proven estimator with
+Fiat-Shamir assumptions, including Eidos pseudorandomness. For its out-of-domain bound, the
+proven estimator allows up to eight quotient chunks and constraint degree nine at every
+supported blowup. These bounds cover both relations and, together with conservative rounding,
+can give a lower level than the native proven estimate. Estimation is optional. Each estimator
+has its own root, which lets hosts identify the proven estimator with
 `miden_core_lib::proven_security_estimator_root()`.
 Remember that the weakest proof limits the security of the whole.
 

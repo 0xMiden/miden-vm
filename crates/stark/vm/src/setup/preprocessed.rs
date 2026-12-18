@@ -1,98 +1,96 @@
-//! Process-wide fixed VM preprocessing cache.
-use alloc::boxed::Box;
-use core::any::{Any, TypeId};
+//! Prover preprocessing for the fixed `And8` table.
+
+use alloc::sync::Arc;
 
 use miden_air::vm::MidenMultiAir;
 use miden_core::{Felt, field::QuadFelt};
-use miden_stark::{Preprocessed, StarkConfig, air::Statement};
+use miden_stark::{
+    DomainError, Preprocessed, StarkConfig, air::Statement, prover::PreprocessedCache,
+};
 
-type PreprocessedSetup<SC> = Preprocessed<Felt, <SC as StarkConfig<Felt, QuadFelt>>::Lmcs>;
-type SetupCell<SC> = std::sync::OnceLock<Option<std::sync::Arc<PreprocessedSetup<SC>>>>;
-type PreprocessedCache = std::collections::HashMap<(TypeId, u8), Box<dyn Any + Send + Sync>>;
-static PREPROCESSED_SETUPS: std::sync::OnceLock<std::sync::Mutex<PreprocessedCache>> =
-    std::sync::OnceLock::new();
+static CACHE: PreprocessedCache = PreprocessedCache::new();
 
-/// Returns the (possibly cached) preprocessed setup for `config`.
+/// Returns the `And8` table and its committed LDE tree for `config`.
 ///
-/// The verifier only needs the fixed setup commitment. The prover needs the
-/// full setup tree so it can open preprocessed rows during PCS queries. The
-/// setup depends only on the concrete config type and LDE blowup, so it is
-/// cached per `(TypeId, log_blowup)` across proves.
-#[cfg(feature = "std")]
-pub(crate) fn cached_preprocessed_setup<SC>(
+/// # Errors
+///
+/// Returns an error if the table's LDE size exceeds the field or host domain limit.
+pub(crate) fn setup<SC>(
     statement: &Statement<Felt, QuadFelt, MidenMultiAir>,
     config: &SC,
-) -> Option<std::sync::Arc<PreprocessedSetup<SC>>>
+) -> Result<Arc<Preprocessed<Felt, SC::Lmcs>>, DomainError>
 where
     SC: StarkConfig<Felt, QuadFelt> + 'static,
-    PreprocessedSetup<SC>: Send + Sync + 'static,
+    Preprocessed<Felt, SC::Lmcs>: Send + Sync + 'static,
 {
-    let key = (TypeId::of::<SC>(), config.pcs().log_blowup());
-    // Hold the map lock only while finding the cell. Each setup initializes once, without
-    // blocking cache hits or construction for other configurations and blowup factors.
-    let cell = {
-        let mut cache = PREPROCESSED_SETUPS
-            .get_or_init(Default::default)
-            .lock()
-            .expect("preprocessed setup cache poisoned");
-        cache
-            .entry(key)
-            .or_insert_with(|| Box::new(std::sync::Arc::new(SetupCell::<SC>::new())))
-            .downcast_ref::<std::sync::Arc<SetupCell<SC>>>()
-            .expect("preprocessed setup cache type mismatch")
-            .clone()
-    };
-
-    cell.get_or_init(|| Preprocessed::build(statement, config).map(std::sync::Arc::new))
-        .clone()
+    Ok(CACHE
+        .get(statement, config)?
+        .expect("the VM declares And8 preprocessed columns"))
 }
 
 #[cfg(test)]
 mod tests {
     use alloc::vec;
-    use std::sync::Arc;
 
-    use miden_air::vm::config as air_config;
-    use miden_air_definitions::vm::NUM_PUBLIC_VALUES;
-    use miden_stark::pcs::PcsParams;
+    use miden_air::vm::{NUM_PUBLIC_VALUES, config};
+    use miden_stark::{
+        config::{blake3_256_config, keccak_config},
+        pcs::PcsParams,
+        recursive::advice::RECURSIVE_LOG_BLOWUPS,
+    };
 
     use super::*;
     use crate::setup::config::eidos_config;
 
+    const UPDATE_HINT: &str =
+        "If the relation changed intentionally, update the pins and the verifier root.";
+
     #[test]
-    fn concurrent_calls_share_setup_but_distinct_blowups_do_not() {
-        let statement = Statement::new(
-            MidenMultiAir::new(),
-            vec![(0, vec![Felt::ZERO; NUM_PUBLIC_VALUES])],
-            vec![],
-        )
-        .unwrap();
-        let params = air_config::pcs_params();
-        let config = eidos_config(params, air_config::grinding(), air_config::RELATION_DIGEST);
-        let cached = std::thread::scope(|scope| {
-            let handles = core::array::from_fn::<_, 4, _>(|_| {
-                scope.spawn(|| cached_preprocessed_setup(&statement, &config).unwrap())
-            });
-            let setups = handles.map(|handle| handle.join().unwrap());
-            assert!(setups.iter().all(|setup| Arc::ptr_eq(setup, &setups[0])));
-            setups[0].clone()
-        });
+    fn preprocessed_commitments_match_the_pins() {
+        let statement = test_statement();
+        let preset = config::pcs_params();
+        let grinding = config::grinding();
+        let digest = config::RELATION_DIGEST;
+
+        let blake3 = setup(&statement, &blake3_256_config(preset, grinding, digest)).unwrap();
+        let keccak = setup(&statement, &keccak_config(preset, grinding, digest)).unwrap();
         assert_eq!(
-            <[u64; 4]>::from(cached.commitment()),
-            air_config::EIDOS_PREPROCESSED_COMMITMENT
+            <[u8; 32]>::from(blake3.commitment()),
+            config::BLAKE3_PREPROCESSED_COMMITMENT,
+            "Blake3 preprocessed commitment is stale. {UPDATE_HINT}"
+        );
+        assert_eq!(
+            <[u64; 4]>::from(keccak.commitment()),
+            config::KECCAK_PREPROCESSED_COMMITMENT,
+            "Keccak preprocessed commitment is stale. {UPDATE_HINT}"
         );
 
-        let larger_params = PcsParams::new(
-            params.log_blowup() + 1,
-            params.log_folding_arity(),
-            params.log_final_degree(),
-            params.num_queries(),
-        )
-        .unwrap();
-        let larger_config =
-            eidos_config(larger_params, air_config::grinding(), air_config::RELATION_DIGEST);
-        let larger = cached_preprocessed_setup(&statement, &larger_config).unwrap();
-        assert!(!Arc::ptr_eq(&cached, &larger));
-        assert_ne!(cached.commitment(), larger.commitment());
+        for log_blowup in RECURSIVE_LOG_BLOWUPS {
+            let params = PcsParams::new(
+                log_blowup,
+                preset.log_folding_arity(),
+                preset.log_final_degree(),
+                preset.num_queries(),
+            )
+            .expect("valid PCS parameters");
+            let config = eidos_config(params, grinding, digest);
+            let eidos = setup(&statement, &config).unwrap();
+            assert_eq!(
+                Some(<[u64; 4]>::from(eidos.commitment())),
+                config::eidos_preprocessed_commitment(log_blowup),
+                "Eidos preprocessed commitment is stale at log blowup {log_blowup}. {UPDATE_HINT}"
+            );
+            #[cfg(feature = "std")]
+            assert!(
+                Arc::ptr_eq(&eidos, &setup(&statement, &config).unwrap()),
+                "repeated VM preprocessing lookups at log blowup {log_blowup} must reuse the \
+                 cached bundle"
+            );
+        }
+    }
+
+    fn test_statement() -> Statement<Felt, QuadFelt, MidenMultiAir> {
+        let inputs = vec![Felt::ZERO; NUM_PUBLIC_VALUES];
+        Statement::new(MidenMultiAir::new(), vec![(0, inputs)], vec![]).expect("valid VM statement")
     }
 }

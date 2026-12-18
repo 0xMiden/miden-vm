@@ -63,16 +63,18 @@ impl AdviceError {
 /// Merkle store and content-addressed leaf data, without a relation's ACE circuit.
 pub type MerkleAdvice = (MerkleStore, Vec<(Word, Vec<Felt>)>);
 
-/// LDE blowup, FRI arity, and remainder cap hard-coded by the recursive verifier
-/// (`stark/constants.masm`, `pcs/fri/parameters.masm`), as base-two logarithms.
-const RECURSIVE_LOG_BLOWUP: u8 = 3;
-const RECURSIVE_LOG_FOLDING_ARITY: u8 = 2;
+/// Log blowups accepted by the recursive verifier (`LOG_BLOWUP_MIN` and `LOG_BLOWUP_MAX` in
+/// `stark/constants.masm`).
+pub const RECURSIVE_LOG_BLOWUPS: core::ops::RangeInclusive<u8> = 3..=6;
+/// Base-two logarithm of the recursive verifier's FRI folding arity.
+pub const RECURSIVE_LOG_FOLDING_ARITY: u8 = 2;
+/// Base-two logarithm of the maximum number of FRI remainder coefficients.
 const RECURSIVE_LOG_FINAL_DEGREE: u8 = 7;
 /// Query counts accepted by the recursive verifier (`stark/constants.masm`).
 const RECURSIVE_QUERIES: core::ops::RangeInclusive<usize> = 7..=150;
 
-/// Encodes the parameters of a blowup-eight, fold-four proof with a 128-coefficient remainder cap
-/// as the recursive verifier's two proof-parameter felts.
+/// Encodes the parameters of a fold-four proof with a 128-coefficient remainder cap, at a log
+/// blowup in [`RECURSIVE_LOG_BLOWUPS`], as the recursive verifier's two proof-parameter felts.
 ///
 /// The `stark_params` felt contains the log blowup, little-endian query count, auxiliary,
 /// composition, OOD and DEEP difficulties, and the schedule tag, in that byte order. Tag zero
@@ -89,8 +91,8 @@ pub fn packed_proof_parameters(
     params: &PcsParams,
     grinding: &GrindingSchedule,
 ) -> Result<[Felt; 2], AdviceError> {
-    // At blowup eight, log trace height is at most 29. Reaching log cap 7 takes at most
-    // (29 - 7) / 2 full arity-four folds.
+    // At the smallest blowup, a trace can have 2^29 rows. Reducing it to 2^7 coefficients
+    // takes (29 - 7) / 2 folds of arity four.
     const FOLD_SLOTS: usize = 11;
     const SLOT_BITS: usize = 5;
 
@@ -129,7 +131,7 @@ pub fn packed_proof_parameters(
 }
 
 fn validate_recursive_geometry(params: PcsParams) -> Result<(), AdviceError> {
-    let supported_geometry = params.log_blowup() == RECURSIVE_LOG_BLOWUP
+    let supported_geometry = RECURSIVE_LOG_BLOWUPS.contains(&params.log_blowup())
         && params.log_folding_arity() == RECURSIVE_LOG_FOLDING_ARITY
         && params.log_final_degree() == RECURSIVE_LOG_FINAL_DEGREE
         && RECURSIVE_QUERIES.contains(&params.num_queries());
@@ -298,7 +300,8 @@ mod tests {
     }
 
     /// The two felts describe the supplied parameters, independently of either relation preset,
-    /// and settings the recursive verifier does not implement are rejected.
+    /// at every accepted log blowup, and settings the recursive verifier does not implement are
+    /// rejected.
     #[test]
     fn packed_proof_parameters_encode_the_supplied_parameters() {
         use crate::grinding::{FoldingGrinding, PcsGrinding};
@@ -325,9 +328,24 @@ mod tests {
             error.to_string(),
             "FRI grinding schedule has 12 entries, but the recursive limit is 11"
         );
-        for (log_blowup, log_arity, log_final_degree, queries) in
-            [(4, 2, 7, 19), (3, 3, 7, 19), (3, 2, 6, 19), (3, 2, 7, 6), (3, 2, 7, 151)]
-        {
+        for log_blowup in RECURSIVE_LOG_BLOWUPS {
+            let params = PcsParams::new(log_blowup, 2, 7, 150).unwrap();
+            assert_eq!(
+                packed_proof_parameters(&params, &schedule(FoldingGrinding::uniform(5)))
+                    .map(|felts| felts.map(|felt| felt.as_canonical_u64())),
+                Ok([0x0004_0302_0100_9600 | u64::from(log_blowup), (31 << 55) | 5])
+            );
+        }
+        let below = RECURSIVE_LOG_BLOWUPS.start() - 1;
+        let above = RECURSIVE_LOG_BLOWUPS.end() + 1;
+        for (log_blowup, log_arity, log_final_degree, queries) in [
+            (below, 2, 7, 19),
+            (above, 2, 7, 19),
+            (3, 3, 7, 19),
+            (3, 2, 6, 19),
+            (3, 2, 7, 6),
+            (3, 2, 7, 151),
+        ] {
             let params = PcsParams::new(log_blowup, log_arity, log_final_degree, queries).unwrap();
             assert_eq!(
                 packed_proof_parameters(&params, &schedule(FoldingGrinding::uniform(5))),
