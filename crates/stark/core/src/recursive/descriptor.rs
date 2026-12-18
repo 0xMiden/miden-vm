@@ -110,8 +110,11 @@ impl TryFrom<&ProofSecurityParameters> for SecurityDescriptor {
             params,
             num_composed_constraints: air.num_composed_constraints,
             max_constraint_degree: air.max_constraint_degree,
-            // The estimator adds the mask term exactly once based on the layout.
-            num_deep_terms: air.num_deep_terms.ok_or(Self::Error::UnsupportedShape)?,
+            // stark/security.masm checks the raw count before adding the blinded mask term.
+            num_deep_terms: air
+                .num_deep_terms
+                .filter(|n| (1..=8192).contains(n))
+                .ok_or(Self::Error::UnsupportedShape)?,
             lookup: air.lookup.ok_or(Self::Error::UnsupportedShape)?,
             num_lookup_boundary_terms: proof.num_lookup_boundary_terms,
             log_max_height,
@@ -185,6 +188,25 @@ mod tests {
     }
 
     #[test]
+    fn descriptor_checks_deep_terms_before_the_mask_adjustment() {
+        for blinded in [false, true] {
+            let mut proof = parameters(blinded, 16);
+            for count in [1, 8192] {
+                proof.air_shape.num_deep_terms = Some(count);
+                let descriptor = SecurityDescriptor::try_from(&proof).unwrap();
+                assert_eq!(descriptor.to_elements()[26], Felt::from_u32(count));
+            }
+            for invalid in [None, Some(0), Some(8193)] {
+                proof.air_shape.num_deep_terms = invalid;
+                assert_eq!(
+                    SecurityDescriptor::try_from(&proof),
+                    Err(SecurityDescriptorError::UnsupportedShape)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn descriptor_rejects_incompatible_native_parameters() {
         use SecurityDescriptorError::*;
 
@@ -211,9 +233,6 @@ mod tests {
         check(proof, UnsupportedShape);
         let mut proof = base;
         proof.air_shape.lookup = None;
-        check(proof, UnsupportedShape);
-        let mut proof = base;
-        proof.air_shape.num_deep_terms = None;
         check(proof, UnsupportedShape);
     }
 }
