@@ -45,7 +45,7 @@ type B32 = [u8; 32];
 pub struct EidosHashes;
 
 impl EidosHashes {
-    pub(super) fn g(&self, input: &[&[u8]]) -> (B32, B32) {
+    pub(super) fn g(self, input: &[&[u8]]) -> (B32, B32) {
         let mut output = Zeroizing::new([0; 64]);
         EidosXof::new(ML_KEM_G, &concat(input)).squeeze(output.as_mut());
         let (mut a, mut b) = (B32::default(), B32::default());
@@ -54,26 +54,26 @@ impl EidosHashes {
         (a, b)
     }
 
-    pub(super) fn h(&self, input: &[u8]) -> B32 {
+    pub(super) fn h(self, input: &[u8]) -> B32 {
         let mut output = B32::default();
         EidosXof::new(ML_KEM_H, input).squeeze(&mut output);
         output
     }
 
-    pub(super) fn j(&self, input: &[&[u8]]) -> B32 {
+    pub(super) fn j(self, input: &[&[u8]]) -> B32 {
         let mut output = B32::default();
         EidosXof::new(ML_KEM_J, &concat(input)).squeeze(&mut output);
         output
     }
 
-    pub(super) fn prf(&self, s: &B32, b: u8, output: &mut [u8]) {
+    pub(super) fn prf(self, s: &B32, b: u8, output: &mut [u8]) {
         let mut input = Zeroizing::new([0; 33]);
         input[..32].copy_from_slice(s);
         input[32] = b;
         EidosXof::new(ML_KEM_PRF, input.as_ref()).squeeze(output);
     }
 
-    pub(super) fn xof(&self, rho: &B32, i: u8, j: u8) -> EidosXof {
+    pub(super) fn xof(self, rho: &B32, i: u8, j: u8) -> EidosXof {
         let mut input = [0; 34];
         input[..32].copy_from_slice(rho);
         input[32] = i;
