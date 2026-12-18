@@ -304,6 +304,7 @@ mod error;
 mod history;
 mod iterator;
 mod lineage;
+mod lineage_map;
 mod operation;
 mod property_tests;
 mod root;
@@ -341,6 +342,7 @@ use crate::{
                 history::{History, HistoryView},
                 iterator::EntriesIterator,
                 lineage::LineageData,
+                lineage_map::LineageMap,
                 root::{RootValue, UniqueRoot},
             },
         },
@@ -367,7 +369,7 @@ pub struct LargeSmtForest<B: BackendReader> {
     /// The container for the in-memory data associated with each lineage in the forest.
     ///
     /// It must contain an entry for every tree lineage in the forest.
-    lineage_data: Map<LineageId, LineageData>,
+    lineage_data: LineageMap<LineageData>,
 
     /// A set tracking which lineages have histories containing actual deltas in order to speed up
     /// querying.
@@ -444,7 +446,7 @@ impl<B: BackendReader> LargeSmtForest<B> {
                 };
                 (t.lineage(), data)
             })
-            .collect::<Map<LineageId, LineageData>>();
+            .collect::<LineageMap<LineageData>>();
 
         // As no backend is able to preserve history, we can unconditionally initialize the tracking
         // for non-empty histories as empty.
@@ -554,9 +556,17 @@ impl<B: BackendReader> LargeSmtForest<B> {
     pub fn truncate_and_count(&mut self, version: VersionId) -> usize {
         let mut removed = 0;
         self.non_empty_histories.retain(|lineage| {
-            let data = self.lineage_data.get_mut(lineage).expect("tracked lineage must exist");
-            removed += data.truncate(version);
-            data.history.num_versions() > 0
+            let data = self.lineage_data.get(lineage).expect("tracked lineage must exist");
+            // Decide how much to remove before borrowing the shard mutably. A repeated cutoff
+            // can leave the entire history in place, even while a reader shares this shard.
+            let count = data.removable_versions(version);
+            let remaining = data.history.num_versions() - count;
+            if count > 0 {
+                let data = self.lineage_data.get_mut(lineage).expect("tracked lineage must exist");
+                data.history.remove_prefix(count);
+                removed += count;
+            }
+            remaining > 0
         });
         removed
     }

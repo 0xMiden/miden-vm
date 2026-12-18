@@ -85,8 +85,8 @@ pub struct History {
     /// # Implementation Note
     ///
     /// We use a [`VecDeque`] instead of a [`Vec`] so that we can both have efficient access to any
-    /// delta, while also making removals from the end efficient. As [`Self::truncate`] only ever
-    /// removes some oldest `n` entries, this is the exact behavior we want.
+    /// delta, while also making removals from the end efficient. As [`Self::remove_prefix`] only
+    /// ever removes some oldest `n` entries, this is the exact behavior we want.
     deltas: Option<Arc<VecDeque<Delta>>>,
 }
 
@@ -317,27 +317,51 @@ impl History {
         HistoryView::new_of(version_id, self)
     }
 
-    /// Removes all versions in the history that are older than the version denoted by the provided
-    /// `version_id`.
+    /// Returns how many oldest deltas can be removed while retaining the historical version
+    /// needed to serve queries at `cutoff`.
     ///
-    /// If `version_id` is not a version known by the history, it will keep the newest version that
-    /// is capable of serving as that version in queries.
+    /// The prefix ends immediately before the newest recorded version at or before the cutoff.
+    /// For example, with versions 5, 10, and 15 and a cutoff of 12, the prefix has length one
+    /// because queries at 12 still need version 10. An empty history or a cutoff at or before the
+    /// oldest version yields zero. A cutoff beyond the newest historical version leaves the
+    /// newest version outside the prefix. The caller can remove all deltas when the current tree
+    /// itself can serve the cutoff.
+    ///
+    /// Pass the count to [`Self::remove_prefix`] on the same history before changing its versions.
+    /// Computing the count with a shared borrow lets the caller skip taking a mutable borrow of
+    /// the lineage when nothing can be removed.
     ///
     /// # Complexity
     ///
-    /// The computational complexity of this method is linear in the number of versions stored in
-    /// the history prior to any removals.
-    pub fn truncate(&mut self, version_id: VersionId) -> usize {
-        // We start by getting the index to truncate to, though it is not an error to remove
-        // something too old.
-        let truncate_ix = self.find_latest_corresponding_version(version_id).unwrap_or(0);
+    /// Finding the predecessor takes time linear in the number of stored versions in the worst
+    /// case.
+    pub(super) fn removable_prefix(&self, cutoff: VersionId) -> usize {
+        self.find_latest_corresponding_version(cutoff).unwrap_or(0)
+    }
 
-        if truncate_ix > 0 {
-            let deltas = self.deltas.as_mut().expect("a nonempty prefix requires history");
-            Arc::make_mut(deltas).drain(..truncate_ix);
+    /// Removes the `count` oldest deltas, leaving the remaining versions in order.
+    ///
+    /// Use the count from [`Self::removable_prefix`] to retain the version that serves a cutoff,
+    /// or use [`Self::num_versions`] when the current tree can serve the cutoff on its own.
+    ///
+    /// A count of zero leaves the deque untouched. Removing all versions releases this history's
+    /// reference to the deque without cloning it. A partial removal drains the prefix in place
+    /// when the deque is uniquely owned and clones the deque and its deltas when they are shared.
+    /// Readers that already hold the original deque can still query their captured versions.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `count` exceeds the number of stored versions.
+    pub(super) fn remove_prefix(&mut self, count: usize) {
+        if count == 0 {
+            return;
         }
-
-        truncate_ix
+        if count == self.num_versions() {
+            self.clear();
+        } else {
+            let deltas = self.deltas.as_mut().expect("a nonempty prefix requires history");
+            Arc::make_mut(deltas).drain(..count);
+        }
     }
 
     /// Removes all versions from the history.
