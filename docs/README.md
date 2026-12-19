@@ -7,10 +7,16 @@ Use Node.js 22 to install and build the preview:
 ```sh
 cd docs
 npm ci
+npm run test:diagrams
 npm run build:dev
 npm run test:audit
 npm run audit:ci
 ```
+
+`scripts/diagram-semantics.test.mjs` is the committed oracle for the stack
+I/O SVGs in `src/img/design/stack/io_ops/`. It checks the exact stack, helper
+register, clock and operation labels in each SVG, and verifies that the design
+docs reference the SVG files rather than the removed PNG exports.
 
 The `.npmrc` disables dependency install scripts. The docs build works without
 them. Package code still runs during the build, so dependency review remains

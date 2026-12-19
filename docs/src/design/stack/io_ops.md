@@ -15,7 +15,7 @@ The effect of this operation on the rest of the stack is:
 ### SDEPTH
 Assume $a$ is the current depth of the stack stored in the stack bookkeeping register $b_0$ (as described [here](./index.md#stack-representation)). The `SDEPTH` pushes $a$ onto the stack. The diagram below illustrates this graphically.
 
-![sdepth](../../img/design/stack/io_ops/SDEPTH.png)
+![sdepth](../../img/design/stack/io_ops/SDEPTH.svg)
 
 Stack transition for this operation must satisfy the following constraints:
 
@@ -29,7 +29,7 @@ The effect of this operation on the rest of the stack is:
 ### ADVPOP
 Assume $a$ is an element at the top of the advice stack. The `ADVPOP` operation removes $a$ from the advice stack and pushes it onto the operand stack. The diagram below illustrates this graphically.
 
-![advpop](../../img/design/stack/io_ops/ADVPOP.png)
+![advpop](../../img/design/stack/io_ops/ADVPOP.svg)
 
 The `ADVPOP` operation does not impose any constraints against the first element of the operand stack.
 
@@ -39,7 +39,7 @@ The effect of this operation on the rest of the operand stack is:
 ### ADVPOPW
 Assume $a$, $b$, $c$, and $d$, are the elements at the top of the advice stack (with $a$ being on top). The `ADVPOPW` operation removes these elements from the advice stack and puts them onto the operand stack by overwriting the top $4$ stack elements. The diagram below illustrates this graphically.
 
-![advpopw](../../img/design/stack/io_ops/ADVPOPW.png)
+![advpopw](../../img/design/stack/io_ops/ADVPOPW.svg)
 
 The `ADVPOPW` operation does not impose any constraints against the top $4$ elements of the operand stack.
 
@@ -64,7 +64,7 @@ $+1$. The shared LogUp constraints and closure are described in the linked overv
 ### MLOADW
 Assume that the word with elements $v_0, v_1, v_2, v_3$ is located in memory starting at address $a$. The `MLOADW` operation pops an element off the stack, interprets it as a memory address, and replaces the remaining 4 elements at the top of the stack with values located at the specified address. The diagram below illustrates this graphically.
 
-![mloadw](../../img/design/stack/io_ops/MLOADW.png)
+![mloadw](../../img/design/stack/io_ops/MLOADW.svg)
 
 The operation removes the following typed word-read message:
 
@@ -103,7 +103,7 @@ The effect of this operation on the rest of the stack is:
 ### MSTOREW
 The `MSTOREW` operation pops an element off the stack, interprets it as a memory address, and writes the remaining $4$ elements at the top of the stack into memory starting at the specified address. The stored elements are not removed from the stack. The diagram below illustrates this graphically.
 
-![mstorew](../../img/design/stack/io_ops/MSTOREW.png)
+![mstorew](../../img/design/stack/io_ops/MSTOREW.svg)
 
 After the operation the contents of memory at addresses $a$, $a+1$, $a+2$, $a+3$ would be set to $v_0, v_1, v_2, v_3$, respectively.
 
@@ -146,7 +146,7 @@ The effect of this operation on the rest of the stack is:
 
 The `MSTREAM` operation loads two words from memory, and replaces the top 8 elements of the stack with them, element-wise, in stack order. The start memory address from which the words are loaded is stored in the 13th stack element (position 12). The diagram below illustrates this graphically.
 
-![mstream](../../img/design/stack/io_ops/MSTREAM.png)
+![mstream](../../img/design/stack/io_ops/MSTREAM.svg)
 
 After the operation, the memory address is incremented by 8.
 
