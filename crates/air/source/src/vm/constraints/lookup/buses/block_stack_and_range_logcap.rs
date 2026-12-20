@@ -27,8 +27,7 @@
 //! opcode sets:
 //!
 //! - Block-stack: {JOIN, SPLIT, SPAN, DYN, LOOP, DYNCALL, CALL, SYSCALL, END, RESPAN}
-//! - u32: {U32SPLIT, U32ASSERT2, U32ADD, U32SUB, U32MUL, U32DIV, U32MOD, U32AND, U32XOR, U32ADD3,
-//!   U32MADD, …} — prefix_100 in the opcode encoding.
+//! - u32: {U32SPLIT, U32ASSERT2, U32ADD, U32SUB, U32MUL, U32DIV, U32ADD3, U32MADD} — prefix 100.
 //! - Merkle: {MPVERIFY, MRUPDATE}.
 //! - Deferred-root updates: {LOGDEFERRED, CLEARDEFERRED}.
 //!
@@ -52,7 +51,7 @@
 //! |END continuation remove                      |5       |Continuation, denom 1|6       |5       |
 //! |END caller-frame remove                      |5       |CallerFrame, denom 1 |6       |5       |
 //! |RESPAN batch (k=2, f=respan deg 4)           |—       |Continuation         |6       |5       |
-//! |u32rc batch (k=4, f=u32_rc_op deg 3)         |—       |Range, denom 1       |**7**   |**6**   |
+//! |u32rc batch (k=4, f=u32_rc_op deg 1)         |—       |Range, denom 1       |**5**   |**4**   |
 //! |MPVERIFY Merkle batch (k=3, f=mpverify deg 5)|—       |Range, denom 1       |**8**   |**7**   |
 //! |MRUPDATE Merkle batch (k=4, f=mrupdate deg 4)|—       |Range, denom 1       |**8**   |**7**   |
 //! |logpre batch (k=2, f=log_deferred deg 5)     |—       |LogDeferred, denom 1 |**7**   |**6**   |
@@ -306,10 +305,10 @@ pub(in crate::vm::constraints::lookup) fn emit_block_stack_and_range_logcap<LB>(
                         move |b| {
                             for helper in u32rc_helpers {
                                 let value = helper.into();
-                                b.remove("u32rc_remove", RangeMsg { value }, Deg { v: 3, u: 4 });
+                                b.remove("u32rc_remove", RangeMsg { value }, Deg { v: 1, u: 2 });
                             }
                         },
-                        Deg { v: 6, u: 7 }, // (V, U) = (3 + 3, 4 + 3)
+                        Deg { v: 4, u: 5 }, // (V, U) = (3 + 1, 4 + 1)
                     );
 
                     merkle::emit_core_range_checks::<LB, _>(g, ctx);

@@ -1138,23 +1138,19 @@ impl Tracer for ExecutionTracer {
     }
 
     #[inline(always)]
-    fn record_u32_range_checks(&mut self, u32_lo: Felt, u32_hi: Felt) {
-        let (t1, t0) = split_u32_into_u16(u32_lo.as_canonical_u64());
-        let (t3, t2) = split_u32_into_u16(u32_hi.as_canonical_u64());
-
-        self.range_checker.record_range_check_u32([t0, t1, t2, t3]);
-    }
-
-    #[inline(always)]
-    fn record_u32div_range_checks(
-        &mut self,
-        quotient: Felt,
-        remainder: Felt,
-        remainder_diff: Felt,
-    ) {
-        self.record_u32_range_checks(quotient, remainder);
-        let (d1, d0) = split_u32_into_u16(remainder_diff.as_canonical_u64());
-        self.range_checker.record_u32div_remainder_diff([d0, d1]);
+    fn record_u32_range_checks(&mut self, words: &[Felt]) {
+        // Reuse the four-limb replay entries, with one final pair for a third operand or
+        // the U32DIV remainder bound.
+        let (pairs, tail) = words.as_chunks::<2>();
+        for [first, second] in pairs {
+            let (h0, l0) = split_u32_into_u16(first.as_canonical_u64());
+            let (h1, l1) = split_u32_into_u16(second.as_canonical_u64());
+            self.range_checker.record_range_check_u32([l0, h0, l1, h1]);
+        }
+        if let [word] = tail {
+            let (hi, lo) = split_u32_into_u16(word.as_canonical_u64());
+            self.range_checker.record_single_u32([lo, hi]);
+        }
     }
 
     #[inline(always)]

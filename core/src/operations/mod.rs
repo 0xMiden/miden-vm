@@ -15,8 +15,7 @@ use crate::{
 /// - 00xxxxx operations do not shift the stack; constraint degree can be up to 2.
 /// - 010xxxx operations shift the stack the left; constraint degree can be up to 2.
 /// - 011xxxx operations shift the stack to the right; constraint degree can be up to 2.
-/// - 100xxx-: operations consume 4 range checks; constraint degree can be up to 3. These are used
-///   to encode most u32 operations.
+/// - 100xxx- u32 operations use 4, 8 or 10 range checks and constraints of degree up to 3.
 /// - 101xxx-: operations where constraint degree can be up to 3. These include control flow
 ///   operations and some other operations requiring high degree constraints.
 /// - 11xxx--: operations where constraint degree can be up to 5. These include control flow
@@ -258,8 +257,7 @@ pub enum Operation {
     /// Pops two elements off the stack, adds them, and splits the result into upper and lower
     /// 32-bit values. Then pushes these values back onto the stack.
     ///
-    /// If either of these elements is greater than or equal to 2^32, the result of this
-    /// operation is undefined.
+    /// Fails if any operand is greater than or equal to 2^32.
     U32add = opcodes::U32ADD,
 
     /// Pops two elements off the stack and checks if each of them represents a 32-bit value.
@@ -271,36 +269,34 @@ pub enum Operation {
 
     /// Pops three elements off the stack, adds them together, and splits the result into upper
     /// and lower 32-bit values. Then pushes the result back onto the stack.
+    ///
+    /// Fails if any operand is greater than or equal to 2^32.
     U32add3 = opcodes::U32ADD3,
 
     /// Pops two elements off the stack and subtracts the first element from the second. Then,
     /// the result, together with a flag indicating whether subtraction underflowed is pushed
     /// onto the stack.
     ///
-    /// If their of the values is greater than or equal to 2^32, the result of this operation is
-    /// undefined.
+    /// Fails if any operand is greater than or equal to 2^32.
     U32sub = opcodes::U32SUB,
 
     /// Pops two elements off the stack, multiplies them, and splits the result into upper and
     /// lower 32-bit values. Then pushes these values back onto the stack.
     ///
-    /// If their of the values is greater than or equal to 2^32, the result of this operation is
-    /// undefined.
+    /// Fails if any operand is greater than or equal to 2^32.
     U32mul = opcodes::U32MUL,
 
     /// Pops two elements off the stack and multiplies them. Then pops the third element off the
     /// stack, and adds it to the result. Finally, splits the result into upper and lower 32-bit
     /// values, and pushes them onto the stack.
     ///
-    /// If any of the three values is greater than or equal to 2^32, the result of this operation
-    /// is undefined.
+    /// Fails if any operand is greater than or equal to 2^32.
     U32madd = opcodes::U32MADD,
 
     /// Pops two elements off the stack and divides the second element by the first. Then pushes
     /// the integer result of the division, together with the remainder, onto the stack.
     ///
-    /// If their of the values is greater than or equal to 2^32, the result of this operation is
-    /// undefined.
+    /// Fails if any operand is greater than or equal to 2^32 or the divisor is zero.
     U32div = opcodes::U32DIV,
 
     /// Pops two elements off the stack, computes their binary AND, and pushes the result back

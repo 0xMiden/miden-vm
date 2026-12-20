@@ -984,7 +984,7 @@ impl IntoIterator for AceReplay {
 // RANGE CHECKER REPLAY
 // ================================================================================================
 
-/// Values requested from the 16-bit range-check table by a single operation.
+/// One batch of 16-bit range checks. A single operation can emit multiple batches.
 #[derive(Debug, PartialEq, Eq)]
 #[cfg_attr(
     all(feature = "arbitrary", test),
@@ -1054,8 +1054,8 @@ impl RangeCheckerReplay {
         ]));
     }
 
-    /// Records the two 16-bit limbs of `divisor - remainder - 1` for U32DIV.
-    pub fn record_u32div_remainder_diff(&mut self, u16_limbs: [u16; 2]) {
+    /// Records the two 16-bit limbs of one additional u32 word.
+    pub fn record_single_u32(&mut self, u16_limbs: [u16; 2]) {
         self.range_checks.push_back(RangeCheckReplayValues::Two(u16_limbs));
     }
 }
@@ -1782,7 +1782,7 @@ mod arbitrary {
                                 replay.record_range_check_u32(*limbs);
                             },
                             RangeCheckReplayValues::Two(limbs) => {
-                                replay.record_u32div_remainder_diff(*limbs);
+                                replay.record_single_u32(*limbs);
                             },
                             RangeCheckReplayValues::Five(_) => {
                                 replay.record_merkle_index(index);

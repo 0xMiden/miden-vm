@@ -63,7 +63,7 @@ where
         let top = processor.stack().get(0);
         split_element(top)
     };
-    tracer.record_u32_range_checks(top_lo, top_hi);
+    tracer.record_u32_range_checks(&[top_lo, top_hi]);
 
     processor.stack_mut().increment_size()?;
     processor.stack_mut().set(0, top_lo);
@@ -82,18 +82,16 @@ pub(super) fn op_u32add<P: Processor, T: Tracer>(
     processor: &mut P,
     tracer: &mut T,
 ) -> Result<OperationHelperRegisters, OperationError> {
-    let (carry, sum) = {
-        let (a, b) = require_u32_operands!(processor, [0, 1]);
-
-        let result = Felt::new_unchecked(a.as_canonical_u64() + b.as_canonical_u64());
-        split_element(result)
-    };
-    tracer.record_u32_range_checks(sum, carry);
+    let (a, b) = require_u32_operands!(processor, [0, 1]);
+    let result = Felt::new_unchecked(a.as_canonical_u64() + b.as_canonical_u64());
+    let (carry, sum) = split_element(result);
+    let words = [a, b, sum, carry];
+    tracer.record_u32_range_checks(&words);
 
     processor.stack_mut().set(0, sum);
     processor.stack_mut().set(1, carry);
 
-    Ok(OperationHelperRegisters::U32Add { sum, carry })
+    Ok(OperationHelperRegisters::U32Add(words))
 }
 
 /// Pops three elements off the stack, adds them, splits the result into low and high 32-bit
@@ -112,21 +110,19 @@ where
     P: Processor,
     T: Tracer<Processor = P>,
 {
-    let (carry, sum) = {
-        let (a, b, c) = require_u32_operands!(processor, [0, 1, 2]);
-
-        let result =
-            Felt::new_unchecked(a.as_canonical_u64() + b.as_canonical_u64() + c.as_canonical_u64());
-        split_element(result)
-    };
-    tracer.record_u32_range_checks(sum, carry);
+    let (a, b, c) = require_u32_operands!(processor, [0, 1, 2]);
+    let result =
+        Felt::new_unchecked(a.as_canonical_u64() + b.as_canonical_u64() + c.as_canonical_u64());
+    let (carry, sum) = split_element(result);
+    let words = [a, b, sum, carry, c];
+    tracer.record_u32_range_checks(&words);
 
     // write sum to the new top of the stack, and carry after
     processor.stack_mut().decrement_size()?;
     processor.stack_mut().set(0, sum);
     processor.stack_mut().set(1, carry);
 
-    Ok(OperationHelperRegisters::U32Add3 { sum, carry })
+    Ok(OperationHelperRegisters::U32Add3(words))
 }
 
 /// Pops two elements off the stack, subtracts the top element from the second element, and
@@ -146,12 +142,13 @@ pub(super) fn op_u32sub<P: Processor, T: Tracer>(
     let borrow = Felt::new_unchecked(result >> 63);
     let diff = Felt::new_unchecked(result & u32::MAX as u64);
 
-    tracer.record_u32_range_checks(diff, ZERO);
+    let words = [b, a, borrow, diff];
+    tracer.record_u32_range_checks(&words);
 
     processor.stack_mut().set(0, borrow);
     processor.stack_mut().set(1, diff);
 
-    Ok(OperationHelperRegisters::U32Sub { second_new: diff })
+    Ok(OperationHelperRegisters::U32Sub(words))
 }
 
 /// Pops two elements off the stack, multiplies them, splits the result into low and high
@@ -168,12 +165,13 @@ pub(super) fn op_u32mul<P: Processor, T: Tracer>(
 
     let result = Felt::new_unchecked(a.as_canonical_u64() * b.as_canonical_u64());
     let (hi, lo) = split_element(result);
-    tracer.record_u32_range_checks(lo, hi);
+    let words = [a, b, lo, hi];
+    tracer.record_u32_range_checks(&words);
 
     processor.stack_mut().set(0, lo);
     processor.stack_mut().set(1, hi);
 
-    Ok(OperationHelperRegisters::U32Mul { lo, hi })
+    Ok(OperationHelperRegisters::U32Mul(words))
 }
 
 /// Pops three elements off the stack, multiplies the first two and adds the third element to
@@ -196,14 +194,15 @@ where
     let result =
         Felt::new_unchecked(a.as_canonical_u64() * b.as_canonical_u64() + c.as_canonical_u64());
     let (hi, lo) = split_element(result);
-    tracer.record_u32_range_checks(lo, hi);
+    let words = [a, b, lo, hi, c];
+    tracer.record_u32_range_checks(&words);
 
     // write lo to the new top of the stack, and hi after
     processor.stack_mut().decrement_size()?;
     processor.stack_mut().set(0, lo);
     processor.stack_mut().set(1, hi);
 
-    Ok(OperationHelperRegisters::U32Madd { lo, hi })
+    Ok(OperationHelperRegisters::U32Madd(words))
 }
 
 /// Pops two elements off the stack, divides the second element by the top element, and pushes
@@ -219,32 +218,25 @@ pub(super) fn op_u32div<P: Processor, T: Tracer>(
     processor: &mut P,
     tracer: &mut T,
 ) -> Result<OperationHelperRegisters, OperationError> {
-    let (denominator, numerator) = {
-        let (b, a) = require_u32_operands!(processor, [0, 1]);
-
-        // b is divisor (top element), a is dividend (second element)
-        (b.as_canonical_u64(), a.as_canonical_u64())
-    };
-
+    let (divisor, dividend) = require_u32_operands!(processor, [0, 1]);
+    let denominator = divisor.as_canonical_u64();
+    let numerator = dividend.as_canonical_u64();
     if denominator == 0 {
         return Err(OperationError::DivideByZero);
     }
 
-    // a/b = q + r/b for some q>=0 and 0<=r<b
     let quotient = numerator / denominator;
     let remainder = numerator - quotient * denominator;
-
-    // remainder is placed on top of the stack, followed by quotient
-    processor.stack_mut().set(0, Felt::new_unchecked(remainder));
-    processor.stack_mut().set(1, Felt::new_unchecked(quotient));
-
-    // Range-check both outputs. The final difference check enforces that the remainder is smaller
-    // than the divisor.
     let remainder_diff = Felt::new_unchecked(denominator - remainder - 1);
     let quotient = Felt::new_unchecked(quotient);
     let remainder = Felt::new_unchecked(remainder);
-    tracer.record_u32div_range_checks(quotient, remainder, remainder_diff);
-    Ok(OperationHelperRegisters::U32Div { quotient, remainder, remainder_diff })
+    let words = [divisor, dividend, remainder, quotient, remainder_diff];
+    tracer.record_u32_range_checks(&words);
+
+    processor.stack_mut().set(0, remainder);
+    processor.stack_mut().set(1, quotient);
+
+    Ok(OperationHelperRegisters::U32Div(words))
 }
 
 /// Pops two elements off the stack, computes their bitwise AND, and pushes the result back
@@ -339,7 +331,7 @@ pub(super) fn op_u32assert2<P: Processor, T: Tracer>(
         return Err(OperationError::NotU32Values { values: invalid_values });
     }
 
-    tracer.record_u32_range_checks(first, second);
+    tracer.record_u32_range_checks(&[first, second]);
 
     // Stack remains unchanged for assert operations
 
