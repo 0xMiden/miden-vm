@@ -38,8 +38,8 @@ use crate::vm::constraints::{
 /// emitters.
 ///
 /// Parameterised by the expression type `E` so the same struct serves the symbolic constraint
-/// path and the concrete-row prover path. Only one flag is non-zero on any valid row, same as
-/// `OpFlags`.
+/// path and the concrete-row prover path. Individual opcode flags are mutually exclusive.
+/// Composite flags can overlap, e.g. U32ADD3 selects both arithmetic and ternary checks.
 pub struct LookupOpFlags<E> {
     // -- Degree-4 individual ops (current row) --------------------------------------------------
     end: E,
@@ -48,6 +48,7 @@ pub struct LookupOpFlags<E> {
     syscall: E,
     mrupdate: E,
     cryptostream: E,
+    u32div: E,
 
     // -- Degree-5 individual ops ----------------------------------------------------------------
     join: E,
@@ -65,9 +66,6 @@ pub struct LookupOpFlags<E> {
     log_deferred: E,
     hornerbase: E,
     hornerext: E,
-
-    // -- Degree-6 individual ops ----------------------------------------------------------------
-    u32div: E,
 
     // -- Degree-7 individual ops ----------------------------------------------------------------
     clear_deferred: E,
@@ -89,6 +87,8 @@ pub struct LookupOpFlags<E> {
     right_shift: E,
     overflow: E,
     u32_rc_op: E,
+    u32_arithmetic: E,
+    u32_ternary: E,
 }
 
 // CONSTRUCTORS
@@ -192,28 +192,29 @@ where
         };
 
         // -- Composite flags --------------------------------------------------------------
-        // u32_rc_op = prefix_100 = b6*(1-b5)*(1-b4), degree 3.
-        let u32_rc_op = bits[6][1].clone() * bits[5][0].clone() * bits[4][0].clone();
+        // The decoder constrains extra[0] and extra[1] to prefixes 101 and 11. This leaves
+        // a linear selector for 100, so both arithmetic selectors have degree 3.
+        let u32_rc_op = bits[6][1].clone() - deg5_extra - deg4_extra;
+        let u32_ternary = u32_rc_op.clone() * b32[3].clone();
+        let u32_arithmetic = u32_rc_op.clone() * bits[3][0].clone() + u32_ternary.clone();
         let u32div = u32_rc_op.clone() * b321[get_op_index(opcodes::U32DIV)].clone();
 
-        // right_shift (degree 6): prefix_011 + PUSH + U32SPLIT.
-        // U32SPLIT is a degree-6 op: u32_rc_op * b321[get_op_index(U32SPLIT)].
+        // right_shift (degree 5): prefix_011 + PUSH + U32SPLIT.
         let u32split = u32_rc_op.clone() * b321[get_op_index(opcodes::U32SPLIT)].clone();
         let prefix_01 = bits[6][0].clone() * bits[5][1].clone();
         let prefix_011 = prefix_01.clone() * bits[4][1].clone();
         let right_shift = prefix_011 + push.dup() + u32split;
 
         // left_shift (degree 5):
-        //   prefix_010 + u32_add3_madd_group + SPLIT + REPEAT + END*is_loop + DYN.
+        //   prefix_010 + u32_ternary + SPLIT + REPEAT + END*is_loop + DYN.
         //   prefix_010 includes FRIE2F4, which rewrites s0..s14 but still decrements stack depth.
         // DYNCALL intentionally excluded (see OpFlags::left_shift). LOOP is also excluded: under
         // do-while semantics the LOOP op reads no stack input.
         let prefix_010 = prefix_01 * bits[4][0].clone();
-        let u32_add3_madd_group = u32_rc_op.clone() * bits[3][1].clone() * bits[2][1].clone();
         let is_loop = decoder.end_block_flags().is_loop;
         let end_loop = end.clone() * is_loop;
         let left_shift =
-            prefix_010 + u32_add3_madd_group + split.clone() + repeat + end_loop + dyn_op.clone();
+            prefix_010 + u32_ternary.clone() + split.clone() + repeat + end_loop + dyn_op.clone();
 
         // overflow = (b0 - 16) * h0, degree 2 (uses stack columns, not decoder).
         let b0: E = stack.b0.into();
@@ -257,6 +258,8 @@ where
             right_shift,
             overflow,
             u32_rc_op,
+            u32_arithmetic,
+            u32_ternary,
         }
     }
 }
@@ -331,6 +334,10 @@ impl LookupOpFlags<Felt> {
         // -- Composite flags via integer range tests ------------------------------------
         // u32_rc_op: 1 iff opcode is a degree-6 u32 op (opcodes 64..80).
         f.u32_rc_op = bool_to_felt((64..80).contains(&opcode));
+        let ternary = matches!(opcode, opcodes::U32ADD3 | opcodes::U32MADD);
+        f.u32_ternary = bool_to_felt(ternary);
+        f.u32_arithmetic =
+            bool_to_felt((opcodes::U32ADD..opcodes::U32SPLIT).contains(&opcode) || ternary);
         // right_shift: prefix_011 (opcodes 48..64) + PUSH + U32SPLIT.
         f.right_shift = bool_to_felt(
             (48..64).contains(&opcode) || opcode == opcodes::PUSH || opcode == opcodes::U32SPLIT,
@@ -340,14 +347,8 @@ impl LookupOpFlags<Felt> {
         let is_end_loop = opcode == opcodes::END && decoder.end_block_flags().is_loop == Felt::ONE;
         f.left_shift = bool_to_felt(
             (32..48).contains(&opcode)
-                || matches!(
-                    opcode,
-                    opcodes::U32ADD3
-                        | opcodes::U32MADD
-                        | opcodes::SPLIT
-                        | opcodes::REPEAT
-                        | opcodes::DYN
-                )
+                || ternary
+                || matches!(opcode, opcodes::SPLIT | opcodes::REPEAT | opcodes::DYN)
                 || is_end_loop,
         );
 
@@ -404,6 +405,8 @@ impl LookupOpFlags<Felt> {
             right_shift: Felt::ZERO,
             overflow: Felt::ZERO,
             u32_rc_op: Felt::ZERO,
+            u32_arithmetic: Felt::ZERO,
+            u32_ternary: Felt::ZERO,
         }
     }
 
@@ -469,6 +472,8 @@ impl LookupOpFlags<Felt> {
             right_shift,
             overflow,
             u32_rc_op,
+            u32_arithmetic,
+            u32_ternary,
         );
     }
 }
@@ -515,6 +520,7 @@ accessors!(
     syscall,
     mrupdate,
     cryptostream,
+    u32div,
     // Degree-5 individual ops
     join,
     split,
@@ -531,8 +537,6 @@ accessors!(
     log_deferred,
     hornerbase,
     hornerext,
-    // Degree-6 individual ops
-    u32div,
     // Degree-7 individual ops
     clear_deferred,
     mload,
@@ -551,6 +555,8 @@ accessors!(
     right_shift,
     overflow,
     u32_rc_op,
+    u32_arithmetic,
+    u32_ternary,
 );
 
 // TESTS
@@ -600,11 +606,26 @@ mod tests {
     }
 
     #[test]
-    fn u32div_flag_is_exact_for_valid_opcodes() {
+    fn u32_arithmetic_flags_are_exact_for_valid_opcodes() {
         for opcode in valid_opcodes() {
             let flags = flags_for_opcode(opcode);
-            let expected = if opcode == opcodes::U32DIV as usize { ONE } else { ZERO };
-            assert_eq!(flags.u32div(), expected, "u32div flag mismatch for opcode {opcode}");
+            let opcode = opcode as u8;
+            let ternary = matches!(opcode, opcodes::U32ADD3 | opcodes::U32MADD);
+            let binary = matches!(
+                opcode,
+                opcodes::U32ADD | opcodes::U32SUB | opcodes::U32MUL | opcodes::U32DIV
+            );
+            assert_eq!(
+                flags.u32div(),
+                super::bool_to_felt(opcode == opcodes::U32DIV),
+                "opcode {opcode}"
+            );
+            assert_eq!(flags.u32_ternary(), super::bool_to_felt(ternary), "opcode {opcode}");
+            assert_eq!(
+                flags.u32_arithmetic(),
+                super::bool_to_felt(binary || ternary),
+                "opcode {opcode}"
+            );
         }
     }
 
@@ -866,6 +887,8 @@ mod tests {
             right_shift,
             overflow,
             u32_rc_op,
+            u32_arithmetic,
+            u32_ternary,
         );
     }
 }

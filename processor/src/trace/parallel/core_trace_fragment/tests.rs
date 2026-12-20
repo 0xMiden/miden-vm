@@ -1597,10 +1597,10 @@ fn u32div_sets_all_user_op_helpers() {
     let expected = build_expected_hasher_state(&[
         ZERO,
         ZERO,
-        Felt::new_unchecked((quotient as u16).into()),
-        Felt::new_unchecked(((quotient >> 16) as u16).into()),
-        Felt::new_unchecked((remainder as u16).into()),
-        Felt::new_unchecked(((remainder >> 16) as u16).into()),
+        Felt::from_u32(divisor >> 16),
+        Felt::from_u32(dividend >> 16),
+        Felt::from_u32(remainder >> 16),
+        Felt::from_u32(quotient >> 16),
         Felt::new_unchecked((remainder_diff as u16).into()),
         Felt::new_unchecked(((remainder_diff >> 16) as u16).into()),
     ]);

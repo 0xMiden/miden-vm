@@ -11,7 +11,7 @@ use miden_core::{
 use crate::{
     AceError, ContextId, Continuation, ProcessorError,
     continuation_stack::ContinuationStack,
-    trace::{chiplets::CircuitEvaluation, utils::split_u32_into_u16},
+    trace::{chiplets::CircuitEvaluation, utils::split_element_u32_into_u16},
 };
 
 // TRACER TRAIT
@@ -316,27 +316,9 @@ pub(crate) trait Tracer {
     /// Called by: `U32XOR`.
     fn record_u32xor(&mut self, _a: Felt, _b: Felt) {}
 
-    /// Records the high and low 32-bit limbs of the result of a u32 operation. This is expected to
-    /// result in four 16-bit range-check requests.
-    ///
-    /// Called by: `U32SPLIT`, `U32ADD`, `U32ADD3`, `U32SUB`, `U32MUL`, `U32MADD`, `U32ASSERT2`.
-    fn record_u32_range_checks(&mut self, _u32_lo: Felt, _u32_hi: Felt) {}
-
-    /// Records the quotient, remainder, and `divisor - remainder - 1` range checks.
-    ///
-    /// Implementations that populate range-check replay data must override this method to record
-    /// the final difference. The default preserves no-op behavior for tracers that do not own that
-    /// replay data.
-    ///
-    /// Called by: `U32DIV`.
-    fn record_u32div_range_checks(
-        &mut self,
-        quotient: Felt,
-        remainder: Felt,
-        _remainder_diff: Felt,
-    ) {
-        self.record_u32_range_checks(quotient, remainder);
-    }
+    /// Records both 16-bit limbs of each checked word, including repeated values.
+    /// Arithmetic operations include every input and output, plus the U32DIV remainder bound.
+    fn record_u32_range_checks(&mut self, _words: &[Felt]) {}
 
     /// Records the procedure hash of a syscall.
     ///
@@ -415,63 +397,21 @@ pub enum OperationHelperRegisters {
         x: Felt,
         x_inv: Felt,
     },
-    /// Helper for the `U32ADD` operation, which adds two u32 values and splits the result into
-    /// a 32-bit sum and a carry bit.
-    ///
-    /// - `sum`: the low 32-bit part of `a + b`.
-    /// - `carry`: the high 32-bit part of `a + b` (0 or 1).
-    ///
-    /// The helper registers hold the four 16-bit limbs of `sum` and `carry`.
-    U32Add { sum: Felt, carry: Felt },
-    /// Helper for the `U32ADD3` operation, which adds three u32 values and splits the result
-    /// into a 32-bit sum and a carry.
-    ///
-    /// - `sum`: the low 32-bit part of `a + b + c`.
-    /// - `carry`: the high 32-bit part of `a + b + c`.
-    ///
-    /// The helper registers hold the four 16-bit limbs of `sum` and `carry`.
-    U32Add3 { sum: Felt, carry: Felt },
-    /// Helper for the `U32SUB` operation, which computes `a - b` for two u32 values and pushes
-    /// the difference and a borrow flag.
-    ///
-    /// - `second_new`: the 32-bit difference `a - b` (truncated to 32 bits, i.e. the value placed
-    ///   at stack position 1 after the operation).
-    ///
-    /// The helper registers hold the two 16-bit limbs of `second_new`.
-    U32Sub { second_new: Felt },
-    /// Helper for the `U32MUL` operation, which multiplies two u32 values and splits the result
-    /// into low and high 32-bit limbs.
-    ///
-    /// - `lo`: the low 32-bit limb of `a * b`.
-    /// - `hi`: the high 32-bit limb of `a * b`.
-    ///
-    /// The helper registers hold the four 16-bit limbs of `lo` and `hi`, plus the overflow flag
-    /// `(u32::MAX - hi)^{-1}`.
-    U32Mul { lo: Felt, hi: Felt },
-    /// Helper for the `U32MADD` operation, which computes `a * b + c` for three u32 values and
-    /// splits the result into low and high 32-bit limbs.
-    ///
-    /// - `lo`: the low 32-bit limb of `a * b + c`.
-    /// - `hi`: the high 32-bit limb of `a * b + c`.
-    ///
-    /// The helper registers hold the four 16-bit limbs of `lo` and `hi`, plus the overflow flag
-    /// `(u32::MAX - hi)^{-1}`.
-    U32Madd { lo: Felt, hi: Felt },
-    /// Helper for the `U32DIV` operation, which divides `a` by `b` and pushes the quotient and
-    /// remainder.
-    ///
-    /// - `quotient`: the quotient.
-    /// - `remainder`: the remainder.
-    /// - `remainder_diff`: `divisor - remainder - 1`, used to establish that the remainder is
-    ///   smaller than the divisor.
-    ///
-    /// The helper registers hold the four 16-bit limbs of `quotient` and `remainder`, followed by
-    /// the two 16-bit limbs of `remainder_diff`.
-    U32Div {
-        quotient: Felt,
-        remainder: Felt,
-        remainder_diff: Felt,
-    },
+    // The replay and decoder use the same words. The first four are the top two inputs and
+    // outputs in stack order. The AIR uses their high limbs to derive the low limbs.
+    /// `[a, b, sum, carry]`.
+    U32Add([Felt; 4]),
+    /// `[a, b, sum, carry, c]`. The third input's high limb goes in h5.
+    U32Add3([Felt; 5]),
+    /// `[subtrahend, minuend, borrow, difference]`.
+    U32Sub([Felt; 4]),
+    /// `[a, b, lo, hi]`. The inverse witness for the product goes in h4.
+    U32Mul([Felt; 4]),
+    /// `[a, b, lo, hi, c]`. The inverse goes in h4 and the third input's high limb in h5.
+    U32Madd([Felt; 5]),
+    /// `[divisor, dividend, remainder, quotient, divisor - remainder - 1]`.
+    /// The final word supplies both limbs of the remainder bound in h4 and h5.
+    U32Div([Felt; 5]),
     /// Helper for the `U32ASSERT2` operation, which asserts that the top two stack elements are
     /// valid u32 values.
     ///
@@ -525,6 +465,9 @@ pub enum OperationHelperRegisters {
 
 impl OperationHelperRegisters {
     pub fn to_user_op_helpers(&self) -> [Felt; NUM_USER_OP_HELPERS] {
+        let high = |word: &Felt| split_element_u32_into_u16(*word).0;
+        let canonicality =
+            |hi: &Felt| (Felt::from_u32(u32::MAX) - *hi).try_inverse().unwrap_or(ZERO);
         match self {
             Self::Eq { stack_second, stack_first } => {
                 let h0 = if stack_second == stack_first {
@@ -536,18 +479,9 @@ impl OperationHelperRegisters {
                 [h0, ZERO, ZERO, ZERO, ZERO, ZERO]
             },
             Self::U32Split { lo, hi } => {
-                let (t1, t0) = split_u32_into_u16(lo.as_canonical_u64());
-                let (t3, t2) = split_u32_into_u16(hi.as_canonical_u64());
-                let m = (Felt::from_u32(u32::MAX) - *hi).try_inverse().unwrap_or(ZERO);
-
-                [
-                    Felt::from_u16(t0),
-                    Felt::from_u16(t1),
-                    Felt::from_u16(t2),
-                    Felt::from_u16(t3),
-                    m,
-                    ZERO,
-                ]
+                let (t1, t0) = split_element_u32_into_u16(*lo);
+                let (t3, t2) = split_element_u32_into_u16(*hi);
+                [t0, t1, t2, t3, canonicality(hi), ZERO]
             },
             Self::Eqz { top } => {
                 let h0 = top.try_inverse().unwrap_or(ZERO);
@@ -561,91 +495,26 @@ impl OperationHelperRegisters {
 
                 [ev_felts[0], ev_felts[1], es_felts[0], es_felts[1], *x, *x_inv]
             },
-            Self::U32Add { sum, carry } => {
-                let (t1, t0) = split_u32_into_u16(sum.as_canonical_u64());
-                let (t3, t2) = split_u32_into_u16(carry.as_canonical_u64());
-
-                [
-                    Felt::from_u16(t0),
-                    Felt::from_u16(t1),
-                    Felt::from_u16(t2),
-                    Felt::from_u16(t3),
-                    ZERO,
-                    ZERO,
-                ]
+            Self::U32Add([a, b, x, y]) | Self::U32Sub([a, b, x, y]) => {
+                [high(a), high(b), high(x), high(y), ZERO, ZERO]
             },
-            Self::U32Add3 { sum, carry } => {
-                let (t1, t0) = split_u32_into_u16(sum.as_canonical_u64());
-                let (t3, t2) = split_u32_into_u16(carry.as_canonical_u64());
-
-                [
-                    Felt::from_u16(t0),
-                    Felt::from_u16(t1),
-                    Felt::from_u16(t2),
-                    Felt::from_u16(t3),
-                    ZERO,
-                    ZERO,
-                ]
+            Self::U32Add3([a, b, sum, carry, c]) => {
+                [high(a), high(b), high(sum), high(carry), ZERO, high(c)]
             },
-            Self::U32Sub { second_new } => {
-                let (t1, t0) = split_u32_into_u16(second_new.as_canonical_u64());
-
-                [Felt::from_u16(t0), Felt::from_u16(t1), ZERO, ZERO, ZERO, ZERO]
+            Self::U32Mul([a, b, lo, hi]) => {
+                [high(a), high(b), high(lo), high(hi), canonicality(hi), ZERO]
             },
-            Self::U32Mul { lo, hi } => {
-                let (t1, t0) = split_u32_into_u16(lo.as_canonical_u64());
-                let (t3, t2) = split_u32_into_u16(hi.as_canonical_u64());
-                let m = (Felt::from_u32(u32::MAX) - *hi).try_inverse().unwrap_or(ZERO);
-
-                [
-                    Felt::from_u16(t0),
-                    Felt::from_u16(t1),
-                    Felt::from_u16(t2),
-                    Felt::from_u16(t3),
-                    m,
-                    ZERO,
-                ]
+            Self::U32Madd([a, b, lo, hi, c]) => {
+                [high(a), high(b), high(lo), high(hi), canonicality(hi), high(c)]
             },
-            Self::U32Madd { lo, hi } => {
-                let (t1, t0) = split_u32_into_u16(lo.as_canonical_u64());
-                let (t3, t2) = split_u32_into_u16(hi.as_canonical_u64());
-                let m = (Felt::from_u32(u32::MAX) - *hi).try_inverse().unwrap_or(ZERO);
-
-                [
-                    Felt::from_u16(t0),
-                    Felt::from_u16(t1),
-                    Felt::from_u16(t2),
-                    Felt::from_u16(t3),
-                    m,
-                    ZERO,
-                ]
-            },
-            Self::U32Div { quotient, remainder, remainder_diff } => {
-                let (q1, q0) = split_u32_into_u16(quotient.as_canonical_u64());
-                let (r1, r0) = split_u32_into_u16(remainder.as_canonical_u64());
-                let (d1, d0) = split_u32_into_u16(remainder_diff.as_canonical_u64());
-
-                [
-                    Felt::from_u16(q0),
-                    Felt::from_u16(q1),
-                    Felt::from_u16(r0),
-                    Felt::from_u16(r1),
-                    Felt::from_u16(d0),
-                    Felt::from_u16(d1),
-                ]
+            Self::U32Div([divisor, dividend, remainder, quotient, diff]) => {
+                let (d1, d0) = split_element_u32_into_u16(*diff);
+                [high(divisor), high(dividend), high(remainder), high(quotient), d0, d1]
             },
             Self::U32Assert2 { first, second } => {
-                let (t1, t0) = split_u32_into_u16(second.as_canonical_u64());
-                let (t3, t2) = split_u32_into_u16(first.as_canonical_u64());
-
-                [
-                    Felt::from_u16(t0),
-                    Felt::from_u16(t1),
-                    Felt::from_u16(t2),
-                    Felt::from_u16(t3),
-                    ZERO,
-                    ZERO,
-                ]
+                let (t1, t0) = split_element_u32_into_u16(*second);
+                let (t3, t2) = split_element_u32_into_u16(*first);
+                [t0, t1, t2, t3, ZERO, ZERO]
             },
             Self::Compress { addr } => [*addr, ZERO, ZERO, ZERO, ZERO, ZERO],
             Self::MerklePath { addr, index } => {

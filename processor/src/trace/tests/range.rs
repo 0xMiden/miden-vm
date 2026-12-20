@@ -25,7 +25,7 @@ use miden_core::{
         hash::Eidos,
         merkle::{MerklePath, MerkleStore, SimpleSmt},
     },
-    field::{PrimeCharacteristicRing, PrimeField64},
+    field::{Field, PrimeCharacteristicRing, PrimeField64},
     operations::{Operation, opcodes},
     utils::{Matrix, RowMajorMatrix},
 };
@@ -40,42 +40,124 @@ const CONTROLLER_WIDTH: usize = size_of::<ControllerCols<u8>>();
 // The Eidos controller overlay follows the top-level chiplet selector.
 const CONTROLLER_OFFSET: usize = 1;
 
-/// `U32add` range-checks its four decoder helper columns: for `1 + 255 = 256`, the four
-/// values are `{0, 256, 0, 0}`, so we expect exactly three removes of `RangeMsg { value: 0 }`
-/// and one remove of `RangeMsg { value: 256 }` at the U32add row.
+/// Both inputs and outputs of 1 + 255 = 256 contribute a limb pair, including five zeroes.
 #[test]
 fn u32_stack_op_emits_range_check_removes() {
-    let stack = [1, 255];
-    let operations = vec![Operation::U32add];
-    let trace = build_trace_from_ops(operations, &stack);
+    let trace = build_trace_from_ops(vec![Operation::U32add], &[1, 255]);
     let log = InteractionLog::new(&trace);
-    let main = trace.main_trace();
-
-    let u32add_row = find_op_row(main, opcodes::U32ADD);
-    let helper_values: [Felt; 4] = core::array::from_fn(|i| main.helper_register(i, u32add_row));
-    assert_eq!(
-        helper_values.iter().filter(|&&value| value == ZERO).count(),
-        3,
-        "expected three zero-valued helpers"
-    );
-    assert_eq!(
-        helper_values.iter().filter(|&&value| value == Felt::from_u16(256)).count(),
-        1,
-        "expected one helper with value 256"
-    );
-
-    let mut exp = Expectations::new(&log);
-    for value in helper_values {
-        exp.remove(usize::from(u32add_row), &RangeMsg { value });
+    let row = find_op_row(trace.main_trace(), opcodes::U32ADD);
+    let mut expected = Expectations::new(&log);
+    for limb in [1, 0, 255, 0, 256, 0, 0, 0] {
+        let msg = RangeMsg { value: Felt::from_u16(limb) };
+        expected.remove(usize::from(row), &msg);
+        assert_eq!(log.net_multiplicity(&msg), ZERO);
     }
-    log.assert_contains(&exp);
+    log.assert_contains(&expected);
+}
 
-    for value in helper_values {
-        assert_eq!(
-            log.net_multiplicity(&RangeMsg { value }),
-            ZERO,
-            "unbalanced u32 range-check value {value}"
-        );
+#[test]
+fn u32_arithmetic_accepts_boundary_operands() {
+    use Operation::*;
+    const MAX: u64 = u32::MAX as u64;
+    // Check exact unpadded row counts as well as the padded heights against a single no-op.
+    let single_op = *build_trace_from_ops(vec![Noop], &[]).trace_len_summary();
+    for (op, inputs) in [
+        (U32add, [MAX, MAX]),
+        (U32sub, [MAX, 0]),
+        (U32mul, [MAX, MAX]),
+        (U32div, [1, MAX]),
+        (U32div, [MAX, 0]),
+    ] {
+        let trace = build_trace_from_ops(vec![op], &inputs);
+        assert_eq!(*trace.trace_len_summary(), single_op, "{op:?}");
+        miden_vm_stark::debug::check_constraints(&trace);
+    }
+
+    // Carry 2 for ADD3 and product p - 1 for MADD. Dup0 forces a simultaneous overflow pop.
+    let with_pop = *build_trace_from_ops(vec![Dup0, Drop], &[MAX; 16]).trace_len_summary();
+    for op in [U32add3, U32madd] {
+        for (ops, expected) in [(vec![op], single_op), (vec![Dup0, op], with_pop)] {
+            let trace = build_trace_from_ops(ops, &[MAX; 16]);
+            assert_eq!(*trace.trace_len_summary(), expected, "{op:?}");
+            miden_vm_stark::debug::check_constraints(&trace);
+        }
+    }
+}
+
+#[test]
+fn u32_arithmetic_rejects_out_of_range_words() {
+    use Operation::*;
+    const B: u64 = 1 << 32;
+    const P: u64 = Felt::ORDER_U64;
+    let q = ((100 + 2 * u128::from(P)) / 3) as u64;
+
+    // Each row satisfies the arithmetic equation over the field. Exactly one stack word
+    // (including the last two division outputs) lies outside the u32 range.
+    for (op, inputs, outputs) in [
+        (U32add, &[P - 1, 1][..], [0, 0]),
+        (U32add, &[0, B], [0, 1]),
+        (U32sub, &[B, 1], [1, 1]),
+        (U32sub, &[12289, P - 1], [1, B - 12290]),
+        (U32mul, &[B, 0], [0, 0]),
+        (U32mul, &[1 << 25, B + 1], [1 << 25, 1 << 25]),
+        (U32div, &[B, 0], [0, 0]),
+        (U32div, &[8, B + 1], [1, 1 << 29]),
+        (U32add3, &[B, 0, 0], [0, 1]),
+        (U32add3, &[0, B, 0], [0, 1]),
+        (U32add3, &[0, 0, B], [0, 1]),
+        (U32madd, &[B, 0, 0], [0, 0]),
+        (U32madd, &[0, B, 0], [0, 0]),
+        (U32madd, &[0, 0, B], [0, 1]),
+        (U32div, &[12289, 100], [P - 12189, 1]),
+        (U32div, &[3, 100], [0, q]),
+    ] {
+        // Surround the operation with advice reads so changing the stack words preserves
+        // both adjacent transitions and the public stack. Exercise both ternary batches.
+        let mut ops = vec![AdvPopW, op, AdvPopW];
+        if op == U32madd {
+            ops.insert(0, Dup0);
+        }
+        let advice = AdviceInputs::default().with_stack(vec![Felt::ONE; 8].into());
+        let trace = build_trace_from_ops_with_inputs(ops, Default::default(), advice);
+        let main = trace.main_trace();
+        let row = find_op_row(main, op.op_code());
+        let invalid = inputs.iter().chain(&outputs).copied().find(|&x| x >= B).unwrap();
+
+        // A zero high limb leaves the entire out-of-range word in the low lookup. A
+        // full high limb makes the low limb valid, but the high lookup must then fail.
+        for (invalid_high, unmatched) in [(0, invalid), (invalid >> 16, invalid >> 16)] {
+            let (mut core, chiplets, eidos, and8) = main.clone().into_air_matrices();
+            for (i, &x) in inputs.iter().enumerate() {
+                set_stack_element(&mut core, row, i, Felt::new_unchecked(x));
+            }
+            for (i, x) in outputs.into_iter().enumerate() {
+                set_stack_element(&mut core, row + 1, i, Felt::new_unchecked(x));
+            }
+
+            let high = |x: u64| Felt::new_unchecked(if x < B { x >> 16 } else { invalid_high });
+            let words = [inputs[0], inputs[1], outputs[0], outputs[1]];
+            for (i, x) in words.into_iter().enumerate() {
+                set_helper_register(&mut core, row, i, high(x));
+            }
+            if let Some(&third) = inputs.get(2) {
+                set_helper_register(&mut core, row, 5, high(third));
+            }
+            if matches!(op, U32mul | U32madd) {
+                let diff = Felt::new_unchecked(B - 1 - outputs[1]);
+                set_helper_register(&mut core, row, 4, diff.inverse());
+            } else if op == U32div {
+                let diff =
+                    Felt::new_unchecked(inputs[0]) - Felt::new_unchecked(outputs[0]) - Felt::ONE;
+                let diff = diff.as_canonical_u64();
+                set_helper_register(&mut core, row, 4, Felt::from_u16(diff as u16));
+                set_helper_register(&mut core, row, 5, high(diff));
+            }
+
+            let msg = RangeMsg { value: Felt::new_unchecked(unmatched) };
+            let log = InteractionLog::from_air_matrices(&core, &chiplets, &eidos, &and8);
+            assert_eq!(log.net_multiplicity(&msg), -Felt::ONE, "{op:?} {inputs:?}");
+            super::lookup::assert_trace_constraints_reject(&trace, core, chiplets, eidos, and8);
+        }
     }
 }
 
@@ -241,9 +323,7 @@ fn forged_merkle_depths_emit_unbalanced_lookup_requests() {
     }
 }
 
-/// U32DIV uses four helper limbs for the quotient and remainder and two more for
-/// `divisor - remainder - 1`. All six must reach the range-check bus, even though the final pair
-/// is packed into a different lookup column.
+/// U32DIV checks both operands, both outputs and the remainder bound in three batches.
 #[test]
 fn u32div_emits_all_range_check_removes() {
     let operations = vec![Operation::U32div, Operation::Drop, Operation::Drop, Operation::U32div];
@@ -259,12 +339,13 @@ fn u32div_emits_all_range_check_removes() {
 
     // The first division has nonzero limbs for the remainder and its bound. The second has a
     // nonzero high quotient limb. Distinct values in the first row also expose limb swaps.
-    let expected_helpers = [[7, 0, 4, 3, 6, 5], [1, 1, 1, 0, 1, 0]];
+    let expected_helpers = [[8, 0x3b, 3, 0, 6, 5], [0, 3, 0, 1, 1, 0]];
+    let low_limbs = [[0xb, 0x51, 4, 7], [3, 4, 1, 1]];
     let mut expected = Expectations::new(&log);
-    for (row, expected_row) in rows.into_iter().zip(expected_helpers) {
+    for ((row, expected_row), lows) in rows.into_iter().zip(expected_helpers).zip(low_limbs) {
         let helpers: [Felt; 6] = core::array::from_fn(|i| main.helper_register(i, row));
         assert_eq!(helpers, expected_row.map(Felt::new_unchecked));
-        for value in helpers {
+        for value in helpers.into_iter().chain(lows.map(Felt::from_u16)) {
             expected.remove(usize::from(row), &RangeMsg { value });
         }
     }
@@ -343,9 +424,7 @@ fn memory_chiplet_row_emits_range_check_removes() {
 /// above cannot detect.
 #[test]
 fn range_checker_table_emits_per_row_adds() {
-    // U32add issues 4 range-check requests for values {0, 256, 0, 0} on 1 + 255 = 256. The
-    // byte-pair lookup AIR then adds back four multiplicities of those values from row 0 and row
-    // 256. We scan all rows so the test also catches accidental extra nonzero range counts.
+    // The table must count every occurrence, including the five zero limbs in 1 + 255.
     let stack = [1, 255];
     let operations = vec![Operation::U32add];
     let trace = build_trace_from_ops(operations, &stack);
