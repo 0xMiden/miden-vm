@@ -479,7 +479,11 @@ impl Backend for PersistentBackend {
                     self.apply_updates_to_lineage(batch, entry.lineage, entry.storage_updates)?;
                 let batch = self.write_metadata(batch, entry.lineage, &entry.metadata)?;
 
-                Ok((batch, (applied_entry, (entry.lineage, entry.metadata))))
+                // Empty new lineages need metadata, while same-root updates retain their version.
+                let metadata_update = (entry.kind == LineageMutationKind::AddLineage
+                    || entry.old_root != entry.metadata.root_value)
+                    .then_some((entry.lineage, entry.metadata));
+                Ok((batch, (applied_entry, metadata_update)))
             })
             .collect::<Result<Vec<_>>>()?;
         let (batches, (applied_entries, metadata_updates)): (Vec<_>, (Vec<_>, Vec<_>)) =
@@ -500,7 +504,7 @@ impl Backend for PersistentBackend {
         self.write(final_batch)?;
 
         // If it hasn't errored, we can now safely update the in-memory metadata cache.
-        for (lineage, metadata) in metadata_updates {
+        for (lineage, metadata) in metadata_updates.into_iter().flatten() {
             self.lineages.insert(lineage, metadata);
         }
 
