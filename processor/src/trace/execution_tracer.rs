@@ -651,10 +651,13 @@ impl ExecutionTracer {
         self.overflow_table.push(new_overflow_value, processor.system().clock());
     }
 
-    /// Pops a value from the overflow table and records it for replay.
+    /// Only pops of values pushed before this fragment require a witness entry.
     #[inline(always)]
     fn decrement_stack_size(&mut self) {
-        if let Some(popped_value) = self.overflow_table.pop() {
+        if let Some((popped_value, pushed_at)) = self.overflow_table.pop()
+            && pushed_at
+                < self.state_snapshot.as_ref().expect("fragment has started").state.system.clk
+        {
             let new_overflow_addr = self.overflow_table.last_update_clk_in_current_ctx();
             self.overflow_replay.record_pop_overflow(popped_value, new_overflow_addr);
         }

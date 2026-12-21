@@ -389,7 +389,8 @@ impl StackInterface for ReplayProcessor {
         // push the last element on the overflow table
         {
             let last_element = self.get(MIN_STACK_DEPTH - 1);
-            self.stack.push_overflow(last_element, self.clock());
+            self.stack
+                .push_overflow(last_element, self.clock(), &mut self.stack_overflow_replay);
         }
 
         // Shift all other elements down

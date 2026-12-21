@@ -949,6 +949,23 @@ fn missing_execution_context_is_invalid_replay() {
     ));
 }
 
+#[test]
+fn overflow_replay_only_records_pops_from_prior_fragments() {
+    let program = basic_block_program_small();
+    for (size, expected) in [(1, 1), (16, 0)] {
+        let mut witness =
+            record_vm_witness(&program, DEFAULT_STACK, size, &mut DefaultHost::default());
+        let recorded = witness
+            .trace_replay_mut()
+            .core_trace_contexts
+            .iter()
+            .filter(|fragment| fragment.replay.stack_overflow.peek_replay_pop_overflow().is_some())
+            .count();
+        assert_eq!(recorded, expected);
+        witness.build_trace(&miden_vm_stark::memory::default_budget()).unwrap();
+    }
+}
+
 #[rstest]
 #[case::start_hook(true)]
 #[case::finalize_hook(false)]

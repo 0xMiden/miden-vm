@@ -235,7 +235,15 @@ impl StackState {
     }
 
     /// Pushes the given element onto the overflow stack at the provided clock cycle.
-    pub fn push_overflow(&mut self, _element: Felt, clk: RowIndex) {
+    pub fn push_overflow(
+        &mut self,
+        element: Felt,
+        clk: RowIndex,
+        replay: &mut StackOverflowReplay,
+    ) {
+        // Local pushes sit above inherited pops. A callee starts at minimum depth and
+        // must return at that depth, so it cannot consume its caller's entries.
+        replay.overflow_values.push_front((element, self.last_overflow_addr));
         self.stack_depth += 1;
         self.last_overflow_addr = clk.into();
     }
@@ -766,25 +774,15 @@ impl HasherRequestReplay {
 // STACK OVERFLOW REPLAY
 // ================================================================================================
 
-/// Implements a shim for stack overflow operations, in which all overflow values and addresses
-/// during a given fragment are pre-recorded by the fast processor and replayed by the main trace
-/// fragment generators.
-///
-/// This is used to simulate stack overflow functionality in parallel trace generation without
-/// needing to maintain the actual overflow table. All overflow operations are recorded during
-/// fast execution and then replayed during parallel trace generation.
-///
-/// The shim records overflow values (from pop operations) and overflow addresses (representing
-/// the clock cycle of the last overflow update) and provides replay methods that return the
-/// pre-recorded values. This works naturally since the fast processor has exactly the same
-/// access patterns as the main trace generators.
+/// Overflow pops and context restorations for independent fragment replay.
+/// Replay adds local pushes to the front of the inherited entries.
 #[derive(Debug, PartialEq, Eq)]
 #[cfg_attr(
     all(feature = "arbitrary", test),
     miden_test_serialization_macros::serialization_test
 )]
 pub struct StackOverflowReplay {
-    /// Recorded overflow values and overflow addresses from pop_overflow operations. Each entry
+    /// The witness contains only pops that cross a fragment boundary. Each entry
     /// represents a value that was popped from the overflow stack, and the overflow address of the
     /// entry at the top of the overflow stack *after* the pop operation.
     ///
