@@ -14,7 +14,6 @@ use miden_core::{
         BasicBlockNode, JoinNode, LoopNode, MastForest, MastForestId, MastNode, MastNodeExt,
         MastNodeId, SparseMastForest, SparseMastForestBuilder, SplitNode, VisitKind,
     },
-    operations::Operation,
     program::MIN_STACK_DEPTH,
     serde::{ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable},
     utils::Idx,
@@ -24,7 +23,7 @@ use super::{
     block_stack::{BlockInfo, BlockStack, ExecutionContextInfo},
     stack::OverflowTable,
     trace_state::{
-        AceReplay, AdviceReplay, BitwiseReplay, BlockAddressReplay, BlockStackReplay,
+        AdviceReplay, BitwiseReplay, BlockAddressReplay, BlockStackReplay,
         CoreTraceFragmentContext, CoreTraceState, DecoderState, ExecutionContextReplay,
         ExecutionContextSystemInfo, ExecutionReplay, HasherRequestReplay, HasherResponseReplay,
         KernelReplay, MastForestResolutionReplay, MemoryReadsReplay, MemoryWritesReplay,
@@ -36,7 +35,7 @@ use crate::{
     AceError, ContextId, Continuation, FastProcessor, ProcessorError,
     continuation_stack::ContinuationStack,
     processor::{Processor, StackInterface, SystemInterface},
-    trace::chiplets::{CircuitEvaluation, PTR_OFFSET_ELEM, PTR_OFFSET_WORD},
+    trace::chiplets::{MAX_EVAL_CIRCUIT_INVOCATIONS, PTR_OFFSET_WORD},
     tracer::{OperationHelperRegisters, Tracer},
 };
 
@@ -81,7 +80,6 @@ pub(crate) struct TraceReplay {
     pub(crate) bitwise_replay: BitwiseReplay,
     pub(crate) hasher_for_chiplet: HasherRequestReplay,
     pub(crate) kernel_replay: KernelReplay,
-    pub(crate) ace_replay: AceReplay,
 
     /// The number of rows per core trace fragment, except for the last fragment which may be
     /// shorter.
@@ -104,7 +102,6 @@ impl Serializable for TraceReplay {
         self.bitwise_replay.write_into(target);
         self.hasher_for_chiplet.write_into(target);
         self.kernel_replay.write_into(target);
-        self.ace_replay.write_into(target);
         self.fragment_size.write_into(target);
         self.max_stack_depth.write_into(target);
     }
@@ -134,7 +131,6 @@ impl Deserializable for TraceReplay {
             bitwise_replay: BitwiseReplay::read_from(source)?,
             hasher_for_chiplet: HasherRequestReplay::read_from(source)?,
             kernel_replay: KernelReplay::read_from(source)?,
-            ace_replay: AceReplay::read_from(source)?,
             fragment_size: usize::read_from(source)?,
             max_stack_depth: usize::read_from(source)?,
         };
@@ -265,7 +261,9 @@ pub struct ExecutionTracer {
     bitwise: BitwiseReplay,
     kernel: KernelReplay,
     hasher_for_chiplet: HasherRequestReplay,
-    ace: AceReplay,
+    // Live sizing and limits only. Core replay rediscovers the invocations.
+    ace_rows: usize,
+    ace_calls: u32,
 
     // Output
     fragment_contexts: Vec<CoreTraceFragmentContext>,
@@ -298,10 +296,6 @@ pub struct ExecutionTracer {
     /// `finalize_clock_cycle` because `finalize_clock_cycle` is only called when the operation
     /// succeeds (i.e., the stack depth check passes).
     pending_restore_context: bool,
-
-    /// Flag set in `start_clock_cycle` when an `EvalCircuit` operation is encountered, consumed
-    /// in `finalize_clock_cycle` to record the memory reads performed by the operation.
-    is_eval_circuit_op: bool,
 }
 
 impl ExecutionTracer {
@@ -323,7 +317,8 @@ impl ExecutionTracer {
             bitwise: BitwiseReplay::default(),
             kernel: KernelReplay::default(),
             hasher_for_chiplet: HasherRequestReplay::default(),
-            ace: AceReplay::default(),
+            ace_rows: 0,
+            ace_calls: 0,
             external: MastForestResolutionReplay::default(),
             fragment_contexts: Vec::new(),
             mast_forest_builders: Vec::new(),
@@ -331,7 +326,6 @@ impl ExecutionTracer {
             fragment_size,
             max_stack_depth,
             pending_restore_context: false,
-            is_eval_circuit_op: false,
         }
     }
 
@@ -436,7 +430,7 @@ impl ExecutionTracer {
                 .chain(core::iter::once(&self.memory_reads)),
             &self.memory_writes,
             &self.bitwise,
-            &self.ace,
+            self.ace_rows,
         )?;
         // One compression per controller request, plus XOF requests which bypass the
         // controller. The Eidos AIR coalesces repeated requests when building the trace.
@@ -484,7 +478,6 @@ impl ExecutionTracer {
             bitwise_replay: self.bitwise,
             kernel_replay: self.kernel,
             hasher_for_chiplet: self.hasher_for_chiplet,
-            ace_replay: self.ace,
             fragment_size: self.fragment_size,
             max_stack_depth: self.max_stack_depth,
         }
@@ -811,10 +804,6 @@ impl Tracer for ExecutionTracer {
                     self.increment_stack_size(processor);
                 } else if op.decrements_stack_size() {
                     self.decrement_stack_size();
-                }
-
-                if matches!(op, Operation::EvalCircuit) {
-                    self.is_eval_circuit_op = true;
                 }
             },
             Continuation::StartNode(mast_node_id) => match &current_forest[mast_node_id] {
@@ -1163,17 +1152,21 @@ impl Tracer for ExecutionTracer {
     }
 
     #[inline(always)]
-    fn record_circuit_evaluation(
-        &mut self,
-        circuit_evaluation: CircuitEvaluation,
-    ) -> Result<(), AceError> {
-        self.ace.record_circuit_evaluation(circuit_evaluation)
+    fn record_circuit(&mut self, num_rows: usize) -> Result<(), AceError> {
+        if self.ace_calls >= MAX_EVAL_CIRCUIT_INVOCATIONS {
+            return Err(AceError(format!(
+                "number of recorded eval_circuit invocations cannot exceed {MAX_EVAL_CIRCUIT_INVOCATIONS}"
+            )));
+        }
+        self.ace_calls += 1;
+        self.ace_rows += num_rows;
+        Ok(())
     }
 
     #[inline(always)]
     fn finalize_clock_cycle(
         &mut self,
-        processor: &FastProcessor,
+        _processor: &FastProcessor,
         _op_helper_registers: OperationHelperRegisters,
         _current_forest: &Arc<MastForest>,
     ) -> Result<(), ProcessorError> {
@@ -1194,39 +1187,6 @@ impl Tracer for ExecutionTracer {
             );
 
             self.pending_restore_context = false;
-        }
-
-        // Record all memory reads performed during EvalCircuit operations. We run this in
-        // `finalize_clock_cycle` to ensure that the memory reads are only recorded if the operation
-        // succeeds (and hence the values read from the stack can be assumed to be valid).
-        if self.is_eval_circuit_op {
-            let ptr = processor.stack_get(0);
-            let num_read = processor.stack_get(1).as_canonical_u64();
-            let num_eval = processor.stack_get(2).as_canonical_u64();
-            let ctx = processor.ctx();
-            let clk = processor.clock();
-
-            let num_read_rows = num_read / 2;
-
-            let mut addr = ptr;
-            for _ in 0..num_read_rows {
-                let word = processor
-                    .memory()
-                    .read_word(ctx, addr, clk)
-                    .expect("EvalCircuit memory read should not fail after successful execution");
-                self.memory_reads.record_read_word(word, addr, ctx, clk);
-                addr += PTR_OFFSET_WORD;
-            }
-            for _ in 0..num_eval {
-                let element = processor
-                    .memory()
-                    .read_element(ctx, addr)
-                    .expect("EvalCircuit memory read should not fail after successful execution");
-                self.memory_reads.record_read_element(element, addr, ctx, clk);
-                addr += PTR_OFFSET_ELEM;
-            }
-
-            self.is_eval_circuit_op = false;
         }
 
         Ok(())
@@ -1346,7 +1306,7 @@ impl Default for HasherChipletShim {
 
 #[cfg(test)]
 mod serialization_tests {
-    use miden_core::mast::BasicBlockNodeBuilder;
+    use miden_core::{mast::BasicBlockNodeBuilder, operations::Operation};
 
     use super::*;
 
@@ -1359,7 +1319,6 @@ mod serialization_tests {
             bitwise_replay: BitwiseReplay::default(),
             hasher_for_chiplet: HasherRequestReplay::default(),
             kernel_replay: KernelReplay::default(),
-            ace_replay: AceReplay::default(),
             fragment_size,
             max_stack_depth,
         }
@@ -1405,7 +1364,6 @@ mod serialization_tests {
             bitwise_replay: BitwiseReplay::default(),
             hasher_for_chiplet: HasherRequestReplay::default(),
             kernel_replay: KernelReplay::default(),
-            ace_replay: AceReplay::default(),
             fragment_size: 1,
             max_stack_depth: MIN_STACK_DEPTH,
         }

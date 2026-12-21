@@ -280,7 +280,8 @@ compatible VM and PVM verifier root histories. Native verification requires a sh
 shared PVM root with the verifier's private support policy. Transport preserves the portable
 witness without validating consistency between proof artifacts.
 
-`ExecutionProof`, `ExecutionWitness`, and `PrecompileWitness` use encoding version 2.
+`ExecutionProof` and `PrecompileWitness` use encoding version 2. `ExecutionWitness` uses version 3,
+which reconstructs ACE invocations and their memory reads during trace generation.
 Each canonical decoder accepts only its supported version and rejects other versions before
 decoding their payloads. Previous encodings and conversion between formats are not supported.
 

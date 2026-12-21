@@ -1105,22 +1105,21 @@ fn chiplet_preflight_caps_combined_trace_len() {
     memory_writes.record_write_element(ZERO, ZERO, ContextId::root(), RowIndex::from(0));
 
     let kernel = KernelDescriptor::default();
-    let ace = AceReplay::default();
     let combined_len = bitwise.trace_len().expect("single bitwise operation length fits") + 2;
 
     assert!(matches!(
         non_hasher_trace_len(
             &kernel,
             &[],
+            &[],
             &memory_writes,
             &bitwise,
-            &ace,
             combined_len - 1,
         ),
         Err(TraceGenerationError::TraceLenExceeded(limit)) if limit == combined_len - 1
     ));
     assert_eq!(
-        non_hasher_trace_len(&kernel, &[], &memory_writes, &bitwise, &ace, combined_len).unwrap(),
+        non_hasher_trace_len(&kernel, &[], &[], &memory_writes, &bitwise, combined_len).unwrap(),
         combined_len
     );
 }

@@ -11,11 +11,12 @@ use miden_core::{
 };
 
 use crate::{
-    ContextId, FastProcessor, ProcessorError,
+    AceError, ContextId, FastProcessor, ProcessorError,
     advice::AdviceProvider,
     errors::OperationError,
     fast::{INITIAL_STACK_TOP_IDX, SystemCallState, memory::Memory},
     processor::{HasherInterface, Processor, StackInterface, SystemInterface},
+    trace::chiplets::CircuitInvocation,
 };
 
 impl Processor for FastProcessor {
@@ -32,6 +33,16 @@ impl Processor for FastProcessor {
 
     #[inline(always)]
     fn stack_mut(&mut self) -> &mut Self::Stack {
+        self
+    }
+
+    #[inline(always)]
+    fn system(&self) -> &Self::System {
+        self
+    }
+
+    #[inline(always)]
+    fn system_mut(&mut self) -> &mut Self::System {
         self
     }
 
@@ -55,14 +66,8 @@ impl Processor for FastProcessor {
         self
     }
 
-    #[inline(always)]
-    fn system(&self) -> &Self::System {
-        self
-    }
-
-    #[inline(always)]
-    fn system_mut(&mut self) -> &mut Self::System {
-        self
+    fn eval_circuit(&mut self, invocation: CircuitInvocation) -> Result<(), AceError> {
+        invocation.check(&self.memory)
     }
 }
 

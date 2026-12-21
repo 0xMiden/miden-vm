@@ -96,7 +96,8 @@ fn aead_stream_packs_before_ordinary_bitwise_rows() {
     let controller_only = with_controller();
     let trace_len = controller_only.trace_len();
     let eidos_trace_len = controller_only.eidos_compression_trace_len();
-    let (_, _, controller_counts) = controller_only.into_traces(trace_len, eidos_trace_len);
+    let (_, _, controller_counts) =
+        controller_only.into_traces(trace_len, eidos_trace_len).unwrap();
     let controller_count: u64 = controller_counts.iter().sum();
 
     let first_limb = Felt::from_u32(0x8000_0000);
@@ -134,7 +135,7 @@ fn aead_stream_packs_before_ordinary_bitwise_rows() {
             .unwrap();
 
         let trace_len = chiplets.trace_len();
-        let (trace, _, and8_counts) = chiplets.into_traces(trace_len, eidos_trace_len);
+        let (trace, _, and8_counts) = chiplets.into_traces(trace_len, eidos_trace_len).unwrap();
         let (rows, _) = trace.trace.as_chunks::<CHIPLETS_WIDTH>();
         let aead_start = CONTROLLER_TRACE_ALIGNMENT;
         let bitwise_start = aead_start + AEAD_STREAM_CYCLE_LEN;

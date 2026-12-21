@@ -17,14 +17,14 @@ use miden_core::{
 
 use super::TraceGenerationError;
 use crate::{
-    AceError, ContextId, MemoryError, ProcessorError,
+    ContextId, MemoryError, ProcessorError,
     advice::AdviceError,
     continuation_stack::ContinuationStack,
     errors::OperationError,
     processor::{
         AdviceProviderInterface, HasherInterface, MemoryInterface, Processor, SystemInterface,
     },
-    trace::chiplets::{AEAD_STREAM_CYCLE_LEN, CircuitEvaluation, MAX_EVAL_CIRCUIT_INVOCATIONS},
+    trace::chiplets::AEAD_STREAM_CYCLE_LEN,
     tracer::merkle_index_helper_values,
 };
 
@@ -539,9 +539,8 @@ impl MastForestResolutionReplay {
 // MEMORY REPLAY
 // ================================================================================================
 
-/// Records and replays all the reads made to memory, in which all elements and words read from
-/// memory during a given fragment are recorded by the fast processor, and replayed by the main
-/// trace fragment generators.
+/// Memory values needed to replay a core fragment. ACE reads never affect the core state,
+/// so the memory chiplet reconstructs those separately from writes and invocation clocks.
 ///
 /// This is used to simulate memory reads in parallel trace generation without needing to actually
 /// access the memory chiplet.
@@ -549,7 +548,7 @@ impl MastForestResolutionReplay {
 /// Elements/words read are stored with their addresses and are assumed to be read from the same
 /// addresses that they were recorded at. This works naturally since the fast processor has exactly
 /// the same access patterns as the main trace generators (which re-executes part of the program).
-/// The read methods include debug assertions to verify address consistency.
+/// Core replay checks each address while retaining the history for memory construction.
 #[derive(Debug, Default, PartialEq, Eq)]
 #[cfg_attr(
     all(feature = "arbitrary", test),
@@ -582,24 +581,6 @@ impl MemoryReadsReplay {
 
     // ACCESSORS
     // --------------------------------------------------------------------------------
-
-    pub fn replay_read_element(&mut self, addr: Felt) -> Result<Felt, MemoryError> {
-        let (element, stored_addr, _ctx, _clk) = self
-            .elements_read
-            .pop_front()
-            .ok_or(MemoryError::MemoryReadFailed("memory elements replay is empty".to_string()))?;
-        debug_assert_eq!(stored_addr, addr, "Address mismatch: expected {addr}, got {stored_addr}");
-        Ok(element)
-    }
-
-    pub fn replay_read_word(&mut self, addr: Felt) -> Result<Word, MemoryError> {
-        let (word, stored_addr, _ctx, _clk) = self
-            .words_read
-            .pop_front()
-            .ok_or(MemoryError::MemoryReadFailed("memory words replay is empty".to_string()))?;
-        debug_assert_eq!(stored_addr, addr, "Address mismatch: expected {addr}, got {stored_addr}");
-        Ok(word)
-    }
 
     /// Returns an iterator over all recorded memory element reads, yielding tuples of
     /// (element, address, context ID, clock cycle).
@@ -672,18 +653,54 @@ impl MemoryWritesReplay {
     }
 }
 
-impl MemoryInterface for MemoryReadsReplay {
-    fn read_element(&mut self, _ctx: ContextId, addr: Felt) -> Result<Felt, MemoryError> {
-        self.replay_read_element(addr)
+/// Core replay advances these cursors without consuming the reads needed by the memory chiplet.
+#[derive(Debug, Default)]
+pub(crate) struct MemoryReadCursor {
+    pub(crate) reads: MemoryReadsReplay,
+    element: usize,
+    word: usize,
+}
+
+impl MemoryReadCursor {
+    pub(crate) fn new(reads: MemoryReadsReplay) -> Self {
+        Self { reads, ..Self::default() }
+    }
+
+    pub(crate) fn peek_word(&self) -> Option<Word> {
+        self.reads.words_read.get(self.word).map(|item| item.0)
+    }
+}
+
+impl MemoryInterface for MemoryReadCursor {
+    fn read_element(&mut self, ctx: ContextId, addr: Felt) -> Result<Felt, MemoryError> {
+        let &(value, stored_addr, stored_ctx, _) =
+            self.reads.elements_read.get(self.element).ok_or_else(|| {
+                MemoryError::MemoryReadFailed("memory elements replay is empty".to_string())
+            })?;
+        if (stored_addr, stored_ctx) != (addr, ctx) {
+            return Err(MemoryError::MemoryReadFailed(
+                "memory element replay mismatch".to_string(),
+            ));
+        }
+        self.element += 1;
+        Ok(value)
     }
 
     fn read_word(
         &mut self,
-        _ctx: ContextId,
+        ctx: ContextId,
         addr: Felt,
-        _clk: RowIndex,
+        clk: RowIndex,
     ) -> Result<Word, MemoryError> {
-        self.replay_read_word(addr)
+        let &(value, stored_addr, stored_ctx, stored_clk) =
+            self.reads.words_read.get(self.word).ok_or_else(|| {
+                MemoryError::MemoryReadFailed("memory words replay is empty".to_string())
+            })?;
+        if (stored_addr, stored_ctx, stored_clk) != (addr, ctx, clk) {
+            return Err(MemoryError::MemoryReadFailed("memory word replay mismatch".to_string()));
+        }
+        self.word += 1;
+        Ok(value)
     }
 
     fn write_element(
@@ -927,57 +944,6 @@ impl IntoIterator for KernelReplay {
     /// Returns an iterator over all recorded kernel procedure accesses.
     fn into_iter(self) -> Self::IntoIter {
         self.kernel_proc_accesses.into_iter()
-    }
-}
-
-// ACE REPLAY
-// ================================================================================================
-
-/// Replay data for ACE operations.
-#[derive(Debug, Default, PartialEq, Eq)]
-#[cfg_attr(
-    all(feature = "arbitrary", test),
-    miden_test_serialization_macros::serialization_test
-)]
-pub(crate) struct AceReplay {
-    circuit_evaluations: VecDeque<(RowIndex, CircuitEvaluation)>,
-}
-
-impl AceReplay {
-    // MUTATIONS (populated by the fast processor)
-    // --------------------------------------------------------------------------------
-
-    /// Records a circuit evaluation, rejecting invocations beyond the witness collection limit.
-    pub fn record_circuit_evaluation(
-        &mut self,
-        circuit_eval: CircuitEvaluation,
-    ) -> Result<(), AceError> {
-        if self.circuit_evaluations.len() >= MAX_EVAL_CIRCUIT_INVOCATIONS as usize {
-            return Err(AceError(format!(
-                "number of recorded eval_circuit invocations cannot exceed {MAX_EVAL_CIRCUIT_INVOCATIONS}"
-            )));
-        }
-        let clk = RowIndex::from(circuit_eval.clk());
-        self.circuit_evaluations.push_back((clk, circuit_eval));
-        Ok(())
-    }
-
-    /// Returns the total number of trace rows contributed by recorded evaluations, or `None` on
-    /// overflow.
-    pub fn trace_len(&self) -> Option<usize> {
-        self.circuit_evaluations
-            .iter()
-            .try_fold(0usize, |len, (_, evaluation)| len.checked_add(evaluation.num_rows()))
-    }
-}
-
-impl IntoIterator for AceReplay {
-    type Item = (RowIndex, CircuitEvaluation);
-    type IntoIter = <VecDeque<(RowIndex, CircuitEvaluation)> as IntoIterator>::IntoIter;
-
-    /// Returns an iterator over all recorded circuit evaluations.
-    fn into_iter(self) -> Self::IntoIter {
-        self.circuit_evaluations.into_iter()
     }
 }
 
@@ -2018,34 +1984,6 @@ mod arbitrary_replays {
                     replay,
                     continuation,
                     initial_mast_forest_id,
-                })
-                .boxed()
-        }
-    }
-}
-
-#[cfg(any(test, feature = "arbitrary"))]
-mod ace_replay_arbitrary {
-    use proptest::prelude::*;
-
-    use super::AceReplay;
-    use crate::trace::chiplets::CircuitEvaluation;
-
-    impl Arbitrary for AceReplay {
-        type Parameters = ();
-        type Strategy = BoxedStrategy<Self>;
-
-        fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-            // Populated through the recording API; the pair's clk is derived from the evaluation.
-            proptest::collection::vec(any::<CircuitEvaluation>(), 0..=3)
-                .prop_map(|evaluations| {
-                    let mut replay = Self::default();
-                    for circuit_eval in evaluations {
-                        // The draw is bounded to 3 entries, far below the recording limit, so
-                        // this never rejects; ignore the Result to keep the generator infallible.
-                        let _ = replay.record_circuit_evaluation(circuit_eval);
-                    }
-                    replay
                 })
                 .boxed()
         }

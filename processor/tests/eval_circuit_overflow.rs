@@ -4,7 +4,7 @@ use miden_core::{
     mast::{BasicBlockNodeBuilder, MastForest},
 };
 use miden_processor::{
-    AceError, DefaultHost, Felt, Processor, ProcessorError, Program, StackInputs,
+    AceError, DefaultHost, Felt, MemoryError, Processor, ProcessorError, Program, StackInputs,
     operation::Operation,
     trace::chiplets::{MAX_EVAL_CIRCUIT_INVOCATIONS, MAX_EVAL_CIRCUIT_WIRES},
 };
@@ -48,6 +48,41 @@ fn eval_circuit_rejects_excessive_wires_before_memory_access() {
             panic!("expected an ACE resource-limit error, got {error}");
         };
         assert_eq!(*message, format!("num of wires cannot exceed {limit} but was {}", limit + 2));
+    }
+}
+
+#[test]
+fn eval_circuit_checks_the_whole_address_range() {
+    // Place x - x gates in the last word. The preceding word holds two unwritten inputs.
+    let gate = 5 + (5_u64 << 30);
+    let source = format!(
+        "begin push.{gate}.{gate}.{gate}.{gate}.{} mem_storew_be dropw eval_circuit end",
+        u32::MAX - 3
+    );
+    let program = Assembler::default()
+        .assemble_program("program", source)
+        .unwrap()
+        .unwrap_program();
+    // Two extension inputs and four gates occupy eight consecutive addresses.
+    for ptr in [1, u32::MAX - 3, u32::MAX - 7] {
+        let stack = [ptr, 2, 4].map(Felt::from);
+        let result = Processor::new(&program)
+            .with_stack_inputs(StackInputs::new(&stack).unwrap())
+            .record_witness()
+            .run_sync(&mut DefaultHost::default());
+        if ptr == 1 {
+            assert!(matches!(
+                result.unwrap_err().kind(),
+                ProcessorError::Memory(MemoryError::UnalignedWordAccess { .. })
+            ));
+        } else if ptr == u32::MAX - 3 {
+            assert!(matches!(
+                result.unwrap_err().kind(),
+                ProcessorError::Memory(MemoryError::AddressOutOfBounds { .. })
+            ));
+        } else {
+            result.unwrap();
+        }
     }
 }
 

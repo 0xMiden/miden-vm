@@ -9,9 +9,8 @@ use miden_core::{
 };
 
 use crate::{
-    AceError, ContextId, Continuation, ProcessorError,
-    continuation_stack::ContinuationStack,
-    trace::{chiplets::CircuitEvaluation, utils::split_u32_into_u16},
+    AceError, ContextId, Continuation, ProcessorError, continuation_stack::ContinuationStack,
+    trace::utils::split_u32_into_u16,
 };
 
 // TRACER TRAIT
@@ -343,15 +342,8 @@ pub(crate) trait Tracer {
     /// Called by: `SYSCALL`.
     fn record_kernel_proc_access(&mut self, _proc_hash: Word) {}
 
-    /// Records the evaluation of a circuit.
-    ///
-    /// Returns an error if recording the evaluation would exceed the tracer's resource limits.
-    ///
-    /// Called by: `EVAL_CIRCUIT`.
-    fn record_circuit_evaluation(
-        &mut self,
-        _circuit_evaluation: CircuitEvaluation,
-    ) -> Result<(), AceError> {
+    /// Accounts for an ACE invocation before execution spends work evaluating it.
+    fn record_circuit(&mut self, _num_rows: usize) -> Result<(), AceError> {
         Ok(())
     }
 }

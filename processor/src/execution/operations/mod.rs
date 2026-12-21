@@ -16,9 +16,6 @@ mod stack_ops;
 mod sys_ops;
 mod u32_ops;
 
-#[cfg(test)]
-pub(crate) use eval_circuit::eval_circuit_impl;
-
 // CONSTANTS
 // ================================================================================================
 

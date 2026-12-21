@@ -86,6 +86,22 @@ impl Memory {
         Ok(word)
     }
 
+    /// Reads a validated, word-aligned span in a single traversal. Unwritten words are zero,
+    /// including gaps before, between and after the stored words.
+    pub(crate) fn read_words(
+        &self,
+        ctx: ContextId,
+        start: u32,
+        count: u32,
+    ) -> impl Iterator<Item = Word> {
+        let last = start + count.saturating_sub(1) * WORD_SIZE as u32;
+        let mut stored = self.memory.range((ctx, start)..=(ctx, last)).peekable();
+        (0..count).map(move |i| {
+            let addr = start + i * WORD_SIZE as u32;
+            stored.next_if(|((_, a), _)| *a == addr).map_or(EMPTY_WORD, |(_, word)| *word)
+        })
+    }
+
     /// Writes an element to memory at the provided address in the provided context.
     ///
     /// # Errors

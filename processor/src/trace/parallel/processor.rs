@@ -14,10 +14,10 @@ use miden_mast_package::debug_info::DebugSourceNodeId;
 
 use super::super::trace_state::{
     AdviceReplay, ExecutionContextReplay, HasherResponseReplay, MastForestResolutionReplay,
-    MemoryReadsReplay, StackOverflowReplay, StackState, SystemState,
+    MemoryReadCursor, MemoryReadsReplay, StackOverflowReplay, StackState, SystemState,
 };
 use crate::{
-    BreakReason, ContextId, Continuation, ProcessorError, Stopper,
+    AceError, BreakReason, ContextId, Continuation, ProcessorError, Stopper,
     continuation_stack::ContinuationStack,
     errors::OperationError,
     execution::{
@@ -26,7 +26,10 @@ use crate::{
     },
     host::default::NoopHost,
     processor::{Processor, StackInterface, SystemInterface},
-    trace::TraceGenerationError,
+    trace::{
+        TraceGenerationError,
+        chiplets::{CircuitInvocation, MAX_EVAL_CIRCUIT_INVOCATIONS},
+    },
     tracer::Tracer,
 };
 
@@ -52,7 +55,8 @@ pub(crate) struct ReplayProcessor {
     pub stack_overflow_replay: StackOverflowReplay,
     pub execution_context_replay: ExecutionContextReplay,
     pub advice_replay: AdviceReplay,
-    pub memory_reads_replay: MemoryReadsReplay,
+    pub memory_reads_replay: MemoryReadCursor,
+    pub circuits: Vec<CircuitInvocation>,
     pub hasher_response_replay: HasherResponseReplay,
     pub mast_forest_resolution_replay: MastForestResolutionReplay,
 
@@ -96,7 +100,8 @@ impl ReplayProcessor {
             stack_overflow_replay,
             execution_context_replay,
             advice_replay,
-            memory_reads_replay,
+            memory_reads_replay: MemoryReadCursor::new(memory_reads_replay),
+            circuits: Vec::new(),
             hasher_response_replay,
             mast_forest_resolution_replay,
             mast_forest_store,
@@ -432,7 +437,7 @@ impl Processor for ReplayProcessor {
     type System = Self;
     type Stack = Self;
     type AdviceProvider = AdviceReplay;
-    type Memory = MemoryReadsReplay;
+    type Memory = MemoryReadCursor;
     type Hasher = HasherResponseReplay;
 
     fn stack(&self) -> &Self::Stack {
@@ -465,6 +470,14 @@ impl Processor for ReplayProcessor {
 
     fn hasher(&mut self) -> &mut Self::Hasher {
         &mut self.hasher_response_replay
+    }
+
+    fn eval_circuit(&mut self, invocation: CircuitInvocation) -> Result<(), AceError> {
+        if self.circuits.len() >= MAX_EVAL_CIRCUIT_INVOCATIONS as usize {
+            return Err(AceError("too many eval_circuit invocations in fragment".into()));
+        }
+        self.circuits.push(invocation);
+        Ok(())
     }
 }
 

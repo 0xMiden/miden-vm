@@ -2,7 +2,7 @@
 //!
 //! This module implements the trusted wire format for the replay state captured in
 //! [`TraceReplay`](super::TraceReplay): core trace fragment contexts, range checker, memory,
-//! bitwise, hasher, and ACE replays. Sparse MAST node and digest maps are accepted as trusted
+//! bitwise, and hasher replays. Sparse MAST node and digest maps are accepted as trusted
 //! replay data and are not checked against a source `MastForest` commitment on read; see
 //! <https://github.com/0xMiden/miden-vm/issues/3303>.
 
@@ -364,20 +364,6 @@ impl Deserializable for KernelReplay {
     fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
         Ok(Self {
             kernel_proc_accesses: VecDeque::read_from(source)?,
-        })
-    }
-}
-
-impl Serializable for AceReplay {
-    fn write_into<W: ByteWriter>(&self, target: &mut W) {
-        self.circuit_evaluations.write_into(target);
-    }
-}
-
-impl Deserializable for AceReplay {
-    fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
-        Ok(Self {
-            circuit_evaluations: VecDeque::read_from(source)?,
         })
     }
 }

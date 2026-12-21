@@ -364,12 +364,10 @@ impl<'a> CoreTraceGenerationTracer<'a> {
             };
 
             if let MastNode::Dyn(_) = node {
-                let (word_read, _addr, _ctx, _clk) =
-                    processor.memory_reads_replay.iter_read_words().next().ok_or(
-                        ProcessorError::Internal(
-                            "dyn node reads the procedure hash (word) from memory",
-                        ),
-                    )?;
+                let word_read =
+                    processor.memory_reads_replay.peek_word().ok_or(ProcessorError::Internal(
+                        "dyn node reads the procedure hash (word) from memory",
+                    ))?;
                 return Ok(Some(word_read));
             }
         }

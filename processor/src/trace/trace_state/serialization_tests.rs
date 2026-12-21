@@ -98,12 +98,15 @@ fn execution_replay_round_trip_preserves_replay_order() {
         restored.stack_overflow.replay_restore_context_overflow_addr().unwrap(),
         (17, Felt::from_u32(16))
     );
+    let mut cursor = MemoryReadCursor::new(restored.memory_reads);
     assert_eq!(
-        restored.memory_reads.replay_read_element(Felt::from_u32(20)).unwrap(),
+        cursor.read_element(ContextId::from(4), Felt::from_u32(20)).unwrap(),
         Felt::from_u32(21)
     );
     assert_eq!(
-        restored.memory_reads.replay_read_word(Felt::from_u32(24)).unwrap(),
+        cursor
+            .read_word(ContextId::from(4), Felt::from_u32(24), RowIndex::from(6_u32))
+            .unwrap(),
         Word::from([Felt::from_u32(1), Felt::from_u32(2), Felt::from_u32(3), Felt::from_u32(4)])
     );
     assert_eq!(restored.advice.replay_pop_stack().unwrap(), Felt::from_u32(31));

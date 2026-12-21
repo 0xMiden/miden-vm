@@ -141,7 +141,7 @@ const EXECUTION_WITNESS_BYTE_READ_BUDGET_MULTIPLIER: usize = 4;
 ///
 /// The version is written as the first byte of every serialized witness. Deserialization only
 /// accepts this exact value; older formats are intentionally unsupported.
-const EXECUTION_WITNESS_WIRE_VERSION: u8 = 2;
+const EXECUTION_WITNESS_WIRE_VERSION: u8 = 3;
 
 impl Serializable for ExecutionWitness {
     fn write_into<W: ByteWriter>(&self, target: &mut W) {
@@ -366,10 +366,10 @@ mod wire_tests {
     fn witness_wire_rejects_unsupported_version() {
         let mut bytes = deferred_witness_bytes();
         assert!(ExecutionWitness::read_from_bytes(&bytes).is_ok());
-        assert_eq!(bytes[0], 2, "Eidos witnesses must use wire version 2");
+        assert_eq!(bytes[0], 3, "compact ACE witnesses must use wire version 3");
 
         // Rejected versions are checked before decoding replay or witness payloads.
-        for version in [0, 1, super::EXECUTION_WITNESS_WIRE_VERSION + 1] {
+        for version in [0, 1, 2, super::EXECUTION_WITNESS_WIRE_VERSION + 1] {
             bytes[0] = version;
             let err = ExecutionWitness::read_from_bytes(&bytes)
                 .expect_err("unsupported witness format must be rejected");
@@ -447,6 +447,97 @@ mod wire_tests {
             .expect("valid witness should fit its input-proportional allocation budget");
 
         assert_eq!(restored.to_bytes(), bytes);
+    }
+
+    #[test]
+    fn ace_reconstructs_reads_at_each_clock_after_witness_round_trip() {
+        // The first circuit checks x - y = 0. The second checks x - x = 0 with different
+        // inputs at the same addresses. Both instructions and inputs are overwritten again.
+        let xy = 5 + (4_u64 << 30);
+        let xx = 5 + (5_u64 << 30);
+        let source = format!(
+            "begin
+            push.7 mem_store.0 push.7 mem_store.2
+            push.{xy}.{xy}.{xy}.{xy}.4 mem_storew_be dropw
+            push.4.2.0 eval_circuit drop drop drop
+            push.9 mem_store.0
+            push.{xx}.{xx}.{xx}.{xx}.4 mem_storew_be dropw
+            push.4.2.0 eval_circuit drop drop drop
+            push.11 mem_store.0 push.0 mem_store.7
+        end"
+        );
+        let program =
+            Assembler::default().assemble_program("ace", source).unwrap().unwrap_program();
+        let options = crate::ExecutionOptions::default().with_core_trace_fragment_size(8).unwrap();
+        let halted = Processor::new(&program)
+            .with_options(options)
+            .record_witness()
+            .start()
+            .unwrap()
+            .run_to_completion_sync(&mut DefaultHost::default())
+            .unwrap();
+        let estimated = halted.trace_len_upper_bound().unwrap().chiplets();
+        assert_eq!(estimated.ace_chiplet_len(), 10);
+        let witness = halted.finish().unwrap().witness;
+        assert!(
+            witness.vm.trace.core_trace_contexts.iter().all(|fragment| fragment
+                .replay
+                .memory_reads
+                .num_accesses()
+                == Some(0))
+        );
+        let bytes = witness.to_bytes();
+        let (vm, _) = ExecutionWitness::read_from_bytes(&bytes).unwrap().into_parts();
+        let trace = vm.build_trace(&miden_vm_stark::memory::default_budget()).unwrap();
+        assert_eq!(estimated, trace.trace_len_summary().chiplets());
+        let start = estimated.hash_chiplet_len()
+            + estimated.bitwise_chiplet_len()
+            + estimated.memory_chiplet_len();
+        for (row, x) in [(start, 7), (start + 5, 9)] {
+            let read = trace.main_trace().chiplet_cols(row.into()).ace_cols();
+            assert_eq!(read.v_0.0, Felt::from_u32(x));
+        }
+        miden_vm_stark::debug::check_constraints(&trace);
+    }
+
+    #[rstest]
+    #[case::nonzero(5 + (4_u64 << 30), "circuit does not evaluate to zero")]
+    #[case::unresolved(0, "failed to read from the wiring bus")]
+    #[case::invalid_opcode(3_u64 << 60, "failed to decode instruction")]
+    #[case::out_of_range(1_u64 << 29, "failed to read from the wiring bus")]
+    fn ace_rejects_invalid_circuits_in_execution_and_replay(
+        #[case] gate: u64,
+        #[case] message: &str,
+    ) {
+        let setup = |gate: u64| {
+            format!("push.1 mem_store.0 push.{gate}.{gate}.{gate}.{gate}.4 mem_storew_be dropw")
+        };
+        let source =
+            |gate| format!("begin {} push.4.2.0 eval_circuit drop drop drop end", setup(gate));
+        let program = Assembler::default()
+            .assemble_program("ace", source(gate))
+            .unwrap()
+            .unwrap_program();
+        let mut host = DefaultHost::default();
+        let error = Processor::new(&program).execute().run_sync(&mut host).unwrap_err();
+        assert!(matches!(error.kind(), ProcessorError::Ace(e) if e.0 == message));
+        let error = Processor::new(&program).record_witness().run_sync(&mut host).unwrap_err();
+        assert!(matches!(error.kind(), ProcessorError::Ace(e) if e.0 == message));
+
+        // Record a valid x - x circuit, then replace its writes with those of the invalid
+        // program. A portable witness must be checked again when building the trace.
+        let valid = 5 + (5_u64 << 30);
+        let mut witness = execution_witness(&source(valid));
+        let invalid = execution_witness(&format!("begin {} end", setup(gate)));
+        witness.vm.trace_replay_mut().memory_writes = invalid.vm.trace.memory_writes;
+        let error = witness
+            .into_parts()
+            .0
+            .build_trace(&miden_vm_stark::memory::default_budget())
+            .unwrap_err();
+        assert!(
+            matches!(error, TraceGenerationError::Replay(ProcessorError::Ace(e)) if e.0 == message)
+        );
     }
 
     #[test]

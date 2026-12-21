@@ -27,10 +27,9 @@ use miden_core::{
 
 use crate::{
     ContextId,
-    execution::eval_circuit_impl,
     fast::Memory,
     trace::chiplets::ace::{
-        MAX_EVAL_CIRCUIT_WIRES,
+        CircuitInvocation, MAX_EVAL_CIRCUIT_WIRES,
         tests::circuit::{Circuit, CircuitLayout, Instruction, NodeID},
         trace::CircuitEvaluation,
     },
@@ -261,14 +260,15 @@ fn verify_eval_circuit(circuit: &EncodedCircuit, inputs: &[QuadFelt]) {
         ptr_curr += Felt::from_u8(4);
     }
 
-    eval_circuit_impl(
+    CircuitInvocation::new(
         ctx,
         ptr,
         clk + 1,
         Felt::from_u32(circuit.num_vars() as u32),
         Felt::from_u32(circuit.num_eval() as u32),
-        &mut mem,
     )
+    .unwrap()
+    .check(&mem)
     .unwrap();
 }
 
@@ -295,7 +295,7 @@ fn generate_memory(circuit: &EncodedCircuit, inputs: &[QuadFelt]) -> Vec<Word> {
 fn verify_trace(context: &CircuitEvaluation, num_read_rows: usize, num_eval_rows: usize) {
     let num_rows = num_read_rows + num_eval_rows;
     let mut flat = Felt::zero_vec(num_rows * ACE_CHIPLET_NUM_COLS);
-    context.fill(0, &mut flat);
+    context.fill(&mut flat);
     // Re-expand the row-major buffer into per-column vectors for the assertions below.
     let columns: Vec<Vec<Felt>> = (0..ACE_CHIPLET_NUM_COLS)
         .map(|c| (0..num_rows).map(|r| flat[r * ACE_CHIPLET_NUM_COLS + c]).collect())

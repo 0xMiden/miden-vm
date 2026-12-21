@@ -5,7 +5,10 @@ use miden_core::{
     deferred::{Digest, PrecompileError},
 };
 
-use crate::{ContextId, MemoryError, ProcessorError, advice::AdviceError, errors::OperationError};
+use crate::{
+    AceError, ContextId, MemoryError, ProcessorError, advice::AdviceError, errors::OperationError,
+    trace::chiplets::CircuitInvocation,
+};
 
 // PROCESSOR
 // ================================================================================================
@@ -42,6 +45,10 @@ pub(crate) trait Processor: Sized {
 
     /// Returns a mutable reference to the internal hasher subsystem.
     fn hasher(&mut self) -> &mut Self::Hasher;
+
+    /// Live execution checks the circuit immediately. Core replay collects its operands
+    /// for the ACE chiplet, which has access to the reconstructed memory at this clock.
+    fn eval_circuit(&mut self, invocation: CircuitInvocation) -> Result<(), AceError>;
 }
 
 // SYSTEM INTERFACE
