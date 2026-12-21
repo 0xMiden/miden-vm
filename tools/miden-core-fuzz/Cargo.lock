@@ -1694,7 +1694,6 @@ dependencies = [
 name = "miden-processor"
 version = "1.0.0-rc.3"
 dependencies = [
- "itertools 0.15.0",
  "miden-ace",
  "miden-air-definitions",
  "miden-core",
