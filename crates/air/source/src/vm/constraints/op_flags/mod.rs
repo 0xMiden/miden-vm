@@ -333,8 +333,6 @@ where
             op7(opcodes::NOOP),
             // +COMPRESS     — preserves the 8-felt block and updates only the CV
             op5(opcodes::COMPRESS),
-            // +CLEARDEFERRED — clears the deferred root without changing the stack
-            op7(opcodes::CLEARDEFERRED),
             // +U32ASSERT2   — checks s0,s1 are u32, no change
             op6(opcodes::U32ASSERT2),
             // +MPVERIFY     — verifies Merkle path in place
@@ -345,6 +343,8 @@ where
             op5(opcodes::SPAN),
             // +JOIN         — control flow: begins join block
             op5(opcodes::JOIN),
+            // +LOOP         — begins loop body without consuming a stack item
+            op5(opcodes::LOOP),
             // +EMIT         — emits event, no stack change
             op7(opcodes::EMIT),
             // +RESPAN       — control flow: next batch in basic block
@@ -361,19 +361,15 @@ where
             op5(opcodes::HORNERBASE),
             // +HORNEREXT    - Horner step rewrites only the accumulator (s14, s15).
             op5(opcodes::HORNEREXT),
-        ])
-        // +LOOP — control flow: begins loop body without consuming a stack item.
-        + op5(opcodes::LOOP);
+        ]);
 
-        // Exclude NOOP and CLEARDEFERRED: they already preserve s0 in no_shift_depth0.
-        let no_shift_depth1 = deg7[0..8].iter().cloned().sum::<E>()
-            - op7(opcodes::NOOP)
-            - op7(opcodes::CLEARDEFERRED);
+        // NOOP preserves s0. CLEARDEFERRED replaces the whole word and enters at depth 4.
+        let no_shift_depth1 = deg7[1..8].iter().cloned().sum::<E>() - op7(opcodes::CLEARDEFERRED);
 
         // +U32ADD +U32SUB +U32MUL +U32DIV — consume s0,s1, produce 2 results
         let u32_arith_group = prefix_100.clone() * bits[3][0].clone();
 
-        let no_shift_depth4 = E::sum_array::<7>(&[
+        let no_shift_depth4 = E::sum_array::<8>(&[
             // +MOVUP3|MOVDN3  — permute s0..s3
             movup_or_movdn[1].clone(),
             // +ADVPOPW|EXPACC — overwrite s0..s3 in place
@@ -386,8 +382,9 @@ where
             op7(opcodes::EXT2MUL),
             // +MRUPDATE       — Merkle root update on s0..s3
             op4(opcodes::MRUPDATE),
-            // +LOGDEFERRED    — replaces only the top word
+            // Both deferred operations replace the top word with the new root.
             op5(opcodes::LOGDEFERRED),
+            op7(opcodes::CLEARDEFERRED),
         ]);
 
         let swapw2 = op7(opcodes::SWAPW2);

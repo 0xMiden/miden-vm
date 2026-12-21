@@ -18,7 +18,7 @@ use crate::{
     Felt, ONE, Word, ZERO,
     crypto::merkle::MerklePath,
     operation::OperationError,
-    trace::{ChipletTraceFragment, RowIndex, range::RangeChecker},
+    trace::{ChipletTraceFragment, ChipletsLengths, range::RangeChecker},
 };
 
 mod aead_stream;
@@ -32,8 +32,10 @@ pub(crate) use bitwise::Bitwise;
 
 const AEAD_PREFIX: [Felt; NUM_BITWISE_SELECTORS] = [ONE, ZERO, ZERO];
 const BITWISE_PREFIX: [Felt; NUM_BITWISE_SELECTORS] = [ONE, ZERO, ONE];
+const DEFERRED_PREFIX: [Felt; 5] = [ONE; 5];
 const _: () = assert!(BITWISE_PREFIX.len() + BITWISE_WIDTH < CHIPLETS_WIDTH);
 const _: () = assert!(AEAD_PREFIX.len() + aead_stream::TRACE_WIDTH == CHIPLETS_WIDTH - 1);
+const _: () = assert!(DEFERRED_PREFIX.len() + deferred::TRACE_WIDTH <= CHIPLETS_WIDTH);
 const _: () = assert!(CONTROLLER_TRACE_ALIGNMENT.is_multiple_of(AEAD_STREAM_CYCLE_LEN));
 
 mod hasher;
@@ -48,6 +50,9 @@ pub(crate) use memory::Memory;
 mod ace;
 pub(crate) use ace::{Ace, CircuitEvaluation, MAX_NUM_ACE_WIRES, PTR_OFFSET_ELEM, PTR_OFFSET_WORD};
 pub use ace::{MAX_EVAL_CIRCUIT_INVOCATIONS, MAX_EVAL_CIRCUIT_WIRES};
+
+mod deferred;
+pub(crate) use deferred::Deferred;
 
 mod kernel_rom;
 pub(crate) use kernel_rom::KernelRom;
@@ -69,8 +74,8 @@ pub(crate) struct EidosCompressionTrace {
 // CHIPLET TRACE PACKING
 // ================================================================================================
 
-/// Packs the hasher controller, AEAD stream, bitwise, memory, ACE, and kernel ROM into the shared
-/// chiplets trace.
+/// Packs the hasher controller, AEAD stream, bitwise, memory, ACE, kernel ROM, and deferred events
+/// into the shared chiplets trace.
 ///
 /// Sections appear in the order below. Each selector prefix starts at column 0, and payload
 /// ranges are half-open. Cells outside the prefix and payload stay zero.
@@ -83,7 +88,9 @@ pub(crate) struct EidosCompressionTrace {
 /// | Memory           | `110`           | `3..20`         |
 /// | ACE              | `1110`          | `4..20`         |
 /// | Kernel ROM       | `11110`         | `5..10`         |
-/// | Padding          | `11111`         |                 |
+/// | Deferred log     | `1111110`       | `7..17`         |
+/// | Deferred clear   | `1111101`       | `7..13`         |
+/// | Padding          | `1111100`       | —               |
 ///
 /// The controller ends on an eight-row boundary so AEAD starts at phase zero. Controller
 /// columns 22 and 23 hold the Merkle/padding flag and row address, respectively.
@@ -95,22 +102,28 @@ pub(crate) struct Chiplets {
     pub memory: Memory,
     pub ace: Ace,
     pub kernel_rom: KernelRom,
+    pub deferred: Deferred,
 }
 
 impl Chiplets {
     // PUBLIC ACCESSORS
     // --------------------------------------------------------------------------------------------
 
-    /// Returns the chiplets trace length, including the mandatory padding row used by auxiliary
-    /// connector columns that read the memory chiplet.
+    /// Returns the unpadded section lengths. The bitwise region includes AEAD stream rows.
+    pub fn lengths(&self) -> ChipletsLengths {
+        ChipletsLengths::from_parts(
+            self.hasher.trace_len(),
+            self.aead_stream.trace_len() + self.bitwise.trace_len(),
+            self.memory.trace_len(),
+            self.ace.trace_len(),
+            self.kernel_rom.trace_len(),
+            self.deferred.trace_len(),
+        )
+    }
+
+    /// Returns the chiplets trace length, including the mandatory padding row.
     pub fn trace_len(&self) -> usize {
-        self.hasher.trace_len()
-            + self.aead_stream.trace_len()
-            + self.bitwise.trace_len()
-            + self.memory.trace_len()
-            + self.ace.trace_len()
-            + self.kernel_rom.trace_len()
-            + 1
+        self.lengths().trace_len()
     }
 
     /// Returns the unpadded trace length of the standalone Eidos compression AIR.
@@ -118,43 +131,14 @@ impl Chiplets {
         self.hasher.eidos_compression_trace_len()
     }
 
-    /// Returns the start of the AEAD stream section, at the end of the controller.
-    pub fn aead_stream_start(&self) -> RowIndex {
-        self.hasher.trace_len().into()
-    }
-
-    /// Returns the start of the ordinary bitwise section.
-    pub fn bitwise_start(&self) -> RowIndex {
-        self.aead_stream_start() + self.aead_stream.trace_len()
-    }
-
-    /// Returns the index of the first row of the `Memory` execution trace.
-    pub fn memory_start(&self) -> RowIndex {
-        self.bitwise_start() + self.bitwise.trace_len()
-    }
-
-    /// Returns the index of the first row of `ACE` execution trace.
-    pub fn ace_start(&self) -> RowIndex {
-        self.memory_start() + self.memory.trace_len()
-    }
-
-    /// Returns the index of the first row of `KernelRom` execution trace.
-    pub fn kernel_rom_start(&self) -> RowIndex {
-        self.ace_start() + self.ace.trace_len()
-    }
-
-    /// Returns the index of the first row of the padding section of the execution trace.
-    pub fn padding_start(&self) -> RowIndex {
-        self.kernel_rom_start() + self.kernel_rom.trace_len()
-    }
-
     // EXECUTION TRACE
     // --------------------------------------------------------------------------------------------
 
-    /// Adds all range checks required by the memory chiplet to the provided `RangeChecker`
-    /// instance.
+    /// Adds all range checks required by the memory and deferred chiplets to the provided
+    /// `RangeChecker` instance.
     pub fn append_range_checks(&self, range_checker: &mut RangeChecker) {
         self.memory.append_range_checks(range_checker);
+        self.deferred.append_range_checks(range_checker);
     }
 
     /// Adds range checks emitted by the standalone Eidos compression AIR.
@@ -211,6 +195,7 @@ impl Chiplets {
             memory,
             ace,
             kernel_rom,
+            deferred,
         } = self;
 
         let hasher_len = hasher.trace_len();
@@ -219,6 +204,7 @@ impl Chiplets {
         let memory_len = memory.trace_len();
         let ace_len = ace.trace_len();
         let kernel_rom_len = kernel_rom.trace_len();
+        let deferred_len = deferred.trace_len();
 
         // Carve `trace` into the per-chiplet contiguous row bands.
         let (hasher_band, rest) = trace.split_at_mut(hasher_len * W);
@@ -226,7 +212,8 @@ impl Chiplets {
         let (bitwise_band, rest) = rest.split_at_mut(bitwise_len * W);
         let (memory_band, rest) = rest.split_at_mut(memory_len * W);
         let (ace_band, rest) = rest.split_at_mut(ace_len * W);
-        let (kernel_band, padding_band) = rest.split_at_mut(kernel_rom_len * W);
+        let (kernel_band, rest) = rest.split_at_mut(kernel_rom_len * W);
+        let (deferred_band, padding_band) = rest.split_at_mut(deferred_len * W);
 
         let mut hasher_fragment =
             ChipletTraceFragment::with_prefix(hasher_band, W, HASHER_WIDTH, &[ZERO]);
@@ -251,6 +238,12 @@ impl Chiplets {
             W,
             KERNEL_ROM_TRACE_WIDTH,
             &[ONE, ONE, ONE, ONE, ZERO],
+        );
+        let mut deferred_fragment = ChipletTraceFragment::with_prefix(
+            deferred_band,
+            W,
+            deferred::TRACE_WIDTH,
+            &DEFERRED_PREFIX,
         );
 
         #[cfg(feature = "std")]
@@ -280,6 +273,9 @@ impl Chiplets {
                 kernel_rom.fill_trace(&mut kernel_rom_fragment);
             });
             s.spawn(move |_| {
+                deferred.fill_trace(&mut deferred_fragment);
+            });
+            s.spawn(move |_| {
                 fill_padding_rows(padding_band);
             });
         });
@@ -293,6 +289,7 @@ impl Chiplets {
             memory.fill_trace(&mut memory_fragment);
             ace.fill_trace(&mut ace_fragment);
             kernel_rom.fill_trace(&mut kernel_rom_fragment);
+            deferred.fill_trace(&mut deferred_fragment);
             fill_padding_rows(padding_band);
             (and8_counts, counts)
         };
@@ -305,6 +302,15 @@ impl Chiplets {
     }
 }
 
+/// Padding shares the deferred prefix and leaves both operation flags and the payload zero.
+fn fill_padding_rows(band: &mut [Felt]) {
+    let (rows, _) = band.as_chunks_mut::<CHIPLETS_WIDTH>();
+    debug_assert!(!rows.is_empty());
+    for row in rows {
+        row[..DEFERRED_PREFIX.len()].copy_from_slice(&DEFERRED_PREFIX);
+    }
+}
+
 fn assert_u32(value: Felt) -> Result<u32, OperationError> {
     u32::try_from(value.as_canonical_u64())
         .map_err(|_| OperationError::NotU32Values { values: vec![value] })
@@ -313,13 +319,4 @@ fn assert_u32(value: Felt) -> Result<u32, OperationError> {
 fn count_and8(counts: &mut [u64], a: u8, b: u8) {
     let count_index = byte_pair_count_index(BytePairRelation::CanonicalXor, a, b);
     counts[count_index] += 1;
-}
-
-/// Sets the `11111` selector prefix on trailing padding rows.
-fn fill_padding_rows(band: &mut [Felt]) {
-    const W: usize = CHIPLETS_WIDTH;
-    let (rows, _) = band.as_chunks_mut::<W>();
-    for row in rows {
-        row[..5].fill(ONE);
-    }
 }

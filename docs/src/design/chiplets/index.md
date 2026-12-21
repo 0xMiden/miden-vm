@@ -7,16 +7,18 @@ sidebar_position: 1
 
 The Chiplets module contains specialized components dedicated to accelerating complex computations. Each chiplet specializes in executing a specific type of computation and is responsible for proving both the correctness of its computations and its own internal consistency.
 
-Miden VM stacks six chiplet sections:
+Miden VM stacks seven chiplet sections.
 
 - The [Hash Chiplet](./hasher.md) (also referred to as the Hasher), whose controller records Eidos
-  sequential, control-block, Merkle, and deferred-root compressions. The computation is proved by
+  sequential, control-block, and Merkle compressions. The computation is proved by
   the separate `EidosCompressionAir` and `And8LookupAir` instances.
 - The [AEAD stream chiplet](./bitwise.md#aead-stream-overlay), which handles `CRYPTOSTREAM` XORs.
 - The [Bitwise Chiplet](./bitwise.md), used to compute bitwise operations (e.g., `AND`, `XOR`) over 32-bit integers.
 - The [Memory Chiplet](./memory.md), used to support random-access memory in the VM.
 - The [Arithmetic Circuit Evaluation (ACE)](./ace.md), used to ensure that arithmetic circuits evaluate to zero.
 - The [Kernel ROM Chiplet](kernel_rom.md), used to enable executing kernel procedures during the [`SYSCALL` operation](../programs.md#syscall-block).
+- The [deferred chiplet](../stack/crypto_ops.md#deferred-root-state), which orders logs and clears
+  by their Core clocks and binds the final accumulator to the Chiplets public inputs.
 
 Each chiplet executes its computations separately from the rest of the VM and proves the internal correctness of its execution trace in a unique way that is specific to the operation(s) it supports. These methods are described by each chiplet’s documentation.
 
@@ -29,13 +31,13 @@ Each chiplet is identified within the Chiplets module by one or more chiplet sel
 The trace uses 24 shared columns. Each row starts with a selector prefix followed by its chiplet's
 payload. The last column holds the controller row address and is zero in all other sections.
 
-The hash controller links to the separate `EidosCompressionAir` through compression requests.
+Both the hash controller and deferred log rows send compression requests to `EidosCompressionAir`.
 A controller request occupies one row, while a physical compression block occupies 32 rows.
 Requests with identical compression inputs may share a block whose provider multiplicity counts
 those requests. The compression, AEAD stream, and bitwise sections use byte lookups supplied by
 `And8LookupAir`.
 
-The concatenated chiplet trace is padded independently to the smallest supported power-of-two height that can contain it. Padding rows use the all-ones selector prefix and zero payload columns.
+The concatenated chiplet trace is padded independently to the smallest supported power-of-two height that can contain it. Padding rows use the prefix `11111` followed by zeros.
 
 ### Chiplets order
 
@@ -64,6 +66,10 @@ corresponding constraints, as described under [flags and boundary constraints](.
 **In the kernel ROM chiplet:** typed initialization and call messages bind each declared procedure
 digest and its call multiplicity.
 
+**The deferred chiplet** starts with the most recent operation. The next row supplies the previous
+root, and the first padding row supplies the zero initial root. An empty section binds that same
+row to the public root.
+
 ## Operation labels
 
 Lookup messages carry an explicit `BusId`, independent of the physical selector encoding used by
@@ -86,6 +92,7 @@ The following selection covers Core requests and their stacked-chiplet responses
 | Memory word read/write       | 13 / 14       |
 | Bitwise                      | 15            |
 | ACE initialization           | 16            |
+| Deferred log or clear        | 39            |
 
 Other cross-AIR and virtual-table relations have their own IDs. The authoritative list is the
 `BusId` definition in `crates/air/source/src/vm/constraints/lookup/messages.rs`.
@@ -164,7 +171,9 @@ On non-final rows, the following constraints preserve each all-ones prefix once 
 > $$
 
 The `10` branch can switch between AEAD and ordinary bitwise at complete AEAD cycle boundaries.
-The producer packs the AEAD entries first. The last row has the padding prefix `11111`.
+The producer packs the AEAD entries first. Under `11111`, two more binary flags select
+log or clear. At most one can be set. Both are zero on the last row and stay zero once padding
+starts.
 
 ## Chiplets bus
 
@@ -174,8 +183,8 @@ relations with similar payloads remain domain-separated. The Core AIR emits requ
 decoder and stack, and the Chiplets AIR emits the matching responses. Their order in the trace does
 not affect the lookup argument.
 
-The chiplet response column carries memory, bitwise, hasher, ACE initialization, kernel ROM, and
-AEAD-stream byte-pair operations. A separate return column carries completed hasher digests and
+The chiplet response column carries memory, bitwise, hasher, ACE initialization, kernel ROM,
+deferred, and AEAD-stream byte-pair operations. A separate return column carries completed hasher digests and
 chaining values.
 
 ### Chiplets bus constraints
@@ -187,10 +196,10 @@ columns do not use explicit last-row boundary constraints.
 ## Hash-kernel lookup column {#chiplets-virtual-table}
 
 The hash-kernel LogUp column multiplexes row-disjoint relations for Merkle siblings, ACE memory
-reads, AEAD memory I/O, ordinary bitwise AND8 lookups, and memory range checks. Each relation uses
-its own `BusId`.
+reads, AEAD memory I/O, ordinary bitwise AND8 lookups, memory range checks, and deferred clock
+gap range checks.
 
 ## Shared wiring column {#chiplet-logup-bus}
 
-The shared wiring column carries [ACE wiring](./ace.md#wire-bus), hasher-compression links, and AEAD
-stream traffic.
+The shared wiring column carries [ACE wiring](./ace.md#wire-bus), compression links from the controller
+and deferred log rows, and AEAD stream traffic.

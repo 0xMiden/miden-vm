@@ -203,7 +203,7 @@ where
 
         // ----- precompile accumulator operations --------------------------------------------
         Operation::LogDeferred => precompile_ops::op_log_deferred(processor, tracer)?,
-        Operation::ClearDeferred => precompile_ops::op_clear_deferred(processor)?,
+        Operation::ClearDeferred => precompile_ops::op_clear_deferred(processor, tracer)?,
     };
 
     Ok(user_op_helpers)

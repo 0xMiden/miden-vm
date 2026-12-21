@@ -21,10 +21,7 @@
 //! stores the flattened kernel procedure digests under the kernel commitment as well. Query rows,
 //! the Merkle store, and the ACE circuit are content-addressed too.
 
-use alloc::{
-    string::{String, ToString},
-    vec,
-};
+use alloc::string::{String, ToString};
 
 use miden_air::vm::{MIDEN_AIR_COUNT, MidenMultiAir, config};
 use miden_air_definitions::vm::PublicInputs;
@@ -191,12 +188,9 @@ fn build_from_proof_bytes(
     let mut challenger = config.challenger();
     observe_protocol_params(config.pcs(), &mut challenger);
 
-    let statement = Statement::<Felt, Challenge, _>::new(
-        MidenMultiAir::new(),
-        vec![(0, public_values)],
-        aux_inputs,
-    )
-    .map_err(|e| RecursiveVerifierInputsError::StatementAssembly(e.to_string()))?;
+    let statement =
+        Statement::<Felt, Challenge, _>::new(MidenMultiAir::new(), public_values, aux_inputs)
+            .map_err(|e| RecursiveVerifierInputsError::StatementAssembly(e.to_string()))?;
     let preprocessed_commitment = Some(config::EIDOS_PREPROCESSED_COMMITMENT.into());
     let verifier_instance = VerifierInstance::new(&config, &statement, preprocessed_commitment)?;
 
@@ -362,7 +356,10 @@ mod tests {
         let config = eidos_config(config::pcs_params(), config::RELATION_DIGEST);
         let statement = Statement::<Felt, Challenge, _>::new(
             MidenMultiAir::new(),
-            vec![(0, vec![Felt::ZERO; miden_air::vm::NUM_PUBLIC_VALUES])],
+            vec![
+                (0, vec![Felt::ZERO; miden_air::vm::NUM_CORE_PUBLIC_VALUES]),
+                (1, vec![Felt::ZERO; miden_air::vm::NUM_CHIPLETS_PUBLIC_VALUES]),
+            ],
             vec![],
         )
         .expect("valid Miden statement shape");
@@ -475,8 +472,8 @@ mod tests {
         assert_eq!(
             digest,
             [
-                22, 205, 53, 144, 42, 118, 197, 91, 246, 128, 247, 36, 82, 227, 108, 189, 167, 67,
-                115, 236, 163, 158, 131, 74, 185, 255, 112, 93, 248, 168, 19, 246
+                199, 82, 135, 254, 181, 8, 8, 240, 219, 132, 19, 23, 39, 142, 189, 104, 177, 77,
+                90, 146, 240, 181, 60, 223, 34, 175, 111, 89, 253, 227, 109, 57
             ],
         );
     }

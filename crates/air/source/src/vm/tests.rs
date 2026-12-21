@@ -34,6 +34,18 @@ fn core_shape_and_degree_match_design() {
 }
 
 #[test]
+fn chiplets_shape_and_degree_match_design() {
+    let air = MidenAir::CHIPLETS;
+    let degrees = ConstraintDegrees::from_air::<Felt, QuadFelt, _>(&air);
+    assert_eq!(air.width(), 24);
+    assert_eq!(air.num_public_values(), WORD_SIZE);
+    assert_eq!(LiftedAir::<Felt, QuadFelt>::aux_width(&air), 4);
+    assert!(degrees.base <= 9);
+    assert_eq!(degrees.ext, 9);
+    assert_eq!(miden_stark::log_quotient_degree::<Felt, QuadFelt, _>(&air), 3);
+}
+
+#[test]
 fn and8_lookup_shape_and_degree_match_design() {
     let air = MidenAir::AND8_LOOKUP;
 
@@ -51,7 +63,12 @@ fn and8_lookup_shape_and_degree_match_design() {
 #[test]
 fn eval_external_weights_normalized_sums_by_trace_length() {
     let raw_challenges = [QuadFelt::from_u32(7), QuadFelt::from_u32(11)];
-    let air_inputs = [vec![Felt::ZERO; NUM_PUBLIC_VALUES], vec![], vec![], vec![]];
+    let air_inputs = [
+        vec![Felt::ZERO; NUM_CORE_PUBLIC_VALUES],
+        vec![Felt::ZERO; NUM_CHIPLETS_PUBLIC_VALUES],
+        vec![],
+        vec![],
+    ];
     let aux_inputs = vec![Felt::ZERO; AUX_KERNEL_DIGESTS];
     let normalized_sums = [
         QuadFelt::from_u32(13),
@@ -99,7 +116,12 @@ fn eval_external_weights_normalized_sums_by_trace_length() {
 fn eval_external_rejects_partial_kernel_digest() {
     let challenges =
         [QuadFelt::from(Felt::new_unchecked(3)), QuadFelt::from(Felt::new_unchecked(5))];
-    let air_inputs = [vec![Felt::ZERO; NUM_PUBLIC_VALUES], vec![], vec![], vec![]];
+    let air_inputs = [
+        vec![Felt::ZERO; NUM_CORE_PUBLIC_VALUES],
+        vec![Felt::ZERO; NUM_CHIPLETS_PUBLIC_VALUES],
+        vec![],
+        vec![],
+    ];
     let mut aux_inputs = vec![Felt::ZERO; AUX_KERNEL_DIGESTS];
     aux_inputs.push(Felt::ONE);
     let zero = QuadFelt::from(Felt::ZERO);
@@ -130,7 +152,12 @@ fn eval_external_rejects_partial_kernel_digest() {
 fn eval_external_rejects_too_many_kernel_digests() {
     let challenges =
         [QuadFelt::from(Felt::new_unchecked(3)), QuadFelt::from(Felt::new_unchecked(5))];
-    let air_inputs = [vec![Felt::ZERO; NUM_PUBLIC_VALUES], vec![], vec![], vec![]];
+    let air_inputs = [
+        vec![Felt::ZERO; NUM_CORE_PUBLIC_VALUES],
+        vec![Felt::ZERO; NUM_CHIPLETS_PUBLIC_VALUES],
+        vec![],
+        vec![],
+    ];
     let max_aux_inputs = AUX_KERNEL_DIGESTS + KernelDescriptor::MAX_NUM_PROCEDURES * WORD_SIZE;
     let actual_aux_inputs = max_aux_inputs + WORD_SIZE;
     let aux_inputs = vec![Felt::ZERO; actual_aux_inputs];
@@ -227,14 +254,13 @@ fn observe_matches_execution_claim_commitment() {
         stack_outputs,
     );
 
-    // air_inputs = I ‖ O; aux_inputs = P ‖ D ‖ kernel digest felts.
-    let mut air_inputs = [Felt::ZERO; NUM_PUBLIC_VALUES];
+    // Core reads I ‖ O and Chiplets reads D. The auxiliary slice contains P and the kernel.
+    let mut air_inputs = [Felt::ZERO; NUM_CORE_PUBLIC_VALUES];
     air_inputs[0..MIN_STACK_DEPTH].copy_from_slice(&stack_inputs[..]);
     air_inputs[MIN_STACK_DEPTH..].copy_from_slice(&stack_outputs[..]);
-    let air_inputs = [air_inputs.to_vec(), vec![], vec![], vec![]];
+    let air_inputs = [air_inputs.to_vec(), deferred_root.as_elements().to_vec(), vec![], vec![]];
     let mut aux_inputs: Vec<Felt> = Vec::new();
     aux_inputs.extend(program_hash.as_elements());
-    aux_inputs.extend(deferred_root.as_elements());
     aux_inputs.extend(Word::words_as_elements(kernel.proc_hashes()));
 
     let mut sink = FeltSink::default();
@@ -246,7 +272,7 @@ fn observe_matches_execution_claim_commitment() {
 }
 
 #[test]
-#[should_panic(expected = "aux inputs shorter than the fixed program-hash + deferred-root prefix")]
+#[should_panic(expected = "aux inputs shorter than the fixed program-hash prefix")]
 fn observe_rejects_short_aux_inputs() {
     #[derive(Default)]
     struct FeltSink {
@@ -260,7 +286,12 @@ fn observe_rejects_short_aux_inputs() {
     }
 
     let mut challenger = FeltSink::default();
-    let air_inputs = [vec![Felt::ZERO; NUM_PUBLIC_VALUES], vec![], vec![], vec![]];
+    let air_inputs = [
+        vec![Felt::ZERO; NUM_CORE_PUBLIC_VALUES],
+        vec![Felt::ZERO; NUM_CHIPLETS_PUBLIC_VALUES],
+        vec![],
+        vec![],
+    ];
 
     statement::observe(&mut challenger, &air_inputs, &[], &[8, 8, 8, 16]);
 }

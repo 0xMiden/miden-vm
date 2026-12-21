@@ -1,4 +1,8 @@
-use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+    vec::Vec,
+};
 
 use miden_air_definitions::vm::trace::chiplets::hasher::{
     CONTROLLER_ROWS_PER_HASHER_OP, CONTROLLER_ROWS_PER_HASHER_OP_FELT, STATE_WIDTH,
@@ -15,10 +19,10 @@ use super::{
     stack::OverflowTable,
     trace_state::{
         AceReplay, AdviceReplay, BitwiseReplay, BlockAddressReplay, BlockStackReplay,
-        CoreTraceFragmentContext, CoreTraceState, DecoderState, ExecutionContextReplay,
-        ExecutionContextSystemInfo, ExecutionReplay, HasherRequestReplay, HasherResponseReplay,
-        KernelReplay, MastForestResolutionReplay, MemoryReadsReplay, MemoryWritesReplay,
-        RangeCheckerReplay, StackOverflowReplay, StackState, SystemState,
+        CoreTraceFragmentContext, CoreTraceState, DecoderState, DeferredEvent,
+        ExecutionContextReplay, ExecutionContextSystemInfo, ExecutionReplay, HasherRequestReplay,
+        HasherResponseReplay, KernelReplay, MastForestResolutionReplay, MemoryReadsReplay,
+        MemoryWritesReplay, RangeCheckerReplay, StackOverflowReplay, StackState, SystemState,
     },
     utils::split_u32_into_u16,
 };
@@ -252,6 +256,9 @@ pub struct ExecutionTracer {
 
     hasher_chiplet_shim: HasherChipletShim,
     memory_reads: MemoryReadsReplay,
+    deferred: VecDeque<DeferredEvent>,
+    /// Total direct packed compression requests across all fragments.
+    deferred_logs: usize,
     advice: AdviceReplay,
     external: MastForestResolutionReplay,
 
@@ -314,6 +321,8 @@ impl ExecutionTracer {
             execution_context_replay: ExecutionContextReplay::default(),
             hasher_chiplet_shim: HasherChipletShim::default(),
             memory_reads: MemoryReadsReplay::default(),
+            deferred: VecDeque::new(),
+            deferred_logs: 0,
             range_checker: RangeCheckerReplay::default(),
             memory_writes: MemoryWritesReplay::default(),
             advice: AdviceReplay::default(),
@@ -429,16 +438,18 @@ impl ExecutionTracer {
             kernel,
             self.fragment_contexts
                 .iter()
-                .map(|ctx| &ctx.replay.memory_reads)
-                .chain(core::iter::once(&self.memory_reads)),
+                .map(|ctx| (&ctx.replay.memory_reads, ctx.replay.deferred.len()))
+                .chain(core::iter::once((&self.memory_reads, self.deferred.len()))),
             &self.memory_writes,
             &self.bitwise,
             &self.ace,
         )?;
-        // One compression per controller request, plus XOF requests which bypass the
-        // controller. The Eidos AIR coalesces repeated requests when building the trace.
+        // One compression per controller request, plus deferred logs and XOF requests which bypass
+        // the controller. The Eidos AIR coalesces repeated requests when building the
+        // trace.
         let eidos_rows = (controller_rows / CONTROLLER_ROWS_PER_HASHER_OP)
             .checked_add(self.hasher_for_chiplet.aead_xof_count())?
+            .checked_add(self.deferred_logs)?
             .checked_mul(EIDOS_COMPRESSION_CYCLE_LEN)?;
         let padded = |rows: usize| Some(rows.checked_next_power_of_two()?.max(MIN_TRACE_LEN));
         let heights = [
@@ -726,6 +737,7 @@ impl ExecutionTracer {
                 state: snapshot.state,
                 replay: ExecutionReplay {
                     hasher: hasher_replay,
+                    deferred: core::mem::take(&mut self.deferred),
                     block_address: block_addr_replay,
                     memory_reads: memory_reads_replay,
                     advice: advice_replay,
@@ -928,6 +940,17 @@ impl Tracer for ExecutionTracer {
         // node present in the sparse forest because `execute_external_node` indexes the forest by
         // id to fetch the procedure digest.
         self.record_visit(forest, external_node_id);
+    }
+
+    #[inline(always)]
+    fn record_log_deferred(&mut self, clk: RowIndex, statement: Word, root: Word) {
+        self.deferred.push_back(DeferredEvent::Log { clk, statement, root });
+        self.deferred_logs += 1;
+    }
+
+    #[inline(always)]
+    fn record_clear_deferred(&mut self, clk: RowIndex) {
+        self.deferred.push_back(DeferredEvent::Clear { clk });
     }
 
     #[inline(always)]

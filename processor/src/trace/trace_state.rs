@@ -308,6 +308,20 @@ impl StackState {
     }
 }
 
+/// Successful deferred operations in execution order. A clear has an implicit TRUE result.
+/// The same events supply Core replay and the reverse-ordered deferred chiplet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeferredEvent {
+    Log {
+        clk: RowIndex,
+        statement: Word,
+        root: Word,
+    },
+    Clear {
+        clk: RowIndex,
+    },
+}
+
 /// Replay data necessary to build a trace fragment.
 ///
 /// During execution, the processor records information to be replayed by the corresponding trace
@@ -327,6 +341,7 @@ pub struct ExecutionReplay {
     pub memory_reads: MemoryReadsReplay,
     pub advice: AdviceReplay,
     pub hasher: HasherResponseReplay,
+    pub(crate) deferred: VecDeque<DeferredEvent>,
     pub block_address: BlockAddressReplay,
     pub mast_forest_resolution: MastForestResolutionReplay,
 }
@@ -1952,7 +1967,12 @@ mod arbitrary_replays {
         type Strategy = BoxedStrategy<Self>;
 
         fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-            // Composes eight already-covered replay parts; all fields are pub.
+            let event = prop_oneof![
+                (any::<RowIndex>(), any::<Word>(), any::<Word>()).prop_map(
+                    |(clk, statement, root)| super::DeferredEvent::Log { clk, statement, root }
+                ),
+                any::<RowIndex>().prop_map(|clk| super::DeferredEvent::Clear { clk }),
+            ];
             (
                 any::<BlockStackReplay>(),
                 any::<ExecutionContextReplay>(),
@@ -1960,6 +1980,7 @@ mod arbitrary_replays {
                 any::<MemoryReadsReplay>(),
                 any::<AdviceReplay>(),
                 any::<HasherResponseReplay>(),
+                proptest::collection::vec(event, 0..=4),
                 any::<BlockAddressReplay>(),
                 any::<MastForestResolutionReplay>(),
             )
@@ -1971,6 +1992,7 @@ mod arbitrary_replays {
                         memory_reads,
                         advice,
                         hasher,
+                        deferred,
                         block_address,
                         mast_forest_resolution,
                     )| {
@@ -1981,6 +2003,7 @@ mod arbitrary_replays {
                             memory_reads,
                             advice,
                             hasher,
+                            deferred: deferred.into(),
                             block_address,
                             mast_forest_resolution,
                         }

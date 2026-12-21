@@ -68,6 +68,12 @@ fn check_trace_sizes(program_src: &str, stack: &[u64], advice: &AdviceInputs) {
 #[test]
 fn witness_trace_sizes() {
     check_trace_sizes(PROGRAM, &[1], &AdviceInputs::default());
+    // Repeated folds cross fragment boundaries and share a single Eidos block.
+    check_trace_sizes(
+        "begin repeat.65 log_deferred clear_deferred dropw end end",
+        &[],
+        &AdviceInputs::default(),
+    );
     check_trace_sizes(
         "begin crypto_stream end",
         &[1, 2, 3, 4, 0, 0, 8, 1],

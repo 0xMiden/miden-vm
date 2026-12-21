@@ -464,4 +464,10 @@ impl MainTrace {
     pub fn is_kernel_row(&self, i: RowIndex) -> bool {
         self.chiplet_active(i).is_some_and(|active| active.kernel_rom)
     }
+
+    /// Returns whether a row records a deferred log or clear.
+    pub fn is_deferred_row(&self, i: RowIndex) -> bool {
+        self.chiplet_active(i)
+            .is_some_and(|active| active.deferred_log || active.deferred_clear)
+    }
 }

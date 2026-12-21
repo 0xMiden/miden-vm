@@ -68,8 +68,8 @@ pub fn prove(
                 chiplets_matrix,
                 eidos_compression_matrix,
                 and8_matrix,
-                &public_values,
-                &aux_inputs,
+                public_values,
+                aux_inputs,
             )
         },
         HashFunction::Keccak => {
@@ -81,8 +81,8 @@ pub fn prove(
                 chiplets_matrix,
                 eidos_compression_matrix,
                 and8_matrix,
-                &public_values,
-                &aux_inputs,
+                public_values,
+                aux_inputs,
             )
         },
         HashFunction::Eidos => {
@@ -94,8 +94,8 @@ pub fn prove(
                 chiplets_matrix,
                 eidos_compression_matrix,
                 and8_matrix,
-                &public_values,
-                &aux_inputs,
+                public_values,
+                aux_inputs,
             )
         },
     }?;
@@ -110,7 +110,7 @@ pub fn prove(
 /// Generates a multi-AIR STARK proof for the Miden trace set and public values.
 ///
 /// Pre-seeds the challenger with the protocol parameters, the AIR public values, and the
-/// statement `aux_inputs` (program hash, final deferred root, and the concatenated kernel-procedure
+/// statement `aux_inputs` (program hash and the concatenated kernel-procedure
 /// digests). Then delegates to the lifted multi-AIR prover.
 #[instrument(target = "miden::vm::prove", level = "trace", name = "prove_stark", skip_all)]
 pub(crate) fn prove_stark<SC>(
@@ -119,8 +119,8 @@ pub(crate) fn prove_stark<SC>(
     chiplets_trace: RowMajorMatrix<Felt>,
     eidos_compression_trace: RowMajorMatrix<Felt>,
     and8_trace: RowMajorMatrix<Felt>,
-    public_values: &[Felt],
-    aux_inputs: &[Felt],
+    public_values: Vec<(usize, Vec<Felt>)>,
+    aux_inputs: Vec<Felt>,
 ) -> Result<Vec<u8>, ProvingError>
 where
     SC: StarkConfig<Felt, QuadFelt> + 'static,
@@ -130,14 +130,10 @@ where
     let mut challenger = config.challenger();
     observe_protocol_params(config.pcs(), &mut challenger);
 
-    // `air_inputs` are the public values read by the AIRs (stack i/o); `aux_inputs` are the
-    // statement inputs read during observation/boundary correction.
-    let statement = Statement::new(
-        MidenMultiAir::new(),
-        vec![(0, public_values.to_vec())],
-        aux_inputs.to_vec(),
-    )
-    .map_err(|e| ProvingError(e.to_string()))?;
+    // `air_inputs` are the public values read by the AIRs (stack I/O and deferred root);
+    // `aux_inputs` are the statement inputs read during observation/boundary correction.
+    let statement = Statement::new(MidenMultiAir::new(), public_values, aux_inputs)
+        .map_err(|e| ProvingError(e.to_string()))?;
     let prover_statement = ProverStatement::new(
         statement,
         vec![core_trace, chiplets_trace, eidos_compression_trace, and8_trace],

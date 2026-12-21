@@ -3,10 +3,10 @@
 use miden::core::stark::types
 
 # Protocol commitments under the native Eidos configuration.
-pub const RELATION_DIGEST_0 = 3944049037450585107
-pub const RELATION_DIGEST_1 = 6509283310715731584
-pub const RELATION_DIGEST_2 = 3272207253404545641
-pub const RELATION_DIGEST_3 = 8914097185422519457
+pub const RELATION_DIGEST_0 = 6476517119368505062
+pub const RELATION_DIGEST_1 = 3821099939883024102
+pub const RELATION_DIGEST_2 = 5594744084017937084
+pub const RELATION_DIGEST_3 = 5959753583715623061
 pub const AND8_PREPROCESSED_TRACE_COM_0 = 1070440981155119101
 pub const AND8_PREPROCESSED_TRACE_COM_1 = 2022626773377316756
 pub const AND8_PREPROCESSED_TRACE_COM_2 = 6941685244114430330
@@ -14,7 +14,7 @@ pub const AND8_PREPROCESSED_TRACE_COM_3 = 5172579525468662096
 
 # Security descriptor from miden_air::vm::security.
 pub const MAX_MESSAGE_WIDTH = 16
-pub const NUM_COMPOSED_CONSTRAINTS = 627
+pub const NUM_COMPOSED_CONSTRAINTS = 641
 pub const MAX_CONSTRAINT_DEGREE = 9
 pub const NUM_DEEP_TERMS = 274
 pub const LOOKUP_FRACTIONS_PER_ROW = 73
@@ -41,14 +41,14 @@ pub const QUOTIENT_ROW_DOUBLE_WORDS = 2
 pub const QUOTIENT_LMCS_INIT_CV = [13503953893947607809, 11912009168875159568, 11170449401267093504, 6620516959492505600]
 
 # VM ACE READ addresses derived from InputLayout.
-# Stack I/O: 32 public values in 64 base-field cells immediately before AUX_RAND_ELEM_PTR.
+# Stack I/O and deferred root: 36 public values in 72 base-field cells immediately before AUX_RAND_ELEM_PTR.
 # OOD frame: 1088 base felts; each current/next row has 272 scalar evaluations.
 # Query scratch row: 8 preprocessed + 184 main + 64 auxiliary + 16 quotient felts.
 # Auxiliary ACE inputs, in memory order (one slot = 2 base felts):
 #   10 shared STARK slots; 12 selectors for 4 AIRs;
 #   4 fold coefficients; 2 alignment slots.
 #   Total: 28 slots (56 base felts).
-pub const PUBLIC_INPUTS_PTR = 3225419712
+pub const PUBLIC_INPUTS_PTR = 3225419704
 pub const AUX_BUS_BOUNDARY_PTR = 3225420872
 pub const AUXILIARY_ACE_INPUTS_PTR = 3225420880
 pub const ACE_CIRCUIT_STREAM_PTR = 3225420936

@@ -295,7 +295,7 @@ impl Hasher {
         self.trace
             .append_controller_row(selectors, &state, digest, op_final, self.mrupdate_id);
 
-        self.record_compression_request(&state, CompressionOutput::Packed);
+        self.record_packed_compression(&state);
 
         compressed
     }
@@ -331,7 +331,7 @@ impl Hasher {
             self.mrupdate_id,
         );
 
-        self.record_compression_request(&input_state, CompressionOutput::Packed);
+        self.record_packed_compression(&input_state);
 
         compressed
     }
@@ -380,6 +380,11 @@ impl Hasher {
     // COMPRESSION DEDUPLICATION
     // --------------------------------------------------------------------------------------------
 
+    /// Registers a packed compression independently of controller address allocation.
+    pub(super) fn record_packed_compression(&mut self, state: &HasherState) {
+        self.record_compression_request(state, CompressionOutput::Packed);
+    }
+
     /// Records an Eidos compression request keyed by input state and output shape.
     fn record_compression_request(&mut self, state: &HasherState, output: CompressionOutput) {
         let key = CompressionRequestKey { state: state_to_key(state), output };
@@ -405,7 +410,7 @@ impl Hasher {
             self.trace.replay_ops_range(op_start..op_end, self.mrupdate_id);
 
         for input_state in input_states {
-            self.record_compression_request(&input_state, CompressionOutput::Packed);
+            self.record_packed_compression(&input_state);
         }
 
         let result = get_digest(&last_state);

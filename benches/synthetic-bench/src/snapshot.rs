@@ -63,6 +63,9 @@ pub struct TraceBreakdown {
     pub memory_rows: u64,
     /// Kernel ROM rows. Not driven independently by the synthetic suite.
     pub kernel_rom_rows: u64,
+    /// Older snapshots included logs in the controller and had no deferred section.
+    #[serde(default)]
+    pub deferred_rows: u64,
     /// ACE chiplet rows. Not driven independently by the synthetic suite.
     pub ace_rows: u64,
 }
@@ -119,19 +122,20 @@ impl TraceBreakdown {
             .checked_add(self.bitwise_rows)?
             .checked_add(self.memory_rows)?
             .checked_add(self.kernel_rom_rows)?
+            .checked_add(self.deferred_rows)?
             .checked_add(self.ace_rows)?
             .checked_add(1)
     }
 
-    /// Advisory memory-like rows: snapshot memory plus ACE and kernel ROM.
+    /// Advisory memory-like rows: snapshot memory plus chiplets without dedicated workloads.
     pub fn memory_target(&self) -> u64 {
-        self.memory_rows + self.kernel_rom_rows + self.ace_rows
+        self.memory_rows + self.substituted_rows()
     }
 
     /// Rows combined with memory in advisory reporting because this suite does not drive them
     /// independently.
     pub fn substituted_rows(&self) -> u64 {
-        self.kernel_rom_rows + self.ace_rows
+        self.kernel_rom_rows + self.ace_rows + self.deferred_rows
     }
 }
 
@@ -282,6 +286,7 @@ mod tests {
             bitwise_rows: 50,
             memory_rows: 300,
             kernel_rom_rows: 40,
+            deferred_rows: 0,
             ace_rows: 60,
         };
         let totals = TraceTotals {
@@ -326,12 +331,13 @@ mod tests {
     }
 
     #[test]
-    fn advisory_memory_target_includes_ace_and_kernel_rom() {
-        let (_, b) = sample_shape();
-        assert_eq!(b.memory_target(), 400);
-        assert_eq!(b.substituted_rows(), 100);
-        // 200 + 50 + 300 + 40 + 60 + 1 padding row = 651
-        assert_eq!(b.chiplets_sum(), 651);
+    fn advisory_memory_target_includes_ace_kernel_rom_and_deferred() {
+        let (_, mut b) = sample_shape();
+        b.deferred_rows = 7;
+        assert_eq!(b.memory_target(), 407);
+        assert_eq!(b.substituted_rows(), 107);
+        // 200 + 50 + 300 + 40 + 60 + 7 + 1 padding row = 658
+        assert_eq!(b.chiplets_sum(), 658);
     }
 
     #[test]

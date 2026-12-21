@@ -13,21 +13,23 @@
 //! Read the selector prefix from column zero. After the prefix, each section can use the
 //! remaining columns for its payload. The trace producer writes the prefixes in this order.
 //!
-//! | Section     | Prefix  |
-//! |-------------|---------|
-//! | Controller  | `0`     |
-//! | AEAD stream | `100`   |
-//! | Bitwise     | `101`   |
-//! | Memory      | `110`   |
-//! | ACE         | `1110`  |
-//! | Kernel ROM  | `11110` |
-//! | Padding     | `11111` |
+//! | Section        | Prefix    |
+//! |----------------|-----------|
+//! | Controller     | `0`       |
+//! | AEAD stream    | `100`     |
+//! | Bitwise        | `101`     |
+//! | Memory         | `110`     |
+//! | ACE            | `1110`    |
+//! | Kernel ROM     | `11110`   |
+//! | Deferred log   | `1111110` |
+//! | Deferred clear | `1111101` |
+//! | Padding        | `1111100` |
 //!
-//! A leading run of ones can only grow as the trace advances. This leaves the third bit free
-//! under the `10` prefix, where the AIR permits switching between AEAD and bitwise at complete
-//! AEAD cycle boundaries.
+//! The leading run of ones in the first five columns can only grow. Under `10`, AEAD and
+//! bitwise may switch at complete AEAD cycle boundaries. Under `11111`, logs and clears
+//! may alternate until padding begins.
 //!
-//! The final row has prefix `11111`, so every chiplet's current-row activity is zero
+//! The final row has prefix `1111100`, so every chiplet's current-row activity is zero
 //! on the last row. Gates that include current-row activity therefore vanish there. Next-row
 //! activity is raw membership and can be nonzero on the cyclic last-to-first opening.
 
@@ -73,6 +75,10 @@ pub struct ChipletSelectors<E> {
     /// 1 when the next row starts ACE, including when preceding sections are empty.
     /// Evaluated on the row immediately before the ACE section.
     pub ace_entry_next: E,
+    /// Transition into the deferred section, including an empty section.
+    pub deferred_entry_next: E,
+    /// 1 on deferred clear and padding rows, where the root must be zero.
+    pub deferred_zero_root: E,
 }
 
 // SINGLE-ROW CHIPLET ACTIVITY
@@ -98,12 +104,21 @@ pub struct ChipletActiveFlags<E> {
     pub ace: E,
     /// Kernel ROM rows.
     pub kernel_rom: E,
+    /// Deferred log rows.
+    pub deferred_log: E,
+    /// Deferred clear rows.
+    pub deferred_clear: E,
 }
 
 impl<E> ChipletActiveFlags<E>
 where
     E: PrimeCharacteristicRing + Clone,
 {
+    /// Both the operation lookup and the clock checks run on every log or clear.
+    pub(in crate::vm::constraints) fn deferred(&self) -> E {
+        self.deferred_log.clone() + self.deferred_clear.clone()
+    }
+
     /// Builds the polynomial chiplet membership expressions from a typed shared row.
     pub fn from_chiplet_cols<V>(local: &ChipletCols<V>) -> Self
     where
@@ -131,7 +146,9 @@ where
             bitwise,
             memory: s01 - s012.clone(),
             ace: s012 - s0123.clone(),
-            kernel_rom: s0123 - s01234,
+            kernel_rom: s0123 - s01234.clone(),
+            deferred_log: s01234.clone() * local.deferred_cols().is_log,
+            deferred_clear: s01234 * local.deferred_cols().is_clear,
         }
     }
 }
@@ -149,6 +166,8 @@ impl ChipletActiveFlags<bool> {
         let bitwise_region = non_controller && s1 == Felt::ZERO;
         let memory_prefix = non_controller && s1 == Felt::ONE;
         let ace_prefix = memory_prefix && s2 == Felt::ONE;
+        let kernel_prefix = ace_prefix && s3 == Felt::ONE;
+        let deferred_prefix = kernel_prefix && s4 == Felt::ONE;
 
         Self {
             controller: s0 == Felt::ZERO,
@@ -156,7 +175,9 @@ impl ChipletActiveFlags<bool> {
             bitwise: bitwise_region && s2 == Felt::ONE,
             memory: memory_prefix && s2 == Felt::ZERO,
             ace: ace_prefix && s3 == Felt::ZERO,
-            kernel_rom: ace_prefix && s3 == Felt::ONE && s4 == Felt::ZERO,
+            kernel_rom: kernel_prefix && s4 == Felt::ZERO,
+            deferred_log: deferred_prefix && local.deferred_cols().is_log == Felt::ONE,
+            deferred_clear: deferred_prefix && local.deferred_cols().is_clear == Felt::ONE,
         }
     }
 }
@@ -196,25 +217,33 @@ where
     builder.when(s012.clone()).assert_bool(s3.clone());
     builder.when(s0123.clone()).assert_bool(s4.clone());
 
-    // Once the trace reaches an all-ones prefix, subsequent rows retain it. This leaves s2
-    // free to distinguish AEAD and bitwise under `10`.
-    {
-        let builder = &mut builder.when_transition();
-        builder.when(s0.clone()).assert_one(s0_next.clone());
-        builder.when(s01.clone()).assert_one(s1_next.clone());
-        builder.when(s012.clone()).assert_one(s2_next.clone());
-        builder.when(s0123).assert_one(s3_next.clone());
-        builder.when(s01234).assert_one(s4_next);
-    }
+    // The last two flags form a one-hot operation selector, with 00 reserved for padding.
+    let deferred = local.deferred_cols();
+    let deferred_next = next.deferred_cols();
+    let mut deferred_region = builder.when(s01234.clone());
+    deferred_region.assert_bools([deferred.is_log, deferred.is_clear]);
+    deferred_region.assert_zero(deferred.is_log * deferred.is_clear);
+    let padding = s01234.clone() * (AB::Expr::ONE - deferred.is_log - deferred.is_clear);
+    let deferred_prefix_next =
+        s0_next.clone() * s1_next.clone() * s2_next.clone() * s3_next.clone() * s4_next.clone();
+
+    // Each prefix persists once reached. On padding both operation flags must stay zero.
+    builder.when_transition().assert_zeros([
+        s0.clone() * (s0_next.clone() - AB::Expr::ONE),
+        s01.clone() * (s1_next.clone() - AB::Expr::ONE),
+        s012.clone() * (s2_next.clone() - AB::Expr::ONE),
+        s0123 * (s3_next.clone() - AB::Expr::ONE),
+        s01234.clone() * (s4_next - AB::Expr::ONE),
+        padding * (deferred_next.is_log + deferred_next.is_clear),
+    ]);
 
     // Padding on the last row makes all current-row chiplet activity vanish.
     {
-        let builder = &mut builder.when_last_row();
-        builder.assert_one(s0.clone());
-        builder.assert_one(s1);
-        builder.assert_one(s2);
-        builder.assert_one(s3);
-        builder.assert_one(s4);
+        let mut last = builder.when_last_row();
+        for bit in [s0.clone(), s1, s2, s3, s4] {
+            last.assert_one(bit);
+        }
+        last.assert_zeros([deferred.is_log, deferred.is_clear]);
     }
 
     let not_s2_next = s2_next.not();
@@ -242,6 +271,11 @@ where
     let current_row_before_ace = AB::Expr::ONE - s012.clone();
     let ace_entry_next = next_row_is_ace * current_row_before_ace;
 
+    let deferred_zero_root = s01234.clone() - active.deferred_log;
+    // The shared prefix rises once, even if the first deferred row is padding. Exclude the
+    // cyclic opening where the prefix drops back to zero.
+    let deferred_entry_next = is_transition_flag.clone() * (deferred_prefix_next - s01234);
+
     // A stable prefix and a zero in the next split bit imply both rows are in the same section.
     let memory_transition = is_transition_flag.clone() * s01 * not_s2_next;
     let ace_transition = is_transition_flag * s012 * not_s3_next;
@@ -261,5 +295,7 @@ where
         ace_transition,
         ace_last,
         ace_entry_next,
+        deferred_entry_next,
+        deferred_zero_root,
     }
 }

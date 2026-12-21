@@ -10,6 +10,7 @@
 
 #### Changes
 
+- [BREAKING] The VM now proves the execution order of deferred logs and clears in a dedicated chiplet. Both opcodes return the new accumulator on top of the stack, so `clear_deferred` replaces the supplied root with the zero word. The final deferred root is part of the Chiplets public inputs. Regenerate VM proofs and re-record execution witnesses for wire version 3.
 - [BREAKING] Replaced Miette with local diagnostic types in `miden-utils-diagnostics`. Use the existing Miden `Report` re-export, implement `Diagnostic` for custom error metadata, and use `diagnostic!` for messages with labels. The renderer emits plain text ([#4246](https://github.com/0xMiden/miden-vm/pull/4246)).
 - Consolidated Word conversion, Word ordering and String/Arc serialization tests using Proptest ([#4252](https://github.com/0xMiden/miden-vm/pull/4252)).
 

@@ -1,7 +1,7 @@
 //! Hasher-chiplet bus tests.
 //!
 //! For each of the main hasher scenarios (SPAN/END control block, RESPAN, SPLIT merge, COMPRESS,
-//! LOGDEFERRED, MPVERIFY, MRUPDATE) the test registers the decoder-side `remove` requests and
+//! MPVERIFY, MRUPDATE) the test registers the decoder-side `remove` requests and
 //! the chiplet-side `add` responses it expects to see, then lets
 //! [`InteractionLog::assert_contains`] confirm every one of them fires somewhere in the trace.
 //!
@@ -20,24 +20,17 @@ use alloc::vec::Vec;
 use miden_air_definitions::vm::{
     ControllerCols,
     logup::{HasherMsg, SiblingBit, SiblingMsg},
-    trace::{
-        MainTrace,
-        chiplets::hasher::CONTROLLER_ROWS_PER_HASHER_OP_FELT,
-        log_deferred::{
-            HELPER_ADDR_IDX, HELPER_STATE_PREV_RANGE, STACK_STATE_NEW_RANGE, STACK_STMNT_RANGE,
-        },
-    },
+    trace::{MainTrace, chiplets::hasher::CONTROLLER_ROWS_PER_HASHER_OP_FELT},
 };
 use miden_core::{
     Felt, ONE, Word, ZERO,
     chiplets::eidos_compression,
     crypto::merkle::{MerkleStore, MerkleTree, NodeIndex},
-    deferred::DEFERRED_AND_INIT_CV,
     mast::{BasicBlockNodeBuilder, MastForest, SplitNodeBuilder},
     operations::{Operation, opcodes},
     program::Program,
 };
-use miden_utils_testing::{stack, stack_inputs_from_ints};
+use miden_utils_testing::stack_inputs_from_ints;
 use rstest::rstest;
 
 use super::super::{
@@ -327,86 +320,6 @@ fn compress_hasher_bus() {
     assert_eq!(request_count, 2, "COMPRESS: expected 2 removes (init + return)");
     assert_eq!(hash_init_count, 1, "COMPRESS: expected 1 COMPRESS-paired hash-init response");
     assert_eq!(return_count, 1, "COMPRESS: expected 1 COMPRESS-paired return");
-    log.assert_contains(&exp);
-}
-
-#[test]
-fn logdeferred_hasher_bus() {
-    let program = single_block_program(vec![Operation::LogDeferred]);
-    let stack_inputs = stack![0, 0, 0, 0, 0, 0, 0, 0];
-    let trace = build_trace_from_program(&program, &stack_inputs);
-    let log = InteractionLog::new(&trace);
-    let main = trace.main_trace();
-
-    let mut exp = Expectations::new(&log);
-    let mut request_count = 0usize;
-    let mut logdeferred_addr: Option<Felt> = None;
-    for row in 0..main.core_height() {
-        let idx = RowIndex::from(row);
-        let op = main.get_op_code(idx).as_canonical_u64();
-        if op != opcodes::LOGDEFERRED as u64 {
-            continue;
-        }
-
-        let next = RowIndex::from(row + 1);
-        let log_addr = main.helper_register(HELPER_ADDR_IDX, idx);
-        logdeferred_addr = Some(log_addr);
-
-        let cv = DEFERRED_AND_INIT_CV;
-
-        // Input: [STATE_PREV, STMNT, CV] — 4 helpers + 4 stack lanes + AND init CV.
-        let input_state: [Felt; 12] = core::array::from_fn(|i| {
-            if i < 4 {
-                main.helper_register(HELPER_STATE_PREV_RANGE.start + i, idx)
-            } else if i < 8 {
-                main.stack_element(STACK_STMNT_RANGE.start + (i - 4), idx)
-            } else {
-                cv[i - 8]
-            }
-        });
-
-        let state_new: [Felt; 4] =
-            core::array::from_fn(|i| main.stack_element(STACK_STATE_NEW_RANGE.start + i, next));
-
-        exp.remove(row, &HasherMsg::linear_hash_init(log_addr, input_state));
-        exp.remove(
-            row,
-            &HasherMsg::return_hash(log_addr + CONTROLLER_ROWS_PER_HASHER_OP_FELT - ONE, state_new),
-        );
-        request_count += 2;
-    }
-    let log_addr = logdeferred_addr.expect("program should contain a LOGDEFERRED row");
-    let log_return_addr = log_addr + CONTROLLER_ROWS_PER_HASHER_OP_FELT - ONE;
-
-    let mut hash_init_count = 0usize;
-    let mut return_count = 0usize;
-    for (idx, kind) in hasher_response_rows(main) {
-        let ctrl = main.chiplet_cols(idx).controller_cols();
-        let addr = ctrl.addr;
-        match kind {
-            HasherResponseKind::LinearHashInit => {
-                exp.add(usize::from(idx), &HasherMsg::linear_hash_init(addr, ctrl.state));
-                if addr == log_addr {
-                    hash_init_count += 1;
-                }
-            },
-            HasherResponseKind::ReturnHash => {
-                let digest = return_digest_from_controller_row(ctrl);
-                exp.add(usize::from(idx), &HasherMsg::return_hash(addr, digest));
-                if addr == log_return_addr {
-                    return_count += 1;
-                }
-            },
-            _ => {},
-        }
-    }
-
-    assert_eq!(request_count, 2, "LOGDEFERRED: expected 2 removes (init + return)");
-    assert_eq!(
-        hash_init_count, 1,
-        "LOGDEFERRED: expected 1 LOGDEFERRED-paired hash-init response"
-    );
-    assert_eq!(return_count, 1, "LOGDEFERRED: expected 1 LOGDEFERRED-paired return");
     log.assert_contains(&exp);
 }
 

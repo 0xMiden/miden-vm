@@ -32,7 +32,7 @@
 //!
 //! ## Hasher compression link (`BusId::HasherCompressionLink`)
 //!
-//! Binds hasher controller rows to the standalone Eidos compression AIR. Without this
+//! Binds controller and deferred log rows to the standalone Eidos compression AIR. Without this
 //! bus a malicious prover could pair any controller `(state_in, state_out)` with any compression
 //! execution (or skip the cycle entirely). The controller side emits one interaction per
 //! compression row:
@@ -42,10 +42,12 @@
 //! - **Merkle compression** (`controller_active * ctrl.merkle_or_padding * ctrl.s0`, multiplicity
 //!   `+1`): `[block(8), fixed_merkle_cv(4), cv_out(4)]`.
 //!
+//! Deferred log rows bypass the controller and send one direct compression link with
+//! `[previous_root, statement, DEFERRED_AND_INIT_CV, root]`.
 //! The Eidos compression AIR emits the matching receive on the final footer row of the
 //! standalone block.
 //!
-//! The compression-link gate has degree `(5, 6)`, below the ACE batch's `(8, 7)`.
+//! The controller link has degree `(5, 6)` and the direct deferred link has degree `(6, 7)`.
 //! Merging into the same group therefore leaves the column's transition at `(8, 7)`.
 //!
 //! AEAD stream output and request interactions are defined in
@@ -56,7 +58,7 @@ use core::{array, borrow::Borrow};
 
 use miden_stark::lookup::{Deg, LookupBatch, LookupColumn, LookupGroup};
 
-use super::super::operations::{aead_stream, merkle};
+use super::super::operations::{aead_stream, deferred, merkle};
 use crate::vm::constraints::{
     chiplets::columns::PeriodicCols,
     lookup::{
@@ -72,7 +74,7 @@ use crate::vm::constraints::{
 /// exclusive, so on any given row only one of:
 /// - **ACE wiring batch** on ACE rows: 3 fractions (wire_0 / wire_1 / wire_2 push unconditionally
 ///   when the outer `ace_flag` fires).
-/// - **Hasher compression link** on controller rows: 1 fraction.
+/// - **Hasher compression link** on controller or deferred log rows: 1 fraction.
 /// - **AEAD stream** rows: at most 2 fractions.
 ///
 /// Per-row max is therefore `max(3, 1, 2) = 3`.
@@ -191,6 +193,8 @@ pub(in crate::vm::constraints::lookup) fn emit_v_wiring<LB>(
                         },
                         Deg { v: 5, u: 6 },
                     );
+
+                    deferred::emit_compression::<LB, _>(g, ctx);
 
                     merkle::emit_compression::<LB, _>(g, ctx);
 

@@ -149,6 +149,7 @@ fn rows_past_chiplets_height_are_not_classified_as_chiplets() {
             ("memory", main.is_memory_row(idx)),
             ("ACE", main.is_ace_row(idx)),
             ("kernel ROM", main.is_kernel_row(idx)),
+            ("deferred", main.is_deferred_row(idx)),
         ] {
             assert!(!is_active, "row {row} (past chiplets height) classified as {chiplet}");
         }

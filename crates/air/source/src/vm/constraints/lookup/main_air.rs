@@ -5,8 +5,8 @@
 //! [`MainBusContext`] that carries the two-row window plus a shared [`OpFlags`] instance.
 //!
 //! Columns (in emission order):
-//! - block-stack table + u32 and Merkle-depth range checks + log-deferred capacity + range-table
-//!   response (merged — see [`super::buses::block_stack_and_range_logcap`]).
+//! - block-stack table + u32 and Merkle-depth range checks (merged — see
+//!   [`super::buses::block_stack_and_range`]).
 //! - block-hash queue + op-group table.
 //! - chiplet requests from the decoder + U32DIV remainder-bound range checks.
 //! - stack overflow table.
@@ -28,7 +28,7 @@ use super::{
     buses::{
         LookupOpFlags,
         block_hash_and_op_group::{self, emit_block_hash_and_op_group},
-        block_stack_and_range_logcap::{self, emit_block_stack_and_range_logcap},
+        block_stack_and_range::{self, emit_block_stack_and_range},
         chiplet_requests::{self, emit_chiplet_requests},
         stack_overflow::{self, emit_stack_overflow},
     },
@@ -108,7 +108,7 @@ where
 /// LogUp lookup argument over the main trace.
 ///
 /// Zero-sized. Emits four permutation columns: the first packs block-stack + u32 and Merkle-depth
-/// range checks + log-deferred capacity + range-table response; the second unions block-hash queue
+/// range checks; the second unions block-hash queue
 /// and op-group table; the third hosts the decoder's chiplet requests and U32DIV remainder-bound
 /// range checks; the fourth hosts the stack overflow table. The chiplet-trace half of the argument
 /// lives in [`super::chiplet_air::ChipletLookupAir`].
@@ -117,7 +117,7 @@ pub(crate) struct MainLookupAir;
 
 /// Per-column fraction stride, in emission order (see [`MainLookupAir`] docs).
 pub(crate) const MAIN_COLUMN_SHAPE: [usize; 4] = [
-    block_stack_and_range_logcap::MAX_INTERACTIONS_PER_ROW,
+    block_stack_and_range::MAX_INTERACTIONS_PER_ROW,
     block_hash_and_op_group::MAX_INTERACTIONS_PER_ROW,
     chiplet_requests::MAX_INTERACTIONS_PER_ROW,
     stack_overflow::MAX_INTERACTIONS_PER_ROW,
@@ -138,7 +138,7 @@ where
 
     fn num_bus_ids(&self) -> usize {
         // Main-trace emitters touch `BusId::{BlockStackTable, BlockHashTable, OpGroupTable,
-        // RangeCheck, LogDeferredRoot}` plus the buses used by the shared chiplet-requests column.
+        // RangeCheck}` plus the buses used by the shared chiplet-requests column.
         // The adapter's bus-prefix table is shared across every LookupAir it runs, so
         // returning `BusId::COUNT` (the total bus-type count) is the safe upper bound.
         BusId::COUNT
@@ -158,7 +158,7 @@ where
 
         let ctx = MainBusContext::new(&*builder, local, next);
 
-        emit_block_stack_and_range_logcap::<LB>(builder, &ctx);
+        emit_block_stack_and_range::<LB>(builder, &ctx);
         emit_block_hash_and_op_group::<LB>(builder, &ctx);
         emit_chiplet_requests::<LB>(builder, &ctx);
         emit_stack_overflow::<LB>(builder, &ctx);

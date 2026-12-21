@@ -628,18 +628,7 @@ mod tests {
     use miden_core::mast::DynNodeBuilder;
 
     use super::*;
-    use crate::{
-        ContextId,
-        trace::{
-            parallel::CORE_TRACE_WIDTH,
-            trace_state::{
-                AdviceReplay, ExecutionContextReplay, HasherResponseReplay,
-                MastForestResolutionReplay, MemoryReadsReplay, StackOverflowReplay, StackState,
-                SystemState,
-            },
-            utils::RowMajorTraceWriter,
-        },
-    };
+    use crate::trace::{parallel::CORE_TRACE_WIDTH, utils::RowMajorTraceWriter};
 
     /// Ensures that `get_execution_context_for_dyncall()` correctly populates the
     /// `parent_next_overflow_addr` field of the execution context info when the stack is at
@@ -666,36 +655,16 @@ mod tests {
 
         let continuation = Continuation::StartNode(dyncall_node_id);
 
-        // Create a stack of depth 16 (and hence `last_overflow_addr == ZERO`).
-        let stack = StackState::new([ZERO; MIN_STACK_DEPTH], MIN_STACK_DEPTH, ZERO);
-
-        // Place an entry in the overflow replay queue that corresponds to a future pop (once the
-        // stack will have grown beyond the minimum depth).
-        let overflow_addr_of_future_pop = Felt::new_unchecked(42);
-        let mut stack_overflow_replay = StackOverflowReplay::new();
-        stack_overflow_replay
-            .record_pop_overflow(Felt::new_unchecked(99), overflow_addr_of_future_pop);
-
-        let system = SystemState {
-            clk: 0u32.into(),
-            ctx: ContextId::root(),
-            fn_hash: Word::default(),
-            deferred_root: Word::default(),
+        // At minimum depth a future overflow pop must not affect the current context.
+        let mut processor = ReplayProcessor {
+            mast_forest_store: vec![forest.clone()],
+            max_stack_depth: crate::ExecutionOptions::DEFAULT_MAX_STACK_DEPTH,
+            ..ReplayProcessor::for_test()
         };
-
-        let processor = ReplayProcessor::new(
-            system,
-            stack,
-            stack_overflow_replay,
-            ExecutionContextReplay::default(),
-            AdviceReplay::default(),
-            MemoryReadsReplay::default(),
-            HasherResponseReplay::default(),
-            MastForestResolutionReplay::default(),
-            vec![forest.clone()],
-            crate::ExecutionOptions::DEFAULT_MAX_STACK_DEPTH,
-            1u32.into(),
-        );
+        let overflow_addr_of_future_pop = Felt::new_unchecked(42);
+        processor
+            .stack_overflow_replay
+            .record_pop_overflow(Felt::new_unchecked(99), overflow_addr_of_future_pop);
 
         let mut buffer = vec![ZERO; CORE_TRACE_WIDTH];
         let writer = RowMajorTraceWriter::new(&mut buffer, CORE_TRACE_WIDTH);

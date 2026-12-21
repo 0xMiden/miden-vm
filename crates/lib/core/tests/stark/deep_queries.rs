@@ -130,8 +130,7 @@ pub(super) fn check_vm_queries(source: &str) {
         proof.vm().precompile_root,
     );
     let (public_values, aux_inputs) = public_inputs.to_air_inputs();
-    let statement =
-        Statement::new(MidenMultiAir::new(), vec![(0, public_values)], aux_inputs).unwrap();
+    let statement = Statement::new(MidenMultiAir::new(), public_values, aux_inputs).unwrap();
     let config = eidos_config(config::pcs_params(), config::RELATION_DIGEST);
     let expected = native_queries(
         proof.vm().proof.bytes(),

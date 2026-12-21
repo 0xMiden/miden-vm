@@ -1,5 +1,5 @@
 use miden_air_definitions::vm::trace::{RowIndex, chiplets::hasher::HasherState};
-use miden_core::deferred::{Digest, PrecompileError};
+use miden_core::deferred::Digest;
 
 use crate::{
     ContextId, Felt, MemoryError, ProcessorError, Word, advice::AdviceError,
@@ -76,18 +76,14 @@ pub(crate) trait SystemInterface {
     // Increments the clock by 1.
     fn increment_clock(&mut self);
 
-    /// Logs a verified deferred statement digest and advances the deferred root.
-    fn log_deferred_statement(
-        &mut self,
-        statement_digest: Digest,
-        expected_new_root: Word,
-    ) -> Result<(), PrecompileError>;
+    /// Validates a statement, advances the deferred root and returns its new value.
+    fn log_deferred_statement(&mut self, statement_digest: Digest) -> Result<Word, ProcessorError>;
 
     /// Clears the deferred root only if it matches `expected_previous_root`.
     ///
     /// The operation must check the root context before calling this method. A mismatch leaves
     /// the deferred state unchanged.
-    fn clear_deferred(&mut self, expected_previous_root: Word) -> Result<(), PrecompileError>;
+    fn clear_deferred(&mut self, expected_previous_root: Word) -> Result<(), ProcessorError>;
 
     // CALL STATE
     // --------------------------------------------------------------------------------------------

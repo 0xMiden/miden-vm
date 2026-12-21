@@ -3,21 +3,17 @@ use miden_core::deferred::{DeferredError, PrecompileError, TRUE_DIGEST};
 use super::*;
 
 #[test]
-fn clear_deferred_in_kernel_preserves_stack() {
+fn clear_deferred_in_kernel_zeroes_only_the_top_word() {
     // Production epilogues must recursively verify the stack root before clearing it.
     let test = build_test!(
         "proc worker syscall.epilogue end
          begin
             push.1.2.3.4 padw log_deferred call.worker
-            dropw push.1.2.3.4 assert_eqw
+            padw assert_eqw
+            push.1.2.3.4 assert_eqw
          end"
     )
-    .with_kernel(
-        "pub proc epilogue
-            adv.push_deferred_root clear_deferred
-            dupw dupw adv_loadw assert_eqw
-        end",
-    );
+    .with_kernel("pub proc epilogue clear_deferred end");
     let (output, _) = test.execute_for_output().unwrap();
     assert_eq!(output.precompile_root(), TRUE_DIGEST);
     assert_eq!(output.stack.get_num_elements(16), &[ZERO; 16]);

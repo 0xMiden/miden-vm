@@ -533,7 +533,7 @@ fn render_vm_parameters(
     writeln!(output, "\n# VM ACE READ addresses derived from InputLayout.").unwrap();
     writeln!(
         output,
-        "# Stack I/O: {} public values in {} base-field cells immediately before AUX_RAND_ELEM_PTR.",
+        "# Stack I/O and deferred root: {} public values in {} base-field cells immediately before AUX_RAND_ELEM_PTR.",
         geometry.num_public_values,
         geometry.num_public_values * EXT_DEGREE,
     )

@@ -45,7 +45,7 @@ pub mod public_inputs
 const LOOKUP_POW_BITS = 0
 
 # Number of fixed boundary lookup fractions.
-const FIXED_LOOKUP_ERROR_TERMS = 3
+const FIXED_LOOKUP_ERROR_TERMS = 1
 
 # Bounds on an AIR log trace height, matching `assert_shape_log`. They reject invalid relation
 # shapes before a security descriptor is constructed and keep its fixed-point arithmetic in the
@@ -220,7 +220,7 @@ end
 #! checks the kernel-ROM boundary against this list.
 #!
 #! The returned deferred root is bound by the verified statement. The caller must settle it or
-#! include it in its own statement. `D == TRUE_DIGEST` means no deferred statements were logged.
+#! include it in its own statement. `D == TRUE_DIGEST` means no deferred statements remain.
 #!
 #! Verification runs in an isolated execution context, preserving caller memory and stack elements
 #! below the claim commitment.

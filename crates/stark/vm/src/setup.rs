@@ -22,7 +22,7 @@ pub mod config {
         use alloc::vec;
 
         use miden_air::vm::{MidenMultiAir, config};
-        use miden_air_definitions::vm::NUM_PUBLIC_VALUES;
+        use miden_air_definitions::vm::{NUM_CHIPLETS_PUBLIC_VALUES, NUM_CORE_PUBLIC_VALUES};
         use miden_core::{Felt, field::QuadFelt};
         use miden_stark::{
             Preprocessed, StarkConfig,
@@ -40,7 +40,10 @@ pub mod config {
         ) -> <SC::Lmcs as Lmcs>::Commitment {
             let statement = Statement::<Felt, QuadFelt, MidenMultiAir>::new(
                 MidenMultiAir::new(),
-                vec![(0, vec![Felt::ZERO; NUM_PUBLIC_VALUES])],
+                vec![
+                    (0, vec![Felt::ZERO; NUM_CORE_PUBLIC_VALUES]),
+                    (1, vec![Felt::ZERO; NUM_CHIPLETS_PUBLIC_VALUES]),
+                ],
                 vec![],
             )
             .expect("canonical VM statement");

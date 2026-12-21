@@ -1,6 +1,6 @@
 //! Hash-kernel virtual table bus.
 //!
-//! Combines five row-disjoint interaction families on a single LogUp column:
+//! Combines six row-disjoint interaction families on a single LogUp column:
 //!
 //! 1. **Sibling table** (`BusId::SiblingTable`) - Merkle update siblings on controller rows; see
 //!    [`super::super::operations::merkle`].
@@ -16,6 +16,8 @@
 //!    `w0`, `w1`, and `4·w1`. Together these enforce `d0, d1, w0, w1 ∈ [0, 2^16)` plus `w1 ∈ [0,
 //!    2^14)` (via the `4·w1` check), which bounds `word_addr = 4·(w0 + 2^16·w1)` to the 32-bit
 //!    memory address space.
+//! 6. **Deferred clock gaps** (`BusId::RangeCheck`) - two removes bind the high limb and the low
+//!    limb derived from the clocks of consecutive rows.
 //!
 //! Per-chiplet gating flows through [`ChipletBusContext::chiplet_active`]: the controller
 //! gate is `chiplet_active.controller`, the ACE row gate is `chiplet_active.ace`, stream rows
@@ -30,7 +32,7 @@ use core::borrow::Borrow;
 use miden_core::field::PrimeCharacteristicRing;
 use miden_stark::lookup::{Deg, LookupBatch, LookupColumn, LookupGroup};
 
-use super::super::operations::{aead_stream, merkle};
+use super::super::operations::{aead_stream, deferred, merkle};
 use crate::vm::{
     constraints::{
         chiplets::columns::PeriodicCols,
@@ -45,7 +47,7 @@ use crate::vm::{
 
 /// Upper bound on fractions this emitter pushes into its column per row.
 ///
-/// Five row-type-disjoint interaction sets, mutually exclusive via chiplet active flags:
+/// Six row-type-disjoint interaction sets, mutually exclusive via chiplet active flags:
 /// - **Sibling-table** on hasher controller rows (`chiplet_active.controller`): the MV/MU split is
 ///   mutually exclusive (`s2` vs `1-s2`) and the direction bit cuts within each side, so at most
 ///   one of the four fires per row -> 1 fraction.
@@ -55,12 +57,13 @@ use crate::vm::{
 ///   and 7, so this contributes at most 1 fraction per row.
 /// - **Normal bitwise AND8 checks** on normal bitwise rows: a 4-remove batch fires once per one-row
 ///   bitwise operation -> 4 fractions.
+/// - **Deferred clock gaps** use two 16-bit range checks.
 /// - **Memory-side range checks** on memory rows (`chiplet_active.memory`): a 5-remove batch (`d0`,
 ///   `d1`, `w0`, `w1`, `4 * w1`) fires unconditionally when the outer batch flag is active -> 5
 ///   fractions.
 ///
 /// Row-type disjointness means only one set fires per row, so the per-row max is
-/// `max(1, 1, 1, 4, 5) = 5`.
+/// `max(1, 1, 1, 4, 2, 5) = 5`.
 pub(in crate::vm::constraints::lookup) const MAX_INTERACTIONS_PER_ROW: usize = 5;
 
 /// Emit the hash-kernel virtual table bus.
@@ -178,6 +181,8 @@ pub(in crate::vm::constraints::lookup) fn emit_hash_kernel_table<LB>(
                         },
                         Deg { v: 5, u: 6 },
                     );
+
+                    deferred::emit_clock_checks::<LB, _>(g, ctx);
 
                     // --- MEMORY-SIDE RANGE CHECKS (BusId::RangeCheck) ---
                     // Five removes per memory-active row:

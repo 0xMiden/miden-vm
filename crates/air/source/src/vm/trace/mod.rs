@@ -26,40 +26,6 @@ pub const DECODER_TRACE_WIDTH: usize = 23;
 
 pub const STACK_TRACE_WIDTH: usize = 19;
 
-pub mod log_deferred {
-    use core::ops::Range;
-
-    use miden_core::chiplets::hasher::BLOCK_LO_RANGE;
-
-    use super::chiplets::hasher::CV_LEN;
-
-    // HELPER REGISTER LAYOUT
-    // --------------------------------------------------------------------------------------------
-
-    /// Decoder helper register index where the hasher address is stored for `log_deferred`.
-    pub const HELPER_ADDR_IDX: usize = 0;
-    /// Range covering the four helper registers holding `STATE_PREV`.
-    pub const HELPER_STATE_PREV_RANGE: Range<usize> = Range {
-        start: HELPER_ADDR_IDX + 1,
-        end: HELPER_ADDR_IDX + 1 + CV_LEN,
-    };
-
-    // STACK LAYOUT (TOP OF STACK)
-    // --------------------------------------------------------------------------------------------
-    //
-    // The opcode reads STMNT from `stack[0..4]` and replaces it with the new transcript state.
-    //
-    //   Input  (current row): `[STMNT, ...]`
-    //     - stack[0..4] = STMNT, the per-call statement word.
-    //   Output (next row):    `[STATE_NEW, ...]`
-    //     - stack[0..4] = STATE_NEW.
-
-    /// Stack range containing the precomputed statement word on opcode entry.
-    pub const STACK_STMNT_RANGE: Range<usize> = BLOCK_LO_RANGE;
-    /// Stack range that receives the new transcript state on opcode exit.
-    pub const STACK_STATE_NEW_RANGE: Range<usize> = BLOCK_LO_RANGE;
-}
-
 // Chiplets trace: 24 shared cells, interpreted through each chiplet's row overlay.
 // Controller rows occupy column 0 for the top-level selector and columns 1..24 for their payload.
 pub const CHIPLETS_WIDTH: usize = 24;

@@ -117,12 +117,12 @@ fn test_clear_deferred_prove_verify() {
         "begin
             padw log_deferred dropw
             adv.push_deferred_root padw adv_loadw
-            clear_deferred dropw
+            clear_deferred padw assert_eqw
         end",
         HashFunction::Eidos,
         "Eidos",
         false,
-        false,
+        true,
     );
 }
 

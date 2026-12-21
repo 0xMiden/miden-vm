@@ -590,6 +590,39 @@ impl Deserializable for StackOverflowReplay {
     }
 }
 
+impl Serializable for DeferredEvent {
+    fn write_into<W: ByteWriter>(&self, target: &mut W) {
+        match self {
+            Self::Log { clk, statement, root } => {
+                target.write_u8(0);
+                clk.write_into(target);
+                statement.write_into(target);
+                root.write_into(target);
+            },
+            Self::Clear { clk } => {
+                target.write_u8(1);
+                clk.write_into(target);
+            },
+        }
+    }
+}
+
+impl Deserializable for DeferredEvent {
+    fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
+        match source.read_u8()? {
+            0 => Ok(Self::Log {
+                clk: RowIndex::read_from(source)?,
+                statement: Word::read_from(source)?,
+                root: Word::read_from(source)?,
+            }),
+            1 => Ok(Self::Clear { clk: RowIndex::read_from(source)? }),
+            tag => {
+                Err(DeserializationError::InvalidValue(format!("invalid deferred event tag {tag}")))
+            },
+        }
+    }
+}
+
 impl Serializable for ExecutionReplay {
     fn write_into<W: ByteWriter>(&self, target: &mut W) {
         self.block_stack.write_into(target);
@@ -598,6 +631,7 @@ impl Serializable for ExecutionReplay {
         self.memory_reads.write_into(target);
         self.advice.write_into(target);
         self.hasher.write_into(target);
+        self.deferred.write_into(target);
         self.block_address.write_into(target);
         self.mast_forest_resolution.write_into(target);
     }
@@ -612,6 +646,7 @@ impl Deserializable for ExecutionReplay {
             memory_reads: MemoryReadsReplay::read_from(source)?,
             advice: AdviceReplay::read_from(source)?,
             hasher: HasherResponseReplay::read_from(source)?,
+            deferred: VecDeque::read_from(source)?,
             block_address: BlockAddressReplay::read_from(source)?,
             mast_forest_resolution: MastForestResolutionReplay::read_from(source)?,
         })

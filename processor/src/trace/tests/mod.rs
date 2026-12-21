@@ -181,16 +181,16 @@ fn clear_deferred_replays_across_fragments_and_retains_new_obligations() {
 
     use crate::ExecutionWitness;
 
-    // Read the logged root after one fragment boundary, then read the cleared root after another.
+    // Save the logged root for reuse, then compare the returned zero word with the
+    // accumulator read from advice across a fragment boundary.
     let source = alloc::format!(
         "begin
             log_deferred dropw
             repeat.{TEST_TRACE_FRAGMENT_SIZE} nop end
-            adv.push_deferred_root adv_loadw
+            adv.push_deferred_root adv_loadw dupw
             clear_deferred
             repeat.{TEST_TRACE_FRAGMENT_SIZE} nop end
-            adv.push_deferred_root padw adv_loadw
-            assertz assertz assertz assertz
+            adv.push_deferred_root padw adv_loadw assert_eqw
             log_deferred
         end"
     );
@@ -215,6 +215,5 @@ fn clear_deferred_replays_across_fragments_and_retains_new_obligations() {
     assert_eq!(trace.precompile_root(), expected_root);
     assert!(precompile_witness.is_some());
     assert_eq!(trace.stack_outputs().get_word(0), Some(expected_root));
-    assert_eq!(trace.precompile_root(), expected_root);
     miden_vm_stark::debug::check_constraints(&trace);
 }

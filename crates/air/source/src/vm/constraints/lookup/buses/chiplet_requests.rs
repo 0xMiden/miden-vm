@@ -1,7 +1,7 @@
 //! Decoder-side chiplet and U32DIV range-check requests.
 //!
-//! This column carries requests for the hasher, bitwise, memory, ACE init, and kernel ROM chiplets,
-//! plus `BusId::RangeCheck` requests for the final two U32DIV helper limbs.
+//! This column carries requests for the hasher, bitwise, memory, ACE init, kernel ROM, and deferred
+//! chiplets, plus `BusId::RangeCheck` requests for the final two U32DIV helper limbs.
 //! The U32DIV range-check batch shares this column because its opcode is disjoint from every
 //! chiplet-request branch and its degree fits the column bound.
 //!
@@ -12,18 +12,13 @@ use core::array;
 use miden_core::{FMP_ADDR, FMP_INIT_VALUE, field::PrimeCharacteristicRing, operations::opcodes};
 use miden_stark::lookup::{Deg, LookupBatch, LookupColumn, LookupGroup};
 
-use super::super::operations::{aead_stream, merkle};
+use super::super::operations::{aead_stream, deferred, merkle};
 use crate::vm::{
     constraints::lookup::{
         main_air::{MainBusContext, MainLookupBuilder},
         messages::{AceInitMsg, BitwiseMsg, HasherMsg, KernelRomMsg, MemoryMsg, RangeMsg},
     },
-    trace::{
-        chiplets::hasher::{BLOCK_LEN, CONTROLLER_ROWS_PER_HASHER_OP, CV_LEN},
-        log_deferred::{
-            HELPER_ADDR_IDX, HELPER_STATE_PREV_RANGE, STACK_STATE_NEW_RANGE, STACK_STMNT_RANGE,
-        },
-    },
+    trace::chiplets::hasher::CONTROLLER_ROWS_PER_HASHER_OP,
 };
 
 /// Upper bound on fractions this emitter pushes into its column per row.
@@ -61,7 +56,6 @@ pub(in crate::vm::constraints::lookup) fn emit_chiplet_requests<LB>(
     let s0 = stk.get(0);
     let s1 = stk.get(1);
     let stk_next_0 = stk_next.get(0);
-    let log_addr = user_helpers[HELPER_ADDR_IDX];
 
     // Offset to the last controller row of a compression.
     let last_off: LB::Expr = LB::Expr::from_u16((CONTROLLER_ROWS_PER_HASHER_OP - 1) as u16);
@@ -462,42 +456,7 @@ pub(in crate::vm::constraints::lookup) fn emit_chiplet_requests<LB>(
                         Deg { v: 5, u: 6 },
                     );
 
-                    // --- LOGDEFERRED ---
-                    //
-                    // Hasher input: `[STATE_PREV (helpers), STMNT (stack[0..4]), AND_INIT_CV]`.
-                    // The response returns only the new rolling root.
-                    g.batch(
-                        "logdeferred",
-                        op_flags.log_deferred(),
-                        move |b| {
-                            let log_addr: LB::Expr = log_addr.into();
-                            let and_init_cv = miden_core::deferred::DEFERRED_AND_INIT_CV;
-                            let logpre_in: [LB::Expr; 12] = array::from_fn(|i| {
-                                if i < 4 {
-                                    user_helpers[HELPER_STATE_PREV_RANGE.start + i].into()
-                                } else if i < BLOCK_LEN {
-                                    stk.get(STACK_STMNT_RANGE.start + (i - CV_LEN)).into()
-                                } else {
-                                    LB::Expr::from(and_init_cv[i - 8])
-                                }
-                            });
-                            let state_new: [LB::Expr; 4] = array::from_fn(|i| {
-                                stk_next.get(STACK_STATE_NEW_RANGE.start + i).into()
-                            });
-                            b.remove(
-                                "logdeferred_init",
-                                HasherMsg::linear_hash_init(log_addr.clone(), logpre_in),
-                                Deg { v: 5, u: 6 },
-                            );
-                            let return_addr = log_addr + last_off;
-                            b.remove(
-                                "logdeferred_return",
-                                HasherMsg::return_hash(return_addr, state_new),
-                                Deg { v: 5, u: 6 },
-                            );
-                        },
-                        Deg { v: 6, u: 7 }, // (V, U) = (1 + 5, 2 + 5)
-                    );
+                    deferred::emit_core_requests::<LB, _>(g, main_ctx);
                 },
                 Deg { v: 7, u: 8 },
             );

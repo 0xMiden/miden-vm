@@ -22,6 +22,7 @@ pub(super) struct TraceShape {
     memory_rows: usize,
     ace_rows: usize,
     kernel_rows: usize,
+    deferred_rows: usize,
     max_trace_rows: usize,
     max_padded_rows: usize,
 }
@@ -66,6 +67,7 @@ pub(super) fn trace_shape_summary_for(summary: &TraceLenSummary) -> TraceShape {
         memory_rows: chiplets.memory_chiplet_len(),
         ace_rows: chiplets.ace_chiplet_len(),
         kernel_rows: chiplets.kernel_rom_len(),
+        deferred_rows: chiplets.deferred_len(),
         max_trace_rows,
         max_padded_rows,
     }
@@ -214,7 +216,7 @@ fn print_prove_summary(summaries: &[ProveSummary]) {
     println!(
         "| Scenario | MVM proofs | PVM proofs | median_s | avg_s | min_s | max_s | avg_proof_bytes |"
     );
-    println!("|:---|---:|---:|---:|---:|---:|---:|---:|");
+    println!("|:---|---:|---:|---:|---:|---:|---:|---:|---:|");
     for summary in summaries {
         println!(
             "| {} | {} | {} | {:.2} | {:.2} | {:.2} | {:.2} | {:.0} |",
@@ -279,7 +281,7 @@ pub(super) fn print_bench_shape(record: &str, shape: &TraceShape) {
         concat!(
             "{} ",
             "core_rows={} byte_pair_lookup_rows={} chiplets_rows={} eidos_compression_rows={} ",
-            "hash_chiplet_rows={} bitwise_rows={} memory_rows={} ace_rows={} kernel_rows={} ",
+            "hash_chiplet_rows={} bitwise_rows={} memory_rows={} ace_rows={} kernel_rows={} deferred_rows={} ",
             "max_trace_rows={} max_padded_rows={}"
         ),
         record,
@@ -292,6 +294,7 @@ pub(super) fn print_bench_shape(record: &str, shape: &TraceShape) {
         shape.memory_rows,
         shape.ace_rows,
         shape.kernel_rows,
+        shape.deferred_rows,
         shape.max_trace_rows,
         shape.max_padded_rows,
     );
@@ -300,13 +303,13 @@ pub(super) fn print_bench_shape(record: &str, shape: &TraceShape) {
 pub(super) fn print_trace_shape_summary(shapes: &[CaseTraceShape]) {
     println!("\n=== recursive trace summary");
     println!(
-        "| Scenario | MVM proofs | PVM proofs | core | and8 | chiplets | EidosCompression | hash | bitwise | memory | ace | kernel | max_trace | padded |"
+        "| Scenario | MVM proofs | PVM proofs | core | and8 | chiplets | EidosCompression | hash | bitwise | memory | ace | kernel | deferred | max_trace | padded |"
     );
-    println!("|:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+    println!("|:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
     for case in shapes {
         let shape = &case.trace;
         println!(
-            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
             case.scenario,
             case.composition.mvm_count(),
             case.composition.pvm_count(),
@@ -319,6 +322,7 @@ pub(super) fn print_trace_shape_summary(shapes: &[CaseTraceShape]) {
             shape.memory_rows,
             shape.ace_rows,
             shape.kernel_rows,
+            shape.deferred_rows,
             shape.max_trace_rows,
             shape.max_padded_rows,
         );

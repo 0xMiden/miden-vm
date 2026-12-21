@@ -141,7 +141,7 @@ const EXECUTION_WITNESS_BYTE_READ_BUDGET_MULTIPLIER: usize = 4;
 ///
 /// The version is written as the first byte of every serialized witness. Deserialization only
 /// accepts this exact value; older formats are intentionally unsupported.
-const EXECUTION_WITNESS_WIRE_VERSION: u8 = 2;
+const EXECUTION_WITNESS_WIRE_VERSION: u8 = 3;
 
 impl Serializable for ExecutionWitness {
     fn write_into<W: ByteWriter>(&self, target: &mut W) {
@@ -300,7 +300,7 @@ mod wire_tests {
 
     use super::{
         ExecutionWitness, Serializable, TraceGenerationError,
-        trace_state::{AeadStreamReplayEntry, BitwiseOp, BitwiseReplayEntry},
+        trace_state::{AeadStreamReplayEntry, BitwiseOp, BitwiseReplayEntry, DeferredEvent},
     };
     use crate::{DefaultHost, Felt, Processor, ProcessorError, StackInputs, mast::MastNodeId};
 
@@ -323,6 +323,43 @@ mod wire_tests {
 
     fn deferred_witness_bytes() -> alloc::vec::Vec<u8> {
         deferred_witness().to_bytes()
+    }
+
+    #[test]
+    fn malformed_deferred_replay_is_rejected() {
+        let root = deferred_witness().vm.precompile_root();
+        for event in [
+            DeferredEvent::Clear { clk: 1u32.into() },
+            DeferredEvent::Log {
+                clk: 2u32.into(),
+                statement: TRUE_DIGEST,
+                root,
+            },
+            DeferredEvent::Log {
+                clk: 1u32.into(),
+                statement: [Felt::from_u32(1); 4].into(),
+                root,
+            },
+        ] {
+            let mut witness = deferred_witness();
+            witness.vm.trace_replay_mut().core_trace_contexts[0].replay.deferred[0] = event;
+            assert!(witness.vm.build_trace(&miden_vm_stark::memory::default_budget()).is_err());
+        }
+
+        let mut witness = deferred_witness();
+        witness.vm.precompile_root = TRUE_DIGEST;
+        assert!(matches!(
+            witness.vm.build_trace(&miden_vm_stark::memory::default_budget()),
+            Err(TraceGenerationError::InvalidReplay("inconsistent final deferred root"))
+        ));
+
+        let mut witness = deferred_witness();
+        let events = &mut witness.vm.trace_replay_mut().core_trace_contexts[0].replay.deferred;
+        events.push_back(events[0]);
+        assert!(matches!(
+            witness.vm.build_trace(&miden_vm_stark::memory::default_budget()),
+            Err(TraceGenerationError::InvalidReplay("unordered deferred clocks"))
+        ));
     }
 
     #[test]
@@ -364,10 +401,10 @@ mod wire_tests {
     fn witness_wire_rejects_unsupported_version() {
         let mut bytes = deferred_witness_bytes();
         assert!(ExecutionWitness::read_from_bytes(&bytes).is_ok());
-        assert_eq!(bytes[0], 2, "Eidos witnesses must use wire version 2");
+        assert_eq!(bytes[0], 3, "deferred replay requires wire version 3");
 
         // Rejected versions are checked before decoding replay or witness payloads.
-        for version in [0, 1, super::EXECUTION_WITNESS_WIRE_VERSION + 1] {
+        for version in [0, 1, 2, super::EXECUTION_WITNESS_WIRE_VERSION + 1] {
             bytes[0] = version;
             let err = ExecutionWitness::read_from_bytes(&bytes)
                 .expect_err("unsupported witness format must be rejected");

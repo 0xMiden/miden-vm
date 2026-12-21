@@ -1,6 +1,6 @@
 //! VM public inputs, their wire encoding, and statement-input layout.
 
-use alloc::vec::Vec;
+use alloc::{vec, vec::Vec};
 
 use miden_core::{
     Felt, WORD_SIZE, Word,
@@ -9,6 +9,8 @@ use miden_core::{
     serde::{ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable},
     utils::ToElements,
 };
+
+use super::MidenAir;
 #[cfg(feature = "arbitrary")]
 mod arbitrary;
 
@@ -69,26 +71,20 @@ impl PublicInputs {
         self.program_info.kernel_commitment()
     }
 
-    /// Returns the AIR public values (`air_inputs`) and statement inputs (`aux_inputs`).
-    ///
-    /// `air_inputs` (read by Core; all other AIRs have empty slices) layout:
-    ///   [0..16]  stack inputs
-    ///   [16..32] stack outputs
-    ///
-    /// `aux_inputs` (statement inputs not read by the AIRs, consumed only by `observe` and
-    /// `eval_external`) layout:
-    ///   [0..4]   program hash
-    ///   [4..8]   final deferred root
-    ///   [8..]    kernel procedure digests (concatenated words, variable length)
-    pub fn to_air_inputs(&self) -> (Vec<Felt>, Vec<Felt>) {
-        let mut air_inputs = Vec::with_capacity(NUM_PUBLIC_VALUES);
-        air_inputs.extend_from_slice(self.stack_inputs.as_ref());
-        air_inputs.extend_from_slice(self.stack_outputs.as_ref());
+    /// Returns the indexed public values for Core (stack I/O) and Chiplets (final root),
+    /// followed by the statement inputs (program hash and kernel procedure digests).
+    pub fn to_air_inputs(&self) -> (Vec<(usize, Vec<Felt>)>, Vec<Felt>) {
+        let mut stack = Vec::with_capacity(NUM_CORE_PUBLIC_VALUES);
+        stack.extend_from_slice(self.stack_inputs.as_ref());
+        stack.extend_from_slice(self.stack_outputs.as_ref());
+        let air_inputs = vec![
+            (MidenAir::CORE.instance_index(), stack),
+            (MidenAir::CHIPLETS.instance_index(), self.deferred_root.as_elements().to_vec()),
+        ];
 
         let kernel_felts = Word::words_as_elements(self.program_info.kernel_procedures());
         let mut aux_inputs = Vec::with_capacity(AUX_KERNEL_DIGESTS + kernel_felts.len());
         aux_inputs.extend_from_slice(self.program_info.program_hash().as_elements());
-        aux_inputs.extend_from_slice(self.deferred_root.as_ref());
         aux_inputs.extend_from_slice(kernel_felts);
 
         (air_inputs, aux_inputs)
@@ -139,20 +135,13 @@ impl Deserializable for PublicInputs {
 // PROCESSOR AIR
 // ================================================================================================
 
-/// Number of public values read by Core; the other Miden VM AIRs have no public values.
-///
-/// Layout (32 Felts total):
-///   [0..16]  stack inputs
-///   [16..32] stack outputs
-///
-/// The program hash and final deferred root are not read by any AIR constraint, so they
-/// are carried as `aux_inputs` and consumed only by [`crate::vm::statement::observe`] and
-/// [`crate::vm::statement::eval_external`].
-pub const NUM_PUBLIC_VALUES: usize = MIN_STACK_DEPTH + MIN_STACK_DEPTH;
+/// Core reads the initial and final operand stacks.
+pub const NUM_CORE_PUBLIC_VALUES: usize = 2 * MIN_STACK_DEPTH;
+/// Chiplets binds the final deferred root at the start of the reverse-ordered log.
+pub const NUM_CHIPLETS_PUBLIC_VALUES: usize = WORD_SIZE;
+/// Total number of public values in the VM constraint evaluation.
+pub const NUM_PUBLIC_VALUES: usize = NUM_CORE_PUBLIC_VALUES + NUM_CHIPLETS_PUBLIC_VALUES;
 
-// `aux_inputs` layout offsets — statement inputs that the AIRs do not read. The fixed program
-// hash and final deferred root occupy the first two words; the variable-length kernel-procedure
-// digests follow.
+// Statement inputs used by observation and external lookup closure.
 pub(super) const AUX_PROGRAM_HASH: usize = 0;
-pub(super) const AUX_DEFERRED_ROOT: usize = WORD_SIZE;
-pub(super) const AUX_KERNEL_DIGESTS: usize = 2 * WORD_SIZE;
+pub(super) const AUX_KERNEL_DIGESTS: usize = WORD_SIZE;

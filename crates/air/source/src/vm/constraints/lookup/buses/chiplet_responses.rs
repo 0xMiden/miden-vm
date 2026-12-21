@@ -1,6 +1,6 @@
 //! Chiplet responses lookup column.
 //!
-//! Chiplet-side responses from the hasher, bitwise, memory, ACE, and kernel ROM chiplets,
+//! Chiplet-side responses from the hasher, bitwise, memory, ACE, kernel ROM, and deferred chiplets,
 //! all sharing one LogUp column.
 //!
 //! Hasher operation-init responses are gated on the single-row controller selector encoding.
@@ -17,7 +17,7 @@ use core::{array, borrow::Borrow};
 use miden_core::field::PrimeCharacteristicRing;
 use miden_stark::lookup::{Deg, LookupBatch, LookupColumn, LookupGroup};
 
-use super::super::operations::{aead_stream, merkle};
+use super::super::operations::{aead_stream, deferred, merkle};
 use crate::vm::constraints::{
     chiplets::columns::PeriodicCols,
     lookup::{
@@ -204,6 +204,8 @@ pub(in crate::vm::constraints::lookup) fn emit_chiplet_responses<LB>(
                         },
                         Deg { v: 5, u: 6 },
                     );
+
+                    deferred::emit_chiplet_responses::<LB, _>(g, ctx);
 
                     // Kernel ROM: two fractions per active row.
                     // INIT remove (multiplicity 1) is balanced by the boundary correction.

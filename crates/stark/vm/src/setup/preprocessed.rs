@@ -52,7 +52,7 @@ mod tests {
     use alloc::vec;
     use std::sync::Arc;
 
-    use miden_air::vm::{NUM_PUBLIC_VALUES, config as air_config};
+    use miden_air::vm::{NUM_CHIPLETS_PUBLIC_VALUES, NUM_CORE_PUBLIC_VALUES, config as air_config};
     use miden_stark::pcs::PcsParams;
 
     use super::*;
@@ -62,7 +62,10 @@ mod tests {
     fn concurrent_calls_share_setup_but_distinct_blowups_do_not() {
         let statement = Statement::new(
             MidenMultiAir::new(),
-            vec![(0, vec![Felt::ZERO; NUM_PUBLIC_VALUES])],
+            vec![
+                (0, vec![Felt::ZERO; NUM_CORE_PUBLIC_VALUES]),
+                (1, vec![Felt::ZERO; NUM_CHIPLETS_PUBLIC_VALUES]),
+            ],
             vec![],
         )
         .unwrap();

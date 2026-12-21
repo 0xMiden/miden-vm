@@ -185,8 +185,8 @@ All seven Merkle range requests are emitted from existing Core lookup columns:
 
 - the stack-overflow column checks $y_0$, $y_1$, and $y_2$ for both operations;
 - for `MPVERIFY`, the chiplet-request column checks $y_3$, while the
-  block-stack/range/log-deferred column checks $d$, $1024(d - 1)$, and $2y_3$;
-- for `MRUPDATE`, the block-stack/range/log-deferred column checks $d$, $1024(d - 1)$, $y_3$, and
+  block-stack/range column checks $d$, $1024(d - 1)$, and $2y_3$;
+- for `MRUPDATE`, the block-stack/range column checks $d$, $1024(d - 1)$, $y_3$, and
   $2y_3$.
 
 The execution tracer replays the corresponding requests into the fixed And8 range-table
@@ -393,183 +393,78 @@ The ACE chiplet adds the matching message with multiplicity $+1$.
 
 ## Precompile accumulator
 
-`log_deferred` appends a statement to the rolling deferred root, and `clear_deferred` resets
-that root to `TRUE_DIGEST` (the zero word). Both use the `LogDeferredRoot` lookup relation.
+The deferred chiplet records every log and clear in reverse execution order. Both operations
+share one `DeferredOp` request and response of the form `(clk, is_clear, operand, root)`.
+Core reads the operand and resulting root from the current and next stack rows. On these
+opcodes, $1 - b_6$ gives the clear flag. Neither instruction uses helper registers.
+
+The chiplet selects the operand with `statement + is_clear * (root' - statement)`.
+Because rows run in reverse order, the next row's `root'` holds the accumulator immediately
+before this operation.
 
 ### LOG_DEFERRED
 
-The `log_deferred` operation folds a verified statement digest `STMNT` into the rolling deferred
-root. The update is the structural digest of `Node::and(ROOT_PREV, STMNT)`, computed as one Eidos
-compression using the fixed chaining value derived from the registered deferred-AND domain:
-`ROOT_NEW = Eidos::compress(DEFERRED_AND_INIT_CV, ROOT_PREV || STMNT)`. The VM STARK
-authenticates the final root as one public value.
+The statement digest `STMNT` on top of the stack must be registered and evaluate to `TRUE`.
+The processor folds it into the current accumulator and records the resulting AND node.
+The opcode replaces the top word with the new root and preserves the rest of the stack.
 
-#### Operation Overview
-
-The stack is expected to be arranged as `[STMNT, ...]`. `STMNT` must already be present in the
-processor's deferred state and evaluate to `TRUE`; otherwise execution fails when the opcode
-attempts to log it. Core-library and precompile support code wrap this low-level opcode by
-registering nodes and logging statement digests.
-
-Additionally, the processor maintains a persistent rolling deferred root that is updated with each
-`LOG_DEFERRED` invocation. The previous root is provided non‑deterministically via helper
-registers and is denoted `ROOT_PREV`. The hasher bus links the constrained Eidos compression to
-the stack transition, while the deferred state enforces that the logged statement evaluates to
-`TRUE`.
-
-The operation has the following stack transition:
-
-```
-Before:  [STMNT,    ...]
-After:   [ROOT_NEW, ...]
+```text
+[STMNT, ...] -> [ROOT_NEW, ...]
 ```
 
-The top word is replaced with `ROOT_NEW`; the remaining stack is preserved. Wrappers usually drop
-`ROOT_NEW` after the opcode.
-
-The AIR binds `ROOT_NEW` to this invocation's compression, but intentionally does not bind
-accumulator-chain order to instruction order. Even without clearing, the last `log_deferred`
-output need not equal the public final root. Programs must not use returned intermediate roots as
-evidence of execution order. The [deferred-root lookup](#deferred-root-state) accounts for all
-logged obligations through the public final root and roots consumed by `clear_deferred`.
-
-The operation uses the following helper registers:
-- $h_0$: Hasher chiplet row address
-- $h_1, h_2, h_3, h_4$: Previous deferred root `ROOT_PREV`
-
-Note: helper registers expose `ROOT_PREV` for bus constraints only; the VM maintains the deferred
-root internally between invocations.
-
-#### Bus Communication
-
-##### Hasher chiplet
-
-The following two messages are sent to the hasher controller, ensuring the validity of the
-compression. Let $s_i$ denote the $i$-th stack column at that row (top of stack is $s_0$). The
-elements appearing on the bus are:
+Core requests `(clk, 0, STMNT, ROOT_NEW)`.
+The chiplet answers with `(clk, 0, statement, root)` and sends one packed compression
+request directly to the Eidos AIR over `HasherCompressionLink`. The request contains the
+previous root and statement as the block, the fixed deferred AND chaining word, and the
+resulting root as the output.
 
 $$
-\begin{aligned}
-\mathsf{ROOT}^{\text{prev}}_i &= h_{i+1}     &&\text{(helper registers)}\\
-\mathsf{STMNT}_i               &= s_i         &&\text{(stack slots 0..3)}\\
-\mathsf{CV}_i                  &= \mathsf{DEFERRED\_AND\_INIT\_CV}_i
-&&\text{(registered Eidos chaining value)}
-\end{aligned}
-\qquad i \in \{0,1,2,3\}.
+root = \operatorname{EidosCompress}(\mathsf{DEFERRED\_AND\_INIT\_CV}, root' \parallel statement).
 $$
 
-The input message reduces the Eidos compression state in the canonical order
-`[ROOT_PREV, STMNT, DEFERRED_AND_INIT_CV]`:
-
-$$
-v_{\text{input}} = H_{linear\_init}(h_0, 0,
-[\mathsf{ROOT}^{\text{prev}}, \mathsf{STMNT}, \mathsf{CV}]).
-$$
-
-The same one-row controller entry returns the updated chaining word with a typed return message.
-Denote the stack after the instruction by $s'_i$:
-
-$$
-\mathsf{ROOT}^{\text{new}}_i = s'_{i}
-\qquad i \in \{0,1,2,3\}.
-$$
-
-and the response message is
-
-$$
-v_{\text{output}} = H_{return}(h_0, 0, \mathsf{ROOT}^{\text{new}}).
-$$
-
-The Core row removes both messages with multiplicity $-1$. Matching positive controller messages
-enforce that they occur on one hasher-controller row backed by the same physical Eidos
-compression cycle.
+Identical inputs share an Eidos compression block with the corresponding multiplicity.
 
 ### CLEAR_DEFERRED
 
-The `clear_deferred` operation uses opcode $6$ (`000_0110`) and reads `ROOT` from the top
-operand-stack word. Native execution requires it to equal the current accumulator. It resets the
-accumulator to `TRUE_DIGEST` in one cycle with stack effect `[ROOT, ...] -> [ROOT, ...]`, without
-helper registers or hasher requests. The AIR accounts for the supplied root through the multiset
-relation below, without enforcing chronological accumulator updates.
+The opcode requires root context ($ctx = 0$) and the current accumulator on top of the stack.
+It resets the accumulator and the top stack word to `TRUE_DIGEST` (the zero word).
 
-**Unsafe:** use only in a trusted kernel epilogue after recursively verifying the supplied `ROOT`.
-See the [full safety contract](./precompiles.md#clearing-the-accumulator-in-a-kernel-epilogue).
+```text
+[ROOT, ...] -> [TRUE_DIGEST, ...]
+```
 
-The AIR asserts that the current execution context is root:
+Core requests `(clk, 1, ROOT, ROOT_NEW)`.
+The chiplet answers with `(clk, 1, root', root)`, binding the supplied operand to the accumulator
+immediately before the clear and the returned word to the result. The chiplet enforces
+$root = 0$ on both clear and padding rows. Clearing requires no compression.
 
-$$
-f_{clear\_precompiles} \cdot ctx = 0 \qquad \text{degree} = 8.
-$$
-
-The selector has degree $7$, and `ctx` has degree $1$. Ordinary stack and system transitions
-preserve the operand stack and context.
+**Unsafe operation.** A trusted kernel epilogue must recursively verify the exact root before
+clearing it. See the [safety contract](./precompiles.md#clearing-the-accumulator-in-a-kernel-epilogue).
 
 ### Deferred-root state
 
-The AIR accounts for deferred roots through the typed `LogDeferredRoot` virtual-table relation:
-each `log_deferred` update removes its previous root and inserts its next root.
-`clear_deferred` removes the supplied stack root and inserts constant zero. Its removed root is
-read directly from the current row's stack:
+The deferred section follows Kernel ROM in the shared Chiplets trace. After the five-bit
+`11111` prefix each row holds `is_log`, `is_clear`, `clk`, `delta_hi`, `root[4]` and
+`statement[4]`. The flags are binary and mutually exclusive. Both are zero in padding,
+which continues to the end of the trace.
 
-$$
-\mathsf{ROOT\_CLEAR}_i = s_i \qquad i \in \{0,1,2,3\}.
-$$
+For example, logging $A$, clearing its root $R_A$, and then logging $B$ produces these rows.
 
-This binds the removed obligation to the verified stack word. An unconstrained helper could remove
-an unrelated obligation, because this relation authenticates a multiset rather than update order.
-No addition count, index, or clock is included in the root messages.
+| Row | Operation | Clock | Root | Statement |
+| --- | --- | --- | --- | --- |
+| 0 | Log | 42 | $H(0,B)$ | $B$ |
+| 1 | Clear | 30 | $0$ | $0$ |
+| 2 | Log | 10 | $R_A = H(0,A)$ | $A$ |
+| 3 | Padding | 0 | $0$ | $0$ |
 
-Let $D(r) = P_{log\_deferred} + \sum_{j=0}^{3}\beta^j r_j$. We denote the messages for
-removing and inserting the root as
+Each active row range-checks both $delta_{hi}$ and
+$clk - clk' - 1 - 2^{16} delta_{hi}$ as unsigned 16-bit values. The operation bus binds
+each operation clock to a unique Core row. Since Core clocks are bounded, these checks enforce
+strictly decreasing clocks between operations. The oldest operation uses the same gap check
+against the first padding row. Trace generation sets that row’s clock to zero. The AIR only
+requires the resulting gap to fit in 32 bits.
 
-$$
-v_{rem} = D(\mathsf{ROOT\_PREV})
-$$
-
-$$
-v_{ins} = D(\mathsf{ROOT\_NEW})
-$$
-
-The previous-root message has multiplicity $-1$ and the new-root message has multiplicity $+1$.
-For `clear_deferred`, the messages are instead
-
-$$
-v_{rem,clear} = D(\mathsf{ROOT\_CLEAR}), \qquad
-v_{ins,clear} = D([0,0,0,0]).
-$$
-
-The zero-root denominator is constant and the stack-root denominator has degree $1$. The degree-$7$
-selector therefore gives batch numerator and denominator degrees at most $8$, keeping the lookup
-transition within the existing degree-$9$ column budget.
-
-The verifier supplies two boundary contributions so the chain has fixed endpoints: it adds the
-initial `TRUE_DIGEST` (the zero word) and removes the final four-felt deferred root committed by
-the VM trace.
-
-The boundary messages are therefore
-
-$$
-v_{ins,init} = D([0,0,0,0]),
-$$
-
-$$
-v_{rem,last} = D(\mathsf{ROOT\_FINAL}).
-$$
-
-Each `log_deferred` compression uses the domain-derived `DEFERRED_AND_INIT_CV` and outputs the
-updated root directly. Together with the boundary messages, the lookup conserves roots with their
-multiplicities: every logged obligation must belong to a hash chain ending at a cleared root
-or at the public final root, under the hash and lookup soundness assumptions. Trusted code must
-prove the exact root supplied to each clear. The AIR permits clearing all obligations or only a
-subset; any obligations left in the final root still require an external precompile proof.
-
-For example, a malicious trace may clear `B` before a later log constructs
-`B = AND(A, STMNT)`. This differs from native execution, which checks accumulator updates in
-program order. It does not discharge an unproved obligation: the trusted code clearing `B` must
-already have proved `B`, including `STMNT` and the obligations committed by `A`. Any obligations
-outside the cleared roots remain committed by the public final root. Ordering the lookup messages
-is unnecessary for this obligation accounting guarantee.
-
-In native execution, clearing resets the accumulator to `TRUE_DIGEST`, and later logging starts a
-new chain from zero. The final deferred root is a fixed four-field-element value committed by
-`VmProof`, not a variable-length request transcript.
+The first padding row supplies the initial zero root. On entry into the `11111` section,
+the AIR binds the next row's root to the four Chiplets public values. In an empty section
+this is the zero root of the sentinel. The transcript continues to absorb the claim hash
+and final root. The verifier needs no operation count or external deferred lookup terms.

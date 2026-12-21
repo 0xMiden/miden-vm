@@ -131,9 +131,9 @@ only if it matches the supplied root; a mismatch returns an error without mutati
 nodes, evaluation caches, the registry, and consumed execution work are preserved. Export includes
 only the new root's reachable closure, or returns `None` if the root remains `TRUE_DIGEST`.
 
-The VM instruction additionally requires root context and reads the expected root from the stack:
-`[ROOT, ...] -> [ROOT, ...]`. **Clearing is unsafe:** neither the native method nor the instruction
-verifies the removed obligation. See the
+The VM instruction additionally requires root context and replaces the expected root on the
+stack with the empty root (`[ROOT, ...] -> [TRUE_DIGEST, ...]`). **Clearing is unsafe.** Neither
+the native method nor the instruction verifies the removed obligation. See the
 [kernel-epilogue safety contract](../stack/precompiles.md#clearing-the-accumulator-in-a-kernel-epilogue).
 
 In-memory construction and standalone decoding enforce canonical transport syntax and allocation

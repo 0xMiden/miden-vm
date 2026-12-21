@@ -370,7 +370,7 @@ impl TraceLenSummary {
 // CHIPLET LENGTHS
 // ================================================================================================
 
-/// Contains trace lengths of all chiplets: hash, bitwise, memory, ACE, and kernel ROM.
+/// Unpadded lengths of the hash, bitwise, memory, ACE, kernel ROM, and deferred sections.
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChipletsLengths {
     hash_chiplet_len: usize,
@@ -378,6 +378,7 @@ pub struct ChipletsLengths {
     memory_chiplet_len: usize,
     ace_chiplet_len: usize,
     kernel_rom_len: usize,
+    deferred_len: usize,
 }
 
 impl ChipletsLengths {
@@ -387,6 +388,7 @@ impl ChipletsLengths {
         memory_len: usize,
         ace_len: usize,
         kernel_len: usize,
+        deferred_len: usize,
     ) -> Self {
         ChipletsLengths {
             hash_chiplet_len: hash_len,
@@ -394,6 +396,7 @@ impl ChipletsLengths {
             memory_chiplet_len: memory_len,
             ace_chiplet_len: ace_len,
             kernel_rom_len: kernel_len,
+            deferred_len,
         }
     }
 
@@ -422,15 +425,20 @@ impl ChipletsLengths {
         self.kernel_rom_len
     }
 
-    /// Returns the length of the trace required to accommodate chiplet components and 1
-    /// mandatory padding row required for ensuring sufficient trace length for auxiliary connector
-    /// columns that rely on the memory chiplet.
+    /// Returns the number of deferred operations, excluding the shared padding sentinel.
+    pub fn deferred_len(&self) -> usize {
+        self.deferred_len
+    }
+
+    /// Includes one mandatory padding row for the memory connector columns and the initial
+    /// deferred root read by the oldest operation.
     pub fn trace_len(&self) -> usize {
         self.hash_chiplet_len()
             + self.bitwise_chiplet_len()
             + self.memory_chiplet_len()
             + self.ace_chiplet_len()
             + self.kernel_rom_len()
+            + self.deferred_len()
             + 1
     }
 
@@ -441,6 +449,7 @@ impl ChipletsLengths {
             .checked_add(self.memory_chiplet_len())?
             .checked_add(self.ace_chiplet_len())?
             .checked_add(self.kernel_rom_len())?
+            .checked_add(self.deferred_len())?
             .checked_add(1)
     }
 }
@@ -474,7 +483,7 @@ mod tests {
         let heights = [MIN_TRACE_LEN, 2 * MIN_TRACE_LEN, 4 * MIN_TRACE_LEN, 1 << 16];
         let summary = TraceLenSummary::new(
             17,
-            ChipletsLengths::from_parts(19, 0, 0, 0, 0),
+            ChipletsLengths::from_parts(19, 0, 0, 0, 0, 0),
             3 * EIDOS_COMPRESSION_CYCLE_LEN,
             1 << 16,
             heights,
@@ -570,9 +579,9 @@ mod tests {
     fn trace_len_summary_rejects_chiplets_row_count_overflow() {
         for chiplets in [
             // The mandatory padding row overflows.
-            ChipletsLengths::from_parts(usize::MAX, 0, 0, 0, 0),
+            ChipletsLengths::from_parts(usize::MAX, 0, 0, 0, 0, 0),
             // The sum of the chiplets overflows.
-            ChipletsLengths::from_parts(usize::MAX, 1, 0, 0, 0),
+            ChipletsLengths::from_parts(usize::MAX, 1, 0, 0, 0, 0),
         ] {
             let result = TraceLenSummary::new(0, chiplets, 0, 0, [MIN_TRACE_LEN; MIDEN_AIR_COUNT]);
             assert_eq!(result, Err(TraceLenSummaryError::ChipletsRowsOverflow));

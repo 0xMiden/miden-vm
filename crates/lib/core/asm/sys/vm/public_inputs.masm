@@ -18,6 +18,7 @@ use {
     BUS_GAMMA_PTR,
     CLAIM_COMMITMENT_PTR,
     CLAIM_PTR,
+    DEFERRED_ROOT_PTR,
     KERNEL_WITNESS_PTR,
     NUM_KERNEL_PROCEDURES_PTR,
 } from miden::core::sys::vm::layout
@@ -33,7 +34,7 @@ use {
 # Memory layout populated (low -> high addresses):
 #
 #   BOUNDARY_INPUTS_PTR --> [ program_digest (4 felts) | deferred_root (4 felts) ]
-#   PUBLIC_INPUTS_PTR   --> [ stack inputs and outputs (32 extension slots) ]
+#   PUBLIC_INPUTS_PTR   --> [ stack inputs, stack outputs, deferred root (36 extension slots) ]
 #   AUX_RAND_ELEM_PTR   --> [ beta0, beta1, alpha0, alpha1 ] (sampled in step II)
 #
 # The outer-LogUp boundary correction is the signed sum of one inverted bus term per boundary
@@ -41,17 +42,13 @@ use {
 #
 #     c_total = Σ_i 1 / d(KernelRomInit,           kernel_digest_i)   (request,  +1)
 #             +     1 / d(BlockHashTable,           program_digest)   (request,  +1)
-#             +     1 / d(LogDeferredRoot,           <empty>)          (request,  +1)
-#             −     1 / d(LogDeferredRoot,           deferred_root)     (response, −1)
 #
 # where the bus-message denominator is `d(bus, w) = (α + (bus + 1)·γ) + msg(w)`, the prefix
 # scale `bus + 1` is the matching `BUS_ID_*_PLUS_ONE` constant, `γ = β^MAX_MESSAGE_WIDTH`, and
-# `msg(w) = Σ_{j<4} w_j·β^j` (the empty message of the init term gives `msg = 0`). It is
-# computed in step II (`observe_aux_trace`) from the FS-sampled `α, β`, over the kernel digests,
-# program digest and deferred root materialized in step I; `observe_aux_trace` then asserts
+# `msg(w) = Σ_{j<4} w_j·β^j`. It is
+# computed in step II (`observe_aux_trace`) from the FS-sampled `α, β`, over the kernel digests and
+# program digest materialized in step I. `observe_aux_trace` then asserts
 # `c_total + sum_i(n_i * sigma_prime_i) == 0` against the normalized per-AIR LogUp sums.
-# Requests (multiplicity +1) are added and the single response (−1) is subtracted, so `c_total`
-# is accumulated as `requests − response`.
 #
 # The statement appends CLAIM_HASH followed by the deferred root (eight felts total) to the
 # buffered Fiat-Shamir stream. The generic verifier has already bound the relation digest,
@@ -79,7 +76,6 @@ const NUM_MIDEN_AIRS = 4
 # Bus prefix scale factors: `prefix_id = α + (BusId + 1)·γ`.
 const BUS_ID_KERNEL_ROM_INIT_PLUS_ONE           = 1   # KernelRomInit (0) + 1
 const BUS_ID_BLOCK_HASH_TABLE_PLUS_ONE          = 2   # BlockHashTable (1) + 1
-const BUS_ID_LOG_DEFERRED_ROOT_PLUS_ONE         = 3   # LogDeferredRoot (2) + 1
 
 # MAIN PROCEDURE
 # =================================================================================================
@@ -102,7 +98,7 @@ pub proc process_public_inputs()
     exec.absorb_claim_and_deferred_into_fs
     # => [...]
 
-    # Copy stack I/O into ACE READ. CLAIM_HASH already binds these values.
+    # Copy the stack I/O and final deferred root into ACE READ.
     exec.load_public_inputs
     # => [...]
 
@@ -270,9 +266,9 @@ end
 #! Returns the outer-LogUp boundary correction `c_total`. Requires auxiliary randomness sampled
 #! into `AUX_RAND_ELEM_PTR` by `generate_aux_randomness` and the authenticated statement staged.
 #!
-#! Derives the bus separator, then folds the request/response terms over the verifier-owned kernel
+#! Derives the bus separator, then folds the boundary terms over the verifier-owned kernel
 #! digests at `KERNEL_WITNESS_PTR` (count at `NUM_KERNEL_PROCEDURES_PTR`), plus the program digest
-#! and deferred root in the boundary-inputs block. Mirrors the module banner's `c_total` definition
+#! in the boundary-inputs block. Mirrors the module banner's `c_total` definition
 #! and `MidenMultiAir::eval_external`.
 #! Preserves caller stack elements and transcript state; fails on a zero message denominator.
 #!
@@ -298,19 +294,7 @@ pub proc compute_outer_logup_correction() -> types::QuadFelt
     ext2add
     # => [acc0, acc1, ...]
 
-    #    Request c) log-deferred init: + 1 / (α + 3γ) (the init message is all zeros).
-    push.BUS_ID_LOG_DEFERRED_ROOT_PLUS_ONE
-    exec.push_alpha_plus_i_gamma
-    ext2inv
-    ext2add
-    # => [acc0, acc1, ...]
 
-    #    Response) deferred root: − 1 / ((α + 3γ) + msg(deferred_root)) from boundary_inputs+4.
-    push.BOUNDARY_INPUTS_DEFERRED_OFFSET push.BUS_ID_LOG_DEFERRED_ROOT_PLUS_ONE
-    exec.fold_boundary_word_inv_term
-    neg swap neg swap
-    ext2add
-    # => [acc0, acc1, ...]   (acc = requests − response)
 end
 
 #! Observes `[CLAIM_HASH | D]` through the FS stream, mirroring `MidenMultiAir::observe` after the
@@ -327,11 +311,8 @@ proc absorb_claim_and_deferred_into_fs(claim_hash: types::Digest)
     # => [...]
 end
 
-#! Copies the claim's stack inputs and outputs from `CLAIM_PTR + 8` to `PUBLIC_INPUTS_PTR`.
-#! Each base value occupies an extension-field slot: the value followed by a zero coordinate.
-#!
-#! The values are public inputs for the constraint checks only; they are NOT absorbed into the
-#! FS transcript (the transcript binds them via CLAIM_HASH).
+#! Copies the stack inputs and outputs followed by the Chiplets deferred root into ACE READ.
+#! Each base value occupies an extension-field slot with a zero high coordinate.
 #!
 #! Input:  [...]
 #! Output: [...]
@@ -341,7 +322,13 @@ proc load_public_inputs()
     padw padw padw
     # => [scratch(12), src, dst, ...]
     repeat.4 exec.public_inputs::copy_base_to_extension_double_word end
-    dropw dropw dropw drop drop
+    dropw dropw dropw drop
+    # => [dst + 64, ...]
+    padw mem_loadw_le.DEFERRED_ROOT_PTR
+    padw movdn.7 movdn.5 movdn.3 swap
+    # => [d0, 0, d1, 0, d2, 0, d3, 0, dst + 64, ...]
+    dup.8 mem_storew_le dropw
+    movup.4 add.4 mem_storew_le dropw
 end
 
 #! Observe the Miden AIR shape into the Fiat-Shamir transcript.

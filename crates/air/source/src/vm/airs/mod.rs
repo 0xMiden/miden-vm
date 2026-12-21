@@ -20,7 +20,7 @@ use crate::vm::{
             main_air::MainLookupBuilder,
         },
     },
-    inputs::{AUX_KERNEL_DIGESTS, NUM_PUBLIC_VALUES},
+    inputs::{AUX_KERNEL_DIGESTS, NUM_CHIPLETS_PUBLIC_VALUES, NUM_CORE_PUBLIC_VALUES},
     trace,
 };
 
@@ -164,8 +164,9 @@ impl BaseAir<Felt> for MidenAir {
 
     fn num_public_values(&self) -> usize {
         match self {
-            Self::Core => NUM_PUBLIC_VALUES,
-            Self::Chiplets | Self::EidosCompression | Self::And8Lookup => 0,
+            Self::Core => NUM_CORE_PUBLIC_VALUES,
+            Self::Chiplets => NUM_CHIPLETS_PUBLIC_VALUES,
+            Self::EidosCompression | Self::And8Lookup => 0,
         }
     }
 

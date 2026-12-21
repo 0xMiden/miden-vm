@@ -9,43 +9,40 @@ The Miden VM hasher uses Eidos framing and Eidos compression. Its protocol is sp
 AIRs:
 
 - `CoreAir` issues native operations such as `compress` and `log_deferred`;
-- `ChipletsAir` records one semantic controller row for each Eidos compression request;
+- `ChipletsAir` routes the controller, deferred chiplet and AEAD stream requests to Eidos;
 - `EidosCompressionAir` proves the 32-row compression computation;
 - `And8LookupAir` supplies the fixed byte table used by Eidos compression XORs and rotations.
 
 This keeps control-flow, Merkle, and sequential-hash semantics in the controller while isolating
-the wide compression computation. Identical compression inputs may be deduplicated: controller
-rows retain unit multiplicity, and one physical Eidos compression cycle carries their aggregate provider
-multiplicity.
+the wide compression computation. The [deferred chiplet](../stack/crypto_ops.md#deferred-root-state) issues packed compression
+requests directly. Identical packed inputs from either source share one physical Eidos cycle
+whose multiplicity counts all requests.
 
 ## Supported operations
 
-The controller handles:
+The controller handles native `COMPRESS` requests, MAST and Merkle two-to-one hashes,
+sequential hashing over 8-felt blocks, Merkle path verification, and Merkle root updates.
 
-- native `COMPRESS` requests;
-- Eidos two-to-one hashes for MAST and Merkle nodes;
-- sequential hashing over one or more 8-felt blocks;
-- Merkle path verification;
-- Merkle root updates;
-- the Eidos compression used by `LOG_DEFERRED`.
-
-AEAD `CRYPTOSTREAM` also uses `EidosCompressionAir`, but selects its XOF mode and connects through
-clock-tagged AEAD input/output relations rather than an ordinary controller compression link.
+Two chiplets send requests directly to `EidosCompressionAir`. The deferred chiplet uses packed
+compression for `LOG_DEFERRED`. The AEAD chiplet uses XOF mode and clock-tagged input and output
+relations for `CRYPTOSTREAM`.
 
 ## Chiplet selector prefix
 
 Each chiplet row starts with a selector prefix. Its payload follows the prefix in the same
 24-column trace. Column indices below are zero-based and inclusive.
 
-| Region          | Prefix  | Payload columns |
-|-----------------|---------|-----------------|
-| Hash controller | `0`     | 1–23            |
-| AEAD stream     | `100`   | 3–22            |
-| Bitwise         | `101`   | 3–15            |
-| Memory          | `110`   | 3–19            |
-| ACE             | `1110`  | 4–19            |
-| Kernel ROM      | `11110` | 5–9             |
-| Padding         | `11111` | —               |
+| Region          | Prefix    | Payload columns |
+|-----------------|-----------|-----------------|
+| Hash controller | `0`       | 1–23            |
+| AEAD stream     | `100`     | 3–22            |
+| Bitwise         | `101`     | 3–15            |
+| Memory          | `110`     | 3–19            |
+| ACE             | `1110`    | 4–19            |
+| Kernel ROM      | `11110`   | 5–9             |
+| Deferred log    | `1111110` | 7–16            |
+| Deferred clear  | `1111101` | 7–12            |
+| Padding         | `1111100` | —               |
 
 The producer packs the sections in this order. It pads the controller to an 8-row boundary so
 AEAD entries start on phase zero. The AIR permits AEAD and bitwise rows to alternate within
@@ -53,7 +50,7 @@ prefix `10` at complete AEAD cycle boundaries.
 
 ## Single-row controller
 
-Every compression request occupies one controller row. The 23-column controller payload contains
+Each controller compression occupies one row. The 23-column controller payload contains
 the internal row-kind selectors, compression data, and operation metadata.
 
 ```text
@@ -130,8 +127,8 @@ canonical field encodings, and expose the result.
 
 The compression AIR has two external interfaces:
 
-- **Compression** emits one controller/compression-link provider message on footer row 3,
-  weighted by the aggregate request multiplicity;
+- **Compression** matches one packed compression message on footer row 3, weighted by the
+  combined multiplicity of controller and deferred requests.
 - **AEAD XOF** consumes one clock-tagged AEAD input on footer row 3 and emits low/high raw-XOF
   output pairs across the four footer rows.
 
@@ -185,10 +182,11 @@ and updated chaining values from raw compression.
 
 ### Compression link
 
-The shared `v_wiring` column links each non-padding controller row to
-`EidosCompressionAir`. A hash row contributes `[block(8), cv_in(4), cv_out(4)]`; a Merkle row
-contributes the same tuple with the fixed Eidos two-to-one chaining value. Footer row 3 of the
-matching physical compression receives the tuple with its provider multiplicity.
+The shared `v_wiring` column links each non-padding controller row and each deferred log row to
+`EidosCompressionAir`. A hash row contributes `[block(8), cv_in(4), cv_out(4)]`. A Merkle row
+uses the fixed Eidos two-to-one chaining value. A deferred log uses the previous root and statement
+as its block and `DEFERRED_AND_INIT_CV` as its chaining value. Footer row 3 of the matching
+physical compression receives the tuple with its provider multiplicity.
 
 ### Eidos byte and range buses
 
@@ -234,11 +232,13 @@ fixed.
   Fixed byte-table AIR used by Eidos compression and AEAD stream XORs.
 - `crates/air/source/src/vm/constraints/lookup/buses/chiplet_requests.rs`
   Decoder/stack requests for native hashing, Merkle operations, canonical-index range checks, AEAD
-  stream, and deferred logging.
+  stream, and deferred operations.
 - `crates/air/source/src/vm/constraints/lookup/buses/chiplet_responses.rs`
-  Controller, bytewise, memory, ACE, and kernel-ROM provider messages.
+  Controller, bytewise, memory, ACE, kernel ROM and deferred provider messages.
 - `crates/air/source/src/vm/constraints/lookup/buses/wiring.rs`
-  Controller-to-Eidos compression link and AEAD XOF output wiring.
+  Controller and deferred compression links to Eidos and AEAD XOF output wiring.
+- `processor/src/trace/chiplets/deferred.rs`
+  Reverse chronological trace generation and direct packed requests for deferred logs.
 - `processor/src/trace/chiplets/hasher/`
   Controller trace generation, request deduplication, canonical physical IDs, and 32-row block
   materialization.

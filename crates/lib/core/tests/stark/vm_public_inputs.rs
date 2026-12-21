@@ -23,7 +23,10 @@ fn and8_preprocessed_commitment() -> [Felt; WORD_SIZE] {
     let config = eidos_config(config::pcs_params(), config::RELATION_DIGEST);
     let statement = Statement::<Felt, QuadFelt, MidenMultiAir>::new(
         MidenMultiAir::new(),
-        vec![(0, vec![Felt::ZERO; miden_air::vm::NUM_PUBLIC_VALUES])],
+        vec![
+            (0, vec![Felt::ZERO; miden_air::vm::NUM_CORE_PUBLIC_VALUES]),
+            (1, vec![Felt::ZERO; miden_air::vm::NUM_CHIPLETS_PUBLIC_VALUES]),
+        ],
         vec![],
     )
     .expect("zero public inputs satisfy the Miden statement shape");
@@ -342,8 +345,14 @@ fn boundary_inputs_and_outer_logup_boundary(#[case] num_kernel_procedures: usize
             "boundary-inputs window felt {i} mismatch"
         );
     }
-    // Stack inputs and outputs are embedded as extension-field elements [value, 0].
-    for (i, &v) in stack_inputs.iter().chain(stack_outputs.iter()).enumerate() {
+    // Stack inputs, outputs and the deferred root are embedded as extension-field elements [value,
+    // 0].
+    for (i, &v) in stack_inputs
+        .iter()
+        .chain(stack_outputs.iter())
+        .chain(deferred_root.iter())
+        .enumerate()
+    {
         assert_eq!(read_elem(pi_ptr + 2 * i as u32), v, "FLPI slot {i} value mismatch");
         assert_eq!(read_elem(pi_ptr + 2 * i as u32 + 1), 0, "FLPI slot {i} high coord");
     }
@@ -352,8 +361,6 @@ fn boundary_inputs_and_outer_logup_boundary(#[case] num_kernel_procedures: usize
     //
     //     c_total = Σ_i 1 / ((α + γ) + msg(kernel_digest_i))
     //             + 1 / ((α + 2γ) + msg(program_digest))
-    //             + 1 / (α + 3γ)
-    //             − 1 / ((α + 3γ) + msg(deferred_root))
     //
     // with γ = β^MIDEN_MAX_MESSAGE_WIDTH and msg(w) = Σ w_i·β^i.
     let beta = QuadFelt::new([
@@ -381,12 +388,7 @@ fn boundary_inputs_and_outer_logup_boundary(#[case] num_kernel_procedures: usize
             acc + term.try_inverse().expect("zero kernel ROM denominator")
         });
     let d_bh = alpha + gamma.double() + msg(&program_digest);
-    let prefix_lp = alpha + gamma * QuadFelt::from_u8(3);
-    let d_lpf = prefix_lp + msg(&deferred_root);
-    let expected_c_total = kernel_corr
-        + d_bh.try_inverse().expect("zero block-hash denominator")
-        + prefix_lp.try_inverse().expect("zero log-deferred init denominator")
-        - d_lpf.try_inverse().expect("zero log-deferred final denominator");
+    let expected_c_total = kernel_corr + d_bh.try_inverse().expect("zero block-hash denominator");
     let expected: &[Felt] = expected_c_total.as_basis_coefficients_slice();
 
     assert_eq!(

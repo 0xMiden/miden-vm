@@ -287,6 +287,8 @@ mod tests {
         ace_transition: Felt::ZERO,
         ace_last: Felt::ZERO,
         ace_entry_next: Felt::ZERO,
+        deferred_entry_next: Felt::ZERO,
+        deferred_zero_root: Felt::ZERO,
     };
 
     const MEMORY_TRANSITION_SELECTORS: ChipletSelectors<Felt> = ChipletSelectors {

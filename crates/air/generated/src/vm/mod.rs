@@ -13,7 +13,9 @@ pub mod security;
 mod statement;
 
 pub use airs::MidenAir;
-pub use miden_air_definitions::vm::{NUM_PUBLIC_VALUES, PublicInputs};
+pub use miden_air_definitions::vm::{
+    NUM_CHIPLETS_PUBLIC_VALUES, NUM_CORE_PUBLIC_VALUES, NUM_PUBLIC_VALUES, PublicInputs,
+};
 pub use miden_core::{Felt, serde::DeserializationError};
 pub use miden_stark::{
     StarkConfig,

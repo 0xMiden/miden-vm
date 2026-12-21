@@ -136,9 +136,8 @@ const fn deployed_instance(log_max_height: u32) -> InstanceShape {
 /// `log2(e)`, rounded up, in fixed point. Matches the common MASM estimator's `LOG2_E_FP`.
 pub const LOG2_E: u64 = fixed::LOG2_E;
 
-/// Number of lookup fractions `emit_core_boundary` emits unconditionally: the block-hash seed and
-/// the two log-deferred-root terminals.
-pub const CORE_BOUNDARY_LOOKUP_TERMS: u32 = 3;
+/// The block-hash seed is the only fixed external lookup term.
+pub const CORE_BOUNDARY_LOOKUP_TERMS: u32 = 1;
 
 /// Number of lookup fractions contributed by the fixed boundary messages.
 pub const FIXED_LOOKUP_ERROR_TERMS: u32 = CORE_BOUNDARY_LOOKUP_TERMS;

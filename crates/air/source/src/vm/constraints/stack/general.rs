@@ -129,51 +129,28 @@ mod tests {
     }
 
     #[test]
-    fn logdeferred_allows_top_word_rewrite_but_rejects_tail_mutations() {
-        let mut local = generate_test_row(opcodes::LOGDEFERRED.into());
-        let mut next = generate_test_row(0);
-
-        for i in 0..16 {
-            local.stack.top[i] = Felt::new_unchecked(100 + i as u64);
-            next.stack.top[i] = local.stack.top[i];
-        }
-
-        // The opcode replaces the top word with the new deferred root.
-        for (i, value) in next.stack.top[..4].iter_mut().enumerate() {
-            *value = Felt::new_unchecked(200 + i as u64);
-        }
-
-        let evaluations = eval_stack_general(&local, &next);
-        assert!(
-            evaluations.iter().all(|value| *value == QuadFelt::ZERO),
-            "LOGDEFERRED must allow the top word to be replaced"
-        );
-
-        for i in 4..16 {
-            let mut mutated = next.clone();
-            mutated.stack.top[i] += Felt::ONE;
-
-            let evaluations = eval_stack_general(&local, &mutated);
+    fn deferred_ops_allow_top_word_rewrites_and_preserve_the_tail() {
+        for opcode in [opcodes::LOGDEFERRED, opcodes::CLEARDEFERRED] {
+            let mut local = generate_test_row(opcode.into());
+            let mut next = generate_test_row(0);
+            local.stack.top = core::array::from_fn(|i| Felt::new_unchecked(100 + i as u64));
+            next.stack.top = local.stack.top;
+            // The chiplet lookup constrains the replacement word.
+            next.stack.top[..4].fill(Felt::ZERO);
             assert!(
-                evaluations.iter().any(|value| *value != QuadFelt::ZERO),
-                "LOGDEFERRED must preserve stack position {i}"
+                eval_stack_general(&local, &next).iter().all(|value| *value == QuadFelt::ZERO),
+                "opcode {opcode} must allow the top word to be replaced"
             );
+
+            for i in 4..16 {
+                let mut mutated = next.clone();
+                mutated.stack.top[i] += Felt::ONE;
+                let evaluations = eval_stack_general(&local, &mutated);
+                assert!(
+                    evaluations.iter().any(|value| *value != QuadFelt::ZERO),
+                    "opcode {opcode} must preserve stack position {i}"
+                );
+            }
         }
-    }
-
-    #[test]
-    fn clear_deferred_preserves_top_stack_value() {
-        let local = generate_test_row(opcodes::CLEARDEFERRED.into());
-        let mut next = generate_test_row(0);
-
-        let evaluations = eval_stack_general(&local, &next);
-        assert!(evaluations.iter().all(|value| *value == QuadFelt::ZERO));
-
-        next.stack.top[0] += Felt::ONE;
-        let evaluations = eval_stack_general(&local, &next);
-        assert!(
-            evaluations.iter().any(|value| *value != QuadFelt::ZERO),
-            "CLEARDEFERRED must preserve the top stack value"
-        );
     }
 }

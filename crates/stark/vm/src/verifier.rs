@@ -1,5 +1,5 @@
 //! Native verification of a VM STARK against an explicit execution claim.
-use alloc::vec;
+use alloc::vec::Vec;
 
 use miden_air::vm::{MidenMultiAir, config};
 use miden_air_definitions::vm::PublicInputs;
@@ -61,8 +61,8 @@ pub fn verify(
             let config = blake3_256_config(pcs_params, config::RELATION_DIGEST);
             verify_stark_proof(
                 &config,
-                &public_values,
-                &aux_inputs,
+                public_values,
+                aux_inputs,
                 proof_bytes,
                 config::BLAKE3_PREPROCESSED_COMMITMENT.into(),
             )
@@ -71,8 +71,8 @@ pub fn verify(
             let config = eidos_config(pcs_params, config::RELATION_DIGEST);
             verify_stark_proof(
                 &config,
-                &public_values,
-                &aux_inputs,
+                public_values,
+                aux_inputs,
                 proof_bytes,
                 config::EIDOS_PREPROCESSED_COMMITMENT.into(),
             )
@@ -81,8 +81,8 @@ pub fn verify(
             let config = keccak_config(pcs_params, config::RELATION_DIGEST);
             verify_stark_proof(
                 &config,
-                &public_values,
-                &aux_inputs,
+                public_values,
+                aux_inputs,
                 proof_bytes,
                 config::KECCAK_PREPROCESSED_COMMITMENT.into(),
             )
@@ -103,12 +103,12 @@ pub fn verify(
 /// AIR log height and the LMCS's column alignment for grading.
 ///
 /// Pre-seeds the challenger with protocol parameters, AIR public values, and statement
-/// `aux_inputs` (program hash, final deferred root, and kernel-procedure digests). Then
+/// `aux_inputs` (program hash and kernel-procedure digests). Then
 /// delegates to the lifted multi-AIR verifier.
 fn verify_stark_proof<SC>(
     config: &SC,
-    public_values: &[Felt],
-    aux_inputs: &[Felt],
+    public_values: Vec<(usize, Vec<Felt>)>,
+    aux_inputs: Vec<Felt>,
     proof_bytes: &[u8],
     preprocessed_commitment: PreprocessedCommitment<SC>,
 ) -> Result<(u32, usize), VerificationError>
@@ -133,16 +133,13 @@ where
     let mut challenger = config.challenger();
     observe_protocol_params(config.pcs(), &mut challenger);
 
-    // `air_inputs` are the public values read by the AIRs (stack i/o); `aux_inputs` are the
-    // statement inputs read during observation/boundary correction. The lifted verifier absorbs
-    // both into Fiat-Shamir internally, and derives the multi-AIR ordering deterministically
-    // from the proof's per-AIR trace heights.
-    let statement = Statement::<Felt, QuadFelt, _>::new(
-        MidenMultiAir::new(),
-        vec![(0, public_values.to_vec())],
-        aux_inputs.to_vec(),
-    )
-    .map_err(|error| VerificationError::Verifier(VerifierError::from(error)))?;
+    // `air_inputs` are the public values read by the AIRs (stack I/O and deferred root);
+    // `aux_inputs` are the statement inputs read during observation/boundary correction. The
+    // lifted verifier absorbs both into Fiat-Shamir internally, and derives the multi-AIR
+    // ordering deterministically from the proof's per-AIR trace heights.
+    let statement =
+        Statement::<Felt, QuadFelt, _>::new(MidenMultiAir::new(), public_values, aux_inputs)
+            .map_err(|error| VerificationError::Verifier(VerifierError::from(error)))?;
 
     VerifierInstance::new(config, &statement, Some(preprocessed_commitment))?
         .verify(&proof, challenger)?;

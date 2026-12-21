@@ -765,7 +765,7 @@ mod tests {
     #[test]
     fn boolean_row_matches_polynomial_for_chiplet_request_ops() {
         type FlagAccessor = fn(&LookupOpFlags<Felt>) -> Felt;
-        let cases: [(&str, u8, FlagAccessor); 27] = [
+        let cases: &[(&str, u8, FlagAccessor)] = &[
             ("join", opcodes::JOIN, LookupOpFlags::<Felt>::join),
             ("split", opcodes::SPLIT, LookupOpFlags::<Felt>::split),
             ("loop", opcodes::LOOP, LookupOpFlags::<Felt>::loop_op),
@@ -793,9 +793,10 @@ mod tests {
             ("u32xor", opcodes::U32XOR, LookupOpFlags::<Felt>::u32xor),
             ("evalcircuit", opcodes::EVALCIRCUIT, LookupOpFlags::<Felt>::evalcircuit),
             ("log_deferred", opcodes::LOGDEFERRED, LookupOpFlags::<Felt>::log_deferred),
+            ("clear_deferred", opcodes::CLEARDEFERRED, LookupOpFlags::<Felt>::clear_deferred),
         ];
 
-        for (name, opcode, get_flag) in cases {
+        for &(name, opcode, get_flag) in cases {
             let row = generate_test_row(opcode.into());
             let row_next = generate_test_row(0);
             let polynomial =

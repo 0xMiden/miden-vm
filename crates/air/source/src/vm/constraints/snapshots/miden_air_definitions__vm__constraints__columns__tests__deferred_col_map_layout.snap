@@ -1,0 +1,22 @@
+---
+source: crates/air/source/src/vm/constraints/columns.rs
+expression: col_map!(DeferredCols)
+---
+DeferredCols {
+    is_log: 0,
+    is_clear: 1,
+    clk: 2,
+    delta_hi: 3,
+    root: [
+        4,
+        5,
+        6,
+        7,
+    ],
+    statement: [
+        8,
+        9,
+        10,
+        11,
+    ],
+}

@@ -155,7 +155,8 @@ impl RunCmd {
 │   ├── Bitwise chiplet rows (including AEAD): {}
 │   ├── Memory chiplet rows: {}
 │   ├── ACE chiplet rows: {}
-│   └── Kernel ROM rows: {}
+│   ├── Kernel ROM rows: {}
+│   └── Deferred rows: {}
 ├── Eidos compression rows: at most {} (padded height at most {})
 └── Byte-pair lookup rows: {} (fixed table)",
             summary.core_rows(),
@@ -169,6 +170,7 @@ impl RunCmd {
             chiplets.memory_chiplet_len(),
             chiplets.ace_chiplet_len(),
             chiplets.kernel_rom_len(),
+            chiplets.deferred_len(),
             summary.eidos_compression_rows(),
             summary.eidos_compression_height(),
             summary.byte_pair_lookup_rows(),

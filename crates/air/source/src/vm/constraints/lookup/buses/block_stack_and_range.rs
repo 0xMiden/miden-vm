@@ -1,8 +1,7 @@
-//! Packs three bus families onto one main-trace lookup column:
+//! Packs two bus families onto one main-trace lookup column:
 //!
 //! - Block-stack table: control-flow block nesting.
 //! - u32 and Merkle-depth range-check removes: gated by u32 or Merkle opcodes.
-//! - Deferred transcript-state: gated by LOGDEFERRED or CLEARDEFERRED.
 //!
 //! Soundness of the merge relies on the bus families using distinct `bus_prefix[bus]` bases
 //! (so their rationals remain linearly independent in the extension field) and on all
@@ -17,20 +16,16 @@
 //! - u32 range-check batch: 4 removes gated by `u32_rc_op`.
 //! - Merkle range-check batches: depth bounds plus part of the canonical-index witness, gated by
 //!   MPVERIFY / MRUPDATE.
-//! - Deferred transcript-state batches: 1 remove + 1 add gated by `log_deferred` or
-//!   `clear_deferred`.
 //!
 //! # Mutual exclusivity
 //!
 //! The main group is sound under simple-group accumulation because all its gates are
-//! mutually exclusive decoder-opcode flags. The three bus families live in disjoint
-//! opcode sets:
+//! mutually exclusive decoder-opcode flags. The three groups use disjoint opcodes:
 //!
 //! - Block-stack: {JOIN, SPLIT, SPAN, DYN, LOOP, DYNCALL, CALL, SYSCALL, END, RESPAN}
 //! - u32: {U32SPLIT, U32ASSERT2, U32ADD, U32SUB, U32MUL, U32DIV, U32MOD, U32AND, U32XOR, U32ADD3,
 //!   U32MADD, …} — prefix_100 in the opcode encoding.
 //! - Merkle: {MPVERIFY, MRUPDATE}.
-//! - Deferred-root updates: {LOGDEFERRED, CLEARDEFERRED}.
 //!
 //! No row can fire two of these simultaneously. The continuation / caller-frame END split
 //! inside block-stack is mutually exclusive because the caller-frame restoration selector is
@@ -55,10 +50,8 @@
 //! |u32rc batch (k=4, f=u32_rc_op deg 3)         |—       |Range, denom 1       |**7**   |**6**   |
 //! |MPVERIFY Merkle batch (k=3, f=mpverify deg 5)|—       |Range, denom 1       |**8**   |**7**   |
 //! |MRUPDATE Merkle batch (k=4, f=mrupdate deg 4)|—       |Range, denom 1       |**8**   |**7**   |
-//! |logpre batch (k=2, f=log_deferred deg 5)     |—       |LogDeferred, denom 1 |**7**   |**6**   |
-//! |clear batch (f=clear_deferred deg 7)     |—       |Root + constant zero |**8**   |**8**   |
 //!
-//! Column max: `U = 8, V = 8`; transition degree is `max(1 + 8, 8) = 9`.
+//! Column max: `U = 8, V = 7`; transition degree is `max(1 + 8, 7) = 9`.
 
 use core::array;
 
@@ -66,25 +59,21 @@ use miden_core::field::PrimeCharacteristicRing;
 use miden_stark::lookup::{Deg, LookupBatch, LookupColumn, LookupGroup};
 
 use super::super::operations::merkle;
-use crate::vm::{
-    constraints::{
-        lookup::{
-            main_air::{MainBusContext, MainLookupBuilder},
-            messages::{BlockStackMsg, LogDeferredMsg, RangeMsg},
-        },
-        utils::BoolNot,
+use crate::vm::constraints::{
+    lookup::{
+        main_air::{MainBusContext, MainLookupBuilder},
+        messages::{BlockStackMsg, RangeMsg},
     },
-    trace::log_deferred::{HELPER_STATE_PREV_RANGE, STACK_STATE_NEW_RANGE},
+    utils::BoolNot,
 };
 
 /// Upper bound on fractions this emitter pushes into its column per row.
 ///
-/// `max(1, 1, 1, 1, 1, 1, 2 (RESPAN), 4 (u32rc), 3 (MPVERIFY), 4 (MRUPDATE),
-/// 2 (logpre)) = 4`.
+/// `max(1, 1, 1, 1, 1, 1, 2 (RESPAN), 4 (u32rc), 3 (MPVERIFY), 4 (MRUPDATE)) = 4`.
 pub(in crate::vm::constraints::lookup) const MAX_INTERACTIONS_PER_ROW: usize = 4;
 
-/// Emit the merged block-stack + u32/Merkle-depth range-check + logpre column.
-pub(in crate::vm::constraints::lookup) fn emit_block_stack_and_range_logcap<LB>(
+/// Emit the merged block-stack + u32/Merkle-depth range-check column.
+pub(in crate::vm::constraints::lookup) fn emit_block_stack_and_range<LB>(
     builder: &mut LB,
     ctx: &MainBusContext<LB>,
 ) where
@@ -125,19 +114,13 @@ pub(in crate::vm::constraints::lookup) fn emit_block_stack_and_range_logcap<LB>(
     let fn_hash = local.system.fn_hash;
     let fn_hash_next = next.system.fn_hash;
 
-    // ---- u32 and Merkle-depth range-check + logpre captures (from range_logcap.rs) ----
+    // ---- u32 and Merkle-depth range-check captures ----
 
     let user_helpers = dec.user_op_helpers();
     let f_u32rc = op_flags.u32_rc_op();
-    let f_log_deferred = op_flags.log_deferred();
 
     // u32rc helpers: first 4 of the 6 user_op_helpers.
     let u32rc_helpers: [LB::Var; 4] = array::from_fn(|i| user_helpers[i]);
-
-    // LOGDEFERRED transcript-state add/remove payloads.
-    let state_prev: [LB::Var; 4] =
-        array::from_fn(|i| user_helpers[HELPER_STATE_PREV_RANGE.start + i]);
-    let state_new: [LB::Var; 4] = array::from_fn(|i| stk_next.get(STACK_STATE_NEW_RANGE.start + i));
 
     builder.next_column(
         |col| {
@@ -299,7 +282,7 @@ pub(in crate::vm::constraints::lookup) fn emit_block_stack_and_range_logcap<LB>(
                     // ---- u32 range-check removes (BusId::RangeCheck) ----
                     // Four simultaneous range-check removals under the u32rc flag. Mutually
                     // exclusive with all block-stack branches (u32 ops are disjoint from
-                    // control-flow ops) and with logpre (disjoint from LOGDEFERRED).
+                    // control-flow ops).
                     g.batch(
                         "u32_range_check",
                         f_u32rc,
@@ -313,165 +296,10 @@ pub(in crate::vm::constraints::lookup) fn emit_block_stack_and_range_logcap<LB>(
                     );
 
                     merkle::emit_core_range_checks::<LB, _>(g, ctx);
-
-                    // ---- Deferred-root updates (BusId::LogDeferredRoot) ----
-                    // Mutually exclusive with block-stack and range-check branches.
-                    // This relation conserves root commitments with multiplicity, not execution
-                    // order. Together with the initial zero and public final root boundaries,
-                    // hash chains end at a cleared root or the public final root.
-                    // Trusted code must prove the exact stack root consumed by each clear;
-                    // obligations outside those roots still require an external proof. A prover
-                    // may clear only a subset, so no addition index or clock is needed here.
-                    g.batch(
-                        "log_deferred_state",
-                        f_log_deferred,
-                        move |b| {
-                            let state_prev_expr = state_prev.map(LB::Expr::from);
-                            b.remove(
-                                "logpre_state_remove",
-                                LogDeferredMsg { state: state_prev_expr },
-                                Deg { v: 5, u: 6 },
-                            );
-                            let state_new_expr = state_new.map(LB::Expr::from);
-                            b.add(
-                                "logpre_state_add",
-                                LogDeferredMsg { state: state_new_expr },
-                                Deg { v: 5, u: 6 },
-                            );
-                        },
-                        Deg { v: 6, u: 7 }, // (V, U) = (1 + 5, 2 + 5)
-                    );
-
-                    let root_to_clear: [LB::Var; 4] = array::from_fn(|i| stk.get(i));
-                    g.batch(
-                        "clear_deferred_state",
-                        op_flags.clear_deferred(),
-                        |b| {
-                            b.remove(
-                                "clear_deferred_state_remove",
-                                LogDeferredMsg { state: root_to_clear.map(LB::Expr::from) },
-                                Deg { v: 7, u: 8 },
-                            );
-                            b.add(
-                                "clear_deferred_state_add",
-                                LogDeferredMsg {
-                                    state: array::from_fn(|_| LB::Expr::ZERO),
-                                },
-                                Deg { v: 7, u: 7 },
-                            );
-                        },
-                        // The constant new root keeps the lookup transition at degree 9.
-                        Deg { v: 8, u: 8 },
-                    );
                 },
-                Deg { v: 8, u: 8 },
+                Deg { v: 7, u: 8 },
             );
         },
-        Deg { v: 8, u: 8 },
+        Deg { v: 7, u: 8 },
     );
-}
-
-#[cfg(test)]
-mod tests {
-    use miden_core::{
-        Felt,
-        field::{Field, PrimeCharacteristicRing, QuadFelt},
-        operations::opcodes,
-        utils::RowMajorMatrix,
-    };
-    use miden_stark::lookup::{Challenges, build_lookup_fractions};
-
-    use crate::vm::{
-        CoreCols, MidenAir,
-        constraints::{
-            columns::NUM_CORE_COLS,
-            lookup::{BusId, messages::MIDEN_MAX_MESSAGE_WIDTH},
-            op_flags::generate_test_row,
-        },
-        trace::log_deferred::HELPER_STATE_PREV_RANGE,
-    };
-
-    fn root_lookup_sum(rows: &[CoreCols<Felt>]) -> QuadFelt {
-        let main = RowMajorMatrix::new(
-            rows.iter().flat_map(|row| row.as_slice().iter().copied()).collect(),
-            NUM_CORE_COLS,
-        );
-        let challenges = Challenges::<QuadFelt>::new(
-            QuadFelt::from_u32(7),
-            QuadFelt::from_u32(11),
-            MIDEN_MAX_MESSAGE_WIDTH,
-            BusId::COUNT,
-        );
-        let fractions = build_lookup_fractions(&MidenAir::Core, &main, None, &[], &challenges);
-        let mut offset = 0;
-        let mut sum = QuadFelt::ZERO;
-        for (i, &count) in fractions.counts().iter().enumerate() {
-            if i % fractions.num_columns() == 0 {
-                for &(multiplicity, denominator) in &fractions.fractions()[offset..offset + count] {
-                    sum += denominator.inverse() * multiplicity;
-                }
-            }
-            offset += count;
-        }
-        sum
-    }
-
-    #[test]
-    fn clear_deferred_consumes_the_root_on_the_stack() {
-        let log = generate_test_row(opcodes::LOGDEFERRED.into());
-        let mut logged = generate_test_row(opcodes::NOOP.into());
-        let mut clear = generate_test_row(opcodes::CLEARDEFERRED.into());
-        let mut after = generate_test_row(opcodes::NOOP.into());
-        for i in 0..4 {
-            let limb = Felt::from_u32(100 + i as u32);
-            logged.stack.top[i] = limb;
-            clear.stack.top[i] = limb;
-            after.stack.top[i] = limb;
-            // Clear has no root helper witness. Forging the LOGDEFERRED helper range must not
-            // change which root it consumes.
-            clear.decoder.hasher_state[2 + HELPER_STATE_PREV_RANGE.start + i] = limb + Felt::ONE;
-        }
-
-        // The log starts at zero, and clearing returns to zero, so the root bus telescopes.
-        assert_eq!(
-            root_lookup_sum(&[log.clone(), logged.clone(), clear.clone(), after.clone()]),
-            QuadFelt::ZERO
-        );
-
-        for i in 0..4 {
-            let mut forged = clear.clone();
-            forged.stack.top[i] += Felt::ONE;
-            assert_ne!(
-                root_lookup_sum(&[log.clone(), logged.clone(), forged, after.clone()]),
-                QuadFelt::ZERO,
-                "clearing must consume the root on the stack, including limb {i}"
-            );
-        }
-    }
-
-    #[test]
-    fn clear_deferred_cannot_discard_a_later_unverified_root() {
-        let log_a = generate_test_row(opcodes::LOGDEFERRED.into());
-        let mut clear = generate_test_row(opcodes::CLEARDEFERRED.into());
-        let mut log_b = generate_test_row(opcodes::LOGDEFERRED.into());
-        let mut after = generate_test_row(opcodes::NOOP.into());
-        for i in 0..4 {
-            let root_a = Felt::from_u32(100 + i as u32);
-            let root_b = Felt::from_u32(200 + i as u32);
-            clear.stack.top[i] = root_a;
-            log_b.stack.top[i] = root_a;
-            log_b.decoder.hasher_state[2 + HELPER_STATE_PREV_RANGE.start + i] = root_a;
-            after.stack.top[i] = root_b;
-
-            // An unconstrained helper root would let clear consume the later log's output,
-            // balancing 0 -> A -> B -> 0 after trusted code verified only A. The clear opcode
-            // must consume A from its stack even when a malicious helper claims B.
-            clear.decoder.hasher_state[2 + HELPER_STATE_PREV_RANGE.start + i] = root_b;
-        }
-        assert_ne!(
-            root_lookup_sum(&[log_a, clear, log_b, after]),
-            QuadFelt::ZERO,
-            "a later logged obligation must remain in the final root"
-        );
-    }
 }

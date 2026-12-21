@@ -5,7 +5,7 @@ use miden_core::{
     Felt, WORD_SIZE, Word, ZERO,
     chiplets::{eidos_compression, hasher::compress_state},
     crypto::merkle::MerklePath,
-    deferred::{Digest, PrecompileError},
+    deferred::Digest,
     program::MIN_STACK_DEPTH,
     utils::range,
 };
@@ -156,19 +156,13 @@ impl SystemInterface for FastProcessor {
     }
 
     #[inline(always)]
-    fn log_deferred_statement(
-        &mut self,
-        statement_digest: Digest,
-        expected_new_root: Word,
-    ) -> Result<(), PrecompileError> {
-        self.deferred_state
-            .log_verified_statement(statement_digest, expected_new_root)
-            .map(|_| ())
+    fn log_deferred_statement(&mut self, statement_digest: Digest) -> Result<Word, ProcessorError> {
+        Ok(self.deferred_state.log_statement(statement_digest)?)
     }
 
     #[inline(always)]
-    fn clear_deferred(&mut self, expected_previous_root: Word) -> Result<(), PrecompileError> {
-        self.deferred_state.clear_deferred(expected_previous_root)
+    fn clear_deferred(&mut self, expected_previous_root: Word) -> Result<(), ProcessorError> {
+        Ok(self.deferred_state.clear_deferred(expected_previous_root)?)
     }
 
     #[inline(always)]

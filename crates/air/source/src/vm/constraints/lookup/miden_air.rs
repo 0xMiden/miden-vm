@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use miden_core::{WORD_SIZE, field::PrimeCharacteristicRing};
 use miden_stark::lookup::BoundaryBuilder;
 
-use super::messages::{BlockHashMsg, KernelRomMsg, LogDeferredMsg};
+use super::messages::{BlockHashMsg, KernelRomMsg};
 use crate::vm::MIDEN_AIR_COUNT;
 
 // COMMITTED NORMALIZED SUM COUNT
@@ -20,21 +20,14 @@ pub const NUM_LOGUP_COMMITTED_FINALS: usize = MIDEN_AIR_COUNT;
 
 /// Emit boundary corrections for Core lookup columns.
 ///
-/// The block-hash seed and log-deferred root terminals cancel against these Core
-/// bus accumulators:
-/// - `BlockHashTable` lives on `MAIN_COLUMN_SHAPE[1]` (block_hash + op_group merged column).
-/// - `LogDeferredRoot` lives on `MAIN_COLUMN_SHAPE[0]` (block_stack + range + log-cap merged
-///   column).
+/// The block-hash seed cancels the root END removal on the block-hash column.
 pub(crate) fn emit_core_boundary<B: BoundaryBuilder>(boundary: &mut B) {
     // The core boundary's statement inputs arrive as the single var-len slice
-    // `[program_hash (4) | deferred_root (4)]`. Absent inputs (debug walker on a bare trace)
+    // `[program_hash (4)]`. Absent inputs (debug walker on a bare trace)
     // default to zero, mirroring `emit_chiplets_boundary`'s handling of an empty digest group.
     let stmt = boundary.var_len_public_inputs().first().copied().unwrap_or_default();
     let program_hash: [B::F; 4] =
         core::array::from_fn(|i| stmt.get(i).copied().unwrap_or(B::F::ZERO));
-    let final_state: [B::F; 4] =
-        core::array::from_fn(|i| stmt.get(WORD_SIZE + i).copied().unwrap_or(B::F::ZERO));
-
     // Block-hash seed: +1 / encode(BLOCK_HASH_TABLE, [ph, 0, 0, 0]).
     //
     // The boundary correction emits a `Child` payload while the in-trace removal at the
@@ -58,10 +51,6 @@ pub(crate) fn emit_core_boundary<B: BoundaryBuilder>(boundary: &mut B) {
             child_hash: program_hash,
         },
     );
-
-    // Log-deferred root terminals: +1 / d_initial − 1 / d_final.
-    boundary.add("log_deferred_initial", LogDeferredMsg { state: [B::F::ZERO; 4] });
-    boundary.remove("log_deferred_final", LogDeferredMsg { state: final_state });
 }
 
 /// Emit boundary corrections for Chiplets lookup columns.
@@ -108,8 +97,8 @@ mod tests {
     };
 
     use crate::vm::{
-        ChipletsAir, EidosCompressionAir, Felt, MidenAir, NUM_EIDOS_COMPRESSION_COLS,
-        NUM_PUBLIC_VALUES,
+        ChipletsAir, EidosCompressionAir, Felt, MidenAir, NUM_CORE_PUBLIC_VALUES,
+        NUM_EIDOS_COMPRESSION_COLS,
         constraints::{
             columns::{NUM_CHIPLETS_COLS, NUM_CORE_COLS},
             eidos_compression::lookup::EIDOS_COMPRESSION_LOOKUP_COLUMN_SHAPE,
@@ -174,7 +163,7 @@ mod tests {
         let layout = ValidateLayout {
             preprocessed_width: 0,
             trace_width: NUM_CORE_COLS,
-            num_public_values: NUM_PUBLIC_VALUES,
+            num_public_values: NUM_CORE_PUBLIC_VALUES,
             num_periodic_columns: 0,
             permutation_width: MAIN_COLUMN_SHAPE.len(),
             num_permutation_challenges: AUX_TRACE_RAND_CHALLENGES,
@@ -191,7 +180,7 @@ mod tests {
         let layout = ValidateLayout {
             preprocessed_width: 0,
             trace_width: NUM_CHIPLETS_COLS,
-            num_public_values: 0,
+            num_public_values: crate::vm::NUM_CHIPLETS_PUBLIC_VALUES,
             num_periodic_columns: num_periodic,
             permutation_width: CHIPLET_COLUMN_SHAPE.len(),
             num_permutation_challenges: AUX_TRACE_RAND_CHALLENGES,

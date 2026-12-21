@@ -5,4 +5,5 @@
 //! operation-specific gates, messages, and batches at those call sites.
 
 pub(super) mod aead_stream;
+pub(super) mod deferred;
 pub(super) mod merkle;

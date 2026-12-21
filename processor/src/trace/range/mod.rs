@@ -46,8 +46,8 @@ impl RangeChecker {
 
     /// Adds a batch of range-check requests.
     pub fn add_range_checks(&mut self, values: &[u16]) {
-        // Callers provide two Merkle-depth, U32DIV, or memory-delta values; four u32 helper
-        // values; or five Merkle-index witness values.
+        // Callers provide two Merkle-depth, U32DIV, memory-delta, or deferred clock limbs,
+        // four u32 helper values, or five Merkle-index witness values.
         debug_assert!(matches!(values.len(), 2 | 4 | 5));
 
         for value in values.iter() {

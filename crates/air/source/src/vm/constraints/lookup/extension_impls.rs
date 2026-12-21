@@ -13,8 +13,7 @@
 //! [`LookupOpFlags::from_boolean_row`](super::buses::LookupOpFlags::from_boolean_row),
 //! which decodes the 7-bit opcode as a `u8` and flips exactly one flag per row
 //! instead of materialising the polynomial products the symbolic path needs.
-//! `build_chiplet_active` stays on the default; the chiplet selectors produce
-//! only six outputs via four subtractions, so the boolean shortcut is noise.
+//! `build_chiplet_active` uses the same prefix products on both paths.
 
 use miden_core::field::ExtensionField;
 use miden_stark::{

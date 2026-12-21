@@ -94,7 +94,7 @@ pub trait LookupAir<LB: LookupBuilder> {
     /// Emit once-per-proof boundary interactions that don't come from any main-trace row.
     ///
     /// Typical sources are statement-supplied terminals and public-input-driven seed emissions
-    /// (kernel ROM init, block hash seed, log-deferred terminals).
+    /// (kernel ROM init and block hash seed).
     /// These close out buses whose per-row [`eval`](Self::eval) contributions alone
     /// don't cancel.
     ///

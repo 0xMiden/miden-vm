@@ -44,11 +44,12 @@ pub(super) fn assert_proof_stream_read_sections(
         .expect("OOD frame size fits usize");
 
     let public_ptr = vm_layout_const("PUBLIC_INPUTS_PTR");
-    for i in 0..32 {
+    // The proof stream starts with four security parameters followed by the deferred root.
+    for (i, &value) in claim[8..].iter().chain(&proof_stream[4..8]).enumerate() {
         assert_eq!(
             read(public_ptr + 2 * i as u32),
-            Felt::new_unchecked(claim[8 + i]),
-            "public input {i} differs from the authenticated claim"
+            Felt::new_unchecked(value),
+            "public input {i} differs from the statement"
         );
         assert_eq!(
             read(public_ptr + 2 * i as u32 + 1),

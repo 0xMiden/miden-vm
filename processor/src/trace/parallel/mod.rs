@@ -36,7 +36,7 @@ use crate::{
     continuation_stack::{Continuation, ContinuationStack},
     trace::{
         ChipletsLengths, TraceGenerationError, TraceLenSummary, VmTrace, VmTraceBudget, VmWitness,
-        chiplets::{Ace, AeadStream, Bitwise, Hasher, KernelRom, Memory},
+        chiplets::{Ace, AeadStream, Bitwise, Deferred, Hasher, KernelRom, Memory},
         parallel::{processor::ReplayProcessor, tracer::CoreTraceGenerationTracer},
         range::RangeChecker,
         utils::RowMajorTraceWriter,
@@ -153,6 +153,7 @@ impl VmWitness {
         let chiplets = initialize_chiplets(
             program_info.kernel().clone(),
             &core_trace_contexts,
+            precompile_root,
             memory_writes,
             bitwise,
             kernel_replay,
@@ -209,17 +210,9 @@ impl VmWitness {
             });
         }
 
-        // The reported bitwise region includes the AEAD stream rows.
-        let bitwise_region_start = chiplets.aead_stream_start();
         let trace_len_summary = TraceLenSummary::new(
             core_trace_len,
-            ChipletsLengths::from_parts(
-                bitwise_region_start.into(),
-                chiplets.memory_start() - bitwise_region_start,
-                chiplets.ace_start() - chiplets.memory_start(),
-                chiplets.kernel_rom_start() - chiplets.ace_start(),
-                chiplets.padding_start() - chiplets.kernel_rom_start(),
-            ),
+            chiplets.lengths(),
             eidos_compression_trace_len,
             byte_pair_lookup_rows,
             heights,
@@ -584,7 +577,7 @@ fn initialize_range_checker(
         range_checker.add_range_checks(values.as_ref());
     }
 
-    // Add all hasher- and memory-related range checks.
+    // Record memory and deferred clock range checks.
     chiplets.append_range_checks(&mut range_checker);
 
     chiplets.append_eidos_compression_range_checks(eidos_compression_height, &mut range_checker);
@@ -597,6 +590,7 @@ fn initialize_range_checker(
 fn initialize_chiplets(
     kernel: KernelDescriptor,
     core_trace_contexts: &[CoreTraceFragmentContext],
+    precompile_root: Word,
     memory_writes: MemoryWritesReplay,
     bitwise: BitwiseReplay,
     kernel_replay: KernelReplay,
@@ -615,14 +609,21 @@ fn initialize_chiplets(
     )?;
     let max_hasher_trace_len = max_trace_len - non_hasher_trace_len;
 
-    let (hasher, (bitwise_chiplets, (memory, (ace, kernel_rom)))) = join(
+    let (hashes, (bitwise_chiplets, (memory, (ace, kernel_rom)))) = join(
         || {
-            build_hasher_chiplet(
+            let mut hasher = build_hasher_chiplet(
                 hasher_for_chiplet.into_ops(),
                 mast_forest_store,
                 max_hasher_trace_len,
                 max_trace_len,
-            )
+            )?;
+            let deferred = build_deferred_chiplet(
+                core_trace_contexts,
+                precompile_root,
+                &mut hasher,
+                max_trace_len,
+            )?;
+            Ok::<_, TraceGenerationError>((hasher, deferred))
         },
         || {
             join(
@@ -642,7 +643,7 @@ fn initialize_chiplets(
         },
     );
 
-    let hasher = hasher?;
+    let (hasher, deferred) = hashes?;
     let (bitwise, aead_stream) = bitwise_chiplets?;
     let chiplets = Chiplets {
         hasher,
@@ -651,6 +652,7 @@ fn initialize_chiplets(
         memory: memory?,
         ace: ace?,
         kernel_rom: kernel_rom?,
+        deferred,
     };
     debug_assert_eq!(
         non_hasher_trace_len,
@@ -676,7 +678,9 @@ fn non_hasher_trace_len(
     recorded_chiplet_lengths(
         0,
         kernel,
-        core_trace_contexts.iter().map(|ctx| &ctx.replay.memory_reads),
+        core_trace_contexts
+            .iter()
+            .map(|ctx| (&ctx.replay.memory_reads, ctx.replay.deferred.len())),
         memory_writes,
         bitwise,
         ace,
@@ -689,20 +693,24 @@ fn non_hasher_trace_len(
 pub(super) fn recorded_chiplet_lengths<'a>(
     hasher_rows: usize,
     kernel: &KernelDescriptor,
-    mut reads: impl Iterator<Item = &'a super::trace_state::MemoryReadsReplay>,
+    mut fragments: impl Iterator<Item = (&'a super::trace_state::MemoryReadsReplay, usize)>,
     writes: &MemoryWritesReplay,
     bitwise: &BitwiseReplay,
     ace: &AceReplay,
 ) -> Option<ChipletsLengths> {
-    let memory_rows = reads.try_fold(writes.num_accesses()?, |total, replay| {
-        total.checked_add(replay.num_accesses()?)
-    })?;
+    let (memory_rows, deferred_rows) = fragments.try_fold(
+        (writes.num_accesses()?, 0usize),
+        |(memory, deferred), (reads, events)| {
+            Some((memory.checked_add(reads.num_accesses()?)?, deferred.checked_add(events)?))
+        },
+    )?;
     Some(ChipletsLengths::from_parts(
         hasher_rows,
         bitwise.trace_len()?,
         memory_rows,
         ace.trace_len()?,
         kernel.proc_hashes().len(),
+        deferred_rows,
     ))
 }
 
@@ -770,6 +778,32 @@ fn build_hasher_chiplet(
         }
     }
     Ok(hasher)
+}
+
+/// Replay deferred events before sizing the standalone Eidos trace and its range checks.
+/// Preflight already counted the deferred rows in the shared chiplets trace.
+fn build_deferred_chiplet(
+    fragments: &[CoreTraceFragmentContext],
+    expected_root: Word,
+    hasher: &mut Hasher,
+    max_trace_len: usize,
+) -> Result<Deferred, TraceGenerationError> {
+    let mut deferred = Deferred::default();
+    for fragment in fragments {
+        if fragment.state.system.deferred_root != deferred.root() {
+            return Err(TraceGenerationError::InvalidReplay("inconsistent deferred fragment root"));
+        }
+        for &event in &fragment.replay.deferred {
+            deferred.record(event, hasher)?;
+            if hasher.eidos_compression_trace_len() > max_trace_len {
+                return Err(TraceGenerationError::TraceLenExceeded(max_trace_len));
+            }
+        }
+    }
+    if deferred.root() != expected_root {
+        return Err(TraceGenerationError::InvalidReplay("inconsistent final deferred root"));
+    }
+    Ok(deferred)
 }
 
 fn build_bitwise_chiplets(
@@ -1005,6 +1039,7 @@ fn split_trace_fragment_context<'a>(
                 memory_reads: memory_reads_replay,
                 advice: advice_replay,
                 hasher: hasher_response_replay,
+                deferred,
                 block_address: block_address_replay,
                 mast_forest_resolution: mast_forest_resolution_replay,
             },
@@ -1018,7 +1053,8 @@ fn split_trace_fragment_context<'a>(
     let initial_mast_forest =
         lookup_mast_forest(mast_forest_store, initial_mast_forest_id)?.clone();
 
-    let processor = ReplayProcessor::new(
+    let processor = ReplayProcessor {
+        maximum_clock: system.clk + fragment_size,
         system,
         stack,
         stack_overflow_replay,
@@ -1026,11 +1062,11 @@ fn split_trace_fragment_context<'a>(
         advice_replay,
         memory_reads_replay,
         hasher_response_replay,
+        deferred,
         mast_forest_resolution_replay,
-        mast_forest_store.to_vec(),
+        mast_forest_store: mast_forest_store.to_vec(),
         max_stack_depth,
-        fragment_size.into(),
-    );
+    };
     let tracer =
         CoreTraceGenerationTracer::new(writer, decoder, block_address_replay, block_stack_replay);
 

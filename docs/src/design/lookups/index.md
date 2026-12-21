@@ -39,9 +39,6 @@ Miden VM uses the following virtual-table relations, all enforced by LogUp:
     - [Block stack table](../decoder/index.md#block-stack-table)
     - [Block hash table](../decoder/index.md#block-hash-table)
     - [Op group table](../decoder/index.md#op-group-table)
-- Core:
-    - [Deferred-root state](../stack/crypto_ops.md#deferred-root-state), shared by `log_deferred`
-      and `clear_deferred`.
 - Chiplets:
     - [Hash chiplet sibling table](../chiplets/hasher.md#sibling-table-constraints)
 
@@ -63,15 +60,17 @@ with the standard challenge-collision probability.
 Representative logical relations and physical column groupings include:
 
 - The [chiplet request and response relations](../chiplets/index.md#chiplets-bus), which connect the
-  Core AIR to the Hash, Bitwise, Memory, ACE, and Kernel ROM chiplets.
+  Core AIR to the Hash, Bitwise, Memory, ACE, Kernel ROM, and
+  [deferred](../stack/crypto_ops.md#deferred-root-state) chiplets.
 - The [hash-kernel lookup column](../chiplets/index.md#chiplets-virtual-table), which covers hash
-  sibling-table rows, ACE and AEAD memory traffic, bitwise `And8` checks, and memory range checks.
+  sibling-table rows, ACE and AEAD memory traffic, bitwise `And8` checks, and range checks for memory
+  and deferred clock gaps.
 - The [shared wiring column](../chiplets/index.md#chiplet-logup-bus), which carries ACE node
-  wiring, hasher-compression links, and AEAD stream traffic.
+  wiring, compression links from the controller and deferred logs, and AEAD stream traffic.
 - The domain-separated `RangeCheck` [bus](../range.md#communication-bus), which matches requests
   from [u32 operations](../stack/u32_ops.md), Merkle depth and canonical-index checks from
   [Merkle operations](../stack/crypto_ops.md#merkle-range-checks), the
-  [memory chiplet](../chiplets/memory.md), and the Eidos compression AIR against the fixed 16-bit
+  [memory chiplet](../chiplets/memory.md), deferred operations, and the Eidos compression AIR against the fixed 16-bit
   table in [`And8LookupAir`](../range.md#fixed-byte-pair-table). These `RangeCheck` interactions
   share the participating AIRs' LogUp columns with other domain-separated relations.
 

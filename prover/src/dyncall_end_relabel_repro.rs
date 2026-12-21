@@ -1,7 +1,7 @@
 //! Regression test: a DYNCALL's caller-frame END must not be relabelled as a continuation END.
 //!
 //! DYNCALL records its saved caller frame into decoder cells rather than the real columns:
-//! `block_stack_and_range_logcap.rs` builds a caller-frame addition with
+//! `block_stack_and_range.rs` builds a caller-frame addition with
 //! `caller_stack_depth = h4` and `caller_overflow_addr = h5` (CALL/SYSCALL use the real `b0`/`b1`).
 //! At the root, `caller_ctx = 0`, `caller_fn_hash = [0;4]`, and `caller_overflow_addr = 0`, so the
 //! honest saved stack depth of 16 is the frame's only nonzero saved-state slot.

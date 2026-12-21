@@ -3,7 +3,7 @@
 //! The section-order overview is:
 //!
 //! ```text
-//! Controller -> (AEAD <-> Bitwise) -> Memory -> ACE -> Kernel ROM -> Padding
+//! Controller -> (AEAD <-> Bitwise) -> Memory -> ACE -> Kernel ROM -> Deferred -> Padding
 //! ```
 //!
 //! Forward jumps may skip empty optional sections. Within the AEAD/bitwise tier, AEAD enters at
@@ -41,12 +41,15 @@ enum Section {
     Memory,
     Ace,
     Kernel,
+    Log,
+    Clear,
     Padding,
 }
 
-use Section::{Ace, Aead, Bitwise, Controller, Kernel, Memory, Padding};
+use Section::{Ace, Aead, Bitwise, Clear, Controller, Kernel, Log, Memory, Padding};
 
-const SECTIONS: [Section; 7] = [Controller, Aead, Bitwise, Memory, Ace, Kernel, Padding];
+const SECTIONS: [Section; 9] =
+    [Controller, Aead, Bitwise, Memory, Ace, Kernel, Log, Clear, Padding];
 
 impl Section {
     fn prefix(self) -> &'static [u8] {
@@ -57,7 +60,9 @@ impl Section {
             Memory => &[1, 1, 0],
             Ace => &[1, 1, 1, 0],
             Kernel => &[1, 1, 1, 1, 0],
-            Padding => &[1, 1, 1, 1, 1],
+            Log => &[1, 1, 1, 1, 1, 1, 0],
+            Clear => &[1, 1, 1, 1, 1, 0, 1],
+            Padding => &[1, 1, 1, 1, 1, 0, 0],
         }
     }
 
@@ -105,16 +110,18 @@ fn section_transitions_and_empty_sections_follow_the_phase_aware_matrix() {
 
     // Every forward bypass is explicit, including Controller -> Padding (all optional sections
     // empty). AEAD and bitwise may interleave despite the producer grouping AEAD before bitwise.
-    // Next:       Controller AEAD Bitwise Memory ACE Kernel Padding
+    // Next:       Controller AEAD Bitwise Memory ACE Kernel Log Clear Padding
     #[rustfmt::skip]
     let transitions = [
-        (Controller, [Any, End, Any, Any, Any, Any, Any]),
-        (Aead,       [No,  Any, End, End, End, End, End]),
-        (Bitwise,    [No,  End, Any, Any, Any, Any, Any]),
-        (Memory,     [No,  No,  No,  Any, Any, Any, Any]),
-        (Ace,        [No,  No,  No,  No,  Any, Any, Any]),
-        (Kernel,     [No,  No,  No,  No,  No,  Any, Any]),
-        (Padding,    [No,  No,  No,  No,  No,  No,  Any]),
+        (Controller, [Any, End, Any, Any, Any, Any, Any, Any, Any]),
+        (Aead,       [No,  Any, End, End, End, End, End, End, End]),
+        (Bitwise,    [No,  End, Any, Any, Any, Any, Any, Any, Any]),
+        (Memory,     [No,  No,  No,  Any, Any, Any, Any, Any, Any]),
+        (Ace,        [No,  No,  No,  No,  Any, Any, Any, Any, Any]),
+        (Kernel,     [No,  No,  No,  No,  No,  Any, Any, Any, Any]),
+        (Log,        [No,  No,  No,  No,  No,  No,  Any, Any, Any]),
+        (Clear,      [No,  No,  No,  No,  No,  No,  Any, Any, Any]),
+        (Padding,    [No,  No,  No,  No,  No,  No,  No,  No,  Any]),
     ];
 
     for (from, rules) in transitions {
@@ -135,6 +142,11 @@ fn section_transitions_and_empty_sections_follow_the_phase_aware_matrix() {
                 let context = format!("{from:?} -> {to:?} at row {row_index} ({rule:?})");
                 let mut builder = builder_at(row_index);
                 let selectors = build_chiplet_selectors(&mut builder, &local, &next);
+                assert_eq!(
+                    selectors.deferred_zero_root,
+                    Felt::from_bool(matches!(from, Clear | Padding)),
+                    "{context}: deferred zero root",
+                );
                 assert_acceptance(
                     &builder.evaluations,
                     rule != No,
@@ -149,6 +161,14 @@ fn section_transitions_and_empty_sections_follow_the_phase_aware_matrix() {
                 // Entry checks belong to the preceding row, regardless of which intervening
                 // sections are empty. Self-transitions and jumps past a target must
                 // leave its entry gate off.
+                assert_eq!(
+                    selectors.deferred_entry_next,
+                    Felt::from_bool(
+                        !matches!(from, Log | Clear | Padding)
+                            && matches!(to, Log | Clear | Padding)
+                    ),
+                    "{context}: deferred boundary",
+                );
                 assert_eq!(
                     selectors.memory_entry_next,
                     Felt::from_bool(matches!((from, to), (Controller | Aead | Bitwise, Memory))),
@@ -215,6 +235,8 @@ fn padding_can_wrap_to_controller_only_at_the_cyclic_opening() {
             assert_eq!(selectors.ace_active, Felt::ZERO);
             assert_eq!(selectors.memory_entry_next, Felt::ZERO);
             assert_eq!(selectors.ace_entry_next, Felt::ZERO);
+            assert_eq!(selectors.deferred_entry_next, Felt::ZERO);
+            assert_eq!(selectors.deferred_zero_root, Felt::ONE);
         }
     }
 }
@@ -231,16 +253,17 @@ fn only_active_prefix_cells_are_required_to_be_boolean() {
                 local.chiplets[column] = Felt::from_u8(value);
                 let mut builder = ConstraintEvalBuilder::new().with_row_flags(false, false, false);
                 build_chiplet_selectors(&mut builder, &local, &next);
+                let both_set = matches!((section, column, value), (Log, 6, 1) | (Clear, 5, 1));
                 assert_eq!(
                     accepted(&builder.evaluations),
-                    value != 2,
+                    value != 2 && !both_set,
                     "{section:?}: prefix column {column} = {value} must be Boolean",
                 );
             }
         }
         // Cells beyond the prefix are payload; a value of 2 there must not acquire a selector
         // Booleanity requirement. Padding has no further selector columns to test.
-        for column in section.prefix().len()..5 {
+        for column in section.prefix().len()..7 {
             let mut local = section.row();
             local.chiplets[column] = Felt::from_u8(2);
             let mut builder = ConstraintEvalBuilder::new().with_row_flags(false, false, false);

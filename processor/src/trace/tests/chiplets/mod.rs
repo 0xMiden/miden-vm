@@ -11,5 +11,6 @@
 //! structurally rather than just by shape.
 
 mod bitwise;
+mod deferred;
 mod hasher;
 mod memory;

@@ -498,7 +498,7 @@ pub trait LookupBatch {
 /// LogUp sum that are not tied to any main-trace row.
 ///
 /// Typical sources are statement-supplied boundary seeds and terminals (kernel ROM init, block
-/// hash seed, log-deferred terminals, public-input bus seeds). Each emission contributes
+/// hash seed, public-input bus seeds). Each emission contributes
 /// one signed fraction to the overall balance; no column / row / group scoping, no
 /// flag gating, no `Deg` (boundary terms are plain field elements, not polynomials).
 ///

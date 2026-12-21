@@ -1,4 +1,4 @@
-use alloc::{sync::Arc, vec::Vec};
+use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
 use core::ops::ControlFlow;
 
 use miden_air_definitions::vm::trace::RowIndex;
@@ -13,8 +13,8 @@ use miden_core::{
 use miden_mast_package::debug_info::DebugSourceNodeId;
 
 use super::super::trace_state::{
-    AdviceReplay, ExecutionContextReplay, HasherResponseReplay, MastForestResolutionReplay,
-    MemoryReadsReplay, StackOverflowReplay, StackState, SystemState,
+    AdviceReplay, DeferredEvent, ExecutionContextReplay, HasherResponseReplay,
+    MastForestResolutionReplay, MemoryReadsReplay, StackOverflowReplay, StackState, SystemState,
 };
 use crate::{
     BreakReason, ContextId, ProcessorError, Stopper,
@@ -54,6 +54,7 @@ pub(crate) struct ReplayProcessor {
     pub advice_replay: AdviceReplay,
     pub memory_reads_replay: MemoryReadsReplay,
     pub hasher_response_replay: HasherResponseReplay,
+    pub(super) deferred: VecDeque<DeferredEvent>,
     pub mast_forest_resolution_replay: MastForestResolutionReplay,
 
     /// Per-fragment view of the trace replay's `mast_forest_store`. Used to resolve `usize`
@@ -70,41 +71,6 @@ pub(crate) struct ReplayProcessor {
 }
 
 impl ReplayProcessor {
-    /// Creates a new instance of the [`ReplayProcessor`].
-    ///
-    /// The parameters are expected to be built by the
-    /// [`crate::trace::execution_tracer::ExecutionTracer`] when used in conjunction with
-    /// [`crate::Processor::record_witness`].
-    pub fn new(
-        initial_system: SystemState,
-        initial_stack: StackState,
-        stack_overflow_replay: StackOverflowReplay,
-        execution_context_replay: ExecutionContextReplay,
-        advice_replay: AdviceReplay,
-        memory_reads_replay: MemoryReadsReplay,
-        hasher_response_replay: HasherResponseReplay,
-        mast_forest_resolution_replay: MastForestResolutionReplay,
-        mast_forest_store: Vec<Arc<SparseMastForest>>,
-        max_stack_depth: usize,
-        num_clocks_to_execute: RowIndex,
-    ) -> Self {
-        let maximum_clock = initial_system.clk + num_clocks_to_execute.as_usize();
-
-        Self {
-            system: initial_system,
-            stack: initial_stack,
-            stack_overflow_replay,
-            execution_context_replay,
-            advice_replay,
-            memory_reads_replay,
-            hasher_response_replay,
-            mast_forest_resolution_replay,
-            mast_forest_store,
-            max_stack_depth,
-            maximum_clock,
-        }
-    }
-
     /// Replays the fragment, distinguishing malformed replay data from processor failures.
     pub fn execute<T>(
         &mut self,
@@ -202,8 +168,11 @@ impl ReplayProcessor {
                     return Err(error.into());
                 },
                 // Reaching the fragment's stopping clock is successful replay.
-                ControlFlow::Break(BreakReason::Stopped(_)) => return Ok(()),
+                ControlFlow::Break(BreakReason::Stopped(_)) => break,
             }
+        }
+        if !self.deferred.is_empty() {
+            return Err(TraceGenerationError::InvalidReplay("unused deferred events"));
         }
         Ok(())
     }
@@ -238,22 +207,29 @@ impl SystemInterface for ReplayProcessor {
         self.system.clk += 1_u32;
     }
 
-    fn log_deferred_statement(
-        &mut self,
-        _statement_digest: Digest,
-        expected_new_root: Word,
-    ) -> Result<(), PrecompileError> {
-        self.system.deferred_root = expected_new_root;
-        Ok(())
+    fn log_deferred_statement(&mut self, statement_digest: Digest) -> Result<Word, ProcessorError> {
+        match self.deferred.pop_front() {
+            Some(DeferredEvent::Log { clk, statement, root })
+                if clk == self.system.clk && statement == statement_digest =>
+            {
+                self.system.deferred_root = root;
+                Ok(root)
+            },
+            _ => Err(OperationError::Internal("deferred log replay mismatch").into()),
+        }
     }
 
-    fn clear_deferred(&mut self, expected_previous_root: Word) -> Result<(), PrecompileError> {
+    fn clear_deferred(&mut self, expected_previous_root: Word) -> Result<(), ProcessorError> {
         let actual = self.system.deferred_root;
         if actual != expected_previous_root {
             return Err(PrecompileError::from(DeferredError::InvalidDeferredRootReset {
                 expected: expected_previous_root,
                 actual,
-            }));
+            })
+            .into());
+        }
+        if self.deferred.pop_front() != Some(DeferredEvent::Clear { clk: self.system.clk }) {
+            return Err(OperationError::Internal("deferred clear replay mismatch").into());
         }
         self.system.deferred_root = TRUE_DIGEST;
         Ok(())
@@ -498,40 +474,37 @@ impl Stopper for ReplayStopper {
 }
 
 #[cfg(test)]
+impl ReplayProcessor {
+    pub(super) fn for_test() -> Self {
+        Self {
+            system: SystemState {
+                clk: 0_u32.into(),
+                ctx: ContextId::root(),
+                fn_hash: Word::default(),
+                deferred_root: TRUE_DIGEST,
+            },
+            stack: StackState::new([ZERO; MIN_STACK_DEPTH], MIN_STACK_DEPTH, ZERO),
+            stack_overflow_replay: StackOverflowReplay::default(),
+            execution_context_replay: ExecutionContextReplay::default(),
+            advice_replay: AdviceReplay::default(),
+            memory_reads_replay: MemoryReadsReplay::default(),
+            hasher_response_replay: HasherResponseReplay::default(),
+            deferred: VecDeque::new(),
+            mast_forest_resolution_replay: MastForestResolutionReplay::default(),
+            mast_forest_store: Vec::new(),
+            max_stack_depth: MIN_STACK_DEPTH,
+            maximum_clock: 1_u32.into(),
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::trace::trace_state::{
-        AdviceReplay, ExecutionContextReplay, HasherResponseReplay, MastForestResolutionReplay,
-        MemoryReadsReplay, StackOverflowReplay, StackState, SystemState,
-    };
-
-    fn build_replay_processor() -> ReplayProcessor {
-        let system = SystemState {
-            clk: 0_u32.into(),
-            ctx: ContextId::root(),
-            fn_hash: Word::default(),
-            deferred_root: Word::default(),
-        };
-        let stack = StackState::new([ZERO; MIN_STACK_DEPTH], MIN_STACK_DEPTH, ZERO);
-
-        ReplayProcessor::new(
-            system,
-            stack,
-            StackOverflowReplay::default(),
-            ExecutionContextReplay::default(),
-            AdviceReplay::default(),
-            MemoryReadsReplay::default(),
-            HasherResponseReplay::default(),
-            MastForestResolutionReplay::default(),
-            Vec::new(),
-            MIN_STACK_DEPTH,
-            1_u32.into(),
-        )
-    }
 
     #[test]
     fn stack_set_word_allows_max_start_idx() {
-        let mut processor = build_replay_processor();
+        let mut processor = ReplayProcessor::for_test();
         let start_idx = MIN_STACK_DEPTH - WORD_SIZE;
         let word = Word::from([
             Felt::new_unchecked(1),
@@ -547,16 +520,19 @@ mod tests {
 
     #[test]
     fn native_clear_deferred_checks_expected_previous_root() {
-        let mut processor = build_replay_processor();
+        let mut processor = ReplayProcessor::for_test();
         let root = Word::new([1, 2, 3, 4].map(Felt::from_u32));
         processor.system.deferred_root = root;
+        processor
+            .deferred
+            .push_back(super::DeferredEvent::Clear { clk: processor.system.clk });
 
         // Exercise the independent replay check without the opcode's context check.
         assert!(matches!(
             processor.clear_deferred(TRUE_DIGEST),
-            Err(PrecompileError::Other(
+            Err(crate::ProcessorError::Deferred(PrecompileError::Other(
                 DeferredError::InvalidDeferredRootReset { expected, actual }
-            )) if expected == TRUE_DIGEST && actual == root
+            ))) if expected == TRUE_DIGEST && actual == root
         ));
         assert_eq!(processor.system.deferred_root, root);
         processor.clear_deferred(root).unwrap();

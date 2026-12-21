@@ -586,14 +586,14 @@ pub enum Operation {
     /// of arithmetic gates, and the sum of the input and constant gates.
     EvalCircuit = opcodes::EVALCIRCUIT,
 
-    /// Logs a precompile event. This instruction is used to signal that a precompile computation
-    /// was requested.
+    /// Folds the statement digest on top of the stack into the deferred accumulator and
+    /// replaces that word with the resulting root.
     LogDeferred = opcodes::LOGDEFERRED,
 
-    /// Clears the precompile accumulator to the empty/TRUE root without changing the stack.
+    /// Clears the precompile accumulator and replaces the top stack word with the empty root.
     ///
-    /// Stack effect: `[ROOT, ...] -> [ROOT, ...]`, where `ROOT` is the four-element word at the
-    /// top of the stack and must equal the active precompile accumulator.
+    /// Stack effect: `[ROOT, ...] -> [TRUE_DIGEST, ...]`. The supplied `ROOT` must equal the
+    /// active precompile accumulator. `TRUE_DIGEST` is the zero word.
     ///
     /// Execution fails outside the root context (`ctx = 0`). Root context also includes the
     /// program entrypoint; this check does not restrict the operation to kernel code.

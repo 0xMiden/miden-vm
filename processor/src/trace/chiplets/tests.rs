@@ -23,7 +23,7 @@ use miden_core::{
     program::{Program, StackInputs},
 };
 
-use super::{AEAD_STREAM_CYCLE_LEN, Chiplets};
+use super::{AEAD_STREAM_CYCLE_LEN, Chiplets, DEFERRED_PREFIX, deferred};
 use crate::{
     ContextId, DefaultHost, KernelDescriptor, Processor, RowIndex,
     operation::Operation,
@@ -89,6 +89,7 @@ fn aead_stream_packs_before_ordinary_bitwise_rows() {
             memory: Default::default(),
             ace: Default::default(),
             kernel_rom: super::KernelRom::new(KernelDescriptor::default()),
+            deferred: Default::default(),
         };
         chiplets.hasher.compress([ZERO; STATE_WIDTH]);
         chiplets
@@ -188,19 +189,17 @@ fn memory_chiplet_trace() {
 
 #[test]
 fn stacked_chiplet_trace() {
-    // --- operations in hasher, bitwise, and memory processors ---
-    // Operations: U32xor, Push(0), MStoreW, Compress
-    // This produces:
-    //   - 1 span hash controller row for the basic block
-    //   - 1 COMPRESS controller row
-    // Total hasher: 2 controller rows padded to the chiplet alignment boundary.
-    // Then: 1 bitwise row (U32xor), then 1 memory row (MStoreW)
+    // The deferred log uses a direct Eidos compression, so only the span hash and COMPRESS
+    // produce controller rows.
     let stack = [8, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 1];
     let ops = vec![
         Operation::U32xor,
         Operation::Push(ZERO),
         Operation::MStoreW,
         Operation::Compress,
+        Operation::SwapW3, // bring the zero word to the top
+        Operation::LogDeferred,
+        Operation::ClearDeferred,
     ];
     let kernel = build_kernel();
     let (chiplets_trace, _trace_len) = build_trace(&stack, ops, kernel);
@@ -221,14 +220,18 @@ fn stacked_chiplet_trace() {
     let memory_start = bitwise_end;
     validate_memory_trace(&chiplets_trace, memory_start, memory_start + 1);
 
-    // After memory comes kernel ROM (2 entries from build_kernel) then padding
+    // After memory comes kernel ROM (2 entries from build_kernel).
     let kernel_rom_start = memory_start + 1;
     let kernel_rom_end = kernel_rom_start + 2; // 2 kernel procedures
     validate_kernel_rom_trace(&chiplets_trace, kernel_rom_start, kernel_rom_end);
 
-    // Padding fills the remainder
-    let padding_start = kernel_rom_end;
+    // The clear precedes the log in the trace, immediately after kernel ROM.
+    let deferred_start = kernel_rom_end;
+    validate_deferred_trace(&chiplets_trace, deferred_start);
+
+    let padding_start = deferred_start + 2;
     let trace_rows = chiplets_trace[0].len();
+    assert!(padding_start < trace_rows);
     validate_padding(&chiplets_trace, padding_start, trace_rows);
 }
 
@@ -410,6 +413,20 @@ fn validate_kernel_rom_trace(trace: &ChipletsTrace, start: usize, end: usize) {
                 "kernel_rom padding col {col} at row {row} should be zero"
             );
         }
+    }
+}
+
+/// Checks the two reverse-ordered deferred rows and their unused trailing columns.
+fn validate_deferred_trace(trace: &ChipletsTrace, start: usize) {
+    let used_cols = DEFERRED_PREFIX.len() + deferred::TRACE_WIDTH;
+    for (row, is_log, is_clear, clk) in [(start, ZERO, ONE, 7), (start + 1, ONE, ZERO, 6)] {
+        let packed: [Felt; CHIPLETS_WIDTH] = core::array::from_fn(|col| trace[col][row]);
+        let cols: &ChipletCols<Felt> = packed.as_slice().borrow();
+        let deferred = cols.deferred_cols();
+        assert_eq!(packed[..DEFERRED_PREFIX.len()], DEFERRED_PREFIX);
+        assert_eq!((deferred.is_log, deferred.is_clear), (is_log, is_clear));
+        assert_eq!(deferred.clk, Felt::from_u32(clk));
+        assert!(packed[used_cols..].iter().all(|&value| value == ZERO));
     }
 }
 

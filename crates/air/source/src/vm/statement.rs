@@ -18,14 +18,14 @@ use p3_challenger::CanObserve;
 
 use super::{
     AIRS, Felt, MidenAir,
-    inputs::{AUX_DEFERRED_ROOT, AUX_KERNEL_DIGESTS, AUX_PROGRAM_HASH, NUM_PUBLIC_VALUES},
+    inputs::{AUX_KERNEL_DIGESTS, AUX_PROGRAM_HASH, NUM_CORE_PUBLIC_VALUES},
     logup::{BusId, MIDEN_MAX_MESSAGE_WIDTH},
     trace,
 };
 
-/// Maximum number of statement inputs: program hash, deferred root, and kernel procedure digests.
+/// Maximum number of statement inputs: program hash and kernel procedure digests.
 pub fn max_aux_inputs() -> usize {
-    // aux_inputs = program hash (1 word) + deferred root (1 word) + the var-len
+    // aux_inputs = program hash (1 word) + the var-len
     // kernel-digest group: one `Word` per kernel procedure, capped at
     // `KernelDescriptor::MAX_NUM_PROCEDURES`.
     AUX_KERNEL_DIGESTS + KernelDescriptor::MAX_NUM_PROCEDURES * WORD_SIZE
@@ -48,16 +48,17 @@ pub fn observe<C: CanObserve<Felt>>(
     aux_inputs: &[Felt],
     _log_trace_heights: &[u8],
 ) {
-    let core_inputs = &air_inputs[0];
-    assert_eq!(core_inputs.len(), NUM_PUBLIC_VALUES, "unexpected public-value count");
+    let core_inputs = &air_inputs[MidenAir::CORE.instance_index()];
+    assert_eq!(core_inputs.len(), NUM_CORE_PUBLIC_VALUES, "unexpected public-value count");
     assert!(
         aux_inputs.len() >= AUX_KERNEL_DIGESTS,
-        "aux inputs shorter than the fixed program-hash + deferred-root prefix"
+        "aux inputs shorter than the fixed program-hash prefix"
     );
 
     let kernel_h = hash_kernel_digests(&aux_inputs[AUX_KERNEL_DIGESTS..]);
     let program_hash = &aux_inputs[AUX_PROGRAM_HASH..AUX_PROGRAM_HASH + WORD_SIZE];
-    let deferred_root = &aux_inputs[AUX_DEFERRED_ROOT..AUX_DEFERRED_ROOT + WORD_SIZE];
+    let deferred_root = &air_inputs[MidenAir::CHIPLETS.instance_index()];
+    assert_eq!(deferred_root.len(), WORD_SIZE, "unexpected deferred root length");
 
     // Canonical claim encoding P ‖ K ‖ I ‖ O; the offset layout of
     // `ExecutionClaim::to_elements`, pinned by `observe_matches_execution_claim_commitment`.
@@ -76,7 +77,7 @@ pub fn observe<C: CanObserve<Felt>>(
 /// trace-length-weighted sum `sum_i(n_i * sigma_prime_i)` plus the per-trace boundary
 /// corrections must vanish. Boundary corrections are added once and are not trace-length
 /// scaled. `aux_values` and `log_trace_heights` are parallel in instance order. `aux_inputs`
-/// carries the program hash and deferred root followed by kernel digests.
+/// carries the program hash followed by kernel digests.
 pub fn eval_external<EF: ExtensionField<Felt>>(
     challenges: &[EF],
     air_inputs: &[Vec<Felt>],
@@ -108,12 +109,24 @@ pub fn eval_external<EF: ExtensionField<Felt>>(
         )
         .into());
     }
-    if air_inputs[0].len() != NUM_PUBLIC_VALUES {
+    if air_inputs.len() != AIRS.len() {
         return Err(format!(
-            "expected {NUM_PUBLIC_VALUES} public values, got {}",
-            air_inputs[0].len()
+            "expected {} public input groups, got {}",
+            AIRS.len(),
+            air_inputs.len()
         )
         .into());
+    }
+    for (air, inputs) in AIRS.iter().zip(air_inputs) {
+        let expected = miden_stark::air::BaseAir::<Felt>::num_public_values(air);
+        if inputs.len() != expected {
+            return Err(format!(
+                "{} expects {expected} public values, got {}",
+                air.name(),
+                inputs.len()
+            )
+            .into());
+        }
     }
     if aux_inputs.len() < AUX_KERNEL_DIGESTS {
         return Err(format!(

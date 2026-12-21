@@ -45,7 +45,7 @@
 //! [`crate::vm::constraints::chiplets::selectors`].
 
 pub(in crate::vm::constraints::lookup) mod block_hash_and_op_group;
-pub(in crate::vm::constraints::lookup) mod block_stack_and_range_logcap;
+pub(in crate::vm::constraints::lookup) mod block_stack_and_range;
 pub(in crate::vm::constraints::lookup) mod chiplet_requests;
 pub(in crate::vm::constraints::lookup) mod chiplet_responses;
 pub(in crate::vm::constraints::lookup) mod hash_kernel;

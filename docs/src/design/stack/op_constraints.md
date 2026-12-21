@@ -114,8 +114,8 @@ This group contains $32$ opcode slots whose AIR route does not shift the stack (
 | `SWAPDW`  |     $30$     |   `001_1110`    |  [Stack ops](./stack_ops.md)  |     $7$     |
 | `EMIT`    |     $31$     |   `001_1111`    | [System ops](./system_ops.md) |     $7$     |
 
-`CLEARDEFERRED` reads the active accumulator from the top stack word `ROOT`, preserves the
-entire operand stack, asserts root context, and clears exactly that root. See its
+`CLEARDEFERRED` requires root context and the active accumulator on top of the stack.
+It resets the accumulator and replaces the top word with the zero word. See its
 [constraints and unsafe-use contract](./crypto_ops.md#clear_deferred).
 
 ### Left stack shift operations

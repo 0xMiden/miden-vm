@@ -4,7 +4,7 @@
 //! depth through an otherwise honest caller-frame restoration, with the frame kind unchanged.
 //!
 //! DYNCALL's block-stack addition records the saved caller depth from decoder `hasher_state[4]`
-//! (`caller_stack_depth = h4` in `block_stack_and_range_logcap.rs`), where CALL/SYSCALL use the
+//! (`caller_stack_depth = h4` in `block_stack_and_range.rs`), where CALL/SYSCALL use the
 //! real column `b0`. Honestly `h4` is the caller stack depth (16 at root). Nothing bound it, and
 //! the matching caller-frame removal reads `caller_stack_depth = b0_next`, so the bus forced the
 //! *restored* depth to equal whatever `h4` held -- not the real caller depth. `decoder/mod.rs` now

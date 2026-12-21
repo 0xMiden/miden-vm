@@ -60,6 +60,8 @@ Range-check requests come from:
   $2^{10}(d - 1)$, accepting exactly $1 \le d \le 64$;
 - each `MPVERIFY` or `MRUPDATE`, which requests checks for the four limbs
   $y_0, y_1, y_2, y_3$ of its canonical-index helper and for $2y_3$;
+- the [deferred chiplet](./stack/crypto_ops.md#deferred-root-state), which checks both 16-bit
+  limbs of the gap between consecutive clocks minus one,
 - the memory chiplet, which requests five checks for sorted-access deltas and address limbs on each
   active row; and
 - the Eidos compression AIR, which range-checks fused message/output limbs.
@@ -77,7 +79,7 @@ direction bit derived by the hash controller. Range-checking the four limbs and 
 $y < 2^{63}$ and rules out a wrapped 64-bit path index. These requests are replayed through
 existing Core lookup columns: the low three limbs use the stack-overflow column, while the top-limb,
 doubled-top-limb, depth, and scaled-depth requests are split between the chiplet-request and
-block-stack/range/log-deferred columns. No hasher-controller chaining-value cells are used. See
+block-stack/range columns. No hasher-controller chaining-value cells are used. See
 [Merkle range checks](./stack/crypto_ops.md#merkle-range-checks) for the exact packing.
 
 The trace builder collects these counts deterministically and writes them into the range

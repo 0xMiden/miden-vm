@@ -14,7 +14,7 @@ use super::{
     chiplets::columns::{
         AceCols, AceEvalCols, AceReadCols, AeadStreamCols, AeadStreamHighFirstCols,
         AeadStreamHighSecondCols, AeadStreamLowSecondCols, AeadStreamReadCols, BitwiseOpCols,
-        ControllerCols, KernelRomCols, MemoryCols,
+        ControllerCols, DeferredCols, KernelRomCols, MemoryCols,
     },
     decoder::columns::DecoderCols,
     stack::columns::StackCols,
@@ -123,6 +123,11 @@ impl<T> ChipletCols<T> {
     pub fn kernel_rom_cols(&self) -> &KernelRomCols<T> {
         self.chiplets[5..10].borrow()
     }
+
+    /// Returns the deferred operation overlay over shared columns `5..17`.
+    pub fn deferred_cols(&self) -> &DeferredCols<T> {
+        self.chiplets[5..17].borrow()
+    }
 }
 
 impl<T> Borrow<ChipletCols<T>> for [T] {
@@ -181,6 +186,7 @@ pub const NUM_ACE_COLS: usize = size_of::<AceCols<u8>>();
 pub const NUM_ACE_READ_COLS: usize = size_of::<AceReadCols<u8>>();
 pub const NUM_ACE_EVAL_COLS: usize = size_of::<AceEvalCols<u8>>();
 pub const NUM_KERNEL_ROM_COLS: usize = size_of::<KernelRomCols<u8>>();
+pub const NUM_DEFERRED_COLS: usize = size_of::<DeferredCols<u8>>();
 
 const _: () = assert!(NUM_SYSTEM_COLS == 6);
 const _: () = assert!(NUM_DECODER_COLS == 23);
@@ -196,6 +202,7 @@ const _: () = assert!(NUM_ACE_COLS == 16);
 const _: () = assert!(NUM_ACE_READ_COLS == 4);
 const _: () = assert!(NUM_ACE_EVAL_COLS == 4);
 const _: () = assert!(NUM_KERNEL_ROM_COLS == 5);
+const _: () = assert!(NUM_DEFERRED_COLS == 12);
 
 // TESTS
 // ================================================================================================
@@ -286,6 +293,10 @@ mod tests {
         assert_eq!((ace.s_start, ace.eval().m_0), (4, 19));
         let kernel_rom = CHIPLET_COL_MAP.kernel_rom_cols();
         assert_eq!((kernel_rom.multiplicity, kernel_rom.root[3]), (5, 9));
+        let deferred = CHIPLET_COL_MAP.deferred_cols();
+        assert_eq!((deferred.is_log, deferred.is_clear), (5, 6));
+        assert_eq!((deferred.clk, deferred.delta_hi), (7, 8));
+        assert_eq!((deferred.root[0], deferred.statement[3]), (9, 16));
     }
 
     // --- Per-AIR width invariants -------------------------------------------------------------
@@ -383,6 +394,11 @@ mod tests {
     #[test]
     fn kernel_rom_col_map_layout() {
         insta::assert_debug_snapshot!(col_map!(KernelRomCols));
+    }
+
+    #[test]
+    fn deferred_col_map_layout() {
+        insta::assert_debug_snapshot!(col_map!(DeferredCols));
     }
 
     #[test]

@@ -145,9 +145,15 @@ pub(crate) trait Tracer {
     // IN-CYCLE METHODS
     // --------------------------------------------------------------------------------------------
 
+    /// Records a successful accumulator fold at the current operation clock.
+    fn record_log_deferred(&mut self, _clk: RowIndex, _statement: Word, _root: Word) {}
+
+    /// Records a successful reset to TRUE.
+    fn record_clear_deferred(&mut self, _clk: RowIndex) {}
+
     /// Records the result of a block-preserving Eidos compression.
     ///
-    /// Called by: `COMPRESS`, `LOG_DEFERRED`.
+    /// Called by: `COMPRESS`.
     fn record_hasher_compress(
         &mut self,
         _input_state: [Felt; STATE_WIDTH],
@@ -512,13 +518,6 @@ pub enum OperationHelperRegisters {
     /// - `acc_tmp`: the intermediate accumulator after processing the first 2 (highest-degree)
     ///   coefficients: `(acc * alpha + s[0]) * alpha + s[1]`.
     HornerEvalExt { alpha: QuadFelt, acc_tmp: QuadFelt },
-    /// Helper for the `LOG_DEFERRED` operation, which folds a verified statement digest into
-    /// the rolling deferred root via the VM hasher (Eidos compression).
-    ///
-    /// - `addr`: address in the hasher chiplet where the compression is recorded.
-    /// - `state_prev`: the previous deferred root, provided non-deterministically and used as the
-    ///   low block word of the compression.
-    LogDeferred { addr: Felt, state_prev: Word },
     /// No helper registers are needed for this operation. All helper columns are set to ZERO.
     Empty,
 }
@@ -675,9 +674,6 @@ impl OperationHelperRegisters {
                 acc_tmp.as_basis_coefficients_slice()[0],
                 acc_tmp.as_basis_coefficients_slice()[1],
             ],
-            Self::LogDeferred { addr, state_prev } => {
-                [*addr, state_prev[0], state_prev[1], state_prev[2], state_prev[3], ZERO]
-            },
             Self::Empty => [ZERO; NUM_USER_OP_HELPERS],
         }
     }

@@ -43,8 +43,7 @@ impl CoreAir {
 
     /// LogUp boundary correction for the core trace: the running sum of every
     /// boundary interaction reduced to its denominator contribution. The single var-len slice
-    /// carries `[program_hash (4) | deferred_root (4)]`, the statement inputs the core
-    /// boundary cancels against the block-hash and log-deferred buses.
+    /// carries the program hash used to close the block-hash bus.
     pub(super) fn boundary_correction<EF: ExtensionField<Felt>>(
         self,
         challenges: &Challenges<EF>,
@@ -57,10 +56,10 @@ impl CoreAir {
             )
             .into());
         }
-        if boundary_inputs[0].len() != 2 * WORD_SIZE {
+        if boundary_inputs[0].len() != WORD_SIZE {
             return Err(format!(
-                "CoreAir expects {} boundary felts (program hash + deferred root), got {}",
-                2 * WORD_SIZE,
+                "CoreAir expects {} boundary felts (program hash), got {}",
+                WORD_SIZE,
                 boundary_inputs[0].len()
             )
             .into());

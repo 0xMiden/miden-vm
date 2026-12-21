@@ -131,6 +131,7 @@ mod tests {
             bitwise_rows: bitwise,
             memory_rows: memory,
             kernel_rom_rows: 0,
+            deferred_rows: 0,
             ace_rows: 0,
         };
         let totals = TraceTotals {

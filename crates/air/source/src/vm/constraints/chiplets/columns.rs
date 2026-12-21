@@ -478,6 +478,26 @@ pub struct KernelRomCols<T> {
     pub root: [T; WORD_SIZE],
 }
 
+// DEFERRED COLUMNS
+// ================================================================================================
+
+/// Deferred chiplet columns (12 columns), viewed from `chiplets[5..17]`.
+/// Operations appear in reverse chronological order after the shared `11111` prefix.
+/// Both flags are zero on padding, including the initial state after the oldest operation.
+#[repr(C)]
+#[derive(Clone, Debug)]
+pub struct DeferredCols<T> {
+    pub is_log: T,
+    pub is_clear: T,
+    pub clk: T,
+    /// High 16 bits of `clk - next.clk - 1`. The range lookup derives the low limb.
+    pub delta_hi: T,
+    /// Accumulator after this operation. The next row holds its previous value.
+    pub root: [T; WORD_SIZE],
+    /// Statement digest supplied by a log operation. Unused on clear rows.
+    pub statement: [T; WORD_SIZE],
+}
+
 // PERIODIC COLUMNS
 // ================================================================================================
 
@@ -540,6 +560,7 @@ const _: () = {
     assert!(size_of::<ControllerCols<u8>>() == 23);
     assert!(size_of::<BitwiseOpCols<u8>>() == 13);
     assert!(size_of::<MemoryCols<u8>>() == 17);
+    assert!(size_of::<DeferredCols<u8>>() == 12);
     assert!(size_of::<AeadStreamCols<u8>>() == 20);
     assert!(size_of::<AeadStreamReadCols<u8>>() == 20);
     assert!(size_of::<AeadStreamHighFirstCols<u8>>() == 20);
@@ -566,6 +587,7 @@ impl_borrow_for_chiplet_cols!(AceCols);
 impl_borrow_for_chiplet_cols!(AceReadCols);
 impl_borrow_for_chiplet_cols!(AceEvalCols);
 impl_borrow_for_chiplet_cols!(KernelRomCols);
+impl_borrow_for_chiplet_cols!(DeferredCols);
 
 #[cfg(test)]
 mod tests {

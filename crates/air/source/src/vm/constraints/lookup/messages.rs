@@ -55,9 +55,6 @@ pub enum BusId {
     KernelRomInit = 0,
     /// Block hash table (decoder p2): root program hash boundary correction.
     BlockHashTable = 1,
-    /// Log-deferred state: initial/final deferred-root boundary correction.
-    LogDeferredRoot = 2,
-
     // --- In-circuit buses ---
     KernelRomCall = 3,
     HasherLinearHashInit = 4,
@@ -108,11 +105,13 @@ pub enum BusId {
     AeadEidosCompressionInput = 37,
     /// AEAD-XOF Eidos compression output pair: `[clk, first_lane_idx, value0, value1]`.
     AeadEidosCompressionOutputPair = 38,
+    /// Clocked operation between Core and the deferred chiplet.
+    DeferredOp = 39,
 }
 
 impl BusId {
     /// Number of bus-prefix slots: one greater than the highest assigned ID, including gaps.
-    pub const COUNT: usize = Self::AeadEidosCompressionOutputPair as usize + 1;
+    pub const COUNT: usize = Self::DeferredOp as usize + 1;
 }
 
 // Pin each relation's numeric tag. `BusId::COUNT` alone cannot detect a changed assignment.
@@ -121,7 +120,6 @@ impl BusId {
 // variant. Renumbering requires matching updates to emitters, consumers, and verifier artifacts.
 const _: () = assert!(BusId::KernelRomInit as usize == 0);
 const _: () = assert!(BusId::BlockHashTable as usize == 1);
-const _: () = assert!(BusId::LogDeferredRoot as usize == 2);
 const _: () = assert!(BusId::KernelRomCall as usize == 3);
 const _: () = assert!(BusId::HasherLinearHashInit as usize == 4);
 const _: () = assert!(BusId::HasherAbsorption as usize == 6);
@@ -152,6 +150,7 @@ const _: () = assert!(BusId::EidosCompressionInputWord as usize == 34);
 const _: () = assert!(BusId::AeadStreamRequest as usize == 36);
 const _: () = assert!(BusId::AeadEidosCompressionInput as usize == 37);
 const _: () = assert!(BusId::AeadEidosCompressionOutputPair as usize == 38);
+const _: () = assert!(BusId::DeferredOp as usize == 39);
 
 // HASHER MESSAGES
 // ================================================================================================
@@ -186,7 +185,7 @@ impl<E: PrimeCharacteristicRing + Clone> HasherMsg<E> {
 
     /// Linear hash / control block init: full 12-lane Eidos compression state.
     ///
-    /// Used by: COMPRESS input, LOGDEFERRED input.
+    /// Used by: COMPRESS input.
     pub fn linear_hash_init(addr: E, state: CompressionState<E>) -> Self {
         Self {
             kind: BusId::HasherLinearHashInit,
@@ -271,7 +270,7 @@ impl<E: PrimeCharacteristicRing + Clone> HasherMsg<E> {
     /// Return one four-Felt hash result or updated chaining value (`node_index = 0`).
     ///
     /// `COMPRESS` returns an updated CV; the framed hash operations return completed digests.
-    /// Used by: COMPRESS output, LOGDEFERRED output, END, MPVERIFY output, MRUPDATE output.
+    /// Used by: COMPRESS output, END, MPVERIFY output, MRUPDATE output.
     pub fn return_hash(addr: E, word: WordFields<E>) -> Self {
         Self {
             kind: BusId::HasherReturnHash,
@@ -556,7 +555,7 @@ pub struct StackOverflowMsg<E> {
 
 /// Hasher compression-link message: `[block(8), cv_in(4), cv_out(4)]`.
 ///
-/// Binds one hasher controller row to one Eidos compression block.
+/// Binds a controller or deferred log row to an Eidos compression block.
 #[derive(Clone, Debug)]
 pub struct HasherCompressionLinkMsg<E> {
     pub block: [E; 8],
@@ -697,13 +696,17 @@ pub struct RangeMsg<E> {
     pub value: E,
 }
 
-// LOG-DEFERRED STATE MESSAGE
+// DEFERRED OPERATION MESSAGE
 // ================================================================================================
 
-/// Log-deferred state message (4 elements): deferred root `state[4]`.
+/// Binds a unique Core clock and stack operand to the resulting accumulator.
+/// Both operations replace the operand with the resulting root, which is TRUE for a clear.
 #[derive(Clone, Debug)]
-pub struct LogDeferredMsg<E> {
-    pub state: WordFields<E>,
+pub struct DeferredOpMsg<E> {
+    pub clk: E,
+    pub is_clear: E,
+    pub operand: WordFields<E>,
+    pub root: WordFields<E>,
 }
 
 // SIBLING TABLE MESSAGE
@@ -1059,15 +1062,20 @@ where
     }
 }
 
-// --- LogDeferredMsg ----------------------------------------------------------------------------
+// --- DeferredOpMsg ----------------------------------------------------------------------------
 
-impl<E, EF> LookupMessage<E, EF> for LogDeferredMsg<E>
+impl<E, EF> LookupMessage<E, EF> for DeferredOpMsg<E>
 where
     E: PrimeCharacteristicRing + Clone,
     EF: PrimeCharacteristicRing + Clone + Algebra<E>,
 {
     fn encode(&self, challenges: &Challenges<EF>) -> EF {
-        challenges.encode(BusId::LogDeferredRoot as usize, self.state.clone())
+        let [a, b, c, d] = self.operand.clone();
+        let [r0, r1, r2, r3] = self.root.clone();
+        challenges.encode(
+            BusId::DeferredOp as usize,
+            [self.clk.clone(), self.is_clear.clone(), a, b, c, d, r0, r1, r2, r3],
+        )
     }
 }
 
