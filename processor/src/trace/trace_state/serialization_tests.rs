@@ -73,8 +73,10 @@ fn execution_replay_round_trip_preserves_replay_order() {
         Word::from([Felt::from_u32(6), ZERO, ZERO, ZERO]),
         Word::default(),
     ]);
-    replay.hasher.record_compression(Felt::from_u32(40), [Felt::from_u32(41); 12]);
-    replay.block_address.record_block_address(Felt::from_u32(50));
+    replay
+        .hasher
+        .record_build_merkle_root(Felt::from_u32(40), Word::from([Felt::from_u32(41); 4]));
+    replay.controller_rows = 50;
     replay
         .mast_forest_resolution
         .record_resolution(MastNodeId::from(2), MastForestId::from(1));
@@ -119,10 +121,10 @@ fn execution_replay_round_trip_preserves_replay_order() {
         [Word::from([Felt::from_u32(6), ZERO, ZERO, ZERO]), Word::default()]
     );
     assert_eq!(
-        restored.hasher.replay_compression().unwrap(),
-        (Felt::from_u32(40), [Felt::from_u32(41); 12])
+        restored.hasher.replay_build_merkle_root().unwrap(),
+        (Felt::from_u32(40), Word::from([Felt::from_u32(41); 4]))
     );
-    assert_eq!(restored.block_address.replay_block_address().unwrap(), Felt::from_u32(50));
+    assert_eq!(restored.controller_rows, 50);
     assert_eq!(
         restored.mast_forest_resolution.replay_resolution().unwrap(),
         (MastNodeId::from(2), MastForestId::from(1))

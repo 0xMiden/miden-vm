@@ -280,8 +280,11 @@ compatible VM and PVM verifier root histories. Native verification requires a sh
 shared PVM root with the verifier's private support policy. Transport preserves the portable
 witness without validating consistency between proof artifacts.
 
-`ExecutionProof` and `PrecompileWitness` use encoding version 2. `ExecutionWitness` uses version 3,
-which reconstructs ACE invocations and their memory reads during trace generation.
+`ExecutionProof` and `PrecompileWitness` use encoding version 2. `ExecutionWitness` uses version 3.
+During trace generation, each fragment reconstructs block addresses from its initial hasher
+controller row count. Core replay computes the Eidos chaining values for `compress` and
+`log_deferred` and forwards them to the hasher chiplet. It also reconstructs AEAD XOF requests.
+The memory chiplet recovers ACE inputs and circuits at each invocation clock.
 Each canonical decoder accepts only its supported version and rejects other versions before
 decoding their payloads. Previous encodings and conversion between formats are not supported.
 

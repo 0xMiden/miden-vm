@@ -9,10 +9,9 @@ use miden_air_definitions::vm::trace::{
 use miden_core::{
     EMPTY_WORD, FMP_ADDR, FMP_INIT_VALUE, Felt, ONE, Word, ZERO,
     crypto::merkle::MerklePath,
-    field::PrimeCharacteristicRing,
     mast::{
-        BasicBlockNode, JoinNode, LoopNode, MastForest, MastForestId, MastNode, MastNodeExt,
-        MastNodeId, SparseMastForest, SparseMastForestBuilder, SplitNode, VisitKind,
+        JoinNode, LoopNode, MastForest, MastForestId, MastNode, MastNodeExt, MastNodeId,
+        SparseMastForest, SparseMastForestBuilder, SplitNode, VisitKind,
     },
     program::MIN_STACK_DEPTH,
     serde::{ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable},
@@ -23,11 +22,11 @@ use super::{
     block_stack::{BlockInfo, BlockStack, ExecutionContextInfo},
     stack::OverflowTable,
     trace_state::{
-        AdviceReplay, BitwiseReplay, BlockAddressReplay, BlockStackReplay,
-        CoreTraceFragmentContext, CoreTraceState, DecoderState, ExecutionContextReplay,
-        ExecutionContextSystemInfo, ExecutionReplay, HasherRequestReplay, HasherResponseReplay,
-        KernelReplay, MastForestResolutionReplay, MemoryReadsReplay, MemoryWritesReplay,
-        RangeCheckerReplay, StackOverflowReplay, StackState, SystemState,
+        AdviceReplay, BitwiseReplay, BlockStackReplay, CoreTraceFragmentContext, CoreTraceState,
+        DecoderState, ExecutionContextReplay, ExecutionContextSystemInfo, ExecutionReplay,
+        HasherController, HasherRequestReplay, HasherResponseReplay, KernelReplay,
+        MastForestResolutionReplay, MemoryReadsReplay, MemoryWritesReplay, RangeCheckerReplay,
+        StackOverflowReplay, StackState, SystemState,
     },
     utils::split_u32_into_u16,
 };
@@ -45,6 +44,7 @@ use crate::{
 /// Execution state snapshot, used to record the state at the start of a trace fragment.
 #[derive(Debug)]
 struct StateSnapshot {
+    controller_rows: u64,
     state: CoreTraceState,
     /// Continuation stack with forest references already translated to [`MastForestId`]s into the
     /// `mast_forest_store` of the [`TraceReplay`] being built.
@@ -249,7 +249,9 @@ pub struct ExecutionTracer {
     block_stack_replay: BlockStackReplay,
     execution_context_replay: ExecutionContextReplay,
 
-    hasher_chiplet_shim: HasherChipletShim,
+    controller: HasherController,
+    hasher_responses: HasherResponseReplay,
+    aead_xof_count: usize,
     memory_reads: MemoryReadsReplay,
     advice: AdviceReplay,
     external: MastForestResolutionReplay,
@@ -308,7 +310,9 @@ impl ExecutionTracer {
             block_stack: BlockStack::default(),
             block_stack_replay: BlockStackReplay::default(),
             execution_context_replay: ExecutionContextReplay::default(),
-            hasher_chiplet_shim: HasherChipletShim::default(),
+            controller: HasherController::default(),
+            hasher_responses: HasherResponseReplay::default(),
+            aead_xof_count: 0,
             memory_reads: MemoryReadsReplay::default(),
             range_checker: RangeCheckerReplay::default(),
             memory_writes: MemoryWritesReplay::default(),
@@ -416,9 +420,7 @@ impl ExecutionTracer {
         };
 
         let core_rows = clock.as_usize().checked_add(1)?; // final HALT row
-        // Controller addresses start at one. The shim has already charged every basic-block
-        // batch and every Merkle path level (both paths for an update).
-        let controller_rows = usize::try_from(self.hasher_chiplet_shim.addr - 1).ok()?;
+        let controller_rows = usize::try_from(self.controller.rows).ok()?;
         let chiplets = super::parallel::recorded_chiplet_lengths(
             controller_rows.checked_next_multiple_of(CONTROLLER_TRACE_ALIGNMENT)?,
             kernel,
@@ -433,7 +435,7 @@ impl ExecutionTracer {
         // One compression per controller request, plus XOF requests which bypass the
         // controller. The Eidos AIR coalesces repeated requests when building the trace.
         let eidos_rows = (controller_rows / CONTROLLER_ROWS_PER_HASHER_OP)
-            .checked_add(self.hasher_for_chiplet.aead_xof_count())?
+            .checked_add(self.aead_xof_count)?
             .checked_mul(EIDOS_COMPRESSION_CYCLE_LEN)?;
         let padded = |rows: usize| Some(rows.checked_next_power_of_two()?.max(MIN_TRACE_LEN));
         let heights = [
@@ -532,6 +534,7 @@ impl ExecutionTracer {
         let translated_stack = self.translate_continuation_stack(continuation_stack);
 
         self.state_snapshot = Some(StateSnapshot {
+            controller_rows: self.controller.rows,
             state: CoreTraceState {
                 system: system_state,
                 decoder: decoder_state,
@@ -672,7 +675,7 @@ impl ExecutionTracer {
             ),
         };
 
-        let block_addr = self.hasher_chiplet_shim.record_hash_control_block();
+        let block_addr = self.controller.reserve(1);
         let parent_addr = self.block_stack.push(block_addr, ctx_info);
         self.block_stack_replay.record_node_start_parent_addr(parent_addr);
     }
@@ -708,7 +711,6 @@ impl ExecutionTracer {
     fn finish_current_fragment_context(&mut self) {
         if let Some(snapshot) = self.state_snapshot.take() {
             // Extract the replays
-            let (hasher_replay, block_addr_replay) = self.hasher_chiplet_shim.extract_replay();
             let memory_reads_replay = core::mem::take(&mut self.memory_reads);
             let advice_replay = core::mem::take(&mut self.advice);
             let external_replay = core::mem::take(&mut self.external);
@@ -719,8 +721,8 @@ impl ExecutionTracer {
             let trace_state = CoreTraceFragmentContext {
                 state: snapshot.state,
                 replay: ExecutionReplay {
-                    hasher: hasher_replay,
-                    block_address: block_addr_replay,
+                    hasher: core::mem::take(&mut self.hasher_responses),
+                    controller_rows: snapshot.controller_rows,
                     memory_reads: memory_reads_replay,
                     advice: advice_replay,
                     mast_forest_resolution: external_replay,
@@ -852,7 +854,7 @@ impl Tracer for ExecutionTracer {
                         basic_block_node.digest(),
                     );
                     let block_addr =
-                        self.hasher_chiplet_shim.record_hash_basic_block(basic_block_node);
+                        self.controller.reserve(basic_block_node.num_op_batches() as u64);
                     let parent_addr = self.block_stack.push(block_addr, None);
                     self.block_stack_replay.record_node_start_parent_addr(parent_addr);
                 },
@@ -921,23 +923,13 @@ impl Tracer for ExecutionTracer {
     }
 
     #[inline(always)]
-    fn record_hasher_compress(
-        &mut self,
-        input_state: [Felt; STATE_WIDTH],
-        output_state: [Felt; STATE_WIDTH],
-    ) {
-        self.hasher_for_chiplet.record_compress_input(input_state);
-        self.hasher_chiplet_shim.record_compression_output(output_state);
+    fn record_hasher_compress(&mut self, _input: [Felt; STATE_WIDTH], _cv: Word) -> Felt {
+        self.controller.reserve(1)
     }
 
     #[inline(always)]
-    fn record_hasher_aead_xof(
-        &mut self,
-        ctx: ContextId,
-        clk: RowIndex,
-        input_state: [Felt; STATE_WIDTH],
-    ) {
-        self.hasher_for_chiplet.record_aead_xof_input(ctx, clk, input_state);
+    fn record_hasher_aead_xof(&mut self, _clk: RowIndex, _input: [Felt; STATE_WIDTH]) {
+        self.aead_xof_count += 1;
     }
 
     #[inline(always)]
@@ -950,7 +942,8 @@ impl Tracer for ExecutionTracer {
         output_root: Word,
     ) {
         let path = path.expect("execution tracer expects a valid Merkle path");
-        self.hasher_chiplet_shim.record_build_merkle_root(path, output_root);
+        let addr = self.controller.reserve(depth.as_canonical_u64());
+        self.hasher_responses.record_build_merkle_root(addr, output_root);
         self.hasher_for_chiplet.record_build_merkle_root(node, path.clone(), index);
         self.range_checker.record_merkle_depth(depth);
         self.range_checker.record_merkle_index(index);
@@ -968,7 +961,8 @@ impl Tracer for ExecutionTracer {
         new_root: Word,
     ) {
         let path = path.expect("execution tracer expects a valid Merkle path");
-        self.hasher_chiplet_shim.record_update_merkle_root(path, old_root, new_root);
+        let addr = self.controller.reserve(2 * depth.as_canonical_u64());
+        self.hasher_responses.record_update_merkle_root(addr, old_root, new_root);
         self.hasher_for_chiplet.record_update_merkle_root(
             old_value,
             new_value,
@@ -1203,95 +1197,6 @@ fn node_id_for_visit<F>(continuation: &Continuation<F>) -> Option<MastNodeId> {
             Some(node_id)
         },
         Continuation::EnterForest { .. } => None,
-    }
-}
-
-// HASHER CHIPLET SHIM
-// ================================================================================================
-
-const NUM_HASHER_ROWS_PER_OP: u64 = CONTROLLER_ROWS_PER_HASHER_OP as u64;
-
-/// Implements a shim for the hasher chiplet, where the responses of the hasher chiplet are emulated
-/// and recorded for later replay.
-///
-/// This is used to simulate hasher operations in parallel trace generation without needing to
-/// actually generate the hasher trace. All hasher operations are recorded during fast execution and
-/// then replayed during core trace generation.
-#[derive(Debug)]
-pub struct HasherChipletShim {
-    /// The address of the next MAST node encountered during execution. This field is used to keep
-    /// track of the number of rows in the hasher chiplet, from which the address of the next MAST
-    /// node is derived. A Merkle update can consume 128 controller rows in one VM cycle, so the
-    /// cycle limit alone does not keep this counter within 32 bits. Trace construction enforces
-    /// its own row limit during replay.
-    addr: u64,
-    /// Replay for the hasher chiplet responses, recording only the hasher chiplet responses.
-    hasher_replay: HasherResponseReplay,
-    block_addr_replay: BlockAddressReplay,
-}
-
-impl HasherChipletShim {
-    /// Creates a new [HasherChipletShim].
-    pub fn new() -> Self {
-        Self {
-            addr: 1,
-            hasher_replay: HasherResponseReplay::default(),
-            block_addr_replay: BlockAddressReplay::default(),
-        }
-    }
-
-    /// Records the address returned from a call to `Hasher::hash_control_block()`.
-    pub fn record_hash_control_block(&mut self) -> Felt {
-        let block_addr = Felt::from_u64(self.addr);
-
-        self.block_addr_replay.record_block_address(block_addr);
-        self.addr += NUM_HASHER_ROWS_PER_OP;
-
-        block_addr
-    }
-
-    /// Records the address returned from a call to `Hasher::hash_basic_block()`.
-    pub fn record_hash_basic_block(&mut self, basic_block_node: &BasicBlockNode) -> Felt {
-        let block_addr = Felt::from_u64(self.addr);
-
-        self.block_addr_replay.record_block_address(block_addr);
-        self.addr += NUM_HASHER_ROWS_PER_OP * basic_block_node.num_op_batches() as u64;
-
-        block_addr
-    }
-    /// Records the output of one Eidos compression request.
-    pub fn record_compression_output(&mut self, hashed_state: [Felt; 12]) {
-        self.hasher_replay.record_compression(Felt::from_u64(self.addr), hashed_state);
-        self.addr += NUM_HASHER_ROWS_PER_OP;
-    }
-
-    /// Records the result of a call to `Hasher::build_merkle_root()`.
-    pub fn record_build_merkle_root(&mut self, path: &MerklePath, computed_root: Word) {
-        self.hasher_replay
-            .record_build_merkle_root(Felt::from_u64(self.addr), computed_root);
-        self.addr += NUM_HASHER_ROWS_PER_OP * u64::from(path.depth());
-    }
-
-    /// Records the result of a call to `Hasher::update_merkle_root()`.
-    pub fn record_update_merkle_root(&mut self, path: &MerklePath, old_root: Word, new_root: Word) {
-        self.hasher_replay
-            .record_update_merkle_root(Felt::from_u64(self.addr), old_root, new_root);
-
-        // The Merkle path is verified twice: once for the old root and once for the new root.
-        self.addr += 2 * NUM_HASHER_ROWS_PER_OP * u64::from(path.depth());
-    }
-
-    pub fn extract_replay(&mut self) -> (HasherResponseReplay, BlockAddressReplay) {
-        (
-            core::mem::take(&mut self.hasher_replay),
-            core::mem::take(&mut self.block_addr_replay),
-        )
-    }
-}
-
-impl Default for HasherChipletShim {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

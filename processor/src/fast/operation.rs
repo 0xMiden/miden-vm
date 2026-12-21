@@ -1,9 +1,8 @@
 use alloc::vec::Vec;
 
-use miden_air_definitions::vm::trace::{RowIndex, chiplets::hasher::HasherState};
+use miden_air_definitions::vm::trace::RowIndex;
 use miden_core::{
     Felt, WORD_SIZE, Word, ZERO,
-    chiplets::{eidos_compression, hasher::compress_state},
     crypto::merkle::MerklePath,
     deferred::{Digest, PrecompileError},
     program::MIN_STACK_DEPTH,
@@ -72,27 +71,6 @@ impl Processor for FastProcessor {
 }
 
 impl HasherInterface for FastProcessor {
-    #[inline(always)]
-    fn compress(
-        &mut self,
-        mut input_state: HasherState,
-    ) -> Result<(Felt, HasherState), OperationError> {
-        compress_state(&mut input_state);
-
-        // Return a default value for the address, as it is not needed in trace generation.
-        Ok((ZERO, input_state))
-    }
-
-    #[inline(always)]
-    fn compress_aead_xof(
-        &mut self,
-        _ctx: ContextId,
-        _clk: RowIndex,
-        state: HasherState,
-    ) -> Result<[Felt; 16], OperationError> {
-        Ok(eidos_compression::compress_raw_xof_lanes(&state).map(Felt::from_u32))
-    }
-
     #[inline(always)]
     fn verify_merkle_root(
         &mut self,

@@ -36,7 +36,7 @@ const _: () = assert!(AEAD_PREFIX.len() + aead_stream::TRACE_WIDTH == CHIPLETS_W
 const _: () = assert!(CONTROLLER_TRACE_ALIGNMENT.is_multiple_of(AEAD_STREAM_CYCLE_LEN));
 
 mod hasher;
-pub(crate) use hasher::Hasher;
+pub(crate) use hasher::{Hasher, ReplayedCompression};
 pub use hasher::{
     build_external_eidos_compression_traces, build_ordered_external_eidos_compression_traces,
 };

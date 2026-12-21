@@ -970,7 +970,7 @@ fn replay_tracer_hook_failure_stops_at_original_error(#[case] failing_start: boo
             DEFAULT_STACK,
             4,
             0,
-            "no block address operations recorded",
+            "no node start parent address recorded",
         )
     };
     let mut witness =
@@ -983,9 +983,9 @@ fn replay_tracer_hook_failure_stops_at_original_error(#[case] failing_start: boo
         fragment.replay.stack_overflow = Default::default();
         fragment.replay.memory_reads = Default::default();
     } else {
-        // The first JOIN's finalizer needs its recorded block address. If replay continues,
+        // The first JOIN's finalizer needs its recorded parent address. If replay continues,
         // the PUSH in the following basic block exceeds the replay stack limit below.
-        fragment.replay.block_address = Default::default();
+        fragment.replay.block_stack = Default::default();
     }
     let mut rows = Felt::zero_vec(fragment_size * CORE_STORAGE_WIDTH);
     let writer =
@@ -1302,26 +1302,18 @@ fn test_build_trace_returns_err_on_fragment_size_overflow() {
 /// a cheap core/chiplets trace does not bound the Eidos compression AIR height.
 #[test]
 fn test_build_trace_returns_err_when_eidos_compression_trace_exceeds_budget() {
-    // Use the DYN program because it exercises both hasher and memory chiplets.
-    let program = dyn_program();
-    let stack_inputs = dyn_target_proc_hash();
-
-    // Inject enough unique compression requests that the padded Eidos compression trace is strictly
-    // taller than the fixed And8 table as well as the core and chiplets traces. Unique states
-    // prevent replay deduplication from weakening the test.
-    fn inject_extra_compressions(vm_witness: &mut VmWitness) {
-        let num_compressions = AND8_LOOKUP_TRACE_HEIGHT / EIDOS_COMPRESSION_CYCLE_LEN + 1;
-        for i in 0..num_compressions {
-            let mut state = [ZERO; 12];
-            state[0] = Felt::from_u32(i as u32);
-            vm_witness.trace_replay_mut().hasher_for_chiplet.record_compress_input(state);
-        }
-    }
-
-    // Measure the actual padded per-AIR heights under the default (generous) budget.
-    let mut measuring_witness =
-        record_vm_witness(&program, stack_inputs, MIN_TRACE_LEN, &mut DefaultHost::default());
-    inject_extra_compressions(&mut measuring_witness);
+    // Each COMPRESS feeds its chaining value into the next request, so deduplication
+    // cannot collapse the compression AIR below the fixed And8 table.
+    let num_compressions = AND8_LOOKUP_TRACE_HEIGHT / EIDOS_COMPRESSION_CYCLE_LEN + 1;
+    let mut forest = MastForest::new();
+    let root = BasicBlockNodeBuilder::new(vec![Operation::Compress; num_compressions])
+        .add_to_forest(&mut forest)
+        .unwrap();
+    forest.make_root(root);
+    let program = Program::new(Arc::new(forest), root);
+    let build_witness =
+        || record_vm_witness(&program, DEFAULT_STACK, MIN_TRACE_LEN, &mut DefaultHost::default());
+    let measuring_witness = build_witness();
     let measured = measuring_witness
         .build_trace(&miden_vm_stark::memory::default_budget())
         .expect("default budget must succeed");
@@ -1338,9 +1330,7 @@ fn test_build_trace_returns_err_when_eidos_compression_trace_exceeds_budget() {
         .prover_peak_bytes(&heights)
         .expect("modelled peak fits in u64");
 
-    let mut vm_witness =
-        record_vm_witness(&program, stack_inputs, MIN_TRACE_LEN, &mut DefaultHost::default());
-    inject_extra_compressions(&mut vm_witness);
+    let vm_witness = build_witness();
     let result = vm_witness.build_trace(&miden_vm_stark::memory::canonical_budget(exact_peak - 1));
 
     assert!(
@@ -1409,7 +1399,7 @@ fn test_build_hasher_chiplet_rejects_invalid_replayed_merkle_path(
     #[case] index: u64,
 ) {
     let op = replayed_merkle_path_op(update, depth, index);
-    let err = build_hasher_chiplet([op], &[], usize::MAX, usize::MAX).err();
+    let err = build_hasher_chiplet([op], [], &[], usize::MAX, usize::MAX).err();
     assert!(
         matches!(err, Some(TraceGenerationError::InvalidReplay(_))),
         "expected TraceGenerationError::InvalidReplay, got: {err:?}"
@@ -1422,7 +1412,7 @@ fn test_build_hasher_chiplet_rejects_invalid_replayed_merkle_path(
 #[case::update_root(true)]
 fn test_build_hasher_chiplet_accepts_replayed_merkle_path_at_max_index(#[case] update: bool) {
     let op = replayed_merkle_path_op(update, 3, 7);
-    assert!(build_hasher_chiplet([op], &[], usize::MAX, usize::MAX).is_ok());
+    assert!(build_hasher_chiplet([op], [], &[], usize::MAX, usize::MAX).is_ok());
 }
 
 /// Verifies that `build_trace` returns `TraceGenerationError::InvalidReplay` when

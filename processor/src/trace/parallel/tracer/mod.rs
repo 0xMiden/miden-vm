@@ -1,8 +1,12 @@
-use alloc::sync::Arc;
+use alloc::{sync::Arc, vec::Vec};
 
-use miden_air_definitions::vm::{StackCols, SystemCols};
+use miden_air_definitions::vm::{
+    StackCols, SystemCols,
+    trace::{RowIndex, chiplets::hasher::HasherState},
+};
 use miden_core::{
     Felt, ONE, Word, ZERO,
+    crypto::merkle::MerklePath,
     mast::{ExecutableMastForest, MastNode, MastNodeExt, MastNodeId, SparseMastForest},
     program::MIN_STACK_DEPTH,
 };
@@ -10,9 +14,7 @@ use miden_core::{
 use super::{
     super::{
         block_stack::ExecutionContextInfo,
-        trace_state::{
-            BlockAddressReplay, BlockStackReplay, DecoderState, StackState, SystemState,
-        },
+        trace_state::{BlockStackReplay, DecoderState, HasherController, StackState, SystemState},
         utils::RowMajorTraceWriter,
     },
     core_trace_fragment::BasicBlockContext,
@@ -22,7 +24,7 @@ use crate::{
     AceError, Continuation, ProcessorError,
     continuation_stack::ContinuationStack,
     trace::{
-        chiplets::AceRowBudget,
+        chiplets::{AceRowBudget, ReplayedCompression},
         trace_state::{EndBlockFlags, EndBlockStackEntryKind},
     },
     tracer::{OperationHelperRegisters, Tracer},
@@ -42,6 +44,8 @@ pub(crate) struct TracerFinalState {
     pub last_stack_cols: StackCols<Felt>,
     pub last_system_cols: SystemCols<Felt>,
     pub num_rows_written: usize,
+    pub controller_rows: u64,
+    pub compressions: Vec<ReplayedCompression>,
 }
 
 // CORE TRACE GENERATION TRACER
@@ -65,8 +69,9 @@ pub(crate) struct CoreTraceGenerationTracer<'a> {
 
     /// The decoder state being replayed, tracking the current and parent block addresses.
     decoder_state: DecoderState,
-    /// Replays the sequence of block addresses that were assigned during the initial execution.
-    block_address_replay: BlockAddressReplay,
+    /// Advances from the fragment's initial row count as operations claim controller rows.
+    controller: HasherController,
+    compressions: Vec<ReplayedCompression>,
     /// Replays block stack push/pop operations (parent address and block context) from the
     /// initial execution.
     block_stack_replay: BlockStackReplay,
@@ -111,7 +116,7 @@ impl<'a> CoreTraceGenerationTracer<'a> {
     pub fn new(
         writer: RowMajorTraceWriter<'a, Felt>,
         decoder_state: DecoderState,
-        block_address_replay: BlockAddressReplay,
+        controller_rows: u64,
         block_stack_replay: BlockStackReplay,
         ace_budget: &'a AceRowBudget,
     ) -> Self {
@@ -120,7 +125,8 @@ impl<'a> CoreTraceGenerationTracer<'a> {
             row_write_index: 0,
             ace_budget,
             decoder_state,
-            block_address_replay,
+            controller: HasherController { rows: controller_rows },
+            compressions: Vec::new(),
             block_stack_replay,
             stack_cols: None,
             system_cols: None,
@@ -147,6 +153,8 @@ impl<'a> CoreTraceGenerationTracer<'a> {
                 fn_hash: [ZERO; miden_core::WORD_SIZE],
             }),
             num_rows_written: self.row_write_index,
+            controller_rows: self.controller.rows,
+            compressions: self.compressions,
         }
     }
 
@@ -161,6 +169,13 @@ impl<'a> CoreTraceGenerationTracer<'a> {
         current_forest: &Arc<SparseMastForest>,
     ) -> Result<(), ProcessorError> {
         let node = get_node_in_forest(current_forest, node_id)?;
+        // A basic block reserves all batches at START. RESPAN only moves the decoder.
+        let count = match node {
+            MastNode::Block(block) => block.num_op_batches() as u64,
+            _ => 1,
+        };
+        self.decoder_state
+            .replay_node_start(self.controller.reserve(count), &mut self.block_stack_replay)?;
 
         match node {
             MastNode::Block(basic_block_node) => {
@@ -432,11 +447,6 @@ impl Tracer for CoreTraceGenerationTracer<'_> {
 
         match continuation {
             StartNode(node_id) => {
-                self.decoder_state.replay_node_start(
-                    &mut self.block_address_replay,
-                    &mut self.block_stack_replay,
-                )?;
-
                 self.fill_start_row(*node_id, processor, current_forest)?;
             },
             FinishJoin(node_id) => {
@@ -597,6 +607,40 @@ impl Tracer for CoreTraceGenerationTracer<'_> {
         Ok(())
     }
 
+    fn record_hasher_compress(&mut self, input: HasherState, cv: Word) -> Felt {
+        let addr = self.controller.reserve(1);
+        self.compressions.push(ReplayedCompression::Packed { addr, input, cv });
+        addr
+    }
+
+    fn record_hasher_aead_xof(&mut self, clk: RowIndex, input: HasherState) {
+        self.compressions.push(ReplayedCompression::AeadXof { clk, input });
+    }
+
+    fn record_hasher_build_merkle_root(
+        &mut self,
+        _: Word,
+        _: Option<&MerklePath>,
+        depth: Felt,
+        _: Felt,
+        _: Word,
+    ) {
+        self.controller.reserve(depth.as_canonical_u64());
+    }
+
+    fn record_hasher_update_merkle_root(
+        &mut self,
+        _: Word,
+        _: Word,
+        _: Option<&MerklePath>,
+        depth: Felt,
+        _: Felt,
+        _: Word,
+        _: Word,
+    ) {
+        self.controller.reserve(2 * depth.as_canonical_u64());
+    }
+
     fn record_circuit(&mut self, num_rows: usize) -> Result<(), AceError> {
         self.ace_budget.charge(num_rows)
     }
@@ -715,7 +759,7 @@ mod tests {
         let tracer = CoreTraceGenerationTracer::new(
             writer,
             DecoderState { current_addr: ZERO, parent_addr: ZERO },
-            BlockAddressReplay::default(),
+            0,
             BlockStackReplay::default(),
             &ace_budget,
         );

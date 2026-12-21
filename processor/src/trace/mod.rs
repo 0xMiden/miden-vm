@@ -293,7 +293,7 @@ mod wire_tests {
     use miden_core::{
         Felt,
         deferred::TRUE_DIGEST,
-        mast::{BasicBlockNodeBuilder, MastForest, MastNodeId},
+        mast::{BasicBlockNodeBuilder, JoinNodeBuilder, MastForest, MastNodeId},
         operations::Operation,
         program::{Program, StackInputs},
         serde::Serializable,
@@ -366,10 +366,12 @@ mod wire_tests {
     fn witness_wire_rejects_unsupported_version() {
         let mut bytes = deferred_witness_bytes();
         assert!(ExecutionWitness::read_from_bytes(&bytes).is_ok());
-        assert_eq!(bytes[0], 3, "compact ACE witnesses must use wire version 3");
+        assert_eq!(bytes[0], 3);
 
-        // Rejected versions are checked before decoding replay or witness payloads.
-        for version in [0, 1, 2, super::EXECUTION_WITNESS_WIRE_VERSION + 1] {
+        for version in 0..=u8::MAX {
+            if version == super::EXECUTION_WITNESS_WIRE_VERSION {
+                continue;
+            }
             bytes[0] = version;
             let err = ExecutionWitness::read_from_bytes(&bytes)
                 .expect_err("unsupported witness format must be rejected");
@@ -538,6 +540,39 @@ mod wire_tests {
         assert!(
             matches!(error, TraceGenerationError::Replay(ProcessorError::Ace(e)) if e.0 == message)
         );
+    }
+
+    #[test]
+    fn compression_replay_crosses_fragments_and_memoized_blocks() {
+        // Visit the same multi-batch block twice to interleave memoized controller rows,
+        // RESPAN and both kinds of packed compression across fragment boundaries.
+        let mut forest = MastForest::new();
+        let mut ops = vec![Operation::Compress; 80];
+        ops.push(Operation::LogDeferred);
+        let block = BasicBlockNodeBuilder::new(ops).add_to_forest(&mut forest).unwrap();
+        let root = JoinNodeBuilder::new([block, block]).add_to_forest(&mut forest).unwrap();
+        forest.make_root(root);
+        let program = Program::new(forest.into(), root);
+        let options = crate::ExecutionOptions::default().with_core_trace_fragment_size(8).unwrap();
+        let witness = Processor::new(&program)
+            .with_options(options)
+            .record_witness()
+            .run_sync(&mut DefaultHost::default())
+            .unwrap()
+            .witness;
+        let bytes = witness.to_bytes();
+        let (vm, _) = ExecutionWitness::read_from_bytes(&bytes).unwrap().into_parts();
+        let budget = miden_vm_stark::memory::default_budget();
+        let trace = vm.build_trace(&budget).unwrap();
+        assert_eq!(trace.stack_outputs(), witness.claim().stack_outputs());
+        miden_vm_stark::debug::check_constraints(&trace);
+
+        let (mut vm, _) = witness.into_parts();
+        vm.trace.core_trace_contexts[1].replay.controller_rows += 1;
+        assert!(matches!(
+            vm.build_trace(&budget),
+            Err(TraceGenerationError::InvalidReplay("inconsistent fragment controller offset"))
+        ));
     }
 
     #[test]

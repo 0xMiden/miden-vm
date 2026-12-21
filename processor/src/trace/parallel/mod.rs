@@ -39,6 +39,7 @@ use crate::{
         TraceGenerationError, VmTraceBudget,
         chiplets::{
             Ace, AceRowBudget, AeadStream, Bitwise, CircuitInvocation, Hasher, KernelRom, Memory,
+            ReplayedCompression,
         },
         parallel::{processor::ReplayProcessor, tracer::CoreTraceGenerationTracer},
         range::RangeChecker,
@@ -156,6 +157,7 @@ impl VmWitness {
             mut core_trace_data,
             memory_reads,
             circuits,
+            compressions,
         } = generate_core_trace_row_major(
             core_trace_contexts,
             program_info.kernel().clone(),
@@ -172,6 +174,7 @@ impl VmWitness {
             bitwise,
             kernel_replay,
             hasher_for_chiplet,
+            compressions,
             &mast_forest_store,
             max_trace_len,
         )?;
@@ -310,6 +313,7 @@ struct ReplayedCore {
     core_trace_data: Vec<Felt>,
     memory_reads: Vec<MemoryReadsReplay>,
     circuits: Vec<CircuitInvocation>,
+    compressions: Vec<Vec<ReplayedCompression>>,
 }
 
 /// Generates row-major core trace in parallel from the provided trace fragment contexts.
@@ -345,6 +349,7 @@ fn generate_core_trace_row_major(
         .into_par_iter()
         .zip(writers.into_par_iter())
         .map(|(trace_state, writer)| {
+            let initial_rows = trace_state.replay.controller_rows;
             let (mut processor, mut tracer, mut continuation_stack, mut current_forest) =
                 split_trace_fragment_context(
                     trace_state,
@@ -363,6 +368,7 @@ fn generate_core_trace_row_major(
             )?;
 
             Ok((
+                initial_rows,
                 tracer.into_final_state(),
                 processor.memory_reads_replay.reads,
                 processor.circuits,
@@ -378,7 +384,18 @@ fn generate_core_trace_row_major(
     // Indexed parallel collection preserves fragment order, including across context switches.
     let mut memory_reads = Vec::with_capacity(num_fragments);
     let mut circuits = Vec::new();
-    for (final_state, reads, fragment_circuits) in fragment_results {
+    let mut controller_rows = 0;
+    let mut compressions = Vec::new();
+    for (initial_rows, final_state, reads, fragment_circuits) in fragment_results {
+        if initial_rows != controller_rows {
+            return Err(TraceGenerationError::InvalidReplay(
+                "inconsistent fragment controller offset",
+            ));
+        }
+        controller_rows = final_state.controller_rows;
+        if !final_state.compressions.is_empty() {
+            compressions.push(final_state.compressions);
+        }
         memory_reads.push(reads);
         for invocation in fragment_circuits {
             if circuits
@@ -443,7 +460,12 @@ fn generate_core_trace_row_major(
         ))?,
     );
 
-    Ok(ReplayedCore { core_trace_data, memory_reads, circuits })
+    Ok(ReplayedCore {
+        core_trace_data,
+        memory_reads,
+        circuits,
+        compressions,
+    })
 }
 
 /// Fill each LOOP row's `group_count` with the number of loop-body END rows that return to that
@@ -637,6 +659,7 @@ fn initialize_chiplets(
     bitwise: BitwiseReplay,
     kernel_replay: KernelReplay,
     hasher_for_chiplet: HasherRequestReplay,
+    compressions: Vec<Vec<ReplayedCompression>>,
     mast_forest_store: &[Arc<SparseMastForest>],
     max_trace_len: usize,
 ) -> Result<Chiplets, TraceGenerationError> {
@@ -654,6 +677,7 @@ fn initialize_chiplets(
         || {
             build_hasher_chiplet(
                 hasher_for_chiplet.into_ops(),
+                compressions.into_iter().flatten(),
                 mast_forest_store,
                 max_hasher_trace_len,
                 max_trace_len,
@@ -765,42 +789,52 @@ fn check_replayed_merkle_path(path: &[Word], index: Felt) -> Result<(), TraceGen
 /// Replays recorded requests against the witness's sparse forests.
 fn build_hasher_chiplet(
     ops: impl IntoIterator<Item = HasherOp>,
+    compressions: impl IntoIterator<Item = ReplayedCompression>,
     mast_forest_store: &[Arc<SparseMastForest>],
     max_controller_trace_len: usize,
     max_eidos_compression_trace_len: usize,
 ) -> Result<Hasher, TraceGenerationError> {
     let mut hasher = Hasher::default();
-    for hasher_op in ops {
-        match hasher_op {
-            HasherOp::Compress(input_state) => {
-                let _ = hasher.compress(input_state);
-            },
-            HasherOp::AeadXof(ctx, clk, input_state) => {
-                let _ = hasher.compress_aead_xof(ctx, clk, input_state);
-            },
-            HasherOp::HashControlBlock((h1, h2, domain, expected_hash)) => {
-                let _ = hasher.hash_control_block(h1, h2, domain, expected_hash);
-            },
-            HasherOp::HashBasicBlock((forest_id, node_id, expected_hash)) => {
-                let forest = lookup_mast_forest(mast_forest_store, forest_id)?;
-                let node = forest.get_node_by_id(node_id).ok_or(
-                    TraceGenerationError::InvalidReplay("invalid node ID in hasher replay"),
-                )?;
-                let MastNode::Block(block) = node else {
-                    return Err(TraceGenerationError::InvalidReplay(
-                        "expected basic block node in hasher replay",
-                    ));
-                };
-                let _ = hasher.hash_basic_block(block.op_batches(), expected_hash);
-            },
-            HasherOp::BuildMerkleRoot((value, path, index)) => {
-                check_replayed_merkle_path(&path, index)?;
-                let _ = hasher.build_merkle_root(value, &path, index);
-            },
-            HasherOp::UpdateMerkleRoot((old_value, new_value, path, index)) => {
-                check_replayed_merkle_path(&path, index)?;
-                hasher.update_merkle_root(old_value, new_value, &path, index);
-            },
+    let mut ops = ops.into_iter();
+    let mut compressions = compressions.into_iter().peekable();
+    // Merge by unpadded controller address. XOF requests have no controller row and
+    // their order is immaterial to the keyed compression table.
+    loop {
+        if let Some(compression) = compressions.next_if(|op| match op {
+            ReplayedCompression::Packed { addr, .. } => *addr == hasher.next_row_addr(),
+            ReplayedCompression::AeadXof { .. } => true,
+        }) {
+            hasher.record_replayed_compression(compression);
+        } else if let Some(hasher_op) = ops.next() {
+            match hasher_op {
+                HasherOp::HashControlBlock((h1, h2, domain, expected_hash)) => {
+                    let _ = hasher.hash_control_block(h1, h2, domain, expected_hash);
+                },
+                HasherOp::HashBasicBlock((forest_id, node_id, expected_hash)) => {
+                    let forest = lookup_mast_forest(mast_forest_store, forest_id)?;
+                    let node = forest.get_node_by_id(node_id).ok_or(
+                        TraceGenerationError::InvalidReplay("invalid node ID in hasher replay"),
+                    )?;
+                    let MastNode::Block(block) = node else {
+                        return Err(TraceGenerationError::InvalidReplay(
+                            "expected basic block node in hasher replay",
+                        ));
+                    };
+                    let _ = hasher.hash_basic_block(block.op_batches(), expected_hash);
+                },
+                HasherOp::BuildMerkleRoot((value, path, index)) => {
+                    check_replayed_merkle_path(&path, index)?;
+                    let _ = hasher.build_merkle_root(value, &path, index);
+                },
+                HasherOp::UpdateMerkleRoot((old_value, new_value, path, index)) => {
+                    check_replayed_merkle_path(&path, index)?;
+                    hasher.update_merkle_root(old_value, new_value, &path, index);
+                },
+            }
+        } else if compressions.peek().is_some() {
+            return Err(TraceGenerationError::InvalidReplay("inconsistent compression address"));
+        } else {
+            break;
         }
         if hasher.trace_len() > max_controller_trace_len
             || hasher.eidos_compression_trace_len() > max_eidos_compression_trace_len
@@ -1039,13 +1073,16 @@ fn split_trace_fragment_context<'a>(
                 memory_reads: memory_reads_replay,
                 advice: advice_replay,
                 hasher: hasher_response_replay,
-                block_address: block_address_replay,
+                controller_rows,
                 mast_forest_resolution: mast_forest_resolution_replay,
             },
         continuation,
         initial_mast_forest_id,
     } = fragment_context;
 
+    if controller_rows > MAX_TRACE_LEN as u64 {
+        return Err(TraceGenerationError::TraceLenExceeded(MAX_TRACE_LEN));
+    }
     let translated_continuation =
         translate_snapshot_continuation_stack(continuation, mast_forest_store)?;
 
@@ -1068,7 +1105,7 @@ fn split_trace_fragment_context<'a>(
     let tracer = CoreTraceGenerationTracer::new(
         writer,
         decoder,
-        block_address_replay,
+        controller_rows,
         block_stack_replay,
         ace_budget,
     );

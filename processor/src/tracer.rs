@@ -144,26 +144,14 @@ pub(crate) trait Tracer {
     // IN-CYCLE METHODS
     // --------------------------------------------------------------------------------------------
 
-    /// Records the result of a block-preserving Eidos compression.
-    ///
-    /// Called by: `COMPRESS`, `LOG_DEFERRED`.
-    fn record_hasher_compress(
-        &mut self,
-        _input_state: [Felt; STATE_WIDTH],
-        _output_state: [Felt; STATE_WIDTH],
-    ) {
+    /// Records the input and chaining value of COMPRESS or LOG_DEFERRED. Only core trace
+    /// generation needs the returned controller address for the operation helpers.
+    fn record_hasher_compress(&mut self, _input: [Felt; STATE_WIDTH], _cv: Word) -> Felt {
+        ZERO
     }
 
-    /// Records one AEAD-XOF compression request.
-    ///
-    /// Called by: `AEADSTREAM`.
-    fn record_hasher_aead_xof(
-        &mut self,
-        _ctx: ContextId,
-        _clk: RowIndex,
-        _input_state: [Felt; STATE_WIDTH],
-    ) {
-    }
+    /// Records an AEAD stream request, which bypasses the controller.
+    fn record_hasher_aead_xof(&mut self, _clk: RowIndex, _input: [Felt; STATE_WIDTH]) {}
 
     /// Records the result of a call to `Hasher::build_merkle_root()`.
     ///

@@ -2,7 +2,7 @@ use alloc::{boxed::Box, collections::VecDeque, string::ToString, vec::Vec};
 
 use miden_air_definitions::vm::trace::{
     RowIndex,
-    chiplets::hasher::{HasherState, MERKLE_DEPTH_RANGE_SCALE, STATE_WIDTH},
+    chiplets::hasher::{CONTROLLER_ROWS_PER_HASHER_OP, MERKLE_DEPTH_RANGE_SCALE},
 };
 use miden_core::{
     Felt, ONE, Word, ZERO,
@@ -152,15 +152,15 @@ pub struct DecoderState {
 impl DecoderState {
     /// This function is called when start executing a node (e.g. `JOIN`, `SPLIT`, etc). It emulates
     /// pushing a new node onto the block stack, and updates the decoder state to point to the
-    /// current node in the block stack. Hence, the `current_addr` is set to the (replayed) address
-    /// of the current node, and the `parent_addr` is set to the (replayed) address of the parent
+    /// current node in the block stack. Hence, the `current_addr` is set to the controller address
+    /// of the current node, and the `parent_addr` is set to the controller address of the parent
     /// node (i.e. the node previously on top of the block stack).
     pub fn replay_node_start(
         &mut self,
-        block_address_replay: &mut BlockAddressReplay,
+        block_addr: Felt,
         block_stack_replay: &mut BlockStackReplay,
     ) -> Result<(), ProcessorError> {
-        self.current_addr = block_address_replay.replay_block_address()?;
+        self.current_addr = block_addr;
         self.parent_addr = block_stack_replay.replay_node_start_parent_addr()?;
         Ok(())
     }
@@ -332,7 +332,8 @@ pub struct ExecutionReplay {
     pub memory_reads: MemoryReadsReplay,
     pub advice: AdviceReplay,
     pub hasher: HasherResponseReplay,
-    pub block_address: BlockAddressReplay,
+    /// Controller rows consumed before the first clock of this fragment.
+    pub controller_rows: u64,
     pub mast_forest_resolution: MastForestResolutionReplay,
 }
 
@@ -1036,54 +1037,36 @@ impl IntoIterator for RangeCheckerReplay {
     }
 }
 
-// BLOCK ADDRESS REPLAY
+// HASHER CONTROLLER
 // ================================================================================================
 
-#[derive(Debug, Default, PartialEq, Eq)]
-#[cfg_attr(
-    all(feature = "arbitrary", test),
-    miden_test_serialization_macros::serialization_test
-)]
-pub struct BlockAddressReplay {
-    /// Recorded hasher addresses from operations like hash_control_block, hash_basic_block, etc.
-    block_addresses: VecDeque<Felt>,
+/// Cursor shared by witness recording and independent fragment replay. One VM operation may
+/// consume up to two full Merkle paths, so the unpadded row count can exceed a u32.
+#[derive(Debug, Default)]
+pub(super) struct HasherController {
+    pub rows: u64,
 }
 
-impl BlockAddressReplay {
-    /// Records the address associated with a `Hasher::hash_control_block` or
-    /// `Hasher::hash_basic_block` operation.
-    pub fn record_block_address(&mut self, addr: Felt) {
-        self.block_addresses.push_back(addr);
-    }
-
-    /// Replays a `Hasher::hash_control_block` or `Hasher::hash_basic_block` operation, returning
-    /// the pre-recorded address
-    pub fn replay_block_address(&mut self) -> Result<Felt, ProcessorError> {
-        self.block_addresses
-            .pop_front()
-            .ok_or(ProcessorError::Internal("no block address operations recorded"))
+impl HasherController {
+    /// Returns the one-based starting address and reserves the rows for these compressions.
+    pub fn reserve(&mut self, count: u64) -> Felt {
+        let addr = Felt::new_unchecked(self.rows + 1);
+        self.rows += count * CONTROLLER_ROWS_PER_HASHER_OP as u64;
+        addr
     }
 }
 
 // HASHER RESPONSE REPLAY
 // ================================================================================================
 
-/// Records and replays the response of requests made to the hasher chiplet during the execution of
-/// a program.
-///
-/// The hasher responses are recorded during fast processor execution and then replayed during core
-/// trace generation.
+/// Merkle responses needed by core replay. Standalone compressions are recomputed from
+/// the stack and the deferred root in each fragment.
 #[derive(Debug, Default, PartialEq, Eq)]
 #[cfg_attr(
     all(feature = "arbitrary", test),
     miden_test_serialization_macros::serialization_test
 )]
 pub struct HasherResponseReplay {
-    /// Recorded hasher operations from Compress requests.
-    ///
-    /// Each entry contains (address, output_state)
-    compression_operations: VecDeque<(Felt, [Felt; 12])>,
-
     /// Recorded hasher operations from Merkle path verification operations.
     ///
     /// Each entry contains (address, computed_root)
@@ -1099,11 +1082,6 @@ impl HasherResponseReplay {
     // MUTATIONS (populated by the fast processor)
     // --------------------------------------------------------------------------------------------
 
-    /// Records a `Hasher::compress` operation with its address and compressed state.
-    pub fn record_compression(&mut self, addr: Felt, hashed_state: [Felt; 12]) {
-        self.compression_operations.push_back((addr, hashed_state));
-    }
-
     /// Records a Merkle path verification with its address and computed root
     pub fn record_build_merkle_root(&mut self, addr: Felt, computed_root: Word) {
         self.build_merkle_root_operations.push_back((addr, computed_root));
@@ -1116,13 +1094,6 @@ impl HasherResponseReplay {
 
     // ACCESSORS (used by parallel trace generators)
     // --------------------------------------------------------------------------------------------
-
-    /// Replays a `Hasher::compress` operation, returning its address and compressed state.
-    pub fn replay_compression(&mut self) -> Result<(Felt, [Felt; 12]), OperationError> {
-        self.compression_operations
-            .pop_front()
-            .ok_or(OperationError::Internal("no compression operations recorded"))
-    }
 
     /// Replays a Merkle path verification, returning the pre-recorded address and computed root
     pub fn replay_build_merkle_root(&mut self) -> Result<(Felt, Word), OperationError> {
@@ -1140,20 +1111,6 @@ impl HasherResponseReplay {
 }
 
 impl HasherInterface for HasherResponseReplay {
-    fn compress(&mut self, _state: HasherState) -> Result<(Felt, HasherState), OperationError> {
-        self.replay_compression()
-    }
-
-    fn compress_aead_xof(
-        &mut self,
-        _ctx: ContextId,
-        _clk: RowIndex,
-        state: HasherState,
-    ) -> Result<[Felt; 16], OperationError> {
-        Ok(miden_core::chiplets::eidos_compression::compress_raw_xof_lanes(&state)
-            .map(Felt::from_u32))
-    }
-
     fn verify_merkle_root(
         &mut self,
         claimed_root: Word,
@@ -1199,8 +1156,6 @@ impl HasherInterface for HasherResponseReplay {
     miden_test_serialization_macros::serialization_test
 )]
 pub enum HasherOp {
-    Compress([Felt; STATE_WIDTH]),
-    AeadXof(ContextId, RowIndex, [Felt; STATE_WIDTH]),
     HashControlBlock((Word, Word, Felt, Word)),
     /// `(forest_id, node_id, expected_hash)` — `forest_id` is an id into the
     /// `mast_forest_store` of the trace replay that owns this operation.
@@ -1221,27 +1176,8 @@ pub struct HasherRequestReplay {
 }
 
 impl HasherRequestReplay {
-    pub(super) fn aead_xof_count(&self) -> usize {
-        self.ops.iter().filter(|op| matches!(op, HasherOp::AeadXof(..))).count()
-    }
-
     pub(super) fn into_ops(self) -> Vec<HasherOp> {
         self.ops
-    }
-
-    /// Records a `Hasher::compress()` request.
-    pub fn record_compress_input(&mut self, state: [Felt; STATE_WIDTH]) {
-        self.ops.push(HasherOp::Compress(state));
-    }
-
-    /// Records an AEAD-XOF compression request.
-    pub fn record_aead_xof_input(
-        &mut self,
-        ctx: ContextId,
-        clk: RowIndex,
-        state: [Felt; STATE_WIDTH],
-    ) {
-        self.ops.push(HasherOp::AeadXof(ctx, clk, state));
     }
 
     /// Records a `Hasher::hash_control_block()` request.
@@ -1463,10 +1399,10 @@ mod arbitrary {
     use proptest::prelude::*;
 
     use super::{
-        AdviceReplay, BitwiseOp, BitwiseReplay, BlockAddressReplay, BlockStackReplay,
-        CoreTraceState, DecoderState, ExecutionContextReplay, ExecutionContextSystemInfo,
-        KernelReplay, MemoryReadsReplay, MemoryWritesReplay, NodeEndData, RangeCheckReplayValues,
-        RangeCheckerReplay, StackState, SystemState,
+        AdviceReplay, BitwiseOp, BitwiseReplay, BlockStackReplay, CoreTraceState, DecoderState,
+        ExecutionContextReplay, ExecutionContextSystemInfo, KernelReplay, MemoryReadsReplay,
+        MemoryWritesReplay, NodeEndData, RangeCheckReplayValues, RangeCheckerReplay, StackState,
+        SystemState,
     };
     use crate::ContextId;
 
@@ -1761,23 +1697,6 @@ mod arbitrary {
         }
     }
 
-    impl Arbitrary for BlockAddressReplay {
-        type Parameters = ();
-        type Strategy = BoxedStrategy<Self>;
-
-        fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-            proptest::collection::vec(any::<Felt>(), 0..=4)
-                .prop_map(|addresses| {
-                    let mut replay = Self::default();
-                    for addr in addresses {
-                        replay.record_block_address(addr);
-                    }
-                    replay
-                })
-                .boxed()
-        }
-    }
-
     impl Arbitrary for CoreTraceState {
         type Parameters = ();
         type Strategy = BoxedStrategy<Self>;
@@ -1796,7 +1715,6 @@ mod arbitrary {
 
 #[cfg(any(test, feature = "arbitrary"))]
 mod arbitrary_replays {
-    use miden_air_definitions::vm::trace::RowIndex;
     use miden_core::{
         Felt, Word,
         crypto::merkle::MerklePath,
@@ -1805,13 +1723,10 @@ mod arbitrary_replays {
     use proptest::prelude::*;
 
     use super::{
-        AdviceReplay, BlockAddressReplay, BlockStackReplay, CoreTraceFragmentContext,
-        CoreTraceState, ExecutionContextReplay, ExecutionReplay, HasherOp, HasherRequestReplay,
-        HasherResponseReplay, MastForestResolutionReplay, MemoryReadsReplay, STATE_WIDTH,
-        StackOverflowReplay,
+        AdviceReplay, BlockStackReplay, CoreTraceFragmentContext, CoreTraceState,
+        ExecutionContextReplay, ExecutionReplay, HasherOp, HasherRequestReplay,
+        HasherResponseReplay, MastForestResolutionReplay, MemoryReadsReplay, StackOverflowReplay,
     };
-    use crate::ContextId;
-
     impl Arbitrary for StackOverflowReplay {
         type Parameters = ();
         type Strategy = BoxedStrategy<Self>;
@@ -1840,12 +1755,8 @@ mod arbitrary_replays {
         type Strategy = BoxedStrategy<Self>;
 
         fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-            // Cover all six wire tags; control-block domains must fit in a u32.
+            // Cover all four wire tags; control-block domains must fit in a u32.
             prop_oneof![
-                any::<[Felt; STATE_WIDTH]>().prop_map(Self::Compress).boxed(),
-                (any::<ContextId>(), any::<RowIndex>(), any::<[Felt; STATE_WIDTH]>())
-                    .prop_map(|(ctx, clk, state)| Self::AeadXof(ctx, clk, state))
-                    .boxed(),
                 (any::<Word>(), any::<Word>(), any::<u32>(), any::<Word>())
                     .prop_map(|(h1, h2, domain, expected_hash)| {
                         Self::HashControlBlock((h1, h2, Felt::from(domain), expected_hash))
@@ -1875,15 +1786,11 @@ mod arbitrary_replays {
 
         fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
             (
-                proptest::collection::vec((any::<Felt>(), any::<[Felt; 12]>()), 0..=4),
                 proptest::collection::vec((any::<Felt>(), any::<Word>()), 0..=4),
                 proptest::collection::vec((any::<Felt>(), any::<Word>(), any::<Word>()), 0..=4),
             )
-                .prop_map(|(compressions, merkle_roots, mrupdates)| {
+                .prop_map(|(merkle_roots, mrupdates)| {
                     let mut replay = Self::default();
-                    for (addr, hashed_state) in compressions {
-                        replay.record_compression(addr, hashed_state);
-                    }
                     for (addr, computed_root) in merkle_roots {
                         replay.record_build_merkle_root(addr, computed_root);
                     }
@@ -1937,7 +1844,7 @@ mod arbitrary_replays {
                 any::<MemoryReadsReplay>(),
                 any::<AdviceReplay>(),
                 any::<HasherResponseReplay>(),
-                any::<BlockAddressReplay>(),
+                any::<u64>(),
                 any::<MastForestResolutionReplay>(),
             )
                 .prop_map(
@@ -1948,7 +1855,7 @@ mod arbitrary_replays {
                         memory_reads,
                         advice,
                         hasher,
-                        block_address,
+                        controller_rows,
                         mast_forest_resolution,
                     )| {
                         Self {
@@ -1958,7 +1865,7 @@ mod arbitrary_replays {
                             memory_reads,
                             advice,
                             hasher,
-                            block_address,
+                            controller_rows,
                             mast_forest_resolution,
                         }
                     },

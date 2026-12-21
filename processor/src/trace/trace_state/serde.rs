@@ -422,23 +422,8 @@ impl Deserializable for RangeCheckerReplay {
     }
 }
 
-impl Serializable for BlockAddressReplay {
-    fn write_into<W: ByteWriter>(&self, target: &mut W) {
-        self.block_addresses.write_into(target);
-    }
-}
-
-impl Deserializable for BlockAddressReplay {
-    fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
-        Ok(Self {
-            block_addresses: VecDeque::read_from(source)?,
-        })
-    }
-}
-
 impl Serializable for HasherResponseReplay {
     fn write_into<W: ByteWriter>(&self, target: &mut W) {
-        self.compression_operations.write_into(target);
         self.build_merkle_root_operations.write_into(target);
         self.mrupdate_operations.write_into(target);
     }
@@ -447,7 +432,6 @@ impl Serializable for HasherResponseReplay {
 impl Deserializable for HasherResponseReplay {
     fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
         Ok(Self {
-            compression_operations: VecDeque::read_from(source)?,
             build_merkle_root_operations: VecDeque::read_from(source)?,
             mrupdate_operations: VecDeque::read_from(source)?,
         })
@@ -457,10 +441,6 @@ impl Deserializable for HasherResponseReplay {
 impl Serializable for HasherOp {
     fn write_into<W: ByteWriter>(&self, target: &mut W) {
         match self {
-            Self::Compress(state) => {
-                0u8.write_into(target);
-                state.write_into(target);
-            },
             Self::HashControlBlock((h1, h2, domain, expected_hash)) => {
                 1u8.write_into(target);
                 h1.write_into(target);
@@ -487,12 +467,6 @@ impl Serializable for HasherOp {
                 path.write_into(target);
                 index.write_into(target);
             },
-            Self::AeadXof(ctx, clk, state) => {
-                5u8.write_into(target);
-                ctx.write_into(target);
-                clk.write_into(target);
-                state.write_into(target);
-            },
         }
     }
 }
@@ -500,7 +474,6 @@ impl Serializable for HasherOp {
 impl Deserializable for HasherOp {
     fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
         match u8::read_from(source)? {
-            0 => Ok(Self::Compress(<[Felt; STATE_WIDTH]>::read_from(source)?)),
             1 => {
                 let h1 = Word::read_from(source)?;
                 let h2 = Word::read_from(source)?;
@@ -529,11 +502,6 @@ impl Deserializable for HasherOp {
                 MerklePath::read_from(source)?,
                 Felt::read_from(source)?,
             ))),
-            5 => Ok(Self::AeadXof(
-                ContextId::read_from(source)?,
-                RowIndex::read_from(source)?,
-                <[Felt; STATE_WIDTH]>::read_from(source)?,
-            )),
             tag => Err(DeserializationError::InvalidValue(format!(
                 "invalid hasher replay op tag {tag}"
             ))),
@@ -584,7 +552,7 @@ impl Serializable for ExecutionReplay {
         self.memory_reads.write_into(target);
         self.advice.write_into(target);
         self.hasher.write_into(target);
-        self.block_address.write_into(target);
+        self.controller_rows.write_into(target);
         self.mast_forest_resolution.write_into(target);
     }
 }
@@ -598,7 +566,7 @@ impl Deserializable for ExecutionReplay {
             memory_reads: MemoryReadsReplay::read_from(source)?,
             advice: AdviceReplay::read_from(source)?,
             hasher: HasherResponseReplay::read_from(source)?,
-            block_address: BlockAddressReplay::read_from(source)?,
+            controller_rows: u64::read_from(source)?,
             mast_forest_resolution: MastForestResolutionReplay::read_from(source)?,
         })
     }
@@ -635,27 +603,6 @@ mod tests {
             keystream: [Felt::new_unchecked(9); 8],
             ciphertext: [Felt::new_unchecked(10); 8],
         });
-        assert_round_trip(replay);
-    }
-
-    #[test]
-    fn eidos_hasher_replay_variants_round_trip() {
-        let compression = HasherOp::Compress([Felt::new_unchecked(11); STATE_WIDTH]);
-        assert_eq!(compression.to_bytes()[0], 0, "compression replay tag is wire-pinned");
-
-        for op in [
-            compression,
-            HasherOp::AeadXof(
-                ContextId::root(),
-                RowIndex::from(12u32),
-                [Felt::new_unchecked(13); STATE_WIDTH],
-            ),
-        ] {
-            assert_round_trip(op);
-        }
-
-        let mut replay = HasherResponseReplay::default();
-        replay.record_compression(Felt::new_unchecked(14), [Felt::new_unchecked(15); STATE_WIDTH]);
         assert_round_trip(replay);
     }
 

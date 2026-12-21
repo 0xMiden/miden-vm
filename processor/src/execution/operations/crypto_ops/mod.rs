@@ -49,6 +49,15 @@ fn read_hasher_state<P: Processor>(processor: &P) -> [Felt; STATE_WIDTH] {
     ]
 }
 
+/// COMPRESS and LOG_DEFERRED use the same computation in execution and core replay.
+#[inline(always)]
+pub(super) fn compress(input: [Felt; STATE_WIDTH], tracer: &mut impl Tracer) -> (Felt, Word) {
+    let mut output = input;
+    eidos_compression::compress_state(&mut output);
+    let cv = output[CV_RANGE].try_into().expect("chaining value has four elements");
+    (tracer.record_hasher_compress(input, cv), cv)
+}
+
 /// Applies one Eidos compression and writes only the next chaining value.
 ///
 /// Stack transition: `[block(8), cv(4), ...] -> [block(8), cv'(4), ...]`.
@@ -56,16 +65,10 @@ fn read_hasher_state<P: Processor>(processor: &P) -> [Felt; STATE_WIDTH] {
 pub(super) fn op_compress<P: Processor, T: Tracer>(
     processor: &mut P,
     tracer: &mut T,
-) -> Result<OperationHelperRegisters, OperationError> {
-    let input_state = read_hasher_state(processor);
-    let (addr, output_state) = processor.hasher().compress(input_state)?;
-
-    let cv_next: Word =
-        output_state[CV_RANGE].try_into().expect("chaining-value slice has length 4");
+) -> OperationHelperRegisters {
+    let (addr, cv_next) = compress(read_hasher_state(processor), tracer);
     processor.stack_mut().set_word(8, &cv_next);
-
-    tracer.record_hasher_compress(input_state, output_state);
-    Ok(OperationHelperRegisters::Compress { addr })
+    OperationHelperRegisters::Compress { addr }
 }
 
 /// Rejects Merkle depths outside the VM's supported range.
@@ -503,8 +506,8 @@ pub(super) fn op_aead_stream<P: Processor, T: Tracer>(
     let input_state = [
         counter, ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, k_ctr[0], k_ctr[1], k_ctr[2], k_ctr[3],
     ];
-    let keystream = processor.hasher().compress_aead_xof(ctx, clk, input_state)?;
-    tracer.record_hasher_aead_xof(ctx, clk, input_state);
+    let keystream = eidos_compression::compress_raw_xof_lanes(&input_state).map(Felt::from_u32);
+    tracer.record_hasher_aead_xof(clk, input_state);
 
     validate_aead_stream_addrs(src_addr, dst_addr, ctx, clk)?;
 
