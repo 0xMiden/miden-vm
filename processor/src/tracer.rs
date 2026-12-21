@@ -187,79 +187,14 @@ pub(crate) trait Tracer {
     ) {
     }
 
-    /// Records the element read from memory at the given address.
-    ///
-    /// Called by: `MLOAD`.
-    fn record_memory_read_element(
-        &mut self,
-        _element: Felt,
-        _addr: Felt,
-        _ctx: ContextId,
-        _clk: RowIndex,
-    ) {
-    }
+    /// Records the value returned by MLOAD.
+    fn record_memory_read_element(&mut self, _element: Felt) {}
 
-    /// Records the word read from memory at the given address.
-    ///
-    /// Called by: `MLOADW`, `HORNER_EVAL_BASE`, `HORNER_EVAL_EXT`, `DYN`.
-    fn record_memory_read_word(
-        &mut self,
-        _word: Word,
-        _addr: Felt,
-        _ctx: ContextId,
-        _clk: RowIndex,
-    ) {
-    }
+    /// Records a word read by MLOADW, MSTREAM, HORNER_EVAL_BASE, HORNER_EVAL_EXT, DYN or DYNCALL.
+    fn record_memory_read_word(&mut self, _word: Word) {}
 
-    /// Records the element written to memory at the given address.
-    ///
-    /// Called by: `MSTORE`, `CALL` (non-syscall, for FMP initialization).
-    fn record_memory_write_element(
-        &mut self,
-        _element: Felt,
-        _addr: Felt,
-        _ctx: ContextId,
-        _clk: RowIndex,
-    ) {
-    }
-
-    /// Records the word written to memory at the given address.
-    ///
-    /// Called by: `MSTOREW`.
-    fn record_memory_write_word(
-        &mut self,
-        _word: Word,
-        _addr: Felt,
-        _ctx: ContextId,
-        _clk: RowIndex,
-    ) {
-    }
-
-    /// Records two consecutive word reads (a "dword" read) starting at the given address.
-    ///
-    /// Called by: `MSTREAM`.
-    fn record_memory_read_dword(
-        &mut self,
-        _words: [Word; 2],
-        _addr: Felt,
-        _ctx: ContextId,
-        _clk: RowIndex,
-    ) {
-    }
-
-    /// Records a `DYNCALL`'s memory operations: reading the callee hash from memory and writing
-    /// the initial FMP value to the new context's memory.
-    ///
-    /// Called by: `DYNCALL`.
-    fn record_dyncall_memory(
-        &mut self,
-        _callee_hash: Word,
-        _read_addr: Felt,
-        _read_ctx: ContextId,
-        _fmp_ctx: ContextId,
-        _clk: RowIndex,
-    ) {
-    }
+    /// Counts one write from MSTORE, MSTOREW, CALL or DYNCALL for trace sizing.
+    fn record_memory_write(&mut self) {}
 
     /// Records an `AEADSTREAM` operation.
     ///
@@ -280,7 +215,7 @@ pub(crate) trait Tracer {
     /// consecutive memory words.
     ///
     /// Called by: `PIPE`.
-    fn record_pipe(&mut self, _words: [Word; 2], _addr: Felt, _ctx: ContextId, _clk: RowIndex) {}
+    fn record_pipe(&mut self, _words: [Word; 2]) {}
 
     /// Records the value returned by a [crate::host::advice::AdviceProvider::pop_stack] operation.
     ///

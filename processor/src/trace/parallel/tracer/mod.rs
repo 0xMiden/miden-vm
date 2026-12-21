@@ -385,10 +385,11 @@ impl<'a> CoreTraceGenerationTracer<'a> {
             };
 
             if let MastNode::Dyn(_) = node {
-                let word_read =
-                    processor.memory_reads_replay.peek_word().ok_or(ProcessorError::Internal(
+                let word_read = processor.memory_reads_replay.words_read.front().copied().ok_or(
+                    ProcessorError::Internal(
                         "dyn node reads the procedure hash (word) from memory",
-                    ))?;
+                    ),
+                )?;
                 return Ok(Some(word_read));
             }
         }

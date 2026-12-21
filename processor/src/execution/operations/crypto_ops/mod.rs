@@ -283,7 +283,7 @@ fn read_horner_eval_point<P: Processor, T: Tracer>(
         .into());
     }
 
-    tracer.record_memory_read_word(word, addr, ctx, clk);
+    tracer.record_memory_read_word(word);
 
     Ok(QuadFelt::new([word[0], word[1]]))
 }
@@ -516,8 +516,9 @@ pub(super) fn op_aead_stream<P: Processor, T: Tracer>(
     let plaintext0_dup = processor.memory_mut().read_word(ctx, src_addr, clk)?;
     let plaintext1 = processor.memory_mut().read_word(ctx, src_addr + WORD_SIZE_FELT, clk)?;
     let plaintext1_dup = processor.memory_mut().read_word(ctx, src_addr + WORD_SIZE_FELT, clk)?;
-    debug_assert_eq!(plaintext0, plaintext0_dup);
-    debug_assert_eq!(plaintext1, plaintext1_dup);
+    if plaintext0 != plaintext0_dup || plaintext1 != plaintext1_dup {
+        return Err(MemoryError::MemoryReadFailed("inconsistent AEAD source reads".into()).into());
+    }
     let plaintext = [plaintext0, plaintext1];
 
     let mut ciphertext = [ZERO; 16];

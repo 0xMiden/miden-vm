@@ -14,10 +14,10 @@ use miden_mast_package::debug_info::DebugSourceNodeId;
 
 use super::super::trace_state::{
     AdviceReplay, ExecutionContextReplay, HasherResponseReplay, MastForestResolutionReplay,
-    MemoryReadCursor, MemoryReadsReplay, StackOverflowReplay, StackState, SystemState,
+    MemoryReadsReplay, StackOverflowReplay, StackState, SystemState,
 };
 use crate::{
-    AceError, BreakReason, ContextId, Continuation, ProcessorError, Stopper,
+    AceError, BreakReason, ContextId, Continuation, MemoryError, ProcessorError, Stopper,
     continuation_stack::ContinuationStack,
     errors::OperationError,
     execution::{
@@ -25,7 +25,7 @@ use crate::{
         finish_load_mast_forest_from_dyn_start, finish_load_mast_forest_from_external,
     },
     host::default::NoopHost,
-    processor::{Processor, StackInterface, SystemInterface},
+    processor::{MemoryInterface, Processor, StackInterface, SystemInterface},
     trace::{TraceGenerationError, chiplets::CircuitInvocation},
     tracer::Tracer,
 };
@@ -52,8 +52,8 @@ pub(crate) struct ReplayProcessor {
     pub stack_overflow_replay: StackOverflowReplay,
     pub execution_context_replay: ExecutionContextReplay,
     pub advice_replay: AdviceReplay,
-    pub memory_reads_replay: MemoryReadCursor,
-    pub circuits: Vec<CircuitInvocation>,
+    pub(super) memory_reads_replay: MemoryReadsReplay,
+    pub(super) memory_accesses: Vec<MemoryAccess>,
     pub hasher_response_replay: HasherResponseReplay,
     pub mast_forest_resolution_replay: MastForestResolutionReplay,
 
@@ -97,8 +97,8 @@ impl ReplayProcessor {
             stack_overflow_replay,
             execution_context_replay,
             advice_replay,
-            memory_reads_replay: MemoryReadCursor::new(memory_reads_replay),
-            circuits: Vec::new(),
+            memory_reads_replay,
+            memory_accesses: Vec::new(),
             hasher_response_replay,
             mast_forest_resolution_replay,
             mast_forest_store,
@@ -430,11 +430,69 @@ impl StackInterface for ReplayProcessor {
     }
 }
 
+/// Operations emitted in execution order by a single fragment. Reads carry the values
+/// consumed by the core so the memory chiplet can check them against preceding writes.
+#[derive(Debug)]
+pub(super) enum MemoryAccess {
+    ReadElement(Felt, Felt, ContextId, RowIndex),
+    WriteElement(Felt, Felt, ContextId, RowIndex),
+    ReadWord(Felt, Word, ContextId, RowIndex),
+    WriteWord(Felt, Word, ContextId, RowIndex),
+    EvalCircuit(CircuitInvocation),
+}
+
+impl MemoryInterface for ReplayProcessor {
+    fn read_element(&mut self, ctx: ContextId, addr: Felt) -> Result<Felt, MemoryError> {
+        let value = self.memory_reads_replay.elements_read.pop_front().ok_or_else(|| {
+            MemoryError::MemoryReadFailed("memory elements replay is empty".into())
+        })?;
+        self.memory_accesses
+            .push(MemoryAccess::ReadElement(addr, value, ctx, self.system.clk));
+        Ok(value)
+    }
+
+    fn read_word(
+        &mut self,
+        ctx: ContextId,
+        addr: Felt,
+        clk: RowIndex,
+    ) -> Result<Word, MemoryError> {
+        let word =
+            self.memory_reads_replay.words_read.pop_front().ok_or_else(|| {
+                MemoryError::MemoryReadFailed("memory words replay is empty".into())
+            })?;
+        self.memory_accesses.push(MemoryAccess::ReadWord(addr, word, ctx, clk));
+        Ok(word)
+    }
+
+    fn write_element(
+        &mut self,
+        ctx: ContextId,
+        addr: Felt,
+        value: Felt,
+    ) -> Result<(), MemoryError> {
+        self.memory_accesses
+            .push(MemoryAccess::WriteElement(addr, value, ctx, self.system.clk));
+        Ok(())
+    }
+
+    fn write_word(
+        &mut self,
+        ctx: ContextId,
+        addr: Felt,
+        clk: RowIndex,
+        word: Word,
+    ) -> Result<(), MemoryError> {
+        self.memory_accesses.push(MemoryAccess::WriteWord(addr, word, ctx, clk));
+        Ok(())
+    }
+}
+
 impl Processor for ReplayProcessor {
     type System = Self;
     type Stack = Self;
     type AdviceProvider = AdviceReplay;
-    type Memory = MemoryReadCursor;
+    type Memory = Self;
     type Hasher = HasherResponseReplay;
 
     fn stack(&self) -> &Self::Stack {
@@ -462,7 +520,7 @@ impl Processor for ReplayProcessor {
     }
 
     fn memory_mut(&mut self) -> &mut Self::Memory {
-        &mut self.memory_reads_replay
+        self
     }
 
     fn hasher(&mut self) -> &mut Self::Hasher {
@@ -470,7 +528,7 @@ impl Processor for ReplayProcessor {
     }
 
     fn eval_circuit(&mut self, invocation: CircuitInvocation) -> Result<(), AceError> {
-        self.circuits.push(invocation);
+        self.memory_accesses.push(MemoryAccess::EvalCircuit(invocation));
         Ok(())
     }
 }

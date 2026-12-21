@@ -929,10 +929,7 @@ fn test_build_trace_returns_err_on_empty_memory_reads_replay() {
     }
 
     let result = vm_witness.build_trace(&miden_vm_stark::memory::default_budget());
-    assert!(
-        result.is_err(),
-        "build_trace should return Err when hasher replay has bad node ID"
-    );
+    assert!(result.is_err(), "build_trace should return Err when the DYN read is missing");
 }
 
 #[test]
@@ -1138,25 +1135,23 @@ fn chiplet_preflight_caps_combined_trace_len() {
     let mut bitwise = BitwiseReplay::default();
     bitwise.record_u32xor(ZERO, ZERO);
 
-    let mut memory_writes = MemoryWritesReplay::default();
-    memory_writes.record_write_element(ZERO, ZERO, ContextId::root(), RowIndex::from(0));
-
+    let memory_rows = 1;
+    let ace_rows = 0;
     let kernel = KernelDescriptor::default();
     let combined_len = bitwise.trace_len().expect("single bitwise operation length fits") + 2;
 
     assert!(matches!(
         non_hasher_trace_len(
             &kernel,
-            &[],
-            &[],
-            &memory_writes,
+            memory_rows,
+            ace_rows,
             &bitwise,
             combined_len - 1,
         ),
         Err(TraceGenerationError::TraceLenExceeded(limit)) if limit == combined_len - 1
     ));
     assert_eq!(
-        non_hasher_trace_len(&kernel, &[], &[], &memory_writes, &bitwise, combined_len).unwrap(),
+        non_hasher_trace_len(&kernel, memory_rows, ace_rows, &bitwise, combined_len).unwrap(),
         combined_len
     );
 }

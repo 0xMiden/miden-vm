@@ -7,7 +7,7 @@ use miden_air_definitions::vm::trace::{
     },
 };
 use miden_core::{
-    EMPTY_WORD, FMP_ADDR, FMP_INIT_VALUE, Felt, ONE, Word, ZERO,
+    EMPTY_WORD, Felt, ONE, Word, ZERO,
     crypto::merkle::MerklePath,
     mast::{
         JoinNode, LoopNode, MastForest, MastForestId, MastNode, MastNodeExt, MastNodeId,
@@ -25,8 +25,8 @@ use super::{
         AdviceReplay, BitwiseReplay, BlockStackReplay, CoreTraceFragmentContext, CoreTraceState,
         DecoderState, ExecutionContextReplay, ExecutionContextSystemInfo, ExecutionReplay,
         HasherController, HasherRequestReplay, HasherResponseReplay, KernelReplay,
-        MastForestResolutionReplay, MemoryReadsReplay, MemoryWritesReplay, RangeCheckerReplay,
-        StackOverflowReplay, StackState, SystemState,
+        MastForestResolutionReplay, MemoryReadsReplay, RangeCheckerReplay, StackOverflowReplay,
+        StackState, SystemState,
     },
     utils::split_u32_into_u16,
 };
@@ -76,7 +76,6 @@ pub(crate) struct TraceReplay {
     // Replays that contain additional data needed to generate u32 range-lookup multiplicities and
     // chiplets columns.
     pub(crate) range_checker_replay: RangeCheckerReplay,
-    pub(crate) memory_writes: MemoryWritesReplay,
     pub(crate) bitwise_replay: BitwiseReplay,
     pub(crate) hasher_for_chiplet: HasherRequestReplay,
     pub(crate) kernel_replay: KernelReplay,
@@ -98,7 +97,6 @@ impl Serializable for TraceReplay {
         }
         self.core_trace_contexts.write_into(target);
         self.range_checker_replay.write_into(target);
-        self.memory_writes.write_into(target);
         self.bitwise_replay.write_into(target);
         self.hasher_for_chiplet.write_into(target);
         self.kernel_replay.write_into(target);
@@ -127,7 +125,6 @@ impl Deserializable for TraceReplay {
             mast_forest_store,
             core_trace_contexts: Vec::<CoreTraceFragmentContext>::read_from(source)?,
             range_checker_replay: RangeCheckerReplay::read_from(source)?,
-            memory_writes: MemoryWritesReplay::read_from(source)?,
             bitwise_replay: BitwiseReplay::read_from(source)?,
             hasher_for_chiplet: HasherRequestReplay::read_from(source)?,
             kernel_replay: KernelReplay::read_from(source)?,
@@ -259,11 +256,11 @@ pub struct ExecutionTracer {
     // Replays that contain additional data needed to generate u32 range-lookup multiplicities and
     // chiplets columns.
     range_checker: RangeCheckerReplay,
-    memory_writes: MemoryWritesReplay,
     bitwise: BitwiseReplay,
     kernel: KernelReplay,
     hasher_for_chiplet: HasherRequestReplay,
     // Live sizing and limits only. Core replay rediscovers the invocations.
+    memory_rows: u64,
     ace_budget: AceRowBudget,
 
     // Output
@@ -315,11 +312,11 @@ impl ExecutionTracer {
             aead_xof_count: 0,
             memory_reads: MemoryReadsReplay::default(),
             range_checker: RangeCheckerReplay::default(),
-            memory_writes: MemoryWritesReplay::default(),
             advice: AdviceReplay::default(),
             bitwise: BitwiseReplay::default(),
             kernel: KernelReplay::default(),
             hasher_for_chiplet: HasherRequestReplay::default(),
+            memory_rows: 0,
             ace_budget: AceRowBudget::default(),
             external: MastForestResolutionReplay::default(),
             fragment_contexts: Vec::new(),
@@ -424,11 +421,7 @@ impl ExecutionTracer {
         let chiplets = super::parallel::recorded_chiplet_lengths(
             controller_rows.checked_next_multiple_of(CONTROLLER_TRACE_ALIGNMENT)?,
             kernel,
-            self.fragment_contexts
-                .iter()
-                .map(|ctx| &ctx.replay.memory_reads)
-                .chain(core::iter::once(&self.memory_reads)),
-            &self.memory_writes,
+            usize::try_from(self.memory_rows).ok()?,
             &self.bitwise,
             self.ace_budget.used(),
         )?;
@@ -474,7 +467,6 @@ impl ExecutionTracer {
             core_trace_contexts: self.fragment_contexts,
             mast_forest_store,
             range_checker_replay: self.range_checker,
-            memory_writes: self.memory_writes,
             bitwise_replay: self.bitwise,
             kernel_replay: self.kernel,
             hasher_for_chiplet: self.hasher_for_chiplet,
@@ -974,60 +966,20 @@ impl Tracer for ExecutionTracer {
     }
 
     #[inline(always)]
-    fn record_memory_read_element(
-        &mut self,
-        element: Felt,
-        addr: Felt,
-        ctx: ContextId,
-        clk: RowIndex,
-    ) {
-        self.memory_reads.record_read_element(element, addr, ctx, clk);
+    fn record_memory_read_element(&mut self, element: Felt) {
+        self.memory_reads.elements_read.push_back(element);
+        self.memory_rows += 1;
     }
 
     #[inline(always)]
-    fn record_memory_read_word(&mut self, word: Word, addr: Felt, ctx: ContextId, clk: RowIndex) {
-        self.memory_reads.record_read_word(word, addr, ctx, clk);
+    fn record_memory_read_word(&mut self, word: Word) {
+        self.memory_reads.words_read.push_back(word);
+        self.memory_rows += 1;
     }
 
     #[inline(always)]
-    fn record_memory_write_element(
-        &mut self,
-        element: Felt,
-        addr: Felt,
-        ctx: ContextId,
-        clk: RowIndex,
-    ) {
-        self.memory_writes.record_write_element(element, addr, ctx, clk);
-    }
-
-    #[inline(always)]
-    fn record_memory_write_word(&mut self, word: Word, addr: Felt, ctx: ContextId, clk: RowIndex) {
-        self.memory_writes.record_write_word(word, addr, ctx, clk);
-    }
-
-    #[inline(always)]
-    fn record_memory_read_dword(
-        &mut self,
-        words: [Word; 2],
-        addr: Felt,
-        ctx: ContextId,
-        clk: RowIndex,
-    ) {
-        self.memory_reads.record_read_word(words[0], addr, ctx, clk);
-        self.memory_reads.record_read_word(words[1], addr + PTR_OFFSET_WORD, ctx, clk);
-    }
-
-    #[inline(always)]
-    fn record_dyncall_memory(
-        &mut self,
-        callee_hash: Word,
-        read_addr: Felt,
-        read_ctx: ContextId,
-        fmp_ctx: ContextId,
-        clk: RowIndex,
-    ) {
-        self.memory_reads.record_read_word(callee_hash, read_addr, read_ctx, clk);
-        self.memory_writes.record_write_element(FMP_INIT_VALUE, FMP_ADDR, fmp_ctx, clk);
+    fn record_memory_write(&mut self) {
+        self.memory_rows += 1;
     }
 
     #[inline(always)]
@@ -1041,29 +993,11 @@ impl Tracer for ExecutionTracer {
         ctx: ContextId,
         clk: RowIndex,
     ) {
-        let ciphertext_words = [
-            [ciphertext[0], ciphertext[1], ciphertext[2], ciphertext[3]].into(),
-            [ciphertext[4], ciphertext[5], ciphertext[6], ciphertext[7]].into(),
-            [ciphertext[8], ciphertext[9], ciphertext[10], ciphertext[11]].into(),
-            [ciphertext[12], ciphertext[13], ciphertext[14], ciphertext[15]].into(),
-        ];
-
-        // Each 4-row stream half emits a read interaction, so mirror the executor's duplicate
-        // source-word reads in the replay consumed by parallel trace generation.
-        self.memory_reads.record_read_word(plaintext[0], src_addr, ctx, clk);
-        self.memory_reads.record_read_word(plaintext[0], src_addr, ctx, clk);
-        self.memory_reads
-            .record_read_word(plaintext[1], src_addr + PTR_OFFSET_WORD, ctx, clk);
-        self.memory_reads
-            .record_read_word(plaintext[1], src_addr + PTR_OFFSET_WORD, ctx, clk);
-        for (i, word) in ciphertext_words.into_iter().enumerate() {
-            self.memory_writes.record_write_word(
-                word,
-                dst_addr + Felt::new_unchecked((i * 4) as u64),
-                ctx,
-                clk,
-            );
+        // Each source word is read twice and four ciphertext words are written.
+        for word in plaintext {
+            self.memory_reads.words_read.extend([word; 2]);
         }
+        self.memory_rows += 8;
 
         let trace_ctx = Felt::new_unchecked(u32::from(ctx) as u64);
         let trace_clk = Felt::from(clk);
@@ -1092,10 +1026,9 @@ impl Tracer for ExecutionTracer {
     }
 
     #[inline(always)]
-    fn record_pipe(&mut self, words: [Word; 2], addr: Felt, ctx: ContextId, clk: RowIndex) {
+    fn record_pipe(&mut self, words: [Word; 2]) {
         self.advice.record_pop_stack_dword(words);
-        self.memory_writes.record_write_word(words[0], addr, ctx, clk);
-        self.memory_writes.record_write_word(words[1], addr + PTR_OFFSET_WORD, ctx, clk);
+        self.memory_rows += 2;
     }
 
     #[inline(always)]
@@ -1211,7 +1144,6 @@ mod serialization_tests {
             mast_forest_store: Vec::new(),
             core_trace_contexts: Vec::new(),
             range_checker_replay: RangeCheckerReplay::default(),
-            memory_writes: MemoryWritesReplay::default(),
             bitwise_replay: BitwiseReplay::default(),
             hasher_for_chiplet: HasherRequestReplay::default(),
             kernel_replay: KernelReplay::default(),
@@ -1256,7 +1188,6 @@ mod serialization_tests {
                 initial_mast_forest_id: MastForestId::from(0u32),
             }],
             range_checker_replay: RangeCheckerReplay::default(),
-            memory_writes: MemoryWritesReplay::default(),
             bitwise_replay: BitwiseReplay::default(),
             hasher_for_chiplet: HasherRequestReplay::default(),
             kernel_replay: KernelReplay::default(),

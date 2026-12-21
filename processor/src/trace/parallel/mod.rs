@@ -1,7 +1,6 @@
-use alloc::{boxed::Box, collections::BTreeMap, sync::Arc, vec::Vec};
+use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 use core::borrow::{Borrow, BorrowMut};
 
-use itertools::Itertools;
 use miden_air_definitions::vm::{
     AIRS, ChipletsLengths, CoreCols, MIDEN_AIR_COUNT, MidenAir, StackCols, SystemCols,
     TraceLenSummary, VmTrace,
@@ -28,20 +27,21 @@ use super::{
     execution_tracer::TraceReplay,
     trace_state::{
         BitwiseOp, BitwiseReplay, BitwiseReplayEntry, CoreTraceFragmentContext, CoreTraceState,
-        ExecutionReplay, HasherOp, HasherRequestReplay, KernelReplay, MemoryReadsReplay,
-        MemoryWritesReplay, RangeCheckerReplay,
+        ExecutionReplay, HasherOp, HasherRequestReplay, KernelReplay, RangeCheckerReplay,
     },
 };
 use crate::{
-    ContextId, Continuation, VmWitness,
+    Continuation, VmWitness,
     continuation_stack::ContinuationStack,
     trace::{
         TraceGenerationError, VmTraceBudget,
         chiplets::{
-            Ace, AceRowBudget, AeadStream, Bitwise, CircuitInvocation, Hasher, KernelRom, Memory,
-            ReplayedCompression,
+            Ace, AceRowBudget, AeadStream, Bitwise, Hasher, KernelRom, Memory, ReplayedCompression,
         },
-        parallel::{processor::ReplayProcessor, tracer::CoreTraceGenerationTracer},
+        parallel::{
+            processor::{MemoryAccess, ReplayProcessor},
+            tracer::CoreTraceGenerationTracer,
+        },
         range::RangeChecker,
         utils::RowMajorTraceWriter,
     },
@@ -118,7 +118,6 @@ impl VmWitness {
             core_trace_contexts,
             mast_forest_store,
             range_checker_replay,
-            memory_writes,
             bitwise_replay: bitwise,
             kernel_replay,
             hasher_for_chiplet,
@@ -155,8 +154,8 @@ impl VmWitness {
 
         let ReplayedCore {
             mut core_trace_data,
-            memory_reads,
-            circuits,
+            memory_accesses,
+            ace_rows,
             compressions,
         } = generate_core_trace_row_major(
             core_trace_contexts,
@@ -168,9 +167,8 @@ impl VmWitness {
 
         let chiplets = initialize_chiplets(
             program_info.kernel().clone(),
-            &memory_reads,
-            &circuits,
-            memory_writes,
+            memory_accesses,
+            ace_rows,
             bitwise,
             kernel_replay,
             hasher_for_chiplet,
@@ -179,7 +177,6 @@ impl VmWitness {
             max_trace_len,
         )?;
 
-        drop(memory_reads);
         let eidos_compression_trace_len = chiplets.eidos_compression_trace_len();
         let eidos_compression_height = pad_to_trace_length(eidos_compression_trace_len);
         let range_checker =
@@ -311,8 +308,8 @@ fn validate_heights_within_max_trace_len(
 
 struct ReplayedCore {
     core_trace_data: Vec<Felt>,
-    memory_reads: Vec<MemoryReadsReplay>,
-    circuits: Vec<CircuitInvocation>,
+    memory_accesses: Vec<Vec<MemoryAccess>>,
+    ace_rows: usize,
     compressions: Vec<Vec<ReplayedCompression>>,
 }
 
@@ -348,7 +345,12 @@ fn generate_core_trace_row_major(
     let fragment_results: Result<Vec<_>, TraceGenerationError> = core_trace_contexts
         .into_par_iter()
         .zip(writers.into_par_iter())
-        .map(|(trace_state, writer)| {
+        .enumerate()
+        .map(|(index, (trace_state, writer))| {
+            // Concatenating fragment logs is valid only if each starts at its assigned clock.
+            if trace_state.state.system.clk.as_usize() != index * fragment_size {
+                return Err(TraceGenerationError::InvalidReplay("inconsistent fragment clock"));
+            }
             let initial_rows = trace_state.replay.controller_rows;
             let (mut processor, mut tracer, mut continuation_stack, mut current_forest) =
                 split_trace_fragment_context(
@@ -367,12 +369,10 @@ fn generate_core_trace_row_major(
                 &mut tracer,
             )?;
 
-            Ok((
-                initial_rows,
-                tracer.into_final_state(),
-                processor.memory_reads_replay.reads,
-                processor.circuits,
-            ))
+            if !processor.memory_reads_replay.is_empty() {
+                return Err(TraceGenerationError::InvalidReplay("unused memory reads in fragment"));
+            }
+            Ok((initial_rows, tracer.into_final_state(), processor.memory_accesses))
         })
         .collect();
     let fragment_results = fragment_results?;
@@ -382,11 +382,10 @@ fn generate_core_trace_row_major(
     let mut total_core_trace_rows = 0;
 
     // Indexed parallel collection preserves fragment order, including across context switches.
-    let mut memory_reads = Vec::with_capacity(num_fragments);
-    let mut circuits = Vec::new();
+    let mut memory_accesses = Vec::new();
     let mut controller_rows = 0;
     let mut compressions = Vec::new();
-    for (initial_rows, final_state, reads, fragment_circuits) in fragment_results {
+    for (initial_rows, final_state, accesses) in fragment_results {
         if initial_rows != controller_rows {
             return Err(TraceGenerationError::InvalidReplay(
                 "inconsistent fragment controller offset",
@@ -396,17 +395,8 @@ fn generate_core_trace_row_major(
         if !final_state.compressions.is_empty() {
             compressions.push(final_state.compressions);
         }
-        memory_reads.push(reads);
-        for invocation in fragment_circuits {
-            if circuits
-                .last()
-                .is_some_and(|prev: &CircuitInvocation| prev.clk >= invocation.clk)
-            {
-                return Err(TraceGenerationError::InvalidReplay(
-                    "unordered eval_circuit invocations",
-                ));
-            }
-            circuits.push(invocation);
+        if !accesses.is_empty() {
+            memory_accesses.push(accesses);
         }
         stack_rows.push(final_state.last_stack_cols);
         system_rows.push(final_state.last_system_cols);
@@ -462,8 +452,8 @@ fn generate_core_trace_row_major(
 
     Ok(ReplayedCore {
         core_trace_data,
-        memory_reads,
-        circuits,
+        memory_accesses,
+        ace_rows: ace_budget.used(),
         compressions,
     })
 }
@@ -653,9 +643,8 @@ fn initialize_range_checker(
 /// Build chiplet state, recovering ACE inputs from memory at each invocation clock.
 fn initialize_chiplets(
     kernel: KernelDescriptor,
-    memory_reads: &[MemoryReadsReplay],
-    circuits: &[CircuitInvocation],
-    memory_writes: MemoryWritesReplay,
+    memory_accesses: Vec<Vec<MemoryAccess>>,
+    ace_rows: usize,
     bitwise: BitwiseReplay,
     kernel_replay: KernelReplay,
     hasher_for_chiplet: HasherRequestReplay,
@@ -663,14 +652,14 @@ fn initialize_chiplets(
     mast_forest_store: &[Arc<SparseMastForest>],
     max_trace_len: usize,
 ) -> Result<Chiplets, TraceGenerationError> {
-    let non_hasher_trace_len = non_hasher_trace_len(
-        &kernel,
-        memory_reads,
-        circuits,
-        &memory_writes,
-        &bitwise,
-        max_trace_len,
-    )?;
+    // ACE invocations expand to one memory read per ACE row and are counted separately.
+    let memory_rows = memory_accesses
+        .iter()
+        .flatten()
+        .filter(|access| !matches!(access, MemoryAccess::EvalCircuit(_)))
+        .count();
+    let non_hasher_trace_len =
+        non_hasher_trace_len(&kernel, memory_rows, ace_rows, &bitwise, max_trace_len)?;
     let max_hasher_trace_len = max_trace_len - non_hasher_trace_len;
 
     let (hasher, (bitwise_chiplets, (memory_and_ace, kernel_rom))) = join(
@@ -690,9 +679,7 @@ fn initialize_chiplets(
                     join(
                         || {
                             build_memory_chiplet(
-                                memory_writes,
-                                memory_reads,
-                                circuits,
+                                memory_accesses.into_iter().flatten(),
                                 max_trace_len,
                             )
                         },
@@ -729,36 +716,24 @@ fn initialize_chiplets(
 
 fn non_hasher_trace_len(
     kernel: &KernelDescriptor,
-    memory_reads: &[MemoryReadsReplay],
-    circuits: &[CircuitInvocation],
-    memory_writes: &MemoryWritesReplay,
+    memory_rows: usize,
+    ace_rows: usize,
     bitwise: &BitwiseReplay,
     max_trace_len: usize,
 ) -> Result<usize, TraceGenerationError> {
-    recorded_chiplet_lengths(
-        0,
-        kernel,
-        memory_reads.iter(),
-        memory_writes,
-        bitwise,
-        circuits.iter().map(CircuitInvocation::num_rows).sum(),
-    )
-    .and_then(|lengths| lengths.checked_trace_len())
-    .filter(|&total| total <= max_trace_len)
-    .ok_or(TraceGenerationError::TraceLenExceeded(max_trace_len))
+    recorded_chiplet_lengths(0, kernel, memory_rows, bitwise, ace_rows)
+        .and_then(|lengths| lengths.checked_trace_len())
+        .filter(|&total| total <= max_trace_len)
+        .ok_or(TraceGenerationError::TraceLenExceeded(max_trace_len))
 }
 
-pub(super) fn recorded_chiplet_lengths<'a>(
+pub(super) fn recorded_chiplet_lengths(
     hasher_rows: usize,
     kernel: &KernelDescriptor,
-    mut reads: impl Iterator<Item = &'a MemoryReadsReplay>,
-    writes: &MemoryWritesReplay,
+    memory_rows: usize,
     bitwise: &BitwiseReplay,
     ace_rows: usize,
 ) -> Option<ChipletsLengths> {
-    let memory_rows = reads.try_fold(writes.num_accesses()?, |total, replay| {
-        total.checked_add(replay.num_accesses()?)
-    })?;
     Some(ChipletsLengths::from_parts(
         hasher_rows,
         bitwise.trace_len()?,
@@ -870,86 +845,40 @@ fn build_bitwise_chiplets(
     Ok((bitwise, aead_stream))
 }
 
+/// Replay the ordered fragment logs, checking every read against the memory state at its
+/// clock. ACE reads are expanded here so overwrites after the invocation cannot affect them.
 fn build_memory_chiplet(
-    memory_writes: MemoryWritesReplay,
-    memory_reads: &[MemoryReadsReplay],
-    circuits: &[CircuitInvocation],
+    accesses: impl IntoIterator<Item = MemoryAccess>,
     max_trace_len: usize,
 ) -> Result<(Memory, Ace), TraceGenerationError> {
-    enum MemoryAccess {
-        ReadElement(Felt, ContextId, RowIndex),
-        WriteElement(Felt, Felt, ContextId, RowIndex),
-        ReadWord(Felt, ContextId, RowIndex),
-        WriteWord(Felt, Word, ContextId, RowIndex),
-        EvalCircuit(CircuitInvocation),
-    }
-
-    impl MemoryAccess {
-        fn clk(&self) -> RowIndex {
-            match self {
-                MemoryAccess::ReadElement(_, _, clk) => *clk,
-                MemoryAccess::WriteElement(_, _, _, clk) => *clk,
-                MemoryAccess::ReadWord(_, _, clk) => *clk,
-                MemoryAccess::WriteWord(_, _, _, clk) => *clk,
-                MemoryAccess::EvalCircuit(invocation) => invocation.clk,
-            }
-        }
-    }
-
     let mut memory = Memory::default();
     let mut ace = Ace::default();
-    let elements_written: Box<dyn Iterator<Item = MemoryAccess>> =
-        Box::new(memory_writes.iter_elements_written().map(|(element, addr, ctx, clk)| {
-            MemoryAccess::WriteElement(*addr, *element, *ctx, *clk)
-        }));
-    let words_written: Box<dyn Iterator<Item = MemoryAccess>> = Box::new(
-        memory_writes
-            .iter_words_written()
-            .map(|(word, addr, ctx, clk)| MemoryAccess::WriteWord(*addr, *word, *ctx, *clk)),
-    );
-    let elements_read: Box<dyn Iterator<Item = MemoryAccess>> =
-        Box::new(memory_reads.iter().flat_map(|reads| {
-            reads
-                .iter_read_elements()
-                .map(|(_, addr, ctx, clk)| MemoryAccess::ReadElement(addr, ctx, clk))
-        }));
-    let words_read: Box<dyn Iterator<Item = MemoryAccess>> =
-        Box::new(memory_reads.iter().flat_map(|reads| {
-            reads
-                .iter_read_words()
-                .map(|(_, addr, ctx, clk)| MemoryAccess::ReadWord(addr, ctx, clk))
-        }));
-
-    let circuit_reads: Box<dyn Iterator<Item = MemoryAccess>> =
-        Box::new(circuits.iter().copied().map(MemoryAccess::EvalCircuit));
-
-    [elements_written, words_written, elements_read, words_read, circuit_reads]
-        .into_iter()
-        .kmerge_by(|a, b| a.clk() < b.clk())
-        .try_for_each(|mem_access| {
-            match mem_access {
-                MemoryAccess::EvalCircuit(invocation) => {
-                    ace.read_circuit(invocation, &mut memory)?
-                },
-                MemoryAccess::ReadElement(addr, ctx, clk) => {
-                    memory.read(ctx, addr, clk).map(|_| ())?
-                },
-                MemoryAccess::WriteElement(addr, element, ctx, clk) => {
-                    memory.write(ctx, addr, clk, element)?
-                },
-                MemoryAccess::ReadWord(addr, ctx, clk) => {
-                    memory.read_word(ctx, addr, clk).map(|_| ())?
-                },
-                MemoryAccess::WriteWord(addr, word, ctx, clk) => {
-                    memory.write_word(ctx, addr, clk, word)?
-                },
-            }
-            if memory.trace_len() > max_trace_len {
-                return Err(TraceGenerationError::TraceLenExceeded(max_trace_len));
-            }
-            Ok(())
-        })?;
-
+    for access in accesses {
+        match access {
+            MemoryAccess::EvalCircuit(invocation) => ace.read_circuit(invocation, &mut memory)?,
+            MemoryAccess::ReadElement(addr, value, ctx, clk) => {
+                if memory.read(ctx, addr, clk)? != value {
+                    return Err(TraceGenerationError::InvalidReplay(
+                        "memory element replay mismatch",
+                    ));
+                }
+            },
+            MemoryAccess::WriteElement(addr, value, ctx, clk) => {
+                memory.write(ctx, addr, clk, value)?
+            },
+            MemoryAccess::ReadWord(addr, word, ctx, clk) => {
+                if memory.read_word(ctx, addr, clk)? != word {
+                    return Err(TraceGenerationError::InvalidReplay("memory word replay mismatch"));
+                }
+            },
+            MemoryAccess::WriteWord(addr, word, ctx, clk) => {
+                memory.write_word(ctx, addr, clk, word)?
+            },
+        }
+        if memory.trace_len() > max_trace_len {
+            return Err(TraceGenerationError::TraceLenExceeded(max_trace_len));
+        }
+    }
     Ok((memory, ace))
 }
 

@@ -452,6 +452,70 @@ mod wire_tests {
     }
 
     #[test]
+    fn memory_replay_checks_reads_against_writes_across_fragments() {
+        let program = Assembler::default()
+            .assemble_program(
+                "memory",
+                "begin push.7 mem_store.0 mem_load.0 drop
+                   push.9 mem_store.0 padw mem_loadw_be.0 dropw end",
+            )
+            .unwrap()
+            .unwrap_program();
+        let options = crate::ExecutionOptions::default().with_core_trace_fragment_size(1).unwrap();
+        let halted = Processor::new(&program)
+            .with_options(options)
+            .record_witness()
+            .start()
+            .unwrap()
+            .run_to_completion_sync(&mut DefaultHost::default())
+            .unwrap();
+        let estimated = halted.trace_len_upper_bound().unwrap().chiplets();
+        // The assembler also initializes the frame pointer with a store.
+        assert_eq!(estimated.memory_chiplet_len(), 5);
+        let bytes = halted.finish().unwrap().witness.to_bytes();
+        let restore = || ExecutionWitness::read_from_bytes(&bytes).unwrap().into_parts().0;
+        let budget = miden_vm_stark::memory::default_budget();
+        let trace = restore().build_trace(&budget).unwrap();
+        assert_eq!(estimated, trace.trace_len_summary().chiplets());
+        miden_vm_stark::debug::check_constraints(&trace);
+
+        let rejects = |vm: crate::VmWitness, reason| {
+            let error = vm.build_trace(&budget).unwrap_err();
+            assert!(
+                matches!(error, TraceGenerationError::InvalidReplay(msg) if msg == reason),
+                "{error}"
+            );
+        };
+        let mut vm = restore();
+        *vm.trace
+            .core_trace_contexts
+            .iter_mut()
+            .find_map(|c| c.replay.memory_reads.elements_read.front_mut())
+            .unwrap() = Felt::from_u32(9);
+        rejects(vm, "memory element replay mismatch");
+
+        let mut vm = restore();
+        vm.trace
+            .core_trace_contexts
+            .iter_mut()
+            .find_map(|c| c.replay.memory_reads.words_read.front_mut())
+            .unwrap()[0] = Felt::from_u32(7);
+        rejects(vm, "memory word replay mismatch");
+
+        let mut vm = restore();
+        vm.trace.core_trace_contexts[0]
+            .replay
+            .memory_reads
+            .elements_read
+            .push_back(Felt::from_u32(7));
+        rejects(vm, "unused memory reads in fragment");
+
+        let mut vm = restore();
+        vm.trace.core_trace_contexts[1].state.system.clk = 0_u32.into();
+        rejects(vm, "inconsistent fragment clock");
+    }
+
+    #[test]
     fn ace_reconstructs_reads_at_each_clock_after_witness_round_trip() {
         // The first circuit checks x - y = 0. The second checks x - x = 0 with different
         // inputs at the same addresses. Both instructions and inputs are overwritten again.
@@ -482,11 +546,12 @@ mod wire_tests {
         assert_eq!(estimated.ace_chiplet_len(), 10);
         let witness = halted.finish().unwrap().witness;
         assert!(
-            witness.vm.trace.core_trace_contexts.iter().all(|fragment| fragment
-                .replay
-                .memory_reads
-                .num_accesses()
-                == Some(0))
+            witness
+                .vm
+                .trace
+                .core_trace_contexts
+                .iter()
+                .all(|fragment| fragment.replay.memory_reads.is_empty())
         );
         let bytes = witness.to_bytes();
         let (vm, _) = ExecutionWitness::read_from_bytes(&bytes).unwrap().into_parts();
@@ -511,27 +576,29 @@ mod wire_tests {
         #[case] gate: u64,
         #[case] message: &str,
     ) {
-        let setup = |gate: u64| {
-            format!("push.1 mem_store.0 push.{gate}.{gate}.{gate}.{gate}.4 mem_storew_be dropw")
-        };
-        let source =
-            |gate| format!("begin {} push.4.2.0 eval_circuit drop drop drop end", setup(gate));
         let program = Assembler::default()
-            .assemble_program("ace", source(gate))
+            .assemble_program("ace", "begin push.1 mem_store.0 push.4 mem_storew_be dropw push.4.2.0 eval_circuit drop drop drop end")
             .unwrap()
             .unwrap_program();
+        let inputs = |gate| StackInputs::new(&[Felt::new_unchecked(gate); 4]).unwrap();
         let mut host = DefaultHost::default();
-        let error = Processor::new(&program).execute().run_sync(&mut host).unwrap_err();
+        let invalid = || Processor::new(&program).with_stack_inputs(inputs(gate));
+        let error = invalid().execute().run_sync(&mut host).unwrap_err();
         assert!(matches!(error.kind(), ProcessorError::Ace(e) if e.0 == message));
-        let error = Processor::new(&program).record_witness().run_sync(&mut host).unwrap_err();
+        let error = invalid().record_witness().run_sync(&mut host).unwrap_err();
         assert!(matches!(error.kind(), ProcessorError::Ace(e) if e.0 == message));
 
-        // Record a valid x - x circuit, then replace its writes with those of the invalid
-        // program. A portable witness must be checked again when building the trace.
+        // Record a valid x - x circuit, then corrupt the word that the first fragment
+        // writes to memory. Trace construction must check the reconstructed circuit.
         let valid = 5 + (5_u64 << 30);
-        let mut witness = execution_witness(&source(valid));
-        let invalid = execution_witness(&format!("begin {} end", setup(gate)));
-        witness.vm.trace_replay_mut().memory_writes = invalid.vm.trace.memory_writes;
+        let mut witness = Processor::new(&program)
+            .with_stack_inputs(inputs(valid))
+            .record_witness()
+            .run_sync(&mut host)
+            .unwrap()
+            .witness;
+        let stack = &mut witness.vm.trace.core_trace_contexts[0].state.stack;
+        stack.stack_top[12..].fill(Felt::new_unchecked(gate));
         let error = witness
             .into_parts()
             .0
@@ -592,6 +659,14 @@ mod wire_tests {
 
         assert_eq!(restored_trace.stack_outputs(), claim.stack_outputs());
         miden_vm_stark::debug::check_constraints(&restored_trace);
+    }
+
+    #[test]
+    fn replay_rejects_inconsistent_duplicate_aead_reads() {
+        let (mut vm, _) = aead_stream_witness().into_parts();
+        vm.trace.core_trace_contexts[0].replay.memory_reads.words_read[1][0] = Felt::from_u32(1);
+        let error = vm.build_trace(&miden_vm_stark::memory::default_budget()).unwrap_err();
+        assert!(format!("{error}").contains("inconsistent AEAD source reads"), "{error}");
     }
 
     #[rstest]

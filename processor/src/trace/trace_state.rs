@@ -1,4 +1,4 @@
-use alloc::{boxed::Box, collections::VecDeque, string::ToString, vec::Vec};
+use alloc::{boxed::Box, collections::VecDeque, vec::Vec};
 
 use miden_air_definitions::vm::trace::{
     RowIndex,
@@ -17,13 +17,11 @@ use miden_core::{
 
 use super::TraceGenerationError;
 use crate::{
-    ContextId, MemoryError, ProcessorError,
+    ContextId, ProcessorError,
     advice::AdviceError,
     continuation_stack::ContinuationStack,
     errors::OperationError,
-    processor::{
-        AdviceProviderInterface, HasherInterface, MemoryInterface, Processor, SystemInterface,
-    },
+    processor::{AdviceProviderInterface, HasherInterface, Processor, SystemInterface},
     trace::chiplets::AEAD_STREAM_CYCLE_LEN,
     tracer::merkle_index_helper_values,
 };
@@ -540,187 +538,22 @@ impl MastForestResolutionReplay {
 // MEMORY REPLAY
 // ================================================================================================
 
-/// Memory values needed to replay a core fragment. ACE reads never affect the core state,
-/// so the memory chiplet reconstructs those separately from writes and invocation clocks.
-///
-/// This is used to simulate memory reads in parallel trace generation without needing to actually
-/// access the memory chiplet.
-///
-/// Elements/words read are stored with their addresses and are assumed to be read from the same
-/// addresses that they were recorded at. This works naturally since the fast processor has exactly
-/// the same access patterns as the main trace generators (which re-executes part of the program).
-/// Core replay checks each address while retaining the history for memory construction.
+/// Read values let fragments run independently. Replay derives addresses, contexts and
+/// clocks from the operations and checks the values when building the memory chiplet.
+/// ACE reads only affect the chiplet and are reconstructed entirely from memory.
 #[derive(Debug, Default, PartialEq, Eq)]
 #[cfg_attr(
     all(feature = "arbitrary", test),
     miden_test_serialization_macros::serialization_test
 )]
 pub struct MemoryReadsReplay {
-    elements_read: VecDeque<(Felt, Felt, ContextId, RowIndex)>,
-    words_read: VecDeque<(Word, Felt, ContextId, RowIndex)>,
+    pub(super) elements_read: VecDeque<Felt>,
+    pub(super) words_read: VecDeque<Word>,
 }
 
 impl MemoryReadsReplay {
-    // MUTATIONS (populated by the fast processor)
-    // --------------------------------------------------------------------------------
-
-    /// Records a read element from memory
-    pub fn record_read_element(
-        &mut self,
-        element: Felt,
-        addr: Felt,
-        ctx: ContextId,
-        clk: RowIndex,
-    ) {
-        self.elements_read.push_back((element, addr, ctx, clk));
-    }
-
-    /// Records a read word from memory
-    pub fn record_read_word(&mut self, word: Word, addr: Felt, ctx: ContextId, clk: RowIndex) {
-        self.words_read.push_back((word, addr, ctx, clk));
-    }
-
-    // ACCESSORS
-    // --------------------------------------------------------------------------------
-
-    /// Returns an iterator over all recorded memory element reads, yielding tuples of
-    /// (element, address, context ID, clock cycle).
-    pub fn iter_read_elements(&self) -> impl Iterator<Item = (Felt, Felt, ContextId, RowIndex)> {
-        self.elements_read.iter().copied()
-    }
-
-    /// Returns an iterator over all recorded memory word reads, yielding tuples of
-    /// (word, address, context ID, clock cycle).
-    pub fn iter_read_words(&self) -> impl Iterator<Item = (Word, Felt, ContextId, RowIndex)> {
-        self.words_read.iter().copied()
-    }
-
-    /// Returns the total number of trace rows contributed by recorded reads, or `None` on overflow.
-    pub fn num_accesses(&self) -> Option<usize> {
-        self.elements_read.len().checked_add(self.words_read.len())
-    }
-}
-
-/// Records and replays all the writes made to memory, in which all elements written to memory
-/// throughout a program's execution are recorded by the fast processor.
-///
-/// This is separated from [MemoryReadsReplay] since writes are not needed for core trace generation
-/// (as reads are), but only to be able to fully build the memory chiplet trace.
-#[derive(Debug, Default, PartialEq, Eq)]
-#[cfg_attr(
-    all(feature = "arbitrary", test),
-    miden_test_serialization_macros::serialization_test
-)]
-pub struct MemoryWritesReplay {
-    elements_written: VecDeque<(Felt, Felt, ContextId, RowIndex)>,
-    words_written: VecDeque<(Word, Felt, ContextId, RowIndex)>,
-}
-
-impl MemoryWritesReplay {
-    /// Records a write element to memory
-    pub fn record_write_element(
-        &mut self,
-        element: Felt,
-        addr: Felt,
-        ctx: ContextId,
-        clk: RowIndex,
-    ) {
-        self.elements_written.push_back((element, addr, ctx, clk));
-    }
-
-    /// Records a write word to memory
-    pub fn record_write_word(&mut self, word: Word, addr: Felt, ctx: ContextId, clk: RowIndex) {
-        self.words_written.push_back((word, addr, ctx, clk));
-    }
-
-    /// Returns an iterator over all recorded memory element writes, yielding tuples of
-    /// (element, address, context ID, clock cycle).
-    pub fn iter_elements_written(
-        &self,
-    ) -> impl Iterator<Item = &(Felt, Felt, ContextId, RowIndex)> {
-        self.elements_written.iter()
-    }
-
-    /// Returns an iterator over all recorded memory word writes, yielding tuples of
-    /// (word, address, context ID, clock cycle).
-    pub fn iter_words_written(&self) -> impl Iterator<Item = &(Word, Felt, ContextId, RowIndex)> {
-        self.words_written.iter()
-    }
-
-    /// Returns the total number of trace rows contributed by recorded writes, or `None` on
-    /// overflow.
-    pub fn num_accesses(&self) -> Option<usize> {
-        self.elements_written.len().checked_add(self.words_written.len())
-    }
-}
-
-/// Core replay advances these cursors without consuming the reads needed by the memory chiplet.
-#[derive(Debug, Default)]
-pub(crate) struct MemoryReadCursor {
-    pub(crate) reads: MemoryReadsReplay,
-    element: usize,
-    word: usize,
-}
-
-impl MemoryReadCursor {
-    pub(crate) fn new(reads: MemoryReadsReplay) -> Self {
-        Self { reads, ..Self::default() }
-    }
-
-    pub(crate) fn peek_word(&self) -> Option<Word> {
-        self.reads.words_read.get(self.word).map(|item| item.0)
-    }
-}
-
-impl MemoryInterface for MemoryReadCursor {
-    fn read_element(&mut self, ctx: ContextId, addr: Felt) -> Result<Felt, MemoryError> {
-        let &(value, stored_addr, stored_ctx, _) =
-            self.reads.elements_read.get(self.element).ok_or_else(|| {
-                MemoryError::MemoryReadFailed("memory elements replay is empty".to_string())
-            })?;
-        if (stored_addr, stored_ctx) != (addr, ctx) {
-            return Err(MemoryError::MemoryReadFailed(
-                "memory element replay mismatch".to_string(),
-            ));
-        }
-        self.element += 1;
-        Ok(value)
-    }
-
-    fn read_word(
-        &mut self,
-        ctx: ContextId,
-        addr: Felt,
-        clk: RowIndex,
-    ) -> Result<Word, MemoryError> {
-        let &(value, stored_addr, stored_ctx, stored_clk) =
-            self.reads.words_read.get(self.word).ok_or_else(|| {
-                MemoryError::MemoryReadFailed("memory words replay is empty".to_string())
-            })?;
-        if (stored_addr, stored_ctx, stored_clk) != (addr, ctx, clk) {
-            return Err(MemoryError::MemoryReadFailed("memory word replay mismatch".to_string()));
-        }
-        self.word += 1;
-        Ok(value)
-    }
-
-    fn write_element(
-        &mut self,
-        _ctx: ContextId,
-        _addr: Felt,
-        _element: Felt,
-    ) -> Result<(), MemoryError> {
-        Ok(())
-    }
-
-    fn write_word(
-        &mut self,
-        _ctx: ContextId,
-        _addr: Felt,
-        _clk: RowIndex,
-        _word: Word,
-    ) -> Result<(), MemoryError> {
-        Ok(())
+    pub(super) fn is_empty(&self) -> bool {
+        self.elements_read.is_empty() && self.words_read.is_empty()
     }
 }
 
@@ -1401,8 +1234,7 @@ mod arbitrary {
     use super::{
         AdviceReplay, BitwiseOp, BitwiseReplay, BlockStackReplay, CoreTraceState, DecoderState,
         ExecutionContextReplay, ExecutionContextSystemInfo, KernelReplay, MemoryReadsReplay,
-        MemoryWritesReplay, NodeEndData, RangeCheckReplayValues, RangeCheckerReplay, StackState,
-        SystemState,
+        NodeEndData, RangeCheckReplayValues, RangeCheckerReplay, StackState, SystemState,
     };
     use crate::ContextId;
 
@@ -1528,54 +1360,10 @@ mod arbitrary {
 
         fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
             (
-                proptest::collection::vec(
-                    (any::<Felt>(), any::<Felt>(), any::<ContextId>(), any::<RowIndex>()),
-                    0..=4,
-                ),
-                proptest::collection::vec(
-                    (any::<Word>(), any::<Felt>(), any::<ContextId>(), any::<RowIndex>()),
-                    0..=4,
-                ),
+                proptest::collection::vec_deque(any::<Felt>(), 0..=4),
+                proptest::collection::vec_deque(any::<Word>(), 0..=4),
             )
-                .prop_map(|(element_rows, word_rows)| {
-                    let mut replay = Self::default();
-                    for (element, addr, ctx, clk) in element_rows {
-                        replay.record_read_element(element, addr, ctx, clk);
-                    }
-                    for (word, addr, ctx, clk) in word_rows {
-                        replay.record_read_word(word, addr, ctx, clk);
-                    }
-                    replay
-                })
-                .boxed()
-        }
-    }
-
-    impl Arbitrary for MemoryWritesReplay {
-        type Parameters = ();
-        type Strategy = BoxedStrategy<Self>;
-
-        fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-            (
-                proptest::collection::vec(
-                    (any::<Felt>(), any::<Felt>(), any::<ContextId>(), any::<RowIndex>()),
-                    0..=4,
-                ),
-                proptest::collection::vec(
-                    (any::<Word>(), any::<Felt>(), any::<ContextId>(), any::<RowIndex>()),
-                    0..=4,
-                ),
-            )
-                .prop_map(|(element_rows, word_rows)| {
-                    let mut replay = Self::default();
-                    for (element, addr, ctx, clk) in element_rows {
-                        replay.record_write_element(element, addr, ctx, clk);
-                    }
-                    for (word, addr, ctx, clk) in word_rows {
-                        replay.record_write_word(word, addr, ctx, clk);
-                    }
-                    replay
-                })
+                .prop_map(|(elements_read, words_read)| Self { elements_read, words_read })
                 .boxed()
         }
     }

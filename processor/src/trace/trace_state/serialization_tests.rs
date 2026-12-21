@@ -1,4 +1,4 @@
-use alloc::vec::Vec;
+use alloc::{string::ToString, vec::Vec};
 
 use miden_core::{
     mast::MastForestId,
@@ -53,18 +53,10 @@ fn execution_replay_round_trip_preserves_replay_order() {
     replay
         .stack_overflow
         .record_restore_context_overflow_addr(17, Felt::from_u32(16));
-    replay.memory_reads.record_read_element(
-        Felt::from_u32(21),
-        Felt::from_u32(20),
-        ContextId::from(4),
-        RowIndex::from(5_u32),
-    );
-    replay.memory_reads.record_read_word(
-        Word::from([Felt::from_u32(1), Felt::from_u32(2), Felt::from_u32(3), Felt::from_u32(4)]),
-        Felt::from_u32(24),
-        ContextId::from(4),
-        RowIndex::from(6_u32),
-    );
+    replay.memory_reads.elements_read.push_back(Felt::from_u32(21));
+    let word =
+        Word::from([Felt::from_u32(1), Felt::from_u32(2), Felt::from_u32(3), Felt::from_u32(4)]);
+    replay.memory_reads.words_read.push_back(word);
     replay.advice.record_pop_stack(Felt::from_u32(31));
     replay
         .advice
@@ -100,17 +92,8 @@ fn execution_replay_round_trip_preserves_replay_order() {
         restored.stack_overflow.replay_restore_context_overflow_addr().unwrap(),
         (17, Felt::from_u32(16))
     );
-    let mut cursor = MemoryReadCursor::new(restored.memory_reads);
-    assert_eq!(
-        cursor.read_element(ContextId::from(4), Felt::from_u32(20)).unwrap(),
-        Felt::from_u32(21)
-    );
-    assert_eq!(
-        cursor
-            .read_word(ContextId::from(4), Felt::from_u32(24), RowIndex::from(6_u32))
-            .unwrap(),
-        Word::from([Felt::from_u32(1), Felt::from_u32(2), Felt::from_u32(3), Felt::from_u32(4)])
-    );
+    assert_eq!(restored.memory_reads.elements_read.pop_front(), Some(Felt::from_u32(21)));
+    assert_eq!(restored.memory_reads.words_read.pop_front(), Some(word));
     assert_eq!(restored.advice.replay_pop_stack().unwrap(), Felt::from_u32(31));
     assert_eq!(
         restored.advice.replay_pop_stack_word().unwrap(),

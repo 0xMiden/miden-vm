@@ -219,22 +219,6 @@ impl Deserializable for MemoryReadsReplay {
     }
 }
 
-impl Serializable for MemoryWritesReplay {
-    fn write_into<W: ByteWriter>(&self, target: &mut W) {
-        self.elements_written.write_into(target);
-        self.words_written.write_into(target);
-    }
-}
-
-impl Deserializable for MemoryWritesReplay {
-    fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
-        Ok(Self {
-            elements_written: VecDeque::read_from(source)?,
-            words_written: VecDeque::read_from(source)?,
-        })
-    }
-}
-
 impl Serializable for AdviceReplay {
     fn write_into<W: ByteWriter>(&self, target: &mut W) {
         self.stack_pops.write_into(target);
