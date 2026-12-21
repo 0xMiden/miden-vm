@@ -1806,7 +1806,10 @@ fn entry_count_historical_bypasses_fallible_entries_iterator() -> Result<()> {
 fn check_reader_history<B: super::Backend>(backend: B) -> Result<()> {
     let mut forest = LargeSmtForest::new(backend)?;
     let lineages = [1, 2, 3].map(|id| LineageId::new([id; 32]));
-    let [key, deleted, inserted] = [1u32, 2, 3].map(|v| Word::from([v, 0, 0, 0]));
+    let key = Word::from([1u32, 0, 0, 0]);
+    // Removing the sibling leaf changes the authentication path for both keys in leaf 0.
+    let deleted = Word::from([2u32, 0, 0, 1]);
+    let inserted = Word::from([3u32, 0, 0, 0]);
     let mut expected = Vec::new();
     for version in [2u32, 5, 9] {
         for lineage in lineages {
