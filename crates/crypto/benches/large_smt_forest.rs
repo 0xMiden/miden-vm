@@ -3,7 +3,10 @@
 
 mod common;
 
-use std::hint;
+use std::{
+    hint,
+    time::{Duration, Instant},
+};
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use miden_crypto::{
@@ -435,9 +438,103 @@ fn publication_rss() -> Option<(usize, usize)> {
     Some((kib("VmHWM:")?, kib("VmRSS:")?))
 }
 
-fn persistent_history_publication(c: &mut Criterion) {
-    use std::time::{Duration, Instant};
+const PUBLICATION_WARMUP: u64 = 50;
+const SPARSE_RESET_INTERVAL: u64 = 1_000;
 
+struct PublicationFixture {
+    forest: LargeSmtForest<ForestPersistentBackend>,
+    reader: LargeSmtForest<<ForestPersistentBackend as Backend>::Reader>,
+    pinned: Vec<LargeSmtForest<<ForestPersistentBackend as Backend>::Reader>>,
+    version: u64,
+    _dir: tempfile::TempDir,
+}
+
+impl PublicationFixture {
+    fn new(count: usize, updates: usize, pins: usize) -> Self {
+        let query = publication_lineage(0);
+        let key = Word::from([1u32, 0, 0, 0]);
+        let dir = tempfile::tempdir().unwrap();
+        let backend =
+            ForestPersistentBackend::load(PersistentBackendConfig::new(dir.path()).unwrap())
+                .unwrap();
+        let config = ForestConfig::default().with_max_history_versions(50);
+        let mut forest = LargeSmtForest::with_config(backend, config).unwrap();
+        // Seed empty metadata in bounded batches. Populate the permanent query tree
+        // and keep a predecessor that every measured cutoff can open.
+        for start in (0..count).step_by(2048) {
+            let mut batch = SmtForestUpdateBatch::empty();
+            for id in start..(start + 2048).min(count) {
+                batch.operations(publication_lineage(id));
+            }
+            if start == 0 {
+                batch.operations(query).add_insert(key, key);
+            }
+            forest.add_lineages(0, batch).unwrap();
+        }
+        forest
+            .update_tree(
+                query,
+                u64::MAX,
+                SmtUpdateBatch::from([(key, Word::from([2u32, 0, 0, 0]))].into_iter()),
+            )
+            .unwrap();
+        let reader = forest.reader().unwrap();
+
+        let mut fixture = Self {
+            forest,
+            reader,
+            pinned: Vec::new(),
+            version: 0,
+            _dir: dir,
+        };
+        for _ in 0..PUBLICATION_WARMUP {
+            fixture.step(count, updates, pins);
+        }
+        fixture
+    }
+
+    fn step(&mut self, count: usize, updates: usize, pins: usize) -> [Duration; 6] {
+        let key = Word::from([1u32, 0, 0, 0]);
+        self.version += 1;
+        let mut batch = SmtForestUpdateBatch::empty();
+        let value = Word::from([self.version as u32, 1, 0, 0]);
+        for offset in 0..updates {
+            let id = 1 + (((self.version as usize - 1) * updates + offset) % (count - 1));
+            batch.operations(publication_lineage(id)).add_insert(key, value);
+        }
+        let start = Instant::now();
+        self.forest.update_forest(self.version, batch).unwrap();
+        let updated = Instant::now();
+        hint::black_box(self.forest.truncate_and_count(self.version.saturating_sub(50)));
+        let pruned = Instant::now();
+        let next = self.forest.reader().unwrap();
+        let published = Instant::now();
+        hint::black_box(next.open(TreeId::new(publication_lineage(0), self.version), key).unwrap());
+        let opened = Instant::now();
+        let previous = std::mem::replace(&mut self.reader, next);
+        let slot = ((self.version - 1) % 50) as usize;
+        if slot < pins {
+            if self.pinned.len() == slot {
+                self.pinned.push(previous);
+            } else {
+                self.pinned[slot] = previous;
+            }
+        } else {
+            drop(previous);
+        }
+        let retired = Instant::now();
+        [
+            updated - start,
+            pruned - updated,
+            published - pruned,
+            opened - published,
+            retired - opened,
+            retired - start,
+        ]
+    }
+}
+
+fn persistent_history_publication(c: &mut Criterion) {
     // Fixed-step runs report their own phase means. Use one fresh process per exact case so
     // the process high-water mark belongs to that fixture alone.
     let fixed = std::env::var("MIDEN_FOREST_BENCH_STEPS").ok().map(|value| {
@@ -451,92 +548,24 @@ fn persistent_history_publication(c: &mut Criterion) {
     for (count, updates) in [(64, 8), (131072, 0), (131072, 16), (131072, 128), (131072, 4096)] {
         for pins in [0, 4] {
             let name = format!("persistent_history_publication/{count}_{updates}_pinned_{pins}");
-            // Criterion calls the routine repeatedly. Construct the fixture once, and only if
-            // this case passes the command-line filter.
-            let mut fixture = None;
-            let mut warmed = false;
+            let sparse = matches!(updates, 16 | 128);
+            let mut fixture: Option<PublicationFixture> = None;
             c.bench_function(&name, |b| {
-                let key = Word::from([1u32, 0, 0, 0]);
-                let query = publication_lineage(0);
-                let (forest, reader, pinned, version, _dir) = fixture.get_or_insert_with(|| {
-                    let dir = tempfile::tempdir().unwrap();
-                    let backend = ForestPersistentBackend::load(
-                        PersistentBackendConfig::new(dir.path()).unwrap(),
-                    )
-                    .unwrap();
-                    let config = ForestConfig::default().with_max_history_versions(50);
-                    let mut forest = LargeSmtForest::with_config(backend, config).unwrap();
-                    // Seed empty metadata in bounded batches. Populate the permanent query tree
-                    // and keep a predecessor that every measured cutoff can open.
-                    for start in (0..count).step_by(2048) {
-                        let mut batch = SmtForestUpdateBatch::empty();
-                        for id in start..(start + 2048).min(count) {
-                            batch.operations(publication_lineage(id));
-                        }
-                        if start == 0 {
-                            batch.operations(query).add_insert(key, key);
-                        }
-                        forest.add_lineages(0, batch).unwrap();
-                    }
-                    forest
-                        .update_tree(
-                            query,
-                            u64::MAX,
-                            SmtUpdateBatch::from([(key, Word::from([2u32, 0, 0, 0]))].into_iter()),
-                        )
-                        .unwrap();
-                    let reader = forest.reader().unwrap();
-                    (forest, reader, Vec::new(), 0u64, dir)
-                });
-                let mut step = || {
-                    *version += 1;
-                    let mut batch = SmtForestUpdateBatch::empty();
-                    let value = Word::from([*version as u32, 1, 0, 0]);
-                    for offset in 0..updates {
-                        let id = 1 + (((*version as usize - 1) * updates + offset) % (count - 1));
-                        batch.operations(publication_lineage(id)).add_insert(key, value);
-                    }
-                    let start = Instant::now();
-                    forest.update_forest(*version, batch).unwrap();
-                    let updated = Instant::now();
-                    hint::black_box(forest.truncate_and_count(version.saturating_sub(50)));
-                    let pruned = Instant::now();
-                    let next = forest.reader().unwrap();
-                    let published = Instant::now();
-                    hint::black_box(next.open(TreeId::new(query, *version), key).unwrap());
-                    let opened = Instant::now();
-                    let previous = std::mem::replace(reader, next);
-                    let slot = ((*version - 1) % 50) as usize;
-                    if slot < pins {
-                        if pinned.len() == slot {
-                            pinned.push(previous);
-                        } else {
-                            pinned[slot] = previous;
-                        }
-                    } else {
-                        drop(previous);
-                    }
-                    let retired = Instant::now();
-                    [
-                        updated - start,
-                        pruned - updated,
-                        published - pruned,
-                        opened - published,
-                        retired - opened,
-                        retired - start,
-                    ]
-                };
-                if !warmed {
-                    for _ in 0..50 {
-                        step();
-                    }
-                    warmed = true;
-                }
                 b.iter_custom(|iters| {
                     let n = fixed.unwrap_or(iters);
                     let mut sums = [Duration::ZERO; 6];
                     for _ in 0..n {
-                        for (sum, time) in sums.iter_mut().zip(step()) {
+                        // At 128 updates, step 1,024 would revisit the first mutable lineage.
+                        // Reset inside the loop because a single sample can cross that boundary.
+                        if sparse
+                            && fixture.as_ref().is_some_and(|f| f.version == SPARSE_RESET_INTERVAL)
+                        {
+                            fixture = None;
+                        }
+                        let fixture = fixture
+                            .get_or_insert_with(|| PublicationFixture::new(count, updates, pins));
+                        debug_assert!(!sparse || (fixture.version as usize + 1) * updates < count);
+                        for (sum, time) in sums.iter_mut().zip(fixture.step(count, updates, pins)) {
                             *sum += time;
                         }
                     }
@@ -549,7 +578,7 @@ fn persistent_history_publication(c: &mut Criterion) {
                     sums[5]
                 });
                 if fixed.is_some() {
-                    pinned.clear();
+                    fixture.as_mut().unwrap().pinned.clear();
                     eprintln!("{name} (peak_kib,after_pins_kib)={:?}", publication_rss());
                 }
             });
