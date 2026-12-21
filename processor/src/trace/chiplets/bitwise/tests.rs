@@ -13,67 +13,22 @@ use miden_core::{Felt, field::PrimeCharacteristicRing};
 use super::{Bitwise, ChipletTraceFragment};
 
 #[test]
-fn bitwise_init() {
-    let bitwise = Bitwise::new();
-    assert_eq!(0, bitwise.trace_len());
-}
-
-#[test]
-fn bitwise_and() {
-    let mut bitwise = Bitwise::new();
-
-    let a = rand_u32();
-    let b = rand_u32();
-
-    let result = bitwise.u32and(a, b).unwrap();
-    assert_eq!(a.as_canonical_u64() & b.as_canonical_u64(), result.as_canonical_u64());
-    assert_eq!(bitwise.trace_len(), OP_CYCLE_LEN);
-
-    let (trace, and8_counts) = build_trace_with_counts(bitwise);
-    assert_eq!(and8_counts.iter().sum::<u64>(), 4);
-    check_bitwise_row(&trace, 0, BITWISE_AND, a, b, result);
-}
-
-#[test]
-fn bitwise_xor() {
-    let mut bitwise = Bitwise::new();
-
-    let a = rand_u32();
-    let b = rand_u32();
-
-    let result = bitwise.u32xor(a, b).unwrap();
-    assert_eq!(a.as_canonical_u64() ^ b.as_canonical_u64(), result.as_canonical_u64());
-
-    let (trace, and8_counts) = build_trace_with_counts(bitwise);
-    assert_eq!(and8_counts.iter().sum::<u64>(), 4);
-    check_bitwise_row(&trace, 0, BITWISE_XOR, a, b, result);
-}
-
-#[test]
 fn bitwise_multiple() {
-    let mut bitwise = Bitwise::new();
+    let mut bitwise = Bitwise::default();
+    assert_eq!(bitwise.trace_len(), 0);
 
-    let a = [rand_u32(), rand_u32(), rand_u32()];
-    let b = [rand_u32(), rand_u32(), rand_u32()];
-
-    // first operation: AND
-    let result0 = bitwise.u32and(a[0], b[0]).unwrap();
-    assert_eq!(a[0].as_canonical_u64() & b[0].as_canonical_u64(), result0.as_canonical_u64());
-
-    // second operation: XOR
-    let result1 = bitwise.u32xor(a[1], b[1]).unwrap();
-    assert_eq!(a[1].as_canonical_u64() ^ b[1].as_canonical_u64(), result1.as_canonical_u64());
-
-    // third operation: AND
-    let result2 = bitwise.u32and(a[2], b[2]).unwrap();
-    assert_eq!(a[2].as_canonical_u64() & b[2].as_canonical_u64(), result2.as_canonical_u64());
+    let a: [u32; 3] = rand::random();
+    let b: [u32; 3] = rand::random();
+    bitwise.u32and(a[0], b[0]);
+    bitwise.u32xor(a[1], b[1]);
+    bitwise.u32and(a[2], b[2]);
+    assert_eq!(bitwise.trace_len(), 3 * OP_CYCLE_LEN);
 
     let (trace, and8_counts) = build_trace_with_counts(bitwise);
     assert_eq!(and8_counts.iter().sum::<u64>(), 12);
-
-    check_bitwise_row(&trace, 0, BITWISE_AND, a[0], b[0], result0);
-    check_bitwise_row(&trace, OP_CYCLE_LEN, BITWISE_XOR, a[1], b[1], result1);
-    check_bitwise_row(&trace, 2 * OP_CYCLE_LEN, BITWISE_AND, a[2], b[2], result2);
+    check_bitwise_row(&trace, 0, BITWISE_AND, a[0], b[0], a[0] & b[0]);
+    check_bitwise_row(&trace, OP_CYCLE_LEN, BITWISE_XOR, a[1], b[1], a[1] ^ b[1]);
+    check_bitwise_row(&trace, 2 * OP_CYCLE_LEN, BITWISE_AND, a[2], b[2], a[2] & b[2]);
 }
 
 // HELPER FUNCTIONS
@@ -89,13 +44,13 @@ fn build_trace_with_counts(bitwise: Bitwise) -> (Vec<Felt>, Vec<u64>) {
     (band, and8_counts)
 }
 
-fn check_bitwise_row(trace: &[Felt], row: usize, op: Felt, a: Felt, b: Felt, result: Felt) {
+fn check_bitwise_row(trace: &[Felt], row: usize, op: Felt, a: u32, b: u32, result: u32) {
     let start = row * TRACE_WIDTH;
     let cols: &BitwiseOpCols<Felt> = trace[start..start + TRACE_WIDTH].borrow();
     assert_eq!(cols.op_flag, op);
 
-    let a_bytes = felt_u32(a).to_le_bytes();
-    let b_bytes = felt_u32(b).to_le_bytes();
+    let a_bytes = a.to_le_bytes();
+    let b_bytes = b.to_le_bytes();
     assert_eq!(cols.a_bytes, a_bytes.map(Felt::from_u8));
     assert_eq!(cols.b_bytes, b_bytes.map(Felt::from_u8));
     assert_eq!(
@@ -104,18 +59,9 @@ fn check_bitwise_row(trace: &[Felt], row: usize, op: Felt, a: Felt, b: Felt, res
     );
 
     let and = u32_from_bytes(cols.and_bytes);
-    let xor = a + b - and.double();
+    let xor = Felt::from_u32(a) + Felt::from_u32(b) - and.double();
     let recomposed = and + op * (xor - and);
-    assert_eq!(result, recomposed);
-}
-
-fn rand_u32() -> Felt {
-    let value = rand::random::<u64>() as u32 as u64;
-    Felt::new_unchecked(value)
-}
-
-fn felt_u32(value: Felt) -> u32 {
-    u32::try_from(value.as_canonical_u64()).expect("test value should fit in u32")
+    assert_eq!(Felt::from_u32(result), recomposed);
 }
 
 fn u32_from_bytes(bytes: [Felt; 4]) -> Felt {

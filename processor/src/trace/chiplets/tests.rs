@@ -24,11 +24,8 @@ use miden_core::{
     program::{KernelDescriptor, Program, StackInputs},
 };
 
-use super::{AEAD_STREAM_CYCLE_LEN, Chiplets};
-use crate::{
-    ContextId, DefaultHost, Processor,
-    trace::{tests::build_trace_from_program_with_stack, trace_state::AeadStreamReplayEntry},
-};
+use super::{AEAD_STREAM_CYCLE_LEN, AeadStreamEntry, Chiplets};
+use crate::{ContextId, DefaultHost, Processor, trace::tests::build_trace_from_program_with_stack};
 
 type ChipletsTrace = [Vec<Felt>; CHIPLETS_WIDTH];
 
@@ -101,8 +98,8 @@ fn aead_stream_packs_before_ordinary_bitwise_rows() {
     let controller_count: u64 = controller_counts.iter().sum();
 
     let first_limb = Felt::from_u32(0x8000_0000);
-    let mut keystream = [ONE; 8];
-    keystream[0] = first_limb;
+    let mut keystream = [1; 8];
+    keystream[0] = 0x8000_0000;
     let mut ciphertext = [ONE; 8];
     ciphertext[0] = ZERO;
 
@@ -111,24 +108,18 @@ fn aead_stream_packs_before_ordinary_bitwise_rows() {
         let mut chiplets = with_controller();
         let b = 0xa5a5_ffffu32;
         for idx in 0..num_bitwise_ops {
-            chiplets
-                .bitwise
-                .u32xor(Felt::from_u32((idx + 1) as u32), Felt::from_u32(b))
-                .unwrap();
+            chiplets.bitwise.u32xor((idx + 1) as u32, b);
         }
-        chiplets
-            .aead_stream
-            .record(AeadStreamReplayEntry {
-                ctx: ZERO,
-                clk: ONE,
-                src_ptr: Felt::from_u32(100),
-                dst_ptr: Felt::from_u32(200),
-                lane_base: ZERO,
-                plaintext: [first_limb, ZERO, ZERO, ZERO],
-                keystream,
-                ciphertext,
-            })
-            .unwrap();
+        chiplets.aead_stream.record(AeadStreamEntry {
+            ctx: ZERO,
+            clk: ONE,
+            src_ptr: Felt::from_u32(100),
+            dst_ptr: Felt::from_u32(200),
+            lane_base: ZERO,
+            plaintext: [first_limb, ZERO, ZERO, ZERO],
+            keystream,
+            ciphertext,
+        });
         chiplets
             .memory
             .read(ContextId::root(), Felt::from_u32(100), RowIndex::from(1usize))

@@ -16,12 +16,11 @@ use miden_core::{Felt, ONE, ZERO, field::PrimeCharacteristicRing};
 
 use crate::{
     AceError,
-    operation::OperationError,
     trace::{ChipletTraceFragment, range::RangeChecker},
 };
 
 mod aead_stream;
-pub(crate) use aead_stream::{AEAD_STREAM_CYCLE_LEN, AeadStream};
+pub(crate) use aead_stream::{AEAD_STREAM_CYCLE_LEN, AeadStream, AeadStreamEntry};
 
 mod and8_trace;
 pub(crate) use and8_trace::build_and8_lookup_trace;
@@ -300,11 +299,6 @@ impl Chiplets {
 
         Ok(and8_counts)
     }
-}
-
-fn assert_u32(value: Felt) -> Result<u32, OperationError> {
-    u32::try_from(value.as_canonical_u64())
-        .map_err(|_| OperationError::NotU32Values { values: vec![value] })
 }
 
 fn count_and8(counts: &mut [u64], a: u8, b: u8) {

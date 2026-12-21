@@ -22,11 +22,10 @@ use super::{
     block_stack::{BlockInfo, BlockStack, ExecutionContextInfo},
     stack::OverflowTable,
     trace_state::{
-        AdviceReplay, BitwiseReplay, BlockStackReplay, CoreTraceFragmentContext, CoreTraceState,
-        DecoderState, ExecutionContextReplay, ExecutionContextSystemInfo, ExecutionReplay,
-        HasherController, HasherRequestReplay, HasherResponseReplay, KernelReplay,
-        MastForestResolutionReplay, MemoryReadsReplay, RangeCheckerReplay, StackOverflowReplay,
-        StackState, SystemState,
+        AdviceReplay, BlockStackReplay, CoreTraceFragmentContext, CoreTraceState, DecoderState,
+        ExecutionContextReplay, ExecutionContextSystemInfo, ExecutionReplay, HasherController,
+        HasherRequestReplay, HasherResponseReplay, KernelReplay, MastForestResolutionReplay,
+        MemoryReadsReplay, RangeCheckerReplay, StackOverflowReplay, StackState, SystemState,
     },
     utils::split_u32_into_u16,
 };
@@ -34,7 +33,7 @@ use crate::{
     AceError, ContextId, Continuation, FastProcessor, ProcessorError,
     continuation_stack::ContinuationStack,
     processor::{Processor, StackInterface, SystemInterface},
-    trace::chiplets::{AceRowBudget, PTR_OFFSET_WORD},
+    trace::chiplets::{AEAD_STREAM_CYCLE_LEN, AceRowBudget},
     tracer::{OperationHelperRegisters, Tracer},
 };
 
@@ -76,7 +75,6 @@ pub(crate) struct TraceReplay {
     // Replays that contain additional data needed to generate u32 range-lookup multiplicities and
     // chiplets columns.
     pub(crate) range_checker_replay: RangeCheckerReplay,
-    pub(crate) bitwise_replay: BitwiseReplay,
     pub(crate) hasher_for_chiplet: HasherRequestReplay,
     pub(crate) kernel_replay: KernelReplay,
 
@@ -97,7 +95,6 @@ impl Serializable for TraceReplay {
         }
         self.core_trace_contexts.write_into(target);
         self.range_checker_replay.write_into(target);
-        self.bitwise_replay.write_into(target);
         self.hasher_for_chiplet.write_into(target);
         self.kernel_replay.write_into(target);
         self.fragment_size.write_into(target);
@@ -125,7 +122,6 @@ impl Deserializable for TraceReplay {
             mast_forest_store,
             core_trace_contexts: Vec::<CoreTraceFragmentContext>::read_from(source)?,
             range_checker_replay: RangeCheckerReplay::read_from(source)?,
-            bitwise_replay: BitwiseReplay::read_from(source)?,
             hasher_for_chiplet: HasherRequestReplay::read_from(source)?,
             kernel_replay: KernelReplay::read_from(source)?,
             fragment_size: usize::read_from(source)?,
@@ -256,11 +252,11 @@ pub struct ExecutionTracer {
     // Replays that contain additional data needed to generate u32 range-lookup multiplicities and
     // chiplets columns.
     range_checker: RangeCheckerReplay,
-    bitwise: BitwiseReplay,
     kernel: KernelReplay,
     hasher_for_chiplet: HasherRequestReplay,
     // Live sizing and limits only. Core replay rediscovers the invocations.
     memory_rows: u64,
+    bitwise_rows: u64,
     ace_budget: AceRowBudget,
 
     // Output
@@ -313,10 +309,10 @@ impl ExecutionTracer {
             memory_reads: MemoryReadsReplay::default(),
             range_checker: RangeCheckerReplay::default(),
             advice: AdviceReplay::default(),
-            bitwise: BitwiseReplay::default(),
             kernel: KernelReplay::default(),
             hasher_for_chiplet: HasherRequestReplay::default(),
             memory_rows: 0,
+            bitwise_rows: 0,
             ace_budget: AceRowBudget::default(),
             external: MastForestResolutionReplay::default(),
             fragment_contexts: Vec::new(),
@@ -422,7 +418,7 @@ impl ExecutionTracer {
             controller_rows.checked_next_multiple_of(CONTROLLER_TRACE_ALIGNMENT)?,
             kernel,
             usize::try_from(self.memory_rows).ok()?,
-            &self.bitwise,
+            usize::try_from(self.bitwise_rows).ok()?,
             self.ace_budget.used(),
         )?;
         // One compression per controller request, plus XOF requests which bypass the
@@ -467,7 +463,6 @@ impl ExecutionTracer {
             core_trace_contexts: self.fragment_contexts,
             mast_forest_store,
             range_checker_replay: self.range_checker,
-            bitwise_replay: self.bitwise,
             kernel_replay: self.kernel,
             hasher_for_chiplet: self.hasher_for_chiplet,
             fragment_size: self.fragment_size,
@@ -986,12 +981,12 @@ impl Tracer for ExecutionTracer {
     fn record_aead_stream(
         &mut self,
         plaintext: [Word; 2],
-        src_addr: Felt,
-        keystream: [Felt; 16],
-        ciphertext: [Felt; 16],
-        dst_addr: Felt,
-        ctx: ContextId,
-        clk: RowIndex,
+        _src_addr: Felt,
+        _keystream: [u32; 16],
+        _ciphertext: [Felt; 16],
+        _dst_addr: Felt,
+        _ctx: ContextId,
+        _clk: RowIndex,
     ) {
         // Each source word is read twice and four ciphertext words are written.
         for word in plaintext {
@@ -999,30 +994,7 @@ impl Tracer for ExecutionTracer {
         }
         self.memory_rows += 8;
 
-        let trace_ctx = Felt::new_unchecked(u32::from(ctx) as u64);
-        let trace_clk = Felt::from(clk);
-        self.bitwise
-            .record_aead_stream(crate::trace::trace_state::AeadStreamReplayEntry {
-                ctx: trace_ctx,
-                clk: trace_clk,
-                src_ptr: src_addr,
-                dst_ptr: dst_addr,
-                lane_base: ZERO,
-                plaintext: plaintext[0].into(),
-                keystream: keystream[..8].try_into().expect("low keystream chunk has 8 lanes"),
-                ciphertext: ciphertext[..8].try_into().expect("low ciphertext chunk has 8 lanes"),
-            });
-        self.bitwise
-            .record_aead_stream(crate::trace::trace_state::AeadStreamReplayEntry {
-                ctx: trace_ctx,
-                clk: trace_clk,
-                src_ptr: src_addr + PTR_OFFSET_WORD,
-                dst_ptr: dst_addr + Felt::new_unchecked(8),
-                lane_base: Felt::new_unchecked(8),
-                plaintext: plaintext[1].into(),
-                keystream: keystream[8..].try_into().expect("high keystream chunk has 8 lanes"),
-                ciphertext: ciphertext[8..].try_into().expect("high ciphertext chunk has 8 lanes"),
-            });
+        self.bitwise_rows += 2 * AEAD_STREAM_CYCLE_LEN as u64;
     }
 
     #[inline(always)]
@@ -1042,13 +1014,13 @@ impl Tracer for ExecutionTracer {
     }
 
     #[inline(always)]
-    fn record_u32and(&mut self, a: Felt, b: Felt) {
-        self.bitwise.record_u32and(a, b);
+    fn record_u32and(&mut self, _a: u32, _b: u32) {
+        self.bitwise_rows += 1;
     }
 
     #[inline(always)]
-    fn record_u32xor(&mut self, a: Felt, b: Felt) {
-        self.bitwise.record_u32xor(a, b);
+    fn record_u32xor(&mut self, _a: u32, _b: u32) {
+        self.bitwise_rows += 1;
     }
 
     #[inline(always)]
@@ -1144,7 +1116,6 @@ mod serialization_tests {
             mast_forest_store: Vec::new(),
             core_trace_contexts: Vec::new(),
             range_checker_replay: RangeCheckerReplay::default(),
-            bitwise_replay: BitwiseReplay::default(),
             hasher_for_chiplet: HasherRequestReplay::default(),
             kernel_replay: KernelReplay::default(),
             fragment_size,
@@ -1188,7 +1159,6 @@ mod serialization_tests {
                 initial_mast_forest_id: MastForestId::from(0u32),
             }],
             range_checker_replay: RangeCheckerReplay::default(),
-            bitwise_replay: BitwiseReplay::default(),
             hasher_for_chiplet: HasherRequestReplay::default(),
             kernel_replay: KernelReplay::default(),
             fragment_size: 1,

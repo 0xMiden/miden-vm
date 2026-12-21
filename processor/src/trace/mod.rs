@@ -300,10 +300,7 @@ mod wire_tests {
     };
     use rstest::rstest;
 
-    use super::{
-        TraceGenerationError,
-        trace_state::{AeadStreamReplayEntry, BitwiseOp, BitwiseReplayEntry},
-    };
+    use super::TraceGenerationError;
     use crate::{DefaultHost, ExecutionWitness, Processor, ProcessorError};
 
     fn execution_witness(source: &str) -> ExecutionWitness {
@@ -338,9 +335,23 @@ mod wire_tests {
 
     fn aead_stream_witness() -> ExecutionWitness {
         let mut mast_forest = MastForest::new();
-        let basic_block_id = BasicBlockNodeBuilder::new(vec![Operation::CryptoStream])
-            .add_to_forest(&mut mast_forest)
-            .unwrap();
+        // The second stream reads ciphertext from the first. Interleave both kinds of
+        // bitwise operations and split the whole sequence across one-cycle fragments.
+        use Operation::{CryptoStream, Drop, Dup0, Dup1, U32and, U32xor};
+        let basic_block_id = BasicBlockNodeBuilder::new(vec![
+            CryptoStream,
+            Dup0,
+            Dup1,
+            U32and,
+            Drop,
+            CryptoStream,
+            Dup0,
+            Dup1,
+            U32xor,
+            Drop,
+        ])
+        .add_to_forest(&mut mast_forest)
+        .unwrap();
         mast_forest.make_root(basic_block_id);
         let program = Program::new(mast_forest.into(), basic_block_id);
 
@@ -349,17 +360,23 @@ mod wire_tests {
             0, // counter
             0, // src_ptr
             8, // dst_ptr
-            1, // remaining
+            2, // remaining
             0, 0, 0, 0, 0, 0, 0, 0, // tail
         ]
         .map(Felt::new_unchecked);
-        let mut host = DefaultHost::default();
-        Processor::new(&program)
+        let options = crate::ExecutionOptions::default().with_core_trace_fragment_size(1).unwrap();
+        let halted = Processor::new(&program)
+            .with_options(options)
             .with_stack_inputs(StackInputs::new(&stack).unwrap())
             .record_witness()
-            .run_sync(&mut host)
-            .map(|output| output.witness)
-            .expect("AEAD stream execution should produce a witness")
+            .start()
+            .unwrap()
+            .run_to_completion_sync(&mut DefaultHost::default())
+            .unwrap();
+        let estimated = halted.trace_len_upper_bound().unwrap().chiplets();
+        assert_eq!(estimated.bitwise_chiplet_len(), 34);
+        assert_eq!(estimated.memory_chiplet_len(), 16);
+        halted.finish().unwrap().witness
     }
 
     #[test]
@@ -657,6 +674,7 @@ mod wire_tests {
             .build_trace(&miden_vm_stark::memory::default_budget())
             .expect("restored trace should build");
 
+        assert_eq!(restored_trace.trace_len_summary().chiplets().bitwise_chiplet_len(), 34);
         assert_eq!(restored_trace.stack_outputs(), claim.stack_outputs());
         miden_vm_stark::debug::check_constraints(&restored_trace);
     }
@@ -664,62 +682,13 @@ mod wire_tests {
     #[test]
     fn replay_rejects_inconsistent_duplicate_aead_reads() {
         let (mut vm, _) = aead_stream_witness().into_parts();
-        vm.trace.core_trace_contexts[0].replay.memory_reads.words_read[1][0] = Felt::from_u32(1);
+        vm.trace
+            .core_trace_contexts
+            .iter_mut()
+            .find_map(|f| f.replay.memory_reads.words_read.get_mut(1))
+            .unwrap()[0] = Felt::from_u32(1);
         let error = vm.build_trace(&miden_vm_stark::memory::default_budget()).unwrap_err();
         assert!(format!("{error}").contains("inconsistent AEAD source reads"), "{error}");
-    }
-
-    #[rstest]
-    #[case::keystream_not_u32(
-        |entry: &mut AeadStreamReplayEntry, lane: usize| {
-            entry.keystream[lane] = Felt::new_unchecked(1 << 32);
-        },
-        "operation expected u32 values"
-    )]
-    #[case::ciphertext_not_u32(
-        |entry: &mut AeadStreamReplayEntry, lane: usize| {
-            entry.ciphertext[lane] = Felt::new_unchecked(1 << 32);
-        },
-        "operation expected u32 values"
-    )]
-    #[case::ciphertext_mismatch(
-        |entry: &mut AeadStreamReplayEntry, lane: usize| {
-            entry.ciphertext[lane] =
-                Felt::new_unchecked(entry.ciphertext[lane].as_canonical_u64() ^ 1);
-        },
-        "AEAD stream ciphertext does not match plaintext XOR keystream"
-    )]
-    fn build_trace_rejects_inconsistent_aead_stream_replay(
-        #[case] tamper: fn(&mut AeadStreamReplayEntry, usize),
-        #[case] expected_error: &str,
-        #[values(0, 7)] lane: usize,
-    ) {
-        let mut witness = aead_stream_witness();
-        let replay = &mut witness.vm.trace_replay_mut().bitwise_replay;
-        let mut tampered = false;
-        for entry in core::mem::take(replay) {
-            match entry {
-                BitwiseReplayEntry::AeadStream(mut entry) => {
-                    if !tampered {
-                        tamper(&mut entry, lane);
-                        tampered = true;
-                    }
-                    replay.record_aead_stream(*entry);
-                },
-                BitwiseReplayEntry::U32(BitwiseOp::U32And, a, b) => replay.record_u32and(a, b),
-                BitwiseReplayEntry::U32(BitwiseOp::U32Xor, a, b) => replay.record_u32xor(a, b),
-            }
-        }
-        assert!(tampered, "the witness should contain an AEAD stream entry");
-
-        let witness = ExecutionWitness::read_from_bytes(&witness.to_bytes())
-            .expect("the wire reader accepts Felt-valued replay lanes");
-        let (vm_witness, _) = witness.into_parts();
-        let Err(error) = vm_witness.build_trace(&miden_vm_stark::memory::default_budget()) else {
-            panic!("invalid AEAD stream replay must return an error");
-        };
-        assert!(matches!(error, TraceGenerationError::Replay(ProcessorError::Operation(_))));
-        assert!(format!("{error}").contains(expected_error), "unexpected error: {error}");
     }
 
     #[test]

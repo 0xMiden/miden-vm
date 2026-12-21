@@ -1,4 +1,4 @@
-use alloc::{boxed::Box, collections::VecDeque, vec::Vec};
+use alloc::{collections::VecDeque, vec::Vec};
 
 use miden_air_definitions::vm::trace::{
     RowIndex,
@@ -22,7 +22,6 @@ use crate::{
     continuation_stack::ContinuationStack,
     errors::OperationError,
     processor::{AdviceProviderInterface, HasherInterface, Processor, SystemInterface},
-    trace::chiplets::AEAD_STREAM_CYCLE_LEN,
     tracer::merkle_index_helper_values,
 };
 
@@ -662,92 +661,6 @@ impl AdviceProviderInterface for AdviceReplay {
     }
 }
 
-// BITWISE REPLAY
-// ================================================================================================
-
-/// Enum representing the different bitwise operations that can be recorded.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    all(feature = "arbitrary", test),
-    miden_test_serialization_macros::serialization_test
-)]
-pub enum BitwiseOp {
-    U32And,
-    U32Xor,
-}
-
-/// One 8-row AEAD stream entry to replay into the bitwise chiplet.
-#[derive(Debug, PartialEq, Eq)]
-pub struct AeadStreamReplayEntry {
-    pub ctx: Felt,
-    pub clk: Felt,
-    pub src_ptr: Felt,
-    pub dst_ptr: Felt,
-    pub lane_base: Felt,
-    pub plaintext: [Felt; 4],
-    pub keystream: [Felt; 8],
-    pub ciphertext: [Felt; 8],
-}
-
-/// Replay entry for the bitwise chiplet.
-#[derive(Debug, PartialEq, Eq)]
-pub enum BitwiseReplayEntry {
-    U32(BitwiseOp, Felt, Felt),
-    AeadStream(Box<AeadStreamReplayEntry>),
-}
-
-/// Replay data for bitwise operations.
-#[derive(Debug, Default, PartialEq, Eq)]
-#[cfg_attr(
-    all(feature = "arbitrary", test),
-    miden_test_serialization_macros::serialization_test
-)]
-pub struct BitwiseReplay {
-    entries: VecDeque<BitwiseReplayEntry>,
-}
-
-impl BitwiseReplay {
-    // MUTATIONS (populated by the fast processor)
-    // --------------------------------------------------------------------------------
-
-    /// Records the operands of a u32and operation.
-    pub fn record_u32and(&mut self, a: Felt, b: Felt) {
-        self.entries.push_back(BitwiseReplayEntry::U32(BitwiseOp::U32And, a, b));
-    }
-
-    /// Records the operands of a u32xor operation.
-    pub fn record_u32xor(&mut self, a: Felt, b: Felt) {
-        self.entries.push_back(BitwiseReplayEntry::U32(BitwiseOp::U32Xor, a, b));
-    }
-
-    /// Records one 8-row AEAD stream entry.
-    pub fn record_aead_stream(&mut self, entry: AeadStreamReplayEntry) {
-        self.entries.push_back(BitwiseReplayEntry::AeadStream(Box::new(entry)));
-    }
-
-    /// Returns the number of trace rows contributed by the recorded operations, or `None` on
-    /// overflow.
-    pub fn trace_len(&self) -> Option<usize> {
-        self.entries.iter().try_fold(0usize, |len, entry| {
-            let entry_len = match entry {
-                BitwiseReplayEntry::U32(..) => 1,
-                BitwiseReplayEntry::AeadStream(..) => AEAD_STREAM_CYCLE_LEN,
-            };
-            len.checked_add(entry_len)
-        })
-    }
-}
-
-impl IntoIterator for BitwiseReplay {
-    type Item = BitwiseReplayEntry;
-    type IntoIter = <VecDeque<BitwiseReplayEntry> as IntoIterator>::IntoIter;
-
-    /// Returns an iterator over all recorded u32 operations with their operands.
-    fn into_iter(self) -> Self::IntoIter {
-        self.entries.into_iter()
-    }
-}
-
 // KERNEL REPLAY
 // ================================================================================================
 
@@ -1169,7 +1082,6 @@ impl StackOverflowReplay {
 
 #[cfg(all(test, feature = "std"))]
 mod tests {
-    use core::mem::size_of;
 
     use super::*;
 
@@ -1194,30 +1106,6 @@ mod tests {
             assert_eq!(flags.to_hasher_state_second_word(), expected);
         }
     }
-
-    #[test]
-    fn bitwise_replay_trace_len_accounts_for_aead_stream_rows() {
-        let mut replay = BitwiseReplay::default();
-        replay.record_u32and(ZERO, ZERO);
-        for lane_base in [ZERO, Felt::new_unchecked(8)] {
-            replay.record_aead_stream(AeadStreamReplayEntry {
-                ctx: ZERO,
-                clk: ZERO,
-                src_ptr: ZERO,
-                dst_ptr: ZERO,
-                lane_base,
-                plaintext: [ZERO; 4],
-                keystream: [ZERO; 8],
-                ciphertext: [ZERO; 8],
-            });
-        }
-
-        assert_eq!(replay.trace_len(), Some(1 + 2 * AEAD_STREAM_CYCLE_LEN));
-        assert!(
-            size_of::<BitwiseReplayEntry>() < size_of::<AeadStreamReplayEntry>(),
-            "ordinary replay entries must not pay for the inline AEAD stream payload",
-        );
-    }
 }
 
 // ARBITRARY (proptest)
@@ -1232,9 +1120,9 @@ mod arbitrary {
     use proptest::prelude::*;
 
     use super::{
-        AdviceReplay, BitwiseOp, BitwiseReplay, BlockStackReplay, CoreTraceState, DecoderState,
-        ExecutionContextReplay, ExecutionContextSystemInfo, KernelReplay, MemoryReadsReplay,
-        NodeEndData, RangeCheckReplayValues, RangeCheckerReplay, StackState, SystemState,
+        AdviceReplay, BlockStackReplay, CoreTraceState, DecoderState, ExecutionContextReplay,
+        ExecutionContextSystemInfo, KernelReplay, MemoryReadsReplay, NodeEndData,
+        RangeCheckReplayValues, RangeCheckerReplay, StackState, SystemState,
     };
     use crate::ContextId;
 
@@ -1388,36 +1276,6 @@ mod arbitrary {
                     }
                     for dword in stack_dword_pops {
                         replay.record_pop_stack_dword(dword);
-                    }
-                    replay
-                })
-                .boxed()
-        }
-    }
-
-    impl Arbitrary for BitwiseOp {
-        type Parameters = ();
-        type Strategy = BoxedStrategy<Self>;
-
-        fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-            prop_oneof![Just(Self::U32And), Just(Self::U32Xor)].boxed()
-        }
-    }
-
-    impl Arbitrary for BitwiseReplay {
-        type Parameters = ();
-        type Strategy = BoxedStrategy<Self>;
-
-        fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-            // Populated through the recording API; both op tags are exercised via the mask.
-            proptest::collection::vec((any::<BitwiseOp>(), any::<Felt>(), any::<Felt>()), 0..=4)
-                .prop_map(|rows| {
-                    let mut replay = Self::default();
-                    for (op, a, b) in rows {
-                        match op {
-                            BitwiseOp::U32And => replay.record_u32and(a, b),
-                            BitwiseOp::U32Xor => replay.record_u32xor(a, b),
-                        }
                     }
                     replay
                 })

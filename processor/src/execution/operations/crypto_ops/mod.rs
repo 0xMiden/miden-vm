@@ -506,7 +506,7 @@ pub(super) fn op_aead_stream<P: Processor, T: Tracer>(
     let input_state = [
         counter, ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, k_ctr[0], k_ctr[1], k_ctr[2], k_ctr[3],
     ];
-    let keystream = eidos_compression::compress_raw_xof_lanes(&input_state).map(Felt::from_u32);
+    let keystream = eidos_compression::compress_raw_xof_lanes(&input_state);
     tracer.record_hasher_aead_xof(clk, input_state);
 
     validate_aead_stream_addrs(src_addr, dst_addr, ctx, clk)?;
@@ -524,8 +524,8 @@ pub(super) fn op_aead_stream<P: Processor, T: Tracer>(
     let mut ciphertext = [ZERO; 16];
     for i in 0..8 {
         let (lo, hi) = eidos_compression::unpack(plaintext[i / 4][i % 4]);
-        ciphertext[2 * i] = Felt::from_u32(lo ^ keystream[2 * i].as_canonical_u64() as u32);
-        ciphertext[2 * i + 1] = Felt::from_u32(hi ^ keystream[2 * i + 1].as_canonical_u64() as u32);
+        ciphertext[2 * i] = Felt::from_u32(lo ^ keystream[2 * i]);
+        ciphertext[2 * i + 1] = Felt::from_u32(hi ^ keystream[2 * i + 1]);
     }
 
     for word_idx in 0..4 {

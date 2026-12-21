@@ -1132,26 +1132,25 @@ fn test_build_trace_returns_err_on_invalid_mast_forest_id(
 
 #[test]
 fn chiplet_preflight_caps_combined_trace_len() {
-    let mut bitwise = BitwiseReplay::default();
-    bitwise.record_u32xor(ZERO, ZERO);
+    let bitwise_rows = 1;
 
     let memory_rows = 1;
     let ace_rows = 0;
     let kernel = KernelDescriptor::default();
-    let combined_len = bitwise.trace_len().expect("single bitwise operation length fits") + 2;
+    let combined_len = bitwise_rows + 2;
 
     assert!(matches!(
         non_hasher_trace_len(
             &kernel,
             memory_rows,
             ace_rows,
-            &bitwise,
+            bitwise_rows,
             combined_len - 1,
         ),
         Err(TraceGenerationError::TraceLenExceeded(limit)) if limit == combined_len - 1
     ));
     assert_eq!(
-        non_hasher_trace_len(&kernel, memory_rows, ace_rows, &bitwise, combined_len).unwrap(),
+        non_hasher_trace_len(&kernel, memory_rows, ace_rows, bitwise_rows, combined_len).unwrap(),
         combined_len
     );
 }

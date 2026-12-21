@@ -2,7 +2,7 @@
 //!
 //! This module implements the trusted wire format for the replay state captured in
 //! [`TraceReplay`](super::TraceReplay): core trace fragment contexts, range checker, memory,
-//! bitwise, and hasher replays. Sparse MAST node and digest maps are accepted as trusted
+//! and hasher replays. Sparse MAST node and digest maps are accepted as trusted
 //! replay data and are not checked against a source `MastForest` commitment on read; see
 //! <https://github.com/0xMiden/miden-vm/issues/3303>.
 
@@ -234,107 +234,6 @@ impl Deserializable for AdviceReplay {
             stack_word_pops: VecDeque::read_from(source)?,
             stack_dword_pops: VecDeque::read_from(source)?,
         })
-    }
-}
-
-impl Serializable for BitwiseOp {
-    fn write_into<W: ByteWriter>(&self, target: &mut W) {
-        match self {
-            Self::U32And => 0u8,
-            Self::U32Xor => 1u8,
-        }
-        .write_into(target);
-    }
-}
-
-impl Deserializable for BitwiseOp {
-    fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
-        match u8::read_from(source)? {
-            0 => Ok(Self::U32And),
-            1 => Ok(Self::U32Xor),
-            tag => Err(DeserializationError::InvalidValue(format!(
-                "invalid bitwise replay op tag {tag}"
-            ))),
-        }
-    }
-}
-
-impl Serializable for AeadStreamReplayEntry {
-    fn write_into<W: ByteWriter>(&self, target: &mut W) {
-        self.ctx.write_into(target);
-        self.clk.write_into(target);
-        self.src_ptr.write_into(target);
-        self.dst_ptr.write_into(target);
-        self.lane_base.write_into(target);
-        self.plaintext.write_into(target);
-        self.keystream.write_into(target);
-        self.ciphertext.write_into(target);
-    }
-}
-
-impl Deserializable for AeadStreamReplayEntry {
-    fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
-        Ok(Self {
-            ctx: Felt::read_from(source)?,
-            clk: Felt::read_from(source)?,
-            src_ptr: Felt::read_from(source)?,
-            dst_ptr: Felt::read_from(source)?,
-            lane_base: Felt::read_from(source)?,
-            plaintext: <[Felt; 4]>::read_from(source)?,
-            keystream: <[Felt; 8]>::read_from(source)?,
-            ciphertext: <[Felt; 8]>::read_from(source)?,
-        })
-    }
-}
-
-impl Serializable for BitwiseReplayEntry {
-    fn write_into<W: ByteWriter>(&self, target: &mut W) {
-        match self {
-            Self::U32(op, a, b) => {
-                target.write_u8(0);
-                op.write_into(target);
-                a.write_into(target);
-                b.write_into(target);
-            },
-            Self::AeadStream(entry) => {
-                target.write_u8(1);
-                entry.write_into(target);
-            },
-        }
-    }
-}
-
-impl Deserializable for BitwiseReplayEntry {
-    fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
-        match source.read_u8()? {
-            0 => Ok(Self::U32(
-                BitwiseOp::read_from(source)?,
-                Felt::read_from(source)?,
-                Felt::read_from(source)?,
-            )),
-            1 => Ok(Self::AeadStream(Box::new(AeadStreamReplayEntry::read_from(source)?))),
-            tag => Err(DeserializationError::InvalidValue(format!(
-                "invalid bitwise replay entry tag {tag}"
-            ))),
-        }
-    }
-
-    fn min_serialized_size() -> usize {
-        u8::min_serialized_size()
-            + BitwiseOp::min_serialized_size()
-            + 2 * Felt::min_serialized_size()
-    }
-}
-
-impl Serializable for BitwiseReplay {
-    fn write_into<W: ByteWriter>(&self, target: &mut W) {
-        self.entries.write_into(target);
-    }
-}
-
-impl Deserializable for BitwiseReplay {
-    fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
-        Ok(Self { entries: VecDeque::read_from(source)? })
     }
 }
 
@@ -571,23 +470,6 @@ mod tests {
     #[test]
     fn five_limb_range_check_replay_round_trips() {
         assert_round_trip(RangeCheckReplayValues::Five([1, 2, 3, 4, 8]));
-    }
-
-    #[test]
-    fn eidos_bitwise_replay_variants_round_trip() {
-        let mut replay = BitwiseReplay::default();
-        replay.record_u32and(Felt::new_unchecked(1), Felt::new_unchecked(2));
-        replay.record_aead_stream(AeadStreamReplayEntry {
-            ctx: Felt::new_unchecked(3),
-            clk: Felt::new_unchecked(4),
-            src_ptr: Felt::new_unchecked(5),
-            dst_ptr: Felt::new_unchecked(6),
-            lane_base: Felt::new_unchecked(7),
-            plaintext: [Felt::new_unchecked(8); 4],
-            keystream: [Felt::new_unchecked(9); 8],
-            ciphertext: [Felt::new_unchecked(10); 8],
-        });
-        assert_round_trip(replay);
     }
 
     #[test]

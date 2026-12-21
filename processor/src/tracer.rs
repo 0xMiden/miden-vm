@@ -203,7 +203,7 @@ pub(crate) trait Tracer {
         &mut self,
         _plaintext: [Word; 2],
         _src_addr: Felt,
-        _keystream: [Felt; 16],
+        _keystream: [u32; 16],
         _ciphertext: [Felt; 16],
         _dst_addr: Felt,
         _ctx: ContextId,
@@ -231,12 +231,12 @@ pub(crate) trait Tracer {
     /// Records the operands of a u32and operation.
     ///
     /// Called by: `U32AND`.
-    fn record_u32and(&mut self, _a: Felt, _b: Felt) {}
+    fn record_u32and(&mut self, _a: u32, _b: u32) {}
 
     /// Records the operands of a u32xor operation.
     ///
     /// Called by: `U32XOR`.
-    fn record_u32xor(&mut self, _a: Felt, _b: Felt) {}
+    fn record_u32xor(&mut self, _a: u32, _b: u32) {}
 
     /// Records the high and low 32-bit limbs of the result of a u32 operation. This is expected to
     /// result in four 16-bit range-check requests.

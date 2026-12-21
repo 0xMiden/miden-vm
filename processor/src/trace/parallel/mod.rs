@@ -26,8 +26,8 @@ use super::{
     chiplets::{self, Chiplets},
     execution_tracer::TraceReplay,
     trace_state::{
-        BitwiseOp, BitwiseReplay, BitwiseReplayEntry, CoreTraceFragmentContext, CoreTraceState,
-        ExecutionReplay, HasherOp, HasherRequestReplay, KernelReplay, RangeCheckerReplay,
+        CoreTraceFragmentContext, CoreTraceState, ExecutionReplay, HasherOp, HasherRequestReplay,
+        KernelReplay, RangeCheckerReplay,
     },
 };
 use crate::{
@@ -118,7 +118,6 @@ impl VmWitness {
             core_trace_contexts,
             mast_forest_store,
             range_checker_replay,
-            bitwise_replay: bitwise,
             kernel_replay,
             hasher_for_chiplet,
             fragment_size,
@@ -154,6 +153,8 @@ impl VmWitness {
 
         let ReplayedCore {
             mut core_trace_data,
+            bitwise,
+            aead_stream,
             memory_accesses,
             ace_rows,
             compressions,
@@ -170,6 +171,7 @@ impl VmWitness {
             memory_accesses,
             ace_rows,
             bitwise,
+            aead_stream,
             kernel_replay,
             hasher_for_chiplet,
             compressions,
@@ -308,6 +310,8 @@ fn validate_heights_within_max_trace_len(
 
 struct ReplayedCore {
     core_trace_data: Vec<Felt>,
+    bitwise: Bitwise,
+    aead_stream: AeadStream,
     memory_accesses: Vec<Vec<MemoryAccess>>,
     ace_rows: usize,
     compressions: Vec<Vec<ReplayedCompression>>,
@@ -385,6 +389,8 @@ fn generate_core_trace_row_major(
     let mut memory_accesses = Vec::new();
     let mut controller_rows = 0;
     let mut compressions = Vec::new();
+    let mut bitwise = Bitwise::default();
+    let mut aead_stream = AeadStream::default();
     for (initial_rows, final_state, accesses) in fragment_results {
         if initial_rows != controller_rows {
             return Err(TraceGenerationError::InvalidReplay(
@@ -392,6 +398,8 @@ fn generate_core_trace_row_major(
             ));
         }
         controller_rows = final_state.controller_rows;
+        bitwise.append(final_state.bitwise);
+        aead_stream.append(final_state.aead_stream);
         if !final_state.compressions.is_empty() {
             compressions.push(final_state.compressions);
         }
@@ -454,6 +462,8 @@ fn generate_core_trace_row_major(
         core_trace_data,
         memory_accesses,
         ace_rows: ace_budget.used(),
+        bitwise,
+        aead_stream,
         compressions,
     })
 }
@@ -645,7 +655,8 @@ fn initialize_chiplets(
     kernel: KernelDescriptor,
     memory_accesses: Vec<Vec<MemoryAccess>>,
     ace_rows: usize,
-    bitwise: BitwiseReplay,
+    bitwise: Bitwise,
+    aead_stream: AeadStream,
     kernel_replay: KernelReplay,
     hasher_for_chiplet: HasherRequestReplay,
     compressions: Vec<Vec<ReplayedCompression>>,
@@ -658,11 +669,15 @@ fn initialize_chiplets(
         .flatten()
         .filter(|access| !matches!(access, MemoryAccess::EvalCircuit(_)))
         .count();
+    let bitwise_rows = bitwise
+        .trace_len()
+        .checked_add(aead_stream.trace_len())
+        .ok_or(TraceGenerationError::TraceLenExceeded(max_trace_len))?;
     let non_hasher_trace_len =
-        non_hasher_trace_len(&kernel, memory_rows, ace_rows, &bitwise, max_trace_len)?;
+        non_hasher_trace_len(&kernel, memory_rows, ace_rows, bitwise_rows, max_trace_len)?;
     let max_hasher_trace_len = max_trace_len - non_hasher_trace_len;
 
-    let (hasher, (bitwise_chiplets, (memory_and_ace, kernel_rom))) = join(
+    let (hasher, (memory_and_ace, kernel_rom)) = join(
         || {
             build_hasher_chiplet(
                 hasher_for_chiplet.into_ops(),
@@ -674,24 +689,13 @@ fn initialize_chiplets(
         },
         || {
             join(
-                || build_bitwise_chiplets(bitwise, max_trace_len),
-                || {
-                    join(
-                        || {
-                            build_memory_chiplet(
-                                memory_accesses.into_iter().flatten(),
-                                max_trace_len,
-                            )
-                        },
-                        || build_kernel_rom_chiplet(kernel, kernel_replay, max_trace_len),
-                    )
-                },
+                || build_memory_chiplet(memory_accesses.into_iter().flatten(), max_trace_len),
+                || build_kernel_rom_chiplet(kernel, kernel_replay, max_trace_len),
             )
         },
     );
 
     let hasher = hasher?;
-    let (bitwise, aead_stream) = bitwise_chiplets?;
     let (memory, ace) = memory_and_ace?;
     let chiplets = Chiplets {
         hasher,
@@ -718,10 +722,10 @@ fn non_hasher_trace_len(
     kernel: &KernelDescriptor,
     memory_rows: usize,
     ace_rows: usize,
-    bitwise: &BitwiseReplay,
+    bitwise_rows: usize,
     max_trace_len: usize,
 ) -> Result<usize, TraceGenerationError> {
-    recorded_chiplet_lengths(0, kernel, memory_rows, bitwise, ace_rows)
+    recorded_chiplet_lengths(0, kernel, memory_rows, bitwise_rows, ace_rows)
         .and_then(|lengths| lengths.checked_trace_len())
         .filter(|&total| total <= max_trace_len)
         .ok_or(TraceGenerationError::TraceLenExceeded(max_trace_len))
@@ -731,12 +735,12 @@ pub(super) fn recorded_chiplet_lengths(
     hasher_rows: usize,
     kernel: &KernelDescriptor,
     memory_rows: usize,
-    bitwise: &BitwiseReplay,
+    bitwise_rows: usize,
     ace_rows: usize,
 ) -> Option<ChipletsLengths> {
     Some(ChipletsLengths::from_parts(
         hasher_rows,
-        bitwise.trace_len()?,
+        bitwise_rows,
         // Each ACE row adds a memory read that is absent from the witness.
         memory_rows.checked_add(ace_rows)?,
         ace_rows,
@@ -818,31 +822,6 @@ fn build_hasher_chiplet(
         }
     }
     Ok(hasher)
-}
-
-fn build_bitwise_chiplets(
-    bitwise_replay: BitwiseReplay,
-    max_trace_len: usize,
-) -> Result<(Bitwise, AeadStream), TraceGenerationError> {
-    let mut bitwise = Bitwise::default();
-    let mut aead_stream = AeadStream::default();
-    for entry in bitwise_replay {
-        match entry {
-            BitwiseReplayEntry::U32(BitwiseOp::U32And, a, b) => {
-                bitwise.u32and(a, b)?;
-            },
-            BitwiseReplayEntry::U32(BitwiseOp::U32Xor, a, b) => {
-                bitwise.u32xor(a, b)?;
-            },
-            BitwiseReplayEntry::AeadStream(entry) => {
-                aead_stream.record(*entry)?;
-            },
-        }
-        if bitwise.trace_len() + aead_stream.trace_len() > max_trace_len {
-            return Err(TraceGenerationError::TraceLenExceeded(max_trace_len));
-        }
-    }
-    Ok((bitwise, aead_stream))
 }
 
 /// Replay the ordered fragment logs, checking every read against the memory state at its

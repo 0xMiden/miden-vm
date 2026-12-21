@@ -262,13 +262,14 @@ where
     T: Tracer<Processor = P>,
 {
     let (a, b) = require_u32_operands!(processor, [0, 1]);
+    let (a, b) = (a.as_canonical_u64() as u32, b.as_canonical_u64() as u32);
     tracer.record_u32and(a, b);
 
-    let result = a.as_canonical_u64() & b.as_canonical_u64();
+    let result = a & b;
 
     // Update stack
     processor.stack_mut().decrement_size()?;
-    processor.stack_mut().set(0, Felt::new_unchecked(result));
+    processor.stack_mut().set(0, Felt::from_u32(result));
     Ok(OperationHelperRegisters::Empty)
 }
 
@@ -287,13 +288,14 @@ where
     T: Tracer<Processor = P>,
 {
     let (a, b) = require_u32_operands!(processor, [0, 1]);
+    let (a, b) = (a.as_canonical_u64() as u32, b.as_canonical_u64() as u32);
     tracer.record_u32xor(a, b);
 
-    let result = a.as_canonical_u64() ^ b.as_canonical_u64();
+    let result = a ^ b;
 
     // Update stack
     processor.stack_mut().decrement_size()?;
-    processor.stack_mut().set(0, Felt::new_unchecked(result));
+    processor.stack_mut().set(0, Felt::from_u32(result));
     Ok(OperationHelperRegisters::Empty)
 }
 
