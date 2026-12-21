@@ -91,13 +91,32 @@ impl<V: Clone> FromIterator<(LineageId, V)> for LineageMap<V> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn only_mutated_shards_detach() {
-        let mut ids = (0u64..).map(|i| {
+    fn common_prefix_ids() -> impl Iterator<Item = LineageId> {
+        (0..131_072u64).map(|i| {
             let mut bytes = [0; 32];
             bytes[24..].copy_from_slice(&i.to_be_bytes());
             LineageId::new(bytes)
-        });
+        })
+    }
+
+    #[test]
+    fn common_prefix_ids_use_all_1024_shards() {
+        let mut expected = [0u32; 1024];
+        let mut actual = [0u32; SHARDS];
+        for id in common_prefix_ids() {
+            let digest = blake3::hash(id.as_bytes());
+            let bytes = digest.as_bytes();
+            let low_ten_bits = usize::from(bytes[0]) | (usize::from(bytes[1] & 3) << 8);
+            expected[low_ten_bits] += 1;
+            actual[shard_index(&id)] += 1;
+        }
+        assert!(expected.iter().all(|count| *count > 0));
+        assert_eq!(actual.as_slice(), expected.as_slice());
+    }
+
+    #[test]
+    fn only_mutated_shards_detach() {
+        let mut ids = common_prefix_ids();
         let first = ids.next().unwrap();
         let same = ids.find(|id| shard_index(id) == shard_index(&first)).unwrap();
         let missing = ids.find(|id| shard_index(id) == shard_index(&first)).unwrap();
