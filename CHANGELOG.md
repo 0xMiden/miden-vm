@@ -12,7 +12,7 @@
 
 #### Changes
 
-- [BREAKING] Re-record version 2 execution witnesses. Version 3 stores only read values for memory replay. Trace generation reconstructs bitwise and AEAD stream operations, memory writes and read locations, ACE evaluations and their memory reads, Eidos compression requests and results, and block addresses. The proof format is unchanged.
+- [BREAKING] Re-record version 2 execution witnesses. Version 3 stores only the memory read values needed by the core. Trace generation reconstructs bitwise and AEAD stream operations, memory writes and read locations, ACE evaluations and their memory reads, Eidos compression requests and results, and block addresses. The proof format is unchanged.
 - [BREAKING] Replaced the 32-call limit for `eval_circuit` with a cumulative budget of 1,048,576 ACE rows per witness. Each call uses `n_read / 2 + n_eval` rows. Use `MAX_ACE_ROWS` in place of `MAX_EVAL_CIRCUIT_INVOCATIONS` for row accounting. The per-call limit remains 32,768 wires.
 - [BREAKING] Added native grinding before LogUp, constraint composition, and OOD sampling, plus per-fold FRI grinding. The MVM and PVM verifier roots changed ([#4278](https://github.com/0xMiden/miden-vm/pull/4278)).
 - [BREAKING] Pass a `GrindingSchedule` when constructing STARK configs or deriving proof security parameters. Custom configs implement `StarkConfig::grinding()`. Replace `observe_protocol_params` with `protocol_challenger(&config)` to initialize Miden transcripts. Miden's `security::ProtocolParams` now holds `log_final_degree`, moved from `ProofSecurityParameters`, adds `composition_pow_bits`, and replaces `folding_pow_bits` with `folding_grinding` ([#4278](https://github.com/0xMiden/miden-vm/pull/4278)).

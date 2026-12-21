@@ -154,7 +154,6 @@ impl VmWitness {
         let ReplayedCore {
             mut core_trace_data,
             bitwise,
-            aead_stream,
             memory_accesses,
             ace_rows,
             compressions,
@@ -171,7 +170,6 @@ impl VmWitness {
             memory_accesses,
             ace_rows,
             bitwise,
-            aead_stream,
             kernel_replay,
             hasher_for_chiplet,
             compressions,
@@ -311,7 +309,6 @@ fn validate_heights_within_max_trace_len(
 struct ReplayedCore {
     core_trace_data: Vec<Felt>,
     bitwise: Bitwise,
-    aead_stream: AeadStream,
     memory_accesses: Vec<Vec<MemoryAccess>>,
     ace_rows: usize,
     compressions: Vec<Vec<ReplayedCompression>>,
@@ -390,7 +387,6 @@ fn generate_core_trace_row_major(
     let mut controller_rows = 0;
     let mut compressions = Vec::new();
     let mut bitwise = Bitwise::default();
-    let mut aead_stream = AeadStream::default();
     for (initial_rows, final_state, accesses) in fragment_results {
         if initial_rows != controller_rows {
             return Err(TraceGenerationError::InvalidReplay(
@@ -399,7 +395,6 @@ fn generate_core_trace_row_major(
         }
         controller_rows = final_state.controller_rows;
         bitwise.append(final_state.bitwise);
-        aead_stream.append(final_state.aead_stream);
         if !final_state.compressions.is_empty() {
             compressions.push(final_state.compressions);
         }
@@ -463,7 +458,6 @@ fn generate_core_trace_row_major(
         memory_accesses,
         ace_rows: ace_budget.used(),
         bitwise,
-        aead_stream,
         compressions,
     })
 }
@@ -650,34 +644,40 @@ fn initialize_range_checker(
     range_checker
 }
 
-/// Build chiplet state, recovering ACE inputs from memory at each invocation clock.
+/// Build chiplet state, recovering ACE inputs and AEAD plaintext at each invocation clock.
 fn initialize_chiplets(
     kernel: KernelDescriptor,
     memory_accesses: Vec<Vec<MemoryAccess>>,
     ace_rows: usize,
     bitwise: Bitwise,
-    aead_stream: AeadStream,
     kernel_replay: KernelReplay,
     hasher_for_chiplet: HasherRequestReplay,
     compressions: Vec<Vec<ReplayedCompression>>,
     mast_forest_store: &[Arc<SparseMastForest>],
     max_trace_len: usize,
 ) -> Result<Chiplets, TraceGenerationError> {
-    // ACE invocations expand to one memory read per ACE row and are counted separately.
-    let memory_rows = memory_accesses
-        .iter()
-        .flatten()
-        .filter(|access| !matches!(access, MemoryAccess::EvalCircuit(_)))
-        .count();
-    let bitwise_rows = bitwise
-        .trace_len()
-        .checked_add(aead_stream.trace_len())
-        .ok_or(TraceGenerationError::TraceLenExceeded(max_trace_len))?;
-    let non_hasher_trace_len =
-        non_hasher_trace_len(&kernel, memory_rows, ace_rows, bitwise_rows, max_trace_len)?;
+    // ACE and AEAD each expand a single access into multiple rows. Count these before
+    // materializing either chiplet so the hasher receives the remaining row budget.
+    let mut memory_rows = 0;
+    let mut aead_count = 0;
+    for access in memory_accesses.iter().flatten() {
+        match access {
+            MemoryAccess::EvalCircuit(_) => {},
+            MemoryAccess::AeadStream(_) => aead_count += 1,
+            _ => memory_rows += 1,
+        }
+    }
+    let non_hasher_trace_len = non_hasher_trace_len(
+        &kernel,
+        memory_rows,
+        ace_rows,
+        bitwise.trace_len(),
+        aead_count,
+        max_trace_len,
+    )?;
     let max_hasher_trace_len = max_trace_len - non_hasher_trace_len;
 
-    let (hasher, (memory_and_ace, kernel_rom)) = join(
+    let (hasher, (memory_chiplets, kernel_rom)) = join(
         || {
             build_hasher_chiplet(
                 hasher_for_chiplet.into_ops(),
@@ -696,7 +696,7 @@ fn initialize_chiplets(
     );
 
     let hasher = hasher?;
-    let (memory, ace) = memory_and_ace?;
+    let (memory, ace, aead_stream) = memory_chiplets?;
     let chiplets = Chiplets {
         hasher,
         aead_stream,
@@ -723,9 +723,10 @@ fn non_hasher_trace_len(
     memory_rows: usize,
     ace_rows: usize,
     bitwise_rows: usize,
+    aead_count: usize,
     max_trace_len: usize,
 ) -> Result<usize, TraceGenerationError> {
-    recorded_chiplet_lengths(0, kernel, memory_rows, bitwise_rows, ace_rows)
+    recorded_chiplet_lengths(0, kernel, memory_rows, bitwise_rows, ace_rows, aead_count)
         .and_then(|lengths| lengths.checked_trace_len())
         .filter(|&total| total <= max_trace_len)
         .ok_or(TraceGenerationError::TraceLenExceeded(max_trace_len))
@@ -737,7 +738,13 @@ pub(super) fn recorded_chiplet_lengths(
     memory_rows: usize,
     bitwise_rows: usize,
     ace_rows: usize,
+    aead_count: usize,
 ) -> Option<ChipletsLengths> {
+    // Two eight-lane entries per stream, each with two reads and two writes.
+    let aead_entries = aead_count.checked_mul(2)?;
+    let bitwise_rows =
+        bitwise_rows.checked_add(aead_entries.checked_mul(chiplets::AEAD_STREAM_CYCLE_LEN)?)?;
+    let memory_rows = memory_rows.checked_add(aead_entries.checked_mul(4)?)?;
     Some(ChipletsLengths::from_parts(
         hasher_rows,
         bitwise_rows,
@@ -825,15 +832,17 @@ fn build_hasher_chiplet(
 }
 
 /// Replay the ordered fragment logs, checking every read against the memory state at its
-/// clock. ACE reads are expanded here so overwrites after the invocation cannot affect them.
+/// clock. Expand ACE reads and AEAD reads and writes before the next access.
 fn build_memory_chiplet(
     accesses: impl IntoIterator<Item = MemoryAccess>,
     max_trace_len: usize,
-) -> Result<(Memory, Ace), TraceGenerationError> {
+) -> Result<(Memory, Ace, AeadStream), TraceGenerationError> {
     let mut memory = Memory::default();
     let mut ace = Ace::default();
+    let mut aead_stream = AeadStream::default();
     for access in accesses {
         match access {
+            MemoryAccess::AeadStream(op) => aead_stream.apply(*op, &mut memory)?,
             MemoryAccess::EvalCircuit(invocation) => ace.read_circuit(invocation, &mut memory)?,
             MemoryAccess::ReadElement(addr, value, ctx, clk) => {
                 if memory.read(ctx, addr, clk)? != value {
@@ -858,7 +867,7 @@ fn build_memory_chiplet(
             return Err(TraceGenerationError::TraceLenExceeded(max_trace_len));
         }
     }
-    Ok((memory, ace))
+    Ok((memory, ace, aead_stream))
 }
 
 fn build_kernel_rom_chiplet(

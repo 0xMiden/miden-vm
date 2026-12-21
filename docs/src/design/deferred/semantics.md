@@ -284,11 +284,12 @@ witness without validating consistency between proof artifacts.
 During trace generation, each fragment reconstructs block addresses from its initial hasher
 controller row count. Core replay computes the Eidos chaining values for `compress` and
 `log_deferred` and forwards them to the hasher chiplet. It also reconstructs AEAD XOF requests.
-Each fragment collects AND and XOR operands and AEAD stream results for the chiplets.
-Each fragment stores the element and word values it reads so fragments can replay in parallel.
+Fragments collect AND and XOR operands and forward each AEAD keystream to the memory chiplet.
+The witness stores only the element and word values that the core needs to replay in parallel.
 Replay reconstructs writes and derives each access's address, context and clock. The memory
 chiplet processes the fragments in order, checks read values against preceding writes and
-recovers ACE inputs and circuits at each invocation clock.
+recovers ACE inputs and circuits at each invocation clock. For AEAD streams it reads the
+plaintext at that clock and writes the ciphertext before processing later accesses.
 Each canonical decoder accepts only its supported version and rejects other versions before
 decoding their payloads. Previous encodings and conversion between formats are not supported.
 

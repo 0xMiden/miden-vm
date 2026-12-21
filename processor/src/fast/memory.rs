@@ -3,7 +3,10 @@ use alloc::{collections::BTreeMap, vec::Vec};
 use miden_air_definitions::vm::trace::RowIndex;
 use miden_core::{EMPTY_WORD, Felt, WORD_SIZE, Word, ZERO};
 
-use crate::{ContextId, ExecutionOptions, MemoryAddress, MemoryError, processor::MemoryInterface};
+use crate::{
+    ContextId, ExecutionOptions, MemoryAddress, MemoryError, processor::MemoryInterface,
+    trace::chiplets::AeadStreamInvocation,
+};
 
 /// The memory for the processor.
 ///
@@ -309,5 +312,15 @@ impl MemoryInterface for Memory {
         word: Word,
     ) -> Result<(), MemoryError> {
         Memory::write_word(self, ctx, addr, clk, word)
+    }
+
+    fn aead_stream(&mut self, op: AeadStreamInvocation) -> Result<(), MemoryError> {
+        let entries = op.encrypt(|addr| self.read_word(op.ctx, addr, op.clk))?;
+        for entry in entries {
+            for (addr, word) in entry.writes() {
+                self.write_word(op.ctx, addr, op.clk, word)?;
+            }
+        }
+        Ok(())
     }
 }

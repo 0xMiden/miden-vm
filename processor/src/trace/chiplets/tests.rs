@@ -24,7 +24,7 @@ use miden_core::{
     program::{KernelDescriptor, Program, StackInputs},
 };
 
-use super::{AEAD_STREAM_CYCLE_LEN, AeadStreamEntry, Chiplets};
+use super::{AEAD_STREAM_CYCLE_LEN, Chiplets, aead_stream::AeadStreamEntry};
 use crate::{ContextId, DefaultHost, Processor, trace::tests::build_trace_from_program_with_stack};
 
 type ChipletsTrace = [Vec<Felt>; CHIPLETS_WIDTH];

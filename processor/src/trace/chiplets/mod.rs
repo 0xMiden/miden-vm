@@ -20,7 +20,7 @@ use crate::{
 };
 
 mod aead_stream;
-pub(crate) use aead_stream::{AEAD_STREAM_CYCLE_LEN, AeadStream, AeadStreamEntry};
+pub(crate) use aead_stream::{AEAD_STREAM_CYCLE_LEN, AeadStream, AeadStreamInvocation};
 
 mod and8_trace;
 pub(crate) use and8_trace::build_and8_lookup_trace;
@@ -44,7 +44,7 @@ mod memory;
 pub(crate) use memory::Memory;
 
 mod ace;
-pub(crate) use ace::{Ace, AceRowBudget, CircuitInvocation, PTR_OFFSET_WORD};
+pub(crate) use ace::{Ace, AceRowBudget, CircuitInvocation};
 pub use ace::{MAX_ACE_ROWS, MAX_EVAL_CIRCUIT_WIRES};
 
 mod kernel_rom;

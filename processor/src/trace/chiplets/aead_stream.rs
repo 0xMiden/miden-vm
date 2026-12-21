@@ -1,26 +1,79 @@
 use alloc::vec::Vec;
 use core::{borrow::BorrowMut, mem::size_of};
 
-use miden_air_definitions::vm::AeadStreamCols;
-use miden_core::{Felt, ZERO, chiplets::eidos_compression, field::Field};
+use miden_air_definitions::vm::{AeadStreamCols, trace::RowIndex};
+use miden_core::{Felt, WORD_SIZE, Word, ZERO, chiplets::eidos_compression, field::Field};
 
 use super::count_and8;
-use crate::trace::ChipletTraceFragment;
+use crate::{ContextId, MemoryError, trace::ChipletTraceFragment};
 
 pub(super) const TRACE_WIDTH: usize = size_of::<AeadStreamCols<u8>>();
 pub(crate) const AEAD_STREAM_CYCLE_LEN: usize = 8;
 
+/// Core replay produces the keystream once. Memory replay supplies the two source words
+/// at this clock, including any ciphertext written by earlier stream operations.
+#[derive(Debug)]
+pub(crate) struct AeadStreamInvocation {
+    pub ctx: ContextId,
+    pub clk: RowIndex,
+    pub src_addr: Felt,
+    pub dst_addr: Felt,
+    pub keystream: [u32; 16],
+}
+
+impl AeadStreamInvocation {
+    /// Live execution and memory replay share the lane order and ciphertext computation.
+    pub(crate) fn encrypt(
+        &self,
+        mut read: impl FnMut(Felt) -> Result<Word, MemoryError>,
+    ) -> Result<[AeadStreamEntry; 2], MemoryError> {
+        let sources = [self.src_addr, self.src_addr + Felt::from_u32(WORD_SIZE as u32)];
+        let words = [read(sources[0])?, read(sources[1])?];
+        Ok(core::array::from_fn(|i| {
+            let lane_base = Felt::from_u32((8 * i) as u32);
+            let keystream = core::array::from_fn(|j| self.keystream[8 * i + j]);
+            let plaintext: [Felt; 4] = words[i].into();
+            let mut ciphertext = [ZERO; 8];
+            for (j, value) in plaintext.iter().enumerate() {
+                let (lo, hi) = eidos_compression::unpack(*value);
+                ciphertext[2 * j] = Felt::from_u32(lo ^ keystream[2 * j]);
+                ciphertext[2 * j + 1] = Felt::from_u32(hi ^ keystream[2 * j + 1]);
+            }
+            AeadStreamEntry {
+                ctx: Felt::from_u32(self.ctx.into()),
+                clk: self.clk.into(),
+                src_ptr: sources[i],
+                dst_ptr: self.dst_addr + lane_base,
+                lane_base,
+                plaintext,
+                keystream,
+                ciphertext,
+            }
+        }))
+    }
+}
+
 /// Eight lanes computed by a single half of a stream operation.
 #[derive(Debug)]
 pub(crate) struct AeadStreamEntry {
-    pub ctx: Felt,
-    pub clk: Felt,
-    pub src_ptr: Felt,
-    pub dst_ptr: Felt,
-    pub lane_base: Felt,
-    pub plaintext: [Felt; 4],
-    pub keystream: [u32; 8],
-    pub ciphertext: [Felt; 8],
+    pub(super) ctx: Felt,
+    pub(super) clk: Felt,
+    pub(super) src_ptr: Felt,
+    pub(super) dst_ptr: Felt,
+    pub(super) lane_base: Felt,
+    pub(super) plaintext: [Felt; 4],
+    pub(super) keystream: [u32; 8],
+    pub(super) ciphertext: [Felt; 8],
+}
+
+impl AeadStreamEntry {
+    pub(crate) fn writes(&self) -> [(Felt, Word); 2] {
+        let [a, b, c, d, e, f, g, h] = self.ciphertext;
+        [
+            (self.dst_ptr, [a, b, c, d].into()),
+            (self.dst_ptr + Felt::from_u32(WORD_SIZE as u32), [e, f, g, h].into()),
+        ]
+    }
 }
 
 /// Records AEAD stream entries and writes their eight-row payloads.
@@ -34,12 +87,27 @@ impl AeadStream {
         self.entries.len() * AEAD_STREAM_CYCLE_LEN
     }
 
-    pub(crate) fn record(&mut self, entry: AeadStreamEntry) {
+    pub(super) fn record(&mut self, entry: AeadStreamEntry) {
         self.entries.push(entry);
     }
 
-    pub(crate) fn append(&mut self, other: Self) {
-        self.entries.extend(other.entries);
+    pub(crate) fn apply(
+        &mut self,
+        op: AeadStreamInvocation,
+        memory: &mut super::Memory,
+    ) -> Result<(), MemoryError> {
+        let entries = op.encrypt(|addr| {
+            // Both four-row halves of the chiplet issue a read for the same source word.
+            memory.read_word(op.ctx, addr, op.clk)?;
+            memory.read_word(op.ctx, addr, op.clk)
+        })?;
+        for entry in entries {
+            for (addr, word) in entry.writes() {
+                memory.write_word(op.ctx, addr, op.clk, word)?;
+            }
+            self.record(entry);
+        }
+        Ok(())
     }
 
     pub(crate) fn fill_trace(self, trace: &mut ChipletTraceFragment, and8_counts: &mut [u64]) {

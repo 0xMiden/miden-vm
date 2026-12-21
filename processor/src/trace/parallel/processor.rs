@@ -1,4 +1,4 @@
-use alloc::{sync::Arc, vec::Vec};
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::ops::ControlFlow;
 
 use miden_air_definitions::vm::trace::RowIndex;
@@ -26,7 +26,10 @@ use crate::{
     },
     host::default::NoopHost,
     processor::{MemoryInterface, Processor, StackInterface, SystemInterface},
-    trace::{TraceGenerationError, chiplets::CircuitInvocation},
+    trace::{
+        TraceGenerationError,
+        chiplets::{AeadStreamInvocation, CircuitInvocation},
+    },
     tracer::Tracer,
 };
 
@@ -439,6 +442,8 @@ pub(super) enum MemoryAccess {
     ReadWord(Felt, Word, ContextId, RowIndex),
     WriteWord(Felt, Word, ContextId, RowIndex),
     EvalCircuit(CircuitInvocation),
+    // Keep the 16 keystream lanes out of ordinary memory access records.
+    AeadStream(Box<AeadStreamInvocation>),
 }
 
 impl MemoryInterface for ReplayProcessor {
@@ -484,6 +489,11 @@ impl MemoryInterface for ReplayProcessor {
         word: Word,
     ) -> Result<(), MemoryError> {
         self.memory_accesses.push(MemoryAccess::WriteWord(addr, word, ctx, clk));
+        Ok(())
+    }
+
+    fn aead_stream(&mut self, invocation: AeadStreamInvocation) -> Result<(), MemoryError> {
+        self.memory_accesses.push(MemoryAccess::AeadStream(Box::new(invocation)));
         Ok(())
     }
 }

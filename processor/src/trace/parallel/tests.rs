@@ -1133,11 +1133,11 @@ fn test_build_trace_returns_err_on_invalid_mast_forest_id(
 #[test]
 fn chiplet_preflight_caps_combined_trace_len() {
     let bitwise_rows = 1;
-
+    let aead_count = 1;
     let memory_rows = 1;
     let ace_rows = 0;
     let kernel = KernelDescriptor::default();
-    let combined_len = bitwise_rows + 2;
+    let combined_len = bitwise_rows + memory_rows + 16 + 8 + 1;
 
     assert!(matches!(
         non_hasher_trace_len(
@@ -1145,12 +1145,21 @@ fn chiplet_preflight_caps_combined_trace_len() {
             memory_rows,
             ace_rows,
             bitwise_rows,
+            aead_count,
             combined_len - 1,
         ),
         Err(TraceGenerationError::TraceLenExceeded(limit)) if limit == combined_len - 1
     ));
     assert_eq!(
-        non_hasher_trace_len(&kernel, memory_rows, ace_rows, bitwise_rows, combined_len).unwrap(),
+        non_hasher_trace_len(
+            &kernel,
+            memory_rows,
+            ace_rows,
+            bitwise_rows,
+            aead_count,
+            combined_len
+        )
+        .unwrap(),
         combined_len
     );
 }

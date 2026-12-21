@@ -30,10 +30,10 @@ use super::{
     utils::split_u32_into_u16,
 };
 use crate::{
-    AceError, ContextId, Continuation, FastProcessor, ProcessorError,
+    AceError, Continuation, FastProcessor, ProcessorError,
     continuation_stack::ContinuationStack,
     processor::{Processor, StackInterface, SystemInterface},
-    trace::chiplets::{AEAD_STREAM_CYCLE_LEN, AceRowBudget},
+    trace::chiplets::AceRowBudget,
     tracer::{OperationHelperRegisters, Tracer},
 };
 
@@ -420,6 +420,7 @@ impl ExecutionTracer {
             usize::try_from(self.memory_rows).ok()?,
             usize::try_from(self.bitwise_rows).ok()?,
             self.ace_budget.used(),
+            self.aead_xof_count,
         )?;
         // One compression per controller request, plus XOF requests which bypass the
         // controller. The Eidos AIR coalesces repeated requests when building the trace.
@@ -978,26 +979,6 @@ impl Tracer for ExecutionTracer {
     }
 
     #[inline(always)]
-    fn record_aead_stream(
-        &mut self,
-        plaintext: [Word; 2],
-        _src_addr: Felt,
-        _keystream: [u32; 16],
-        _ciphertext: [Felt; 16],
-        _dst_addr: Felt,
-        _ctx: ContextId,
-        _clk: RowIndex,
-    ) {
-        // Each source word is read twice and four ciphertext words are written.
-        for word in plaintext {
-            self.memory_reads.words_read.extend([word; 2]);
-        }
-        self.memory_rows += 8;
-
-        self.bitwise_rows += 2 * AEAD_STREAM_CYCLE_LEN as u64;
-    }
-
-    #[inline(always)]
     fn record_pipe(&mut self, words: [Word; 2]) {
         self.advice.record_pop_stack_dword(words);
         self.memory_rows += 2;
@@ -1140,7 +1121,7 @@ mod serialization_tests {
         CoreTraceState {
             system: SystemState {
                 clk: RowIndex::from(0u32),
-                ctx: ContextId::root(),
+                ctx: crate::ContextId::root(),
                 fn_hash: Word::default(),
                 deferred_root: Word::default(),
             },

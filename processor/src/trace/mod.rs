@@ -333,52 +333,6 @@ mod wire_tests {
         assert!(deferred.has_precompiles());
     }
 
-    fn aead_stream_witness() -> ExecutionWitness {
-        let mut mast_forest = MastForest::new();
-        // The second stream reads ciphertext from the first. Interleave both kinds of
-        // bitwise operations and split the whole sequence across one-cycle fragments.
-        use Operation::{CryptoStream, Drop, Dup0, Dup1, U32and, U32xor};
-        let basic_block_id = BasicBlockNodeBuilder::new(vec![
-            CryptoStream,
-            Dup0,
-            Dup1,
-            U32and,
-            Drop,
-            CryptoStream,
-            Dup0,
-            Dup1,
-            U32xor,
-            Drop,
-        ])
-        .add_to_forest(&mut mast_forest)
-        .unwrap();
-        mast_forest.make_root(basic_block_id);
-        let program = Program::new(mast_forest.into(), basic_block_id);
-
-        let stack = [
-            1, 2, 3, 4, // K_CTR
-            0, // counter
-            0, // src_ptr
-            8, // dst_ptr
-            2, // remaining
-            0, 0, 0, 0, 0, 0, 0, 0, // tail
-        ]
-        .map(Felt::new_unchecked);
-        let options = crate::ExecutionOptions::default().with_core_trace_fragment_size(1).unwrap();
-        let halted = Processor::new(&program)
-            .with_options(options)
-            .with_stack_inputs(StackInputs::new(&stack).unwrap())
-            .record_witness()
-            .start()
-            .unwrap()
-            .run_to_completion_sync(&mut DefaultHost::default())
-            .unwrap();
-        let estimated = halted.trace_len_upper_bound().unwrap().chiplets();
-        assert_eq!(estimated.bitwise_chiplet_len(), 34);
-        assert_eq!(estimated.memory_chiplet_len(), 16);
-        halted.finish().unwrap().witness
-    }
-
     #[test]
     fn witness_wire_rejects_unsupported_version() {
         let mut bytes = deferred_witness_bytes();
@@ -661,7 +615,57 @@ mod wire_tests {
 
     #[test]
     fn aead_stream_witness_round_trip_builds_valid_trace() {
-        let witness = aead_stream_witness();
+        let mut mast_forest = MastForest::new();
+        // The second stream reads ciphertext from the first. Interleave both kinds of
+        // bitwise operations and split the whole sequence across one-cycle fragments.
+        use Operation::{CryptoStream, Drop, Dup0, Dup1, U32and, U32xor};
+        let basic_block_id = BasicBlockNodeBuilder::new(vec![
+            CryptoStream,
+            Dup0,
+            Dup1,
+            U32and,
+            Drop,
+            CryptoStream,
+            Dup0,
+            Dup1,
+            U32xor,
+            Drop,
+        ])
+        .add_to_forest(&mut mast_forest)
+        .unwrap();
+        mast_forest.make_root(basic_block_id);
+        let program = Program::new(mast_forest.into(), basic_block_id);
+
+        let stack = [
+            1, 2, 3, 4, // K_CTR
+            0, // counter
+            0, // src_ptr
+            8, // dst_ptr
+            2, // remaining
+            0, 0, 0, 0, 0, 0, 0, 0, // tail
+        ]
+        .map(Felt::new_unchecked);
+        let options = crate::ExecutionOptions::default().with_core_trace_fragment_size(1).unwrap();
+        let halted = Processor::new(&program)
+            .with_options(options)
+            .with_stack_inputs(StackInputs::new(&stack).unwrap())
+            .record_witness()
+            .start()
+            .unwrap()
+            .run_to_completion_sync(&mut DefaultHost::default())
+            .unwrap();
+        let estimated = halted.trace_len_upper_bound().unwrap().chiplets();
+        assert_eq!(estimated.bitwise_chiplet_len(), 34);
+        assert_eq!(estimated.memory_chiplet_len(), 16);
+        let witness = halted.finish().unwrap().witness;
+        assert!(
+            witness
+                .vm
+                .trace
+                .core_trace_contexts
+                .iter()
+                .all(|f| f.replay.memory_reads.is_empty())
+        );
         let bytes = witness.to_bytes();
         let claim = witness.claim();
         let restored =
@@ -674,21 +678,9 @@ mod wire_tests {
             .build_trace(&miden_vm_stark::memory::default_budget())
             .expect("restored trace should build");
 
-        assert_eq!(restored_trace.trace_len_summary().chiplets().bitwise_chiplet_len(), 34);
+        assert_eq!(restored_trace.trace_len_summary().chiplets(), estimated);
         assert_eq!(restored_trace.stack_outputs(), claim.stack_outputs());
         miden_vm_stark::debug::check_constraints(&restored_trace);
-    }
-
-    #[test]
-    fn replay_rejects_inconsistent_duplicate_aead_reads() {
-        let (mut vm, _) = aead_stream_witness().into_parts();
-        vm.trace
-            .core_trace_contexts
-            .iter_mut()
-            .find_map(|f| f.replay.memory_reads.words_read.get_mut(1))
-            .unwrap()[0] = Felt::from_u32(1);
-        let error = vm.build_trace(&miden_vm_stark::memory::default_budget()).unwrap_err();
-        assert!(format!("{error}").contains("inconsistent AEAD source reads"), "{error}");
     }
 
     #[test]

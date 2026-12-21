@@ -6,8 +6,10 @@ use miden_core::{
 };
 
 use crate::{
-    AceError, ContextId, MemoryError, ProcessorError, advice::AdviceError, errors::OperationError,
-    trace::chiplets::CircuitInvocation,
+    AceError, ContextId, MemoryError, ProcessorError,
+    advice::AdviceError,
+    errors::OperationError,
+    trace::chiplets::{AeadStreamInvocation, CircuitInvocation},
 };
 
 // PROCESSOR
@@ -332,6 +334,10 @@ pub(crate) trait MemoryInterface {
         clk: RowIndex,
         word: Word,
     ) -> Result<(), MemoryError>;
+
+    /// Encrypts the source words into the destination range. Since the core never consumes
+    /// the plaintext or ciphertext, replay can defer both accesses to the memory chiplet.
+    fn aead_stream(&mut self, invocation: AeadStreamInvocation) -> Result<(), MemoryError>;
 }
 
 // HASHER INTERFACE

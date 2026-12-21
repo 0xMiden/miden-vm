@@ -21,13 +21,10 @@ use super::{
     processor::ReplayProcessor,
 };
 use crate::{
-    AceError, ContextId, Continuation, ProcessorError,
+    AceError, Continuation, ProcessorError,
     continuation_stack::ContinuationStack,
     trace::{
-        chiplets::{
-            AceRowBudget, AeadStream, AeadStreamEntry, Bitwise, PTR_OFFSET_WORD,
-            ReplayedCompression,
-        },
+        chiplets::{AceRowBudget, Bitwise, ReplayedCompression},
         trace_state::{EndBlockFlags, EndBlockStackEntryKind},
     },
     tracer::{OperationHelperRegisters, Tracer},
@@ -50,7 +47,6 @@ pub(crate) struct TracerFinalState {
     pub controller_rows: u64,
     pub compressions: Vec<ReplayedCompression>,
     pub bitwise: Bitwise,
-    pub aead_stream: AeadStream,
 }
 
 // CORE TRACE GENERATION TRACER
@@ -78,7 +74,6 @@ pub(crate) struct CoreTraceGenerationTracer<'a> {
     controller: HasherController,
     compressions: Vec<ReplayedCompression>,
     bitwise: Bitwise,
-    aead_stream: AeadStream,
     /// Replays block stack push/pop operations (parent address and block context) from the
     /// initial execution.
     block_stack_replay: BlockStackReplay,
@@ -135,7 +130,6 @@ impl<'a> CoreTraceGenerationTracer<'a> {
             controller: HasherController { rows: controller_rows },
             compressions: Vec::new(),
             bitwise: Bitwise::default(),
-            aead_stream: AeadStream::default(),
             block_stack_replay,
             stack_cols: None,
             system_cols: None,
@@ -165,7 +159,6 @@ impl<'a> CoreTraceGenerationTracer<'a> {
             controller_rows: self.controller.rows,
             compressions: self.compressions,
             bitwise: self.bitwise,
-            aead_stream: self.aead_stream,
         }
     }
 
@@ -655,32 +648,6 @@ impl Tracer for CoreTraceGenerationTracer<'_> {
 
     fn record_circuit(&mut self, num_rows: usize) -> Result<(), AceError> {
         self.ace_budget.charge(num_rows)
-    }
-
-    fn record_aead_stream(
-        &mut self,
-        plaintext: [Word; 2],
-        src_addr: Felt,
-        keystream: [u32; 16],
-        ciphertext: [Felt; 16],
-        dst_addr: Felt,
-        ctx: ContextId,
-        clk: RowIndex,
-    ) {
-        for (i, word) in plaintext.into_iter().enumerate() {
-            let offset = i * 8;
-            let lane_base = Felt::from_u32(offset as u32);
-            self.aead_stream.record(AeadStreamEntry {
-                ctx: Felt::from_u32(ctx.into()),
-                clk: clk.into(),
-                src_ptr: src_addr + if i == 0 { ZERO } else { PTR_OFFSET_WORD },
-                dst_ptr: dst_addr + lane_base,
-                lane_base,
-                plaintext: word.into(),
-                keystream: core::array::from_fn(|j| keystream[offset + j]),
-                ciphertext: core::array::from_fn(|j| ciphertext[offset + j]),
-            });
-        }
     }
 
     fn record_u32and(&mut self, a: u32, b: u32) {

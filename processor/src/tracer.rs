@@ -9,7 +9,7 @@ use miden_core::{
 };
 
 use crate::{
-    AceError, ContextId, Continuation, ProcessorError, continuation_stack::ContinuationStack,
+    AceError, Continuation, ProcessorError, continuation_stack::ContinuationStack,
     trace::utils::split_u32_into_u16,
 };
 
@@ -195,21 +195,6 @@ pub(crate) trait Tracer {
 
     /// Counts one write from MSTORE, MSTOREW, CALL or DYNCALL for trace sizing.
     fn record_memory_write(&mut self) {}
-
-    /// Records an `AEADSTREAM` operation.
-    ///
-    /// Called by: `AEADSTREAM`.
-    fn record_aead_stream(
-        &mut self,
-        _plaintext: [Word; 2],
-        _src_addr: Felt,
-        _keystream: [u32; 16],
-        _ciphertext: [Felt; 16],
-        _dst_addr: Felt,
-        _ctx: ContextId,
-        _clk: RowIndex,
-    ) {
-    }
 
     /// Records a `PIPE` operation: popping a dword from the advice stack and writing it to two
     /// consecutive memory words.

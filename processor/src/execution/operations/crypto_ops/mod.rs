@@ -11,7 +11,7 @@ use miden_core::{
     field::{BasedVectorSpace, QuadFelt},
 };
 
-use super::{DOUBLE_WORD_SIZE, WORD_SIZE_FELT};
+use super::DOUBLE_WORD_SIZE;
 use crate::{
     ContextId, MemoryError, ProcessorError,
     errors::{MerklePathVerificationFailedInner, OperationError},
@@ -19,6 +19,7 @@ use crate::{
         AdviceProviderInterface, HasherInterface, MemoryInterface, Processor, StackInterface,
         SystemInterface,
     },
+    trace::chiplets::AeadStreamInvocation,
     tracer::{OperationHelperRegisters, Tracer},
 };
 
@@ -511,41 +512,13 @@ pub(super) fn op_aead_stream<P: Processor, T: Tracer>(
 
     validate_aead_stream_addrs(src_addr, dst_addr, ctx, clk)?;
 
-    // Each 4-row stream half emits a read interaction, so the trace records each source word twice.
-    let plaintext0 = processor.memory_mut().read_word(ctx, src_addr, clk)?;
-    let plaintext0_dup = processor.memory_mut().read_word(ctx, src_addr, clk)?;
-    let plaintext1 = processor.memory_mut().read_word(ctx, src_addr + WORD_SIZE_FELT, clk)?;
-    let plaintext1_dup = processor.memory_mut().read_word(ctx, src_addr + WORD_SIZE_FELT, clk)?;
-    if plaintext0 != plaintext0_dup || plaintext1 != plaintext1_dup {
-        return Err(MemoryError::MemoryReadFailed("inconsistent AEAD source reads".into()).into());
-    }
-    let plaintext = [plaintext0, plaintext1];
-
-    let mut ciphertext = [ZERO; 16];
-    for i in 0..8 {
-        let (lo, hi) = eidos_compression::unpack(plaintext[i / 4][i % 4]);
-        ciphertext[2 * i] = Felt::from_u32(lo ^ keystream[2 * i]);
-        ciphertext[2 * i + 1] = Felt::from_u32(hi ^ keystream[2 * i + 1]);
-    }
-
-    for word_idx in 0..4 {
-        let base = 4 * word_idx;
-        let word: Word = [
-            ciphertext[base],
-            ciphertext[base + 1],
-            ciphertext[base + 2],
-            ciphertext[base + 3],
-        ]
-        .into();
-        processor.memory_mut().write_word(
-            ctx,
-            dst_addr + Felt::new_unchecked((4 * word_idx) as u64),
-            clk,
-            word,
-        )?;
-    }
-
-    tracer.record_aead_stream(plaintext, src_addr, keystream, ciphertext, dst_addr, ctx, clk);
+    processor.memory_mut().aead_stream(AeadStreamInvocation {
+        ctx,
+        clk,
+        src_addr,
+        dst_addr,
+        keystream,
+    })?;
 
     processor.stack_mut().set(COUNTER_IDX, counter_next);
     processor.stack_mut().set(SRC_PTR_IDX, src_addr + DOUBLE_WORD_SIZE);
