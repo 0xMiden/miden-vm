@@ -952,31 +952,50 @@ fn apply_mutations_rejects_stale_prepared_update() -> Result<()> {
 
     let mut initial = SmtUpdateBatch::default();
     initial.add_insert(key_1, value_1);
-    backend.add_lineage(lineage, 1, initial)?;
+    let original = backend.add_lineage(lineage, 1, initial)?;
 
     let mut stale_updates = SmtUpdateBatch::default();
     stale_updates.add_insert(key_2, value_2);
     let mut stale_batch = SmtForestUpdateBatch::empty();
     stale_batch.operations(lineage).add_operations(stale_updates.into_iter());
-    let (_visible, stale_prepared) = backend.compute_mutations(2, stale_batch)?;
-
-    let mut intervening_updates = SmtUpdateBatch::default();
-    intervening_updates.add_insert(key_3, value_3);
-    backend.update_tree(lineage, 2, intervening_updates)?;
+    let (_, mut wrong_root) = backend.compute_mutations(2, stale_batch.clone())?;
+    let (_, stale_version) = backend.compute_mutations(2, stale_batch)?;
+    wrong_root.entries[0].old_root = EMPTY_WORD;
 
     let pinned = backend.reader()?;
-    let committed = pinned.trees()?.collect::<Vec<_>>();
-    assert!(
-        backend.apply_mutations(stale_prepared).is_err(),
-        "stale prepared mutations must not apply after the lineage root changes"
+    let check_contents = |backend: &PersistentBackend| -> Result<()> {
+        assert_eq!(backend.entry_count(lineage)?, 1);
+        assert_eq!(pinned.entry_count(lineage)?, 1);
+        assert_eq!(backend.get(lineage, key_1)?, Some(value_1));
+        assert_eq!(pinned.get(lineage, key_1)?, Some(value_1));
+        assert_eq!(backend.get(lineage, key_2)?, None);
+        assert_eq!(pinned.get(lineage, key_2)?, None);
+        assert_eq!(pinned.trees()?.collect::<Vec<_>>(), [original]);
+        Ok(())
+    };
+    assert_matches!(
+        backend.apply_mutations(wrong_root),
+        Err(BackendError::Merkle(crate::merkle::MerkleError::ConflictingRoots {
+            expected_root, actual_root
+        })) if expected_root == EMPTY_WORD && actual_root == original.root()
     );
+    assert_eq!(backend.trees()?.collect::<Vec<_>>(), [original]);
+    check_contents(&backend)?;
 
-    assert_eq!(backend.trees()?.collect::<Vec<_>>(), committed);
-    assert_eq!(pinned.trees()?.collect::<Vec<_>>(), committed);
-    assert_eq!(backend.entry_count(lineage)?, 2);
-    assert_eq!(pinned.entry_count(lineage)?, 2);
-    assert_eq!(backend.get(lineage, key_2)?, None);
-    assert_eq!(pinned.get(lineage, key_2)?, None);
+    let mut add = SmtUpdateBatch::default();
+    add.add_insert(key_3, value_3);
+    backend.update_tree(lineage, 2, add)?;
+    let mut undo = SmtUpdateBatch::default();
+    undo.add_remove(key_3);
+    backend.update_tree(lineage, 3, undo)?;
+    let restored = TreeWithRoot::new(lineage, 3, original.root());
+    assert_eq!(backend.trees()?.collect::<Vec<_>>(), [restored]);
+    assert_matches!(
+        backend.apply_mutations(stale_version),
+        Err(BackendError::BadVersion { provided: 1, latest: 3 })
+    );
+    assert_eq!(backend.trees()?.collect::<Vec<_>>(), [restored]);
+    check_contents(&backend)?;
     Ok(())
 }
 
