@@ -3,12 +3,16 @@ use core::num::NonZeroU32;
 use miden_assembly::Assembler;
 use miden_core::{
     Felt,
-    proof::{ExecutionProof, HashFunction, PrecompileStatus, StarkProof, VmProof},
+    proof::{
+        CURRENT_VM_VERIFIER_ROOT, ExecutionProof, HashFunction, PrecompileStatus, StarkProof,
+        VmProof,
+    },
 };
 use miden_processor::{DefaultHost, Processor, TraceGenerationError, WitnessOutput};
 use miden_prover::{AdviceInputs, Prover, ProverError};
 use miden_stark::ProofMode;
 use miden_verifier::Verifier;
+use miden_vm_stark::recursive::{RecursiveVerifierInputs, RecursiveVerifierInputsError};
 use rand::{SeedableRng, rngs::StdRng};
 
 const BLINDED_MODE: ProofMode = ProofMode::Blinded {
@@ -168,6 +172,13 @@ fn blinded_vm_keeps_deferred_precompile_obligations() {
     assert!(outcome.vm_security_parameters().protocol_params.mode.is_blinded());
     assert!(!outcome.is_complete());
     assert_eq!(outcome.outstanding_precompile_root(), Some(proof.vm().precompile_root));
+
+    assert!(matches!(
+        RecursiveVerifierInputs::for_request(CURRENT_VM_VERIFIER_ROOT, &proof, &claim),
+        Err(RecursiveVerifierInputsError::InvalidProofShape(
+            "blinded proofs require an empty deferred root"
+        ))
+    ));
 
     let stripped = ExecutionProof::new(proof.vm().clone(), PrecompileStatus::Empty);
     assert!(matches!(
