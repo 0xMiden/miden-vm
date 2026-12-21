@@ -998,7 +998,9 @@ fn reader_snapshot_isolation() -> Result<()> {
     let initial = backend.trees()?.collect::<Vec<_>>();
     let reader = backend.reader()?;
     let (_, empty) = backend.compute_mutations(version, SmtForestUpdateBatch::empty())?;
+    let metadata = core::ptr::from_ref(backend.lineages.get(&lineage_1).unwrap());
     backend.apply_mutations(empty)?;
+    assert!(core::ptr::eq(metadata, backend.lineages.get(&lineage_1).unwrap()));
 
     // Now add lineage_2 after the reader was created.
     let lineage_2: LineageId = rng.random();
