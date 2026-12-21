@@ -281,11 +281,18 @@ shared PVM root with the verifier's private support policy. Transport preserves 
 witness without validating consistency between proof artifacts.
 
 `ExecutionProof` and `PrecompileWitness` use encoding version 2. `ExecutionWitness` uses version 3.
-During trace generation, each fragment reconstructs block addresses from its initial hasher
-controller row count and emits MAST hash requests from the nodes it visits. Core replay computes the Eidos chaining values for `compress` and
-`log_deferred` and forwards them to the hasher chiplet. It also reconstructs AEAD XOF requests.
-Fragments collect range checks, AND and XOR operands and forward each AEAD keystream to the memory chiplet.
-The witness stores only the element and word values that the core needs to replay in parallel.
+Each fragment starts with a hasher controller row count and reconstructs block addresses
+and MAST hash requests as it visits nodes. It rebuilds local block and overflow stacks.
+Only pops that reach into earlier fragments need recorded entries.
+
+Core replay computes the Eidos chaining values for `compress` and `log_deferred` and forwards
+them to the hasher chiplet. For Merkle operations the witness stores the paths in execution
+order and the new roots needed by `mrupdate` in each fragment. The hasher checks both the
+original and updated roots as it builds the trace.
+
+Fragments collect range checks, AND and XOR operands, reconstruct AEAD XOF requests and
+forward each AEAD keystream to the memory chiplet. For memory accesses the witness stores
+only the element and word values that the core needs to replay in parallel.
 Replay reconstructs writes and derives each access's address, context and clock. The memory
 chiplet processes the fragments in order, checks read values against preceding writes and
 recovers ACE inputs and circuits at each invocation clock. For AEAD streams it reads the

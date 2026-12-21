@@ -270,6 +270,7 @@ impl Hasher {
 
     /// Performs Merkle root update computation and records its execution trace.
     ///
+    /// Returns both computed roots for comparison with the replayed operation.
     /// Increments the mrupdate_id counter. Both MV and MU legs share the same id.
     pub fn update_merkle_root(
         &mut self,
@@ -277,13 +278,16 @@ impl Hasher {
         new_value: Digest,
         path: &MerklePath,
         index: Felt,
-    ) {
+    ) -> (Digest, Digest) {
         self.mrupdate_id += ONE;
 
         let index = index.as_canonical_u64();
 
-        self.verify_merkle_path(old_value, path, index, MerklePathContext::MrUpdateOld);
-        self.verify_merkle_path(new_value, path, index, MerklePathContext::MrUpdateNew);
+        let old_root =
+            self.verify_merkle_path(old_value, path, index, MerklePathContext::MrUpdateOld);
+        let new_root =
+            self.verify_merkle_path(new_value, path, index, MerklePathContext::MrUpdateNew);
+        (old_root, new_root)
     }
 
     // TRACE GENERATION

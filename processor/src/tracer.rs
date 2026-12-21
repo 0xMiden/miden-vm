@@ -153,38 +153,19 @@ pub(crate) trait Tracer {
     /// Records an AEAD stream request, which bypasses the controller.
     fn record_hasher_aead_xof(&mut self, _clk: RowIndex, _input: [Felt; STATE_WIDTH]) {}
 
-    /// Records the result of a call to `Hasher::build_merkle_root()`.
-    ///
-    /// The `path` is an `Option` to support environments where the `Hasher` is not present, such as
-    /// in the context of parallel trace generation.
-    ///
-    /// Called by: `MPVERIFY`.
-    fn record_hasher_build_merkle_root(
+    /// Returns the controller address of MPVERIFY or MRUPDATE. Live execution supplies the
+    /// path. Core replay supplies the request from the stack, including the new value and
+    /// new root for MRUPDATE.
+    fn record_merkle_path(
         &mut self,
-        _node: Word,
-        _path: Option<&MerklePath>,
+        _path: Option<MerklePath>,
         _depth: Felt,
         _index: Felt,
-        _output_root: Word,
-    ) {
-    }
-
-    /// Records the result of a call to `Hasher::update_merkle_root()`.
-    ///
-    /// The `path` is an `Option` to support environments where the `Hasher` is not present, such as
-    /// in the context of parallel trace generation.
-    ///
-    /// Called by: `MRUPDATE`.
-    fn record_hasher_update_merkle_root(
-        &mut self,
-        _old_value: Word,
-        _new_value: Word,
-        _path: Option<&MerklePath>,
-        _depth: Felt,
-        _index: Felt,
-        _old_root: Word,
-        _new_root: Word,
-    ) {
+        _value: Word,
+        _root: Word,
+        _update: Option<(Word, Word)>,
+    ) -> Felt {
+        ZERO
     }
 
     /// Records the value returned by MLOAD.

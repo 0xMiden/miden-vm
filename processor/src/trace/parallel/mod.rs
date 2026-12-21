@@ -13,6 +13,7 @@ use miden_air_definitions::vm::{
 };
 use miden_core::{
     Felt, ONE, Word, ZERO,
+    crypto::merkle::MerklePath,
     field::{PrimeCharacteristicRing, batch_inversion_allow_zeros},
     mast::{ExecutableMastForest, MastForestId, MastNode, MastNodeExt, SparseMastForest},
     operations::opcodes,
@@ -25,10 +26,7 @@ use tracing::instrument;
 use super::{
     chiplets::{self, Chiplets},
     execution_tracer::TraceReplay,
-    trace_state::{
-        CoreTraceFragmentContext, CoreTraceState, ExecutionReplay, HasherOp, HasherRequestReplay,
-        KernelReplay,
-    },
+    trace_state::{CoreTraceFragmentContext, CoreTraceState, ExecutionReplay, KernelReplay},
 };
 use crate::{
     Continuation, VmWitness,
@@ -118,7 +116,7 @@ impl VmWitness {
             core_trace_contexts,
             mast_forest_store,
             kernel_replay,
-            hasher_for_chiplet,
+            merkle_paths,
             fragment_size,
             max_stack_depth,
         } = trace;
@@ -171,7 +169,7 @@ impl VmWitness {
             ace_rows,
             bitwise,
             kernel_replay,
-            hasher_for_chiplet,
+            merkle_paths,
             hashes,
             max_trace_len,
         )?;
@@ -371,6 +369,11 @@ fn generate_core_trace_row_major(
                 &mut tracer,
             )?;
 
+            if !processor.merkle_update_roots.is_empty() {
+                return Err(TraceGenerationError::InvalidReplay(
+                    "unused Merkle update roots in fragment",
+                ));
+            }
             if !processor.memory_reads_replay.is_empty() {
                 return Err(TraceGenerationError::InvalidReplay("unused memory reads in fragment"));
             }
@@ -636,7 +639,7 @@ fn initialize_chiplets(
     ace_rows: usize,
     bitwise: Bitwise,
     kernel_replay: KernelReplay,
-    hasher_for_chiplet: HasherRequestReplay,
+    merkle_paths: Vec<MerklePath>,
     hashes: Vec<Vec<ReplayedHash>>,
     max_trace_len: usize,
 ) -> Result<Chiplets, TraceGenerationError> {
@@ -664,7 +667,7 @@ fn initialize_chiplets(
     let (hasher, (memory_chiplets, kernel_rom)) = join(
         || {
             build_hasher_chiplet(
-                hasher_for_chiplet.into_ops(),
+                merkle_paths,
                 hashes.into_iter().flatten(),
                 max_hasher_trace_len,
                 max_trace_len,
@@ -757,13 +760,13 @@ fn check_replayed_merkle_path(path: &[Word], index: Felt) -> Result<(), TraceGen
 
 /// Materialize the controller in the same order as core replay, retaining digest memoization.
 fn build_hasher_chiplet(
-    ops: impl IntoIterator<Item = HasherOp>,
+    paths: impl IntoIterator<Item = MerklePath>,
     hashes: impl IntoIterator<Item = ReplayedHash>,
     max_controller_trace_len: usize,
     max_eidos_compression_trace_len: usize,
 ) -> Result<Hasher, TraceGenerationError> {
     let mut hasher = Hasher::default();
-    let mut ops = ops.into_iter();
+    let mut paths = paths.into_iter();
     for hash in hashes {
         match hash {
             ReplayedHash::Compression(op) => {
@@ -787,18 +790,24 @@ fn build_hasher_chiplet(
                 };
                 hasher.hash_basic_block(block.op_batches(), block.digest());
             },
-            ReplayedHash::Merkle => match ops
-                .next()
-                .ok_or(TraceGenerationError::InvalidReplay("missing Merkle request"))?
-            {
-                HasherOp::BuildMerkleRoot((value, path, index)) => {
-                    check_replayed_merkle_path(&path, index)?;
-                    let _ = hasher.build_merkle_root(value, &path, index);
-                },
-                HasherOp::UpdateMerkleRoot((old_value, new_value, path, index)) => {
-                    check_replayed_merkle_path(&path, index)?;
-                    hasher.update_merkle_root(old_value, new_value, &path, index);
-                },
+            ReplayedHash::Merkle { depth, index, value, root, update } => {
+                let path = paths
+                    .next()
+                    .ok_or(TraceGenerationError::InvalidReplay("missing Merkle path"))?;
+                check_replayed_merkle_path(&path, index)?;
+                if path.len() as u64 != depth.as_canonical_u64() {
+                    return Err(TraceGenerationError::InvalidReplay("Merkle path depth mismatch"));
+                }
+                // Compare the roots produced by the chiplet so each path is hashed only once per
+                // leg.
+                let matches = if let Some((new_value, new_root)) = update {
+                    hasher.update_merkle_root(value, new_value, &path, index) == (root, new_root)
+                } else {
+                    hasher.build_merkle_root(value, &path, index).1 == root
+                };
+                if !matches {
+                    return Err(TraceGenerationError::InvalidReplay("Merkle root mismatch"));
+                }
             },
         }
         if hasher.trace_len() > max_controller_trace_len
@@ -807,8 +816,8 @@ fn build_hasher_chiplet(
             return Err(TraceGenerationError::TraceLenExceeded(max_eidos_compression_trace_len));
         }
     }
-    if ops.next().is_some() {
-        return Err(TraceGenerationError::InvalidReplay("unused Merkle request"));
+    if paths.next().is_some() {
+        return Err(TraceGenerationError::InvalidReplay("unused Merkle path"));
     }
     Ok(hasher)
 }
@@ -971,7 +980,7 @@ fn split_trace_fragment_context<'a>(
                 stack_overflow: stack_overflow_replay,
                 memory_reads: memory_reads_replay,
                 advice: advice_replay,
-                hasher: hasher_response_replay,
+                merkle_update_roots,
                 controller_rows,
                 mast_forest_resolution: mast_forest_resolution_replay,
             },
@@ -995,7 +1004,7 @@ fn split_trace_fragment_context<'a>(
         execution_context_replay,
         advice_replay,
         memory_reads_replay,
-        hasher_response_replay,
+        merkle_update_roots,
         mast_forest_resolution_replay,
         mast_forest_store.to_vec(),
         max_stack_depth,

@@ -49,7 +49,13 @@ pub(in crate::trace::parallel) enum ReplayedHash {
         digest: Word,
     },
     BasicBlock(Arc<SparseMastForest>, MastNodeId),
-    Merkle,
+    Merkle {
+        depth: Felt,
+        index: Felt,
+        value: Word,
+        root: Word,
+        update: Option<(Word, Word)>,
+    },
 }
 
 /// The final state of a [`CoreTraceGenerationTracer`] after trace generation completes.
@@ -668,32 +674,18 @@ impl Tracer for CoreTraceGenerationTracer<'_> {
             .push(ReplayedHash::Compression(ReplayedCompression::AeadXof { clk, input }));
     }
 
-    fn record_hasher_build_merkle_root(
+    fn record_merkle_path(
         &mut self,
-        _: Word,
-        _: Option<&MerklePath>,
+        _: Option<MerklePath>,
         depth: Felt,
         index: Felt,
-        _: Word,
-    ) {
-        self.controller.reserve(depth.as_canonical_u64());
+        value: Word,
+        root: Word,
+        update: Option<(Word, Word)>,
+    ) -> Felt {
         self.record_merkle_range_checks(depth, index);
-        self.hashes.push(ReplayedHash::Merkle);
-    }
-
-    fn record_hasher_update_merkle_root(
-        &mut self,
-        _: Word,
-        _: Word,
-        _: Option<&MerklePath>,
-        depth: Felt,
-        index: Felt,
-        _: Word,
-        _: Word,
-    ) {
-        self.controller.reserve(2 * depth.as_canonical_u64());
-        self.record_merkle_range_checks(depth, index);
-        self.hashes.push(ReplayedHash::Merkle);
+        self.hashes.push(ReplayedHash::Merkle { depth, index, value, root, update });
+        self.controller.reserve_merkle_path(depth, update.is_some())
     }
 
     fn record_circuit(&mut self, num_rows: usize) -> Result<(), AceError> {
@@ -768,9 +760,8 @@ mod tests {
         trace::{
             parallel::CORE_TRACE_WIDTH,
             trace_state::{
-                AdviceReplay, ExecutionContextReplay, HasherResponseReplay,
-                MastForestResolutionReplay, MemoryReadsReplay, StackOverflowReplay, StackState,
-                SystemState,
+                AdviceReplay, ExecutionContextReplay, MastForestResolutionReplay,
+                MemoryReadsReplay, StackOverflowReplay, StackState, SystemState,
             },
             utils::RowMajorTraceWriter,
         },
@@ -825,7 +816,7 @@ mod tests {
             ExecutionContextReplay::default(),
             AdviceReplay::default(),
             MemoryReadsReplay::default(),
-            HasherResponseReplay::default(),
+            Default::default(),
             MastForestResolutionReplay::default(),
             vec![forest.clone()],
             crate::ExecutionOptions::DEFAULT_MAX_STACK_DEPTH,

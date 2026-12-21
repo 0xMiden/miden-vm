@@ -279,10 +279,8 @@ pub(crate) trait AdviceProviderInterface {
     /// Returns a path to a node at the specified depth and index in a Merkle tree with the
     /// specified root.
     ///
-    /// The returned Merkle path is behind an `Option` to support environments where there is no
-    /// advice provider. The Merkle path is guaranteed to be provided to [HasherInterface] methods
-    /// and otherwise ignored, and therefore `None` can be returned when combined with a
-    /// [HasherInterface] implementation that ignores the Merkle path.
+    /// Live execution returns the path to the hasher and tracer. Parallel replay returns
+    /// None because the hasher chiplet consumes the recorded paths in execution order.
     fn get_merkle_path(
         &self,
         root: Word,
@@ -293,10 +291,7 @@ pub(crate) trait AdviceProviderInterface {
     /// Updates a node at the specified depth and index in a Merkle tree with the specified root;
     /// returns the Merkle path from the updated node to the new root.
     ///
-    /// The returned Merkle path is behind an `Option` to support environments where there is no
-    /// advice provider. The Merkle path is guaranteed to be provided to [HasherInterface] methods
-    /// and otherwise ignored, and therefore `None` can be returned when combined with a
-    /// [HasherInterface] implementation that ignores the Merkle path.
+    /// Parallel replay leaves the path for the ordered hasher pass, as in get_merkle_path.
     fn update_merkle_node(
         &mut self,
         root: Word,
@@ -348,15 +343,7 @@ pub(crate) trait HasherInterface {
     /// Verifies that the `claimed_root` is indeed the root of a Merkle tree containing `value` at
     /// the specified `index`.
     ///
-    /// Returns the address of the computation, defined as the row index of the Hasher chiplet trace
-    /// at which the computation started.
-    ///
-    /// The Merkle path is guaranteed to be provided by [AdviceProviderInterface::get_merkle_path],
-    /// and thus an implementation might choose to return `None` from `get_merkle_path`, and ignore
-    /// it in this method.
-    ///
-    /// Additionally, the address is only needed for operation helpers in trace generation, and thus
-    /// an implementation might choose to return a default/invalid address if it is not needed.
+    /// During replay the hasher chiplet checks the root when materializing this request.
     fn verify_merkle_root(
         &mut self,
         claimed_root: Word,
@@ -364,21 +351,14 @@ pub(crate) trait HasherInterface {
         path: Option<&MerklePath>,
         index: Felt,
         on_err: impl FnOnce() -> OperationError,
-    ) -> Result<Felt, OperationError>;
+    ) -> Result<(), OperationError>;
 
     /// Verifies that the `claimed_old_root` is indeed the root of a Merkle tree containing
     /// `old_value` at the specified `index`, and computes a new Merkle root after updating the node
     /// at `index` to `new_value`.
     ///
-    /// Returns the new root and the address of the computation, defined as the row index of the
-    /// Hasher chiplet trace at which the computation started.
-    ///
-    /// The Merkle path is guaranteed to be provided by [AdviceProviderInterface::get_merkle_path],
-    /// and thus an implementation might choose to return `None` from `get_merkle_path`, and ignore
-    /// it in this method.
-    ///
-    /// Additionally, the address is only needed for operation helpers in trace generation, and thus
-    /// an implementation might choose to return a default/invalid address if it is not needed.
+    /// During replay the core consumes the recorded new root and the hasher chiplet
+    /// checks both roots against the path.
     fn update_merkle_root(
         &mut self,
         claimed_old_root: Word,
@@ -387,5 +367,5 @@ pub(crate) trait HasherInterface {
         path: Option<&MerklePath>,
         index: Felt,
         on_err: impl FnOnce() -> OperationError,
-    ) -> Result<(Felt, Word), OperationError>;
+    ) -> Result<Word, OperationError>;
 }

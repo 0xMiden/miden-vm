@@ -79,13 +79,11 @@ impl HasherInterface for FastProcessor {
         path: Option<&MerklePath>,
         index: Felt,
         on_err: impl FnOnce() -> OperationError,
-    ) -> Result<Felt, OperationError> {
+    ) -> Result<(), OperationError> {
         let path = path.expect("fast processor expects a valid Merkle path");
-        match path.verify(index.as_canonical_u64(), value, &claimed_root) {
-            // Return a default value for the address, as it is not needed in trace generation.
-            Ok(_) => Ok(ZERO),
-            Err(_) => Err(on_err()),
-        }
+        path.verify(index.as_canonical_u64(), value, &claimed_root)
+            .map(|_| ())
+            .map_err(|_| on_err())
     }
 
     #[inline(always)]
@@ -97,7 +95,7 @@ impl HasherInterface for FastProcessor {
         path: Option<&MerklePath>,
         index: Felt,
         on_err: impl FnOnce() -> OperationError,
-    ) -> Result<(Felt, Word), OperationError> {
+    ) -> Result<Word, OperationError> {
         let path = path.expect("fast processor expects a valid Merkle path");
 
         // Verify the old value against the claimed old root.
@@ -105,11 +103,7 @@ impl HasherInterface for FastProcessor {
             return Err(on_err());
         };
 
-        // Compute the new root.
-        let new_root =
-            path.compute_root(index.as_canonical_u64(), new_value).map_err(|_| on_err())?;
-
-        Ok((ZERO, new_root))
+        path.compute_root(index.as_canonical_u64(), new_value).map_err(|_| on_err())
     }
 }
 

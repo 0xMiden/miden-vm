@@ -28,8 +28,8 @@ use super::{
     trace_state::{
         AdviceReplay, CoreTraceFragmentContext, CoreTraceState, DecoderState,
         ExecutionContextReplay, ExecutionContextSystemInfo, ExecutionReplay, HasherController,
-        HasherRequestReplay, HasherResponseReplay, KernelReplay, MastForestResolutionReplay,
-        MemoryReadsReplay, StackOverflowReplay, StackState, SystemState,
+        KernelReplay, MastForestResolutionReplay, MemoryReadsReplay, StackOverflowReplay,
+        StackState, SystemState,
     },
 };
 use crate::{
@@ -75,7 +75,7 @@ pub(crate) struct TraceReplay {
     /// <https://github.com/0xMiden/miden-vm/issues/3303>.
     pub(crate) mast_forest_store: Vec<Arc<SparseMastForest>>,
 
-    pub(crate) hasher_for_chiplet: HasherRequestReplay,
+    pub(crate) merkle_paths: Vec<MerklePath>,
     pub(crate) kernel_replay: KernelReplay,
 
     /// The number of rows per core trace fragment, except for the last fragment which may be
@@ -94,7 +94,7 @@ impl Serializable for TraceReplay {
             forest.write_into(target);
         }
         self.core_trace_contexts.write_into(target);
-        self.hasher_for_chiplet.write_into(target);
+        self.merkle_paths.write_into(target);
         self.kernel_replay.write_into(target);
         self.fragment_size.write_into(target);
         self.max_stack_depth.write_into(target);
@@ -120,7 +120,7 @@ impl Deserializable for TraceReplay {
         let context = Self {
             mast_forest_store,
             core_trace_contexts: Vec::<CoreTraceFragmentContext>::read_from(source)?,
-            hasher_for_chiplet: HasherRequestReplay::read_from(source)?,
+            merkle_paths: Vec::read_from(source)?,
             kernel_replay: KernelReplay::read_from(source)?,
             fragment_size: usize::read_from(source)?,
             max_stack_depth: usize::read_from(source)?,
@@ -237,14 +237,14 @@ pub struct ExecutionTracer {
     execution_context_replay: ExecutionContextReplay,
 
     controller: HasherController,
-    hasher_responses: HasherResponseReplay,
+    merkle_update_roots: VecDeque<Word>,
     aead_xof_count: usize,
     memory_reads: MemoryReadsReplay,
     advice: AdviceReplay,
     external: MastForestResolutionReplay,
 
     kernel: KernelReplay,
-    hasher_for_chiplet: HasherRequestReplay,
+    merkle_paths: Vec<MerklePath>,
     // Live sizing and limits only. Core replay rediscovers the invocations.
     memory_rows: u64,
     bitwise_rows: u64,
@@ -295,12 +295,12 @@ impl ExecutionTracer {
             block_stack_replay: VecDeque::new(),
             execution_context_replay: ExecutionContextReplay::default(),
             controller: HasherController::default(),
-            hasher_responses: HasherResponseReplay::default(),
+            merkle_update_roots: VecDeque::default(),
             aead_xof_count: 0,
             memory_reads: MemoryReadsReplay::default(),
             advice: AdviceReplay::default(),
             kernel: KernelReplay::default(),
-            hasher_for_chiplet: HasherRequestReplay::default(),
+            merkle_paths: Vec::default(),
             memory_rows: 0,
             bitwise_rows: 0,
             ace_budget: AceRowBudget::default(),
@@ -454,7 +454,7 @@ impl ExecutionTracer {
             core_trace_contexts: self.fragment_contexts,
             mast_forest_store,
             kernel_replay: self.kernel,
-            hasher_for_chiplet: self.hasher_for_chiplet,
+            merkle_paths: self.merkle_paths,
             fragment_size: self.fragment_size,
             max_stack_depth: self.max_stack_depth,
         }
@@ -625,7 +625,7 @@ impl ExecutionTracer {
             let trace_state = CoreTraceFragmentContext {
                 state: snapshot.state,
                 replay: ExecutionReplay {
-                    hasher: core::mem::take(&mut self.hasher_responses),
+                    merkle_update_roots: core::mem::take(&mut self.merkle_update_roots),
                     controller_rows: snapshot.controller_rows,
                     memory_reads: memory_reads_replay,
                     advice: advice_replay,
@@ -829,40 +829,21 @@ impl Tracer for ExecutionTracer {
     }
 
     #[inline(always)]
-    fn record_hasher_build_merkle_root(
+    fn record_merkle_path(
         &mut self,
-        node: Word,
-        path: Option<&MerklePath>,
+        path: Option<MerklePath>,
         depth: Felt,
-        index: Felt,
-        output_root: Word,
-    ) {
-        let path = path.expect("execution tracer expects a valid Merkle path");
-        let addr = self.controller.reserve(depth.as_canonical_u64());
-        self.hasher_responses.record_build_merkle_root(addr, output_root);
-        self.hasher_for_chiplet.record_build_merkle_root(node, path.clone(), index);
-    }
-
-    #[inline(always)]
-    fn record_hasher_update_merkle_root(
-        &mut self,
-        old_value: Word,
-        new_value: Word,
-        path: Option<&MerklePath>,
-        depth: Felt,
-        index: Felt,
-        old_root: Word,
-        new_root: Word,
-    ) {
-        let path = path.expect("execution tracer expects a valid Merkle path");
-        let addr = self.controller.reserve(2 * depth.as_canonical_u64());
-        self.hasher_responses.record_update_merkle_root(addr, old_root, new_root);
-        self.hasher_for_chiplet.record_update_merkle_root(
-            old_value,
-            new_value,
-            path.clone(),
-            index,
-        );
+        _: Felt,
+        _: Word,
+        _: Word,
+        update: Option<(Word, Word)>,
+    ) -> Felt {
+        self.merkle_paths
+            .push(path.expect("execution tracer expects a valid Merkle path"));
+        if let Some((_, new_root)) = update {
+            self.merkle_update_roots.push_back(new_root);
+        }
+        self.controller.reserve_merkle_path(depth, update.is_some())
     }
 
     #[inline(always)]
@@ -980,7 +961,7 @@ mod serialization_tests {
         TraceReplay {
             mast_forest_store: Vec::new(),
             core_trace_contexts: Vec::new(),
-            hasher_for_chiplet: HasherRequestReplay::default(),
+            merkle_paths: Vec::default(),
             kernel_replay: KernelReplay::default(),
             fragment_size,
             max_stack_depth,
@@ -1022,7 +1003,7 @@ mod serialization_tests {
                 continuation: ContinuationStack::default(),
                 initial_mast_forest_id: MastForestId::from(0u32),
             }],
-            hasher_for_chiplet: HasherRequestReplay::default(),
+            merkle_paths: Vec::default(),
             kernel_replay: KernelReplay::default(),
             fragment_size: 1,
             max_stack_depth: MIN_STACK_DEPTH,

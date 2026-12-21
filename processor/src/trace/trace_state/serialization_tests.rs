@@ -62,9 +62,7 @@ fn execution_replay_round_trip_preserves_replay_order() {
         Word::from([Felt::from_u32(6), ZERO, ZERO, ZERO]),
         Word::default(),
     ]);
-    replay
-        .hasher
-        .record_build_merkle_root(Felt::from_u32(40), Word::from([Felt::from_u32(41); 4]));
+    replay.merkle_update_roots.push_back(Word::from([Felt::from_u32(41); 4]));
     replay.controller_rows = 50;
     replay
         .mast_forest_resolution
@@ -97,8 +95,8 @@ fn execution_replay_round_trip_preserves_replay_order() {
         [Word::from([Felt::from_u32(6), ZERO, ZERO, ZERO]), Word::default()]
     );
     assert_eq!(
-        restored.hasher.replay_build_merkle_root().unwrap(),
-        (Felt::from_u32(40), Word::from([Felt::from_u32(41); 4]))
+        restored.merkle_update_roots.pop_front(),
+        Some(Word::from([Felt::from_u32(41); 4]))
     );
     assert_eq!(restored.controller_rows, 50);
     assert_eq!(

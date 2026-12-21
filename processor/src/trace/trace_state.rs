@@ -1,4 +1,4 @@
-use alloc::{collections::VecDeque, vec::Vec};
+use alloc::collections::VecDeque;
 
 use miden_air_definitions::vm::trace::{RowIndex, chiplets::hasher::CONTROLLER_ROWS_PER_HASHER_OP};
 use miden_core::{
@@ -18,7 +18,7 @@ use crate::{
     advice::AdviceError,
     continuation_stack::ContinuationStack,
     errors::OperationError,
-    processor::{AdviceProviderInterface, HasherInterface, Processor, SystemInterface},
+    processor::{AdviceProviderInterface, Processor, SystemInterface},
 };
 
 mod serde;
@@ -324,7 +324,8 @@ pub struct ExecutionReplay {
     pub stack_overflow: StackOverflowReplay,
     pub memory_reads: MemoryReadsReplay,
     pub advice: AdviceReplay,
-    pub hasher: HasherResponseReplay,
+    /// Only MRUPDATE changes the stack. The hasher chiplet verifies these roots later.
+    pub merkle_update_roots: VecDeque<Word>,
     /// Controller rows consumed before the first clock of this fragment.
     pub controller_rows: u64,
     pub mast_forest_resolution: MastForestResolutionReplay,
@@ -561,7 +562,6 @@ impl AdviceProviderInterface for AdviceReplay {
         self.replay_pop_stack_dword().map_err(|_| AdviceError::StackReadFailed)
     }
 
-    /// Returns an empty Merkle path, as Merkle paths are ignored in parallel trace generation.
     fn get_merkle_path(
         &self,
         _root: Word,
@@ -571,7 +571,6 @@ impl AdviceProviderInterface for AdviceReplay {
         Ok(None)
     }
 
-    /// Returns an empty Merkle path and root, as they are ignored in parallel trace generation.
     fn update_merkle_node(
         &mut self,
         _root: Word,
@@ -633,141 +632,10 @@ impl HasherController {
         self.rows += count * CONTROLLER_ROWS_PER_HASHER_OP as u64;
         addr
     }
-}
 
-// HASHER RESPONSE REPLAY
-// ================================================================================================
-
-/// Merkle responses needed by core replay. Standalone compressions are recomputed from
-/// the stack and the deferred root in each fragment.
-#[derive(Debug, Default, PartialEq, Eq)]
-#[cfg_attr(
-    all(feature = "arbitrary", test),
-    miden_test_serialization_macros::serialization_test
-)]
-pub struct HasherResponseReplay {
-    /// Recorded hasher operations from Merkle path verification operations.
-    ///
-    /// Each entry contains (address, computed_root)
-    build_merkle_root_operations: VecDeque<(Felt, Word)>,
-
-    /// Recorded hasher operations from Merkle root update operations.
-    ///
-    /// Each entry contains (address, old_root, new_root)
-    mrupdate_operations: VecDeque<(Felt, Word, Word)>,
-}
-
-impl HasherResponseReplay {
-    // MUTATIONS (populated by the fast processor)
-    // --------------------------------------------------------------------------------------------
-
-    /// Records a Merkle path verification with its address and computed root
-    pub fn record_build_merkle_root(&mut self, addr: Felt, computed_root: Word) {
-        self.build_merkle_root_operations.push_back((addr, computed_root));
-    }
-
-    /// Records a Merkle root update with its address, old root, and new root
-    pub fn record_update_merkle_root(&mut self, addr: Felt, old_root: Word, new_root: Word) {
-        self.mrupdate_operations.push_back((addr, old_root, new_root));
-    }
-
-    // ACCESSORS (used by parallel trace generators)
-    // --------------------------------------------------------------------------------------------
-
-    /// Replays a Merkle path verification, returning the pre-recorded address and computed root
-    pub fn replay_build_merkle_root(&mut self) -> Result<(Felt, Word), OperationError> {
-        self.build_merkle_root_operations
-            .pop_front()
-            .ok_or(OperationError::Internal("no build merkle root operations recorded"))
-    }
-
-    /// Replays a Merkle root update, returning the pre-recorded address, old root, and new root
-    pub fn replay_update_merkle_root(&mut self) -> Result<(Felt, Word, Word), OperationError> {
-        self.mrupdate_operations
-            .pop_front()
-            .ok_or(OperationError::Internal("no mrupdate operations recorded"))
-    }
-}
-
-impl HasherInterface for HasherResponseReplay {
-    fn verify_merkle_root(
-        &mut self,
-        claimed_root: Word,
-        _value: Word,
-        _path: Option<&MerklePath>,
-        _index: Felt,
-        on_err: impl FnOnce() -> OperationError,
-    ) -> Result<Felt, OperationError> {
-        let (addr, computed_root) = self.replay_build_merkle_root()?;
-        if claimed_root == computed_root {
-            Ok(addr)
-        } else {
-            // If the hasher doesn't compute the same root (using the same path),
-            // then it means that `node` is not the value currently in the tree at `index`
-            Err(on_err())
-        }
-    }
-
-    fn update_merkle_root(
-        &mut self,
-        claimed_old_root: Word,
-        _old_value: Word,
-        _new_value: Word,
-        _path: Option<&MerklePath>,
-        _index: Felt,
-        on_err: impl FnOnce() -> OperationError,
-    ) -> Result<(Felt, Word), OperationError> {
-        let (address, old_root, new_root) = self.replay_update_merkle_root()?;
-
-        if claimed_old_root == old_root {
-            Ok((address, new_root))
-        } else {
-            Err(on_err())
-        }
-    }
-}
-
-/// Enum representing the different hasher operations that can be recorded, along with their
-/// operands.
-#[derive(Debug, PartialEq, Eq)]
-#[cfg_attr(
-    all(feature = "arbitrary", test),
-    miden_test_serialization_macros::serialization_test
-)]
-pub enum HasherOp {
-    BuildMerkleRoot((Word, MerklePath, Felt)),
-    UpdateMerkleRoot((Word, Word, MerklePath, Felt)),
-}
-
-/// Merkle requests consumed in execution order by the hasher chiplet.
-#[derive(Debug, Default, PartialEq, Eq)]
-#[cfg_attr(
-    all(feature = "arbitrary", test),
-    miden_test_serialization_macros::serialization_test
-)]
-pub struct HasherRequestReplay {
-    ops: Vec<HasherOp>,
-}
-
-impl HasherRequestReplay {
-    pub(super) fn into_ops(self) -> Vec<HasherOp> {
-        self.ops
-    }
-
-    /// Records a `Hasher::build_merkle_root()` request.
-    pub fn record_build_merkle_root(&mut self, leaf: Word, path: MerklePath, index: Felt) {
-        self.ops.push(HasherOp::BuildMerkleRoot((leaf, path, index)));
-    }
-
-    /// Records a `Hasher::update_merkle_root()` request.
-    pub fn record_update_merkle_root(
-        &mut self,
-        old_value: Word,
-        new_value: Word,
-        path: MerklePath,
-        index: Felt,
-    ) {
-        self.ops.push(HasherOp::UpdateMerkleRoot((old_value, new_value, path, index)));
+    /// MPVERIFY walks one path. MRUPDATE walks the same path for the old and new values.
+    pub fn reserve_merkle_path(&mut self, depth: Felt, update: bool) -> Felt {
+        self.reserve(depth.as_canonical_u64() * if update { 2 } else { 1 })
     }
 }
 
@@ -1060,22 +928,20 @@ mod arbitrary {
     }
 }
 
-// ARBITRARY EXTENSIONS (proptest) — replay types with private fields / hasher state
+// ARBITRARY EXTENSIONS (proptest) — replay types with private fields
 // ================================================================================================
 
 #[cfg(any(test, feature = "arbitrary"))]
 mod arbitrary_replays {
     use miden_core::{
         Felt, Word,
-        crypto::merkle::MerklePath,
         mast::{MastForestId, MastNodeId},
     };
     use proptest::prelude::*;
 
     use super::{
         AdviceReplay, CoreTraceFragmentContext, CoreTraceState, ExecutionContextReplay,
-        ExecutionReplay, HasherOp, HasherRequestReplay, HasherResponseReplay,
-        MastForestResolutionReplay, MemoryReadsReplay, StackOverflowReplay,
+        ExecutionReplay, MastForestResolutionReplay, MemoryReadsReplay, StackOverflowReplay,
     };
     impl Arbitrary for StackOverflowReplay {
         type Parameters = ();
@@ -1096,59 +962,6 @@ mod arbitrary_replays {
                     }
                     replay
                 })
-                .boxed()
-        }
-    }
-
-    impl Arbitrary for HasherOp {
-        type Parameters = ();
-        type Strategy = BoxedStrategy<Self>;
-
-        fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-            prop_oneof![
-                (any::<Word>(), any::<MerklePath>(), any::<Felt>())
-                    .prop_map(|(leaf, path, index)| Self::BuildMerkleRoot((leaf, path, index)))
-                    .boxed(),
-                (any::<Word>(), any::<Word>(), any::<MerklePath>(), any::<Felt>())
-                    .prop_map(|(old_root, new_root, path, index)| {
-                        Self::UpdateMerkleRoot((old_root, new_root, path, index))
-                    })
-                    .boxed(),
-            ]
-            .boxed()
-        }
-    }
-
-    impl Arbitrary for HasherResponseReplay {
-        type Parameters = ();
-        type Strategy = BoxedStrategy<Self>;
-
-        fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-            (
-                proptest::collection::vec((any::<Felt>(), any::<Word>()), 0..=4),
-                proptest::collection::vec((any::<Felt>(), any::<Word>(), any::<Word>()), 0..=4),
-            )
-                .prop_map(|(merkle_roots, mrupdates)| {
-                    let mut replay = Self::default();
-                    for (addr, computed_root) in merkle_roots {
-                        replay.record_build_merkle_root(addr, computed_root);
-                    }
-                    for (addr, old_root, new_root) in mrupdates {
-                        replay.record_update_merkle_root(addr, old_root, new_root);
-                    }
-                    replay
-                })
-                .boxed()
-        }
-    }
-
-    impl Arbitrary for HasherRequestReplay {
-        type Parameters = ();
-        type Strategy = BoxedStrategy<Self>;
-
-        fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-            proptest::collection::vec(any::<HasherOp>(), 0..=4)
-                .prop_map(|ops| Self { ops })
                 .boxed()
         }
     }
@@ -1182,7 +995,7 @@ mod arbitrary_replays {
                 any::<StackOverflowReplay>(),
                 any::<MemoryReadsReplay>(),
                 any::<AdviceReplay>(),
-                any::<HasherResponseReplay>(),
+                proptest::collection::vec_deque(any::<Word>(), 0..=4),
                 any::<u64>(),
                 any::<MastForestResolutionReplay>(),
             )
@@ -1193,7 +1006,7 @@ mod arbitrary_replays {
                         stack_overflow,
                         memory_reads,
                         advice,
-                        hasher,
+                        merkle_update_roots,
                         controller_rows,
                         mast_forest_resolution,
                     )| {
@@ -1203,7 +1016,7 @@ mod arbitrary_replays {
                             stack_overflow,
                             memory_reads,
                             advice,
-                            hasher,
+                            merkle_update_roots,
                             controller_rows,
                             mast_forest_resolution,
                         }

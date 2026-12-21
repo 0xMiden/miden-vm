@@ -1,9 +1,10 @@
-use alloc::{boxed::Box, sync::Arc, vec::Vec};
+use alloc::{boxed::Box, collections::VecDeque, sync::Arc, vec::Vec};
 use core::ops::ControlFlow;
 
 use miden_air_definitions::vm::trace::RowIndex;
 use miden_core::{
     Felt, WORD_SIZE, Word, ZERO,
+    crypto::merkle::MerklePath,
     deferred::{DeferredError, Digest, PrecompileError, TRUE_DIGEST},
     field::PrimeField64,
     mast::SparseMastForest,
@@ -13,8 +14,8 @@ use miden_core::{
 use miden_mast_package::debug_info::DebugSourceNodeId;
 
 use super::super::trace_state::{
-    AdviceReplay, ExecutionContextReplay, HasherResponseReplay, MastForestResolutionReplay,
-    MemoryReadsReplay, StackOverflowReplay, StackState, SystemState,
+    AdviceReplay, ExecutionContextReplay, MastForestResolutionReplay, MemoryReadsReplay,
+    StackOverflowReplay, StackState, SystemState,
 };
 use crate::{
     AceError, BreakReason, ContextId, Continuation, MemoryError, ProcessorError, Stopper,
@@ -25,7 +26,7 @@ use crate::{
         finish_load_mast_forest_from_dyn_start, finish_load_mast_forest_from_external,
     },
     host::default::NoopHost,
-    processor::{MemoryInterface, Processor, StackInterface, SystemInterface},
+    processor::{HasherInterface, MemoryInterface, Processor, StackInterface, SystemInterface},
     trace::{
         TraceGenerationError,
         chiplets::{AeadStreamInvocation, CircuitInvocation},
@@ -57,7 +58,7 @@ pub(crate) struct ReplayProcessor {
     pub advice_replay: AdviceReplay,
     pub(super) memory_reads_replay: MemoryReadsReplay,
     pub(super) memory_accesses: Vec<MemoryAccess>,
-    pub hasher_response_replay: HasherResponseReplay,
+    pub merkle_update_roots: VecDeque<Word>,
     pub mast_forest_resolution_replay: MastForestResolutionReplay,
 
     /// Per-fragment view of the trace replay's `mast_forest_store`. Used to resolve `usize`
@@ -86,7 +87,7 @@ impl ReplayProcessor {
         execution_context_replay: ExecutionContextReplay,
         advice_replay: AdviceReplay,
         memory_reads_replay: MemoryReadsReplay,
-        hasher_response_replay: HasherResponseReplay,
+        merkle_update_roots: VecDeque<Word>,
         mast_forest_resolution_replay: MastForestResolutionReplay,
         mast_forest_store: Vec<Arc<SparseMastForest>>,
         max_stack_depth: usize,
@@ -102,7 +103,7 @@ impl ReplayProcessor {
             advice_replay,
             memory_reads_replay,
             memory_accesses: Vec::new(),
-            hasher_response_replay,
+            merkle_update_roots,
             mast_forest_resolution_replay,
             mast_forest_store,
             max_stack_depth,
@@ -499,12 +500,40 @@ impl MemoryInterface for ReplayProcessor {
     }
 }
 
+// The ordered hasher pass checks the paths and roots while emitting their trace rows.
+impl HasherInterface for ReplayProcessor {
+    fn verify_merkle_root(
+        &mut self,
+        _: Word,
+        _: Word,
+        _: Option<&MerklePath>,
+        _: Felt,
+        _: impl FnOnce() -> OperationError,
+    ) -> Result<(), OperationError> {
+        Ok(())
+    }
+
+    fn update_merkle_root(
+        &mut self,
+        _: Word,
+        _: Word,
+        _: Word,
+        _: Option<&MerklePath>,
+        _: Felt,
+        _: impl FnOnce() -> OperationError,
+    ) -> Result<Word, OperationError> {
+        self.merkle_update_roots
+            .pop_front()
+            .ok_or(OperationError::Internal("missing Merkle update root"))
+    }
+}
+
 impl Processor for ReplayProcessor {
     type System = Self;
     type Stack = Self;
     type AdviceProvider = AdviceReplay;
     type Memory = Self;
-    type Hasher = HasherResponseReplay;
+    type Hasher = Self;
 
     fn stack(&self) -> &Self::Stack {
         self
@@ -535,7 +564,7 @@ impl Processor for ReplayProcessor {
     }
 
     fn hasher(&mut self) -> &mut Self::Hasher {
-        &mut self.hasher_response_replay
+        self
     }
 
     fn eval_circuit(&mut self, invocation: CircuitInvocation) -> Result<(), AceError> {
@@ -577,8 +606,8 @@ impl Stopper for ReplayStopper {
 mod tests {
     use super::*;
     use crate::trace::trace_state::{
-        AdviceReplay, ExecutionContextReplay, HasherResponseReplay, MastForestResolutionReplay,
-        MemoryReadsReplay, StackOverflowReplay, StackState, SystemState,
+        AdviceReplay, ExecutionContextReplay, MastForestResolutionReplay, MemoryReadsReplay,
+        StackOverflowReplay, StackState, SystemState,
     };
 
     fn build_replay_processor() -> ReplayProcessor {
@@ -597,7 +626,7 @@ mod tests {
             ExecutionContextReplay::default(),
             AdviceReplay::default(),
             MemoryReadsReplay::default(),
-            HasherResponseReplay::default(),
+            VecDeque::new(),
             MastForestResolutionReplay::default(),
             Vec::new(),
             MIN_STACK_DEPTH,

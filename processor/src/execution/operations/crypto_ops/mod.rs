@@ -150,10 +150,7 @@ pub(super) fn op_mpverify<P: Processor, T: Tracer>(
     let path = processor.advice_provider().get_merkle_path(root, depth, index)?;
     validate_merkle_path_length(path.as_ref(), depth)?;
 
-    tracer.record_hasher_build_merkle_root(node, path.as_ref(), depth, index, root);
-
-    // verify the path
-    let addr = processor.hasher().verify_merkle_root(root, node, path.as_ref(), index, || {
+    processor.hasher().verify_merkle_root(root, node, path.as_ref(), index, || {
         // If the hasher doesn't compute the same root (using the same path),
         // then it means that `node` is not the value currently in the tree at `index`
         OperationError::MerklePathVerificationFailed {
@@ -167,6 +164,7 @@ pub(super) fn op_mpverify<P: Processor, T: Tracer>(
         }
     })?;
 
+    let addr = tracer.record_merkle_path(path, depth, index, node, root, None);
     Ok(OperationHelperRegisters::MerklePath { addr, index })
 }
 
@@ -230,7 +228,7 @@ pub(super) fn op_mrupdate<P: Processor, T: Tracer>(
 
     validate_merkle_path_length(path.as_ref(), depth)?;
 
-    let (addr, new_root) = processor.hasher().update_merkle_root(
+    let new_root = processor.hasher().update_merkle_root(
         claimed_old_root,
         old_value,
         new_value,
@@ -246,14 +244,13 @@ pub(super) fn op_mrupdate<P: Processor, T: Tracer>(
             }),
         },
     )?;
-    tracer.record_hasher_update_merkle_root(
-        old_value,
-        new_value,
-        path.as_ref(),
+    let addr = tracer.record_merkle_path(
+        path,
         depth,
         index,
+        old_value,
         claimed_old_root,
-        new_root,
+        Some((new_value, new_root)),
     );
 
     // Replace the old node value with computed new root.

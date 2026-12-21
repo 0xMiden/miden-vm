@@ -1358,44 +1358,60 @@ fn test_build_trace_returns_err_on_inconsistent_continuation(
     );
 }
 
-fn replayed_merkle_path_op(update: bool, depth: usize, index: u64) -> HasherOp {
-    let path = MerklePath::new(alloc::vec![Word::default(); depth]);
-    let index = Felt::new_unchecked(index);
-    if update {
-        HasherOp::UpdateMerkleRoot((Word::default(), Word::default(), path, index))
-    } else {
-        HasherOp::BuildMerkleRoot((Word::default(), path, index))
+#[rstest]
+#[case::empty(0, 0, 0, "replayed Merkle path is empty")]
+#[case::index_exceeds_depth(3, 3, 8, "replayed Merkle path index exceeds the path depth")]
+#[case::wrong_depth(2, 3, 0, "Merkle path depth mismatch")]
+fn rejects_invalid_merkle_path(
+    #[case] len: usize,
+    #[case] depth: u32,
+    #[case] index: u32,
+    #[case] expected: &str,
+) {
+    let path = MerklePath::new(alloc::vec![Word::default(); len]);
+    for update in [None, Some((Word::default(), Word::default()))] {
+        let op = ReplayedHash::Merkle {
+            depth: Felt::from_u32(depth),
+            index: Felt::from_u32(index),
+            value: Word::default(),
+            root: Word::default(),
+            update,
+        };
+        assert!(matches!(
+            build_hasher_chiplet([path.clone()], [op], usize::MAX, usize::MAX),
+            Err(TraceGenerationError::InvalidReplay(reason)) if reason == expected
+        ));
     }
 }
 
-/// Merkle path requests in the hasher replay come from a deserialized witness, so an empty path
-/// or an index that does not fit in the path's depth must make the hasher chiplet builder return
-/// an error instead of panicking.
-#[rstest]
-#[case::build_root_empty_path(false, 0, 0)]
-#[case::build_root_index_exceeds_depth(false, 3, 8)]
-#[case::update_root_empty_path(true, 0, 0)]
-#[case::update_root_index_exceeds_depth(true, 3, 8)]
-fn test_build_hasher_chiplet_rejects_invalid_replayed_merkle_path(
-    #[case] update: bool,
-    #[case] depth: usize,
-    #[case] index: u64,
-) {
-    let op = replayed_merkle_path_op(update, depth, index);
-    let err = build_hasher_chiplet([op], [ReplayedHash::Merkle], usize::MAX, usize::MAX).err();
-    assert!(
-        matches!(err, Some(TraceGenerationError::InvalidReplay(_))),
-        "expected TraceGenerationError::InvalidReplay, got: {err:?}"
-    );
-}
-
-/// The largest index that fits in the path's depth is still accepted.
-#[rstest]
-#[case::build_root(false)]
-#[case::update_root(true)]
-fn test_build_hasher_chiplet_accepts_replayed_merkle_path_at_max_index(#[case] update: bool) {
-    let op = replayed_merkle_path_op(update, 3, 7);
-    assert!(build_hasher_chiplet([op], [ReplayedHash::Merkle], usize::MAX, usize::MAX).is_ok());
+#[test]
+fn checks_merkle_roots_at_max_index() {
+    let path = MerklePath::new(alloc::vec![Word::default(); 3]);
+    let value = Word::default();
+    let new_value = Word::from([ONE; 4]);
+    let root = path.compute_root(7, value).unwrap();
+    let new_root = path.compute_root(7, new_value).unwrap();
+    let build = |root, update| {
+        let op = ReplayedHash::Merkle {
+            depth: Felt::from_u32(3),
+            index: Felt::from_u32(7),
+            value,
+            root,
+            update,
+        };
+        build_hasher_chiplet([path.clone()], [op], usize::MAX, usize::MAX)
+    };
+    for update in [None, Some((new_value, new_root))] {
+        assert!(build(root, update).is_ok());
+        assert!(matches!(
+            build(new_root, update),
+            Err(TraceGenerationError::InvalidReplay("Merkle root mismatch"))
+        ));
+    }
+    assert!(matches!(
+        build(root, Some((new_value, root))),
+        Err(TraceGenerationError::InvalidReplay("Merkle root mismatch"))
+    ));
 }
 
 /// Verifies that `build_trace` returns `TraceGenerationError::InvalidReplay` when

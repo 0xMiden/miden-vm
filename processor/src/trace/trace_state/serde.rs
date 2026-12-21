@@ -2,7 +2,7 @@
 //!
 //! This module implements the trusted wire format for the replay state captured in
 //! [`TraceReplay`](super::TraceReplay): core trace fragment contexts, memory,
-//! and hasher replays. Sparse MAST node and digest maps are accepted as trusted
+//! and Merkle update roots. Sparse MAST node and digest maps are accepted as trusted
 //! replay data and are not checked against a source `MastForest` commitment on read; see
 //! <https://github.com/0xMiden/miden-vm/issues/3303>.
 
@@ -217,79 +217,6 @@ impl Deserializable for KernelReplay {
     }
 }
 
-impl Serializable for HasherResponseReplay {
-    fn write_into<W: ByteWriter>(&self, target: &mut W) {
-        self.build_merkle_root_operations.write_into(target);
-        self.mrupdate_operations.write_into(target);
-    }
-}
-
-impl Deserializable for HasherResponseReplay {
-    fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
-        Ok(Self {
-            build_merkle_root_operations: VecDeque::read_from(source)?,
-            mrupdate_operations: VecDeque::read_from(source)?,
-        })
-    }
-}
-
-impl Serializable for HasherOp {
-    fn write_into<W: ByteWriter>(&self, target: &mut W) {
-        match self {
-            Self::BuildMerkleRoot((leaf, path, index)) => {
-                3u8.write_into(target);
-                leaf.write_into(target);
-                path.write_into(target);
-                index.write_into(target);
-            },
-            Self::UpdateMerkleRoot((old_value, new_value, path, index)) => {
-                4u8.write_into(target);
-                old_value.write_into(target);
-                new_value.write_into(target);
-                path.write_into(target);
-                index.write_into(target);
-            },
-        }
-    }
-}
-
-impl Deserializable for HasherOp {
-    fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
-        match u8::read_from(source)? {
-            3 => Ok(Self::BuildMerkleRoot((
-                Word::read_from(source)?,
-                MerklePath::read_from(source)?,
-                Felt::read_from(source)?,
-            ))),
-            4 => Ok(Self::UpdateMerkleRoot((
-                Word::read_from(source)?,
-                Word::read_from(source)?,
-                MerklePath::read_from(source)?,
-                Felt::read_from(source)?,
-            ))),
-            tag => Err(DeserializationError::InvalidValue(format!(
-                "invalid hasher replay op tag {tag}"
-            ))),
-        }
-    }
-
-    fn min_serialized_size() -> usize {
-        u8::min_serialized_size() + Word::min_serialized_size() + Felt::min_serialized_size() + 1 // path length prefix
-    }
-}
-
-impl Serializable for HasherRequestReplay {
-    fn write_into<W: ByteWriter>(&self, target: &mut W) {
-        self.ops.write_into(target);
-    }
-}
-
-impl Deserializable for HasherRequestReplay {
-    fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
-        Ok(Self { ops: Vec::read_from(source)? })
-    }
-}
-
 impl Serializable for StackOverflowReplay {
     fn write_into<W: ByteWriter>(&self, target: &mut W) {
         self.overflow_values.write_into(target);
@@ -313,7 +240,7 @@ impl Serializable for ExecutionReplay {
         self.stack_overflow.write_into(target);
         self.memory_reads.write_into(target);
         self.advice.write_into(target);
-        self.hasher.write_into(target);
+        self.merkle_update_roots.write_into(target);
         self.controller_rows.write_into(target);
         self.mast_forest_resolution.write_into(target);
     }
@@ -327,7 +254,7 @@ impl Deserializable for ExecutionReplay {
             stack_overflow: StackOverflowReplay::read_from(source)?,
             memory_reads: MemoryReadsReplay::read_from(source)?,
             advice: AdviceReplay::read_from(source)?,
-            hasher: HasherResponseReplay::read_from(source)?,
+            merkle_update_roots: VecDeque::read_from(source)?,
             controller_rows: u64::read_from(source)?,
             mast_forest_resolution: MastForestResolutionReplay::read_from(source)?,
         })
