@@ -252,8 +252,11 @@ fn truncate() -> Result<()> {
 
     // If we truncate to a version that is not known, the newest relevant version should be
     // retained.
+    let pinned = history.clone();
     assert_eq!(history.truncate(16), 1);
-    assert_eq!(history.num_versions(), 2);
+    assert_eq!(history.roots().collect::<Vec<_>>(), [root_4, root_3]);
+    assert_eq!(history.get_view_at(16)?.delta.root, root_3);
+    assert_eq!(pinned.roots().collect::<Vec<_>>(), [root_4, root_3, root_2]);
 
     // If we truncate to a version beyond the newest known, only that should be retained.
     assert_eq!(history.truncate(25), 1);

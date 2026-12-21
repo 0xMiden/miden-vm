@@ -334,7 +334,12 @@ impl History {
 
         if truncate_ix > 0 {
             let deltas = self.deltas.as_mut().expect("a nonempty prefix requires history");
-            Arc::make_mut(deltas).drain(..truncate_ix);
+            if let Some(owned) = Arc::get_mut(deltas) {
+                owned.drain(..truncate_ix);
+            } else {
+                // A reader still needs the old deque. Copy only the deltas the writer retains.
+                *deltas = Arc::new(deltas.range(truncate_ix..).cloned().collect());
+            }
         }
 
         truncate_ix
