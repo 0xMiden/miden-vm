@@ -962,13 +962,7 @@ fn replay_tracer_hook_failure_stops_at_original_error(#[case] failing_start: boo
             "stack depth is above minimum, but no corresponding overflow pop in the replay",
         )
     } else {
-        (
-            basic_block_program_small(),
-            DEFAULT_STACK,
-            4,
-            0,
-            "no node start parent address recorded",
-        )
+        (basic_block_program_small(), DEFAULT_STACK, 5, 1, "missing ancestor address")
     };
     let mut witness =
         record_vm_witness(&program, stack_inputs, fragment_size, &mut DefaultHost::default());
@@ -980,8 +974,7 @@ fn replay_tracer_hook_failure_stops_at_original_error(#[case] failing_start: boo
         fragment.replay.stack_overflow = Default::default();
         fragment.replay.memory_reads = Default::default();
     } else {
-        // The first JOIN's finalizer needs its recorded parent address. If replay continues,
-        // the PUSH in the following basic block exceeds the replay stack limit below.
+        // The fragment starts at the first basic block's END, which exposes an ancestor.
         fragment.replay.block_stack = Default::default();
     }
     let mut rows = Felt::zero_vec(fragment_size * CORE_STORAGE_WIDTH);

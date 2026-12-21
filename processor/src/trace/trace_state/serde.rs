@@ -110,24 +110,6 @@ impl Deserializable for CoreTraceFragmentContext {
     }
 }
 
-impl Serializable for NodeEndData {
-    fn write_into<W: ByteWriter>(&self, target: &mut W) {
-        self.ended_node_addr.write_into(target);
-        self.prev_addr.write_into(target);
-        self.prev_parent_addr.write_into(target);
-    }
-}
-
-impl Deserializable for NodeEndData {
-    fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
-        Ok(Self {
-            ended_node_addr: Felt::read_from(source)?,
-            prev_addr: Felt::read_from(source)?,
-            prev_parent_addr: Felt::read_from(source)?,
-        })
-    }
-}
-
 impl Serializable for ExecutionContextSystemInfo {
     fn write_into<W: ByteWriter>(&self, target: &mut W) {
         self.parent_ctx.write_into(target);
@@ -158,22 +140,6 @@ impl Deserializable for ExecutionContextReplay {
     fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
         Ok(Self {
             execution_contexts: VecDeque::read_from(source)?,
-        })
-    }
-}
-
-impl Serializable for BlockStackReplay {
-    fn write_into<W: ByteWriter>(&self, target: &mut W) {
-        self.node_start_parent_addr.write_into(target);
-        self.node_end.write_into(target);
-    }
-}
-
-impl Deserializable for BlockStackReplay {
-    fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
-        Ok(Self {
-            node_start_parent_addr: VecDeque::read_from(source)?,
-            node_end: VecDeque::read_from(source)?,
         })
     }
 }
@@ -308,10 +274,7 @@ impl Deserializable for HasherOp {
     }
 
     fn min_serialized_size() -> usize {
-        u8::min_serialized_size()
-            + Word::min_serialized_size()
-            + Felt::min_serialized_size()
-            + 1 // path length prefix
+        u8::min_serialized_size() + Word::min_serialized_size() + Felt::min_serialized_size() + 1 // path length prefix
     }
 }
 
@@ -359,7 +322,7 @@ impl Serializable for ExecutionReplay {
 impl Deserializable for ExecutionReplay {
     fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
         Ok(Self {
-            block_stack: BlockStackReplay::read_from(source)?,
+            block_stack: VecDeque::read_from(source)?,
             execution_context: ExecutionContextReplay::read_from(source)?,
             stack_overflow: StackOverflowReplay::read_from(source)?,
             memory_reads: MemoryReadsReplay::read_from(source)?,

@@ -1,4 +1,8 @@
-use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+    vec::Vec,
+};
 
 use miden_air_definitions::vm::trace::{
     RowIndex,
@@ -22,7 +26,7 @@ use super::{
     block_stack::{BlockInfo, BlockStack, ExecutionContextInfo},
     stack::OverflowTable,
     trace_state::{
-        AdviceReplay, BlockStackReplay, CoreTraceFragmentContext, CoreTraceState, DecoderState,
+        AdviceReplay, CoreTraceFragmentContext, CoreTraceState, DecoderState,
         ExecutionContextReplay, ExecutionContextSystemInfo, ExecutionReplay, HasherController,
         HasherRequestReplay, HasherResponseReplay, KernelReplay, MastForestResolutionReplay,
         MemoryReadsReplay, StackOverflowReplay, StackState, SystemState,
@@ -229,7 +233,7 @@ pub struct ExecutionTracer {
     overflow_replay: StackOverflowReplay,
 
     block_stack: BlockStack,
-    block_stack_replay: BlockStackReplay,
+    block_stack_replay: VecDeque<Felt>,
     execution_context_replay: ExecutionContextReplay,
 
     controller: HasherController,
@@ -288,7 +292,7 @@ impl ExecutionTracer {
             overflow_table: OverflowTable::default(),
             overflow_replay: StackOverflowReplay::default(),
             block_stack: BlockStack::default(),
-            block_stack_replay: BlockStackReplay::default(),
+            block_stack_replay: VecDeque::new(),
             execution_context_replay: ExecutionContextReplay::default(),
             controller: HasherController::default(),
             hasher_responses: HasherResponseReplay::default(),
@@ -575,21 +579,22 @@ impl ExecutionTracer {
         };
 
         let block_addr = self.controller.reserve(1);
-        let parent_addr = self.block_stack.push(block_addr, ctx_info);
-        self.block_stack_replay.record_node_start_parent_addr(parent_addr);
+        self.block_stack.push(block_addr, ctx_info);
     }
 
-    /// Records the block address for an END operation based on the block being popped.
+    /// Only inherited nodes need a witness entry. START reserves all of a block's controller
+    /// rows, so even after RESPAN its one-based address stays within that reservation.
     #[inline(always)]
     fn record_node_end(&mut self, block_info: &BlockInfo) {
-        let (prev_addr, prev_parent_addr) = if self.block_stack.is_empty() {
-            (ZERO, ZERO)
-        } else {
-            let prev_block = self.block_stack.peek();
-            (prev_block.addr, prev_block.parent_addr)
-        };
-        self.block_stack_replay
-            .record_node_end(block_info.addr, prev_addr, prev_parent_addr);
+        let snapshot = self.state_snapshot.as_ref().expect("fragment has started");
+        if block_info.addr.as_canonical_u64() <= snapshot.controller_rows {
+            let ancestor = if self.block_stack.is_empty() {
+                ZERO
+            } else {
+                self.block_stack.peek().parent_addr
+            };
+            self.block_stack_replay.push_back(ancestor);
+        }
     }
 
     /// Records the execution context system info for CALL/SYSCALL/DYNCALL operations.
@@ -744,8 +749,7 @@ impl Tracer for ExecutionTracer {
                 MastNode::Block(basic_block_node) => {
                     let block_addr =
                         self.controller.reserve(basic_block_node.num_op_batches() as u64);
-                    let parent_addr = self.block_stack.push(block_addr, None);
-                    self.block_stack_replay.record_node_start_parent_addr(parent_addr);
+                    self.block_stack.push(block_addr, None);
                 },
                 MastNode::External(_) => unreachable!(
                     "start_clock_cycle is guaranteed not to be called on external nodes"

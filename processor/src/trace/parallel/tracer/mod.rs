@@ -1,4 +1,4 @@
-use alloc::{sync::Arc, vec::Vec};
+use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
 
 use miden_air_definitions::vm::{
     StackCols, SystemCols,
@@ -17,7 +17,7 @@ use miden_core::{
 use super::{
     super::{
         block_stack::ExecutionContextInfo,
-        trace_state::{BlockStackReplay, DecoderState, HasherController, StackState, SystemState},
+        trace_state::{DecoderState, HasherController, StackState, SystemState},
         utils::{RowMajorTraceWriter, split_u32_into_u16},
     },
     core_trace_fragment::BasicBlockContext,
@@ -93,9 +93,8 @@ pub(crate) struct CoreTraceGenerationTracer<'a> {
     hashes: Vec<ReplayedHash>,
     bitwise: Bitwise,
     range_checks: Vec<u16>,
-    /// Replays block stack push/pop operations (parent address and block context) from the
-    /// initial execution.
-    block_stack_replay: BlockStackReplay,
+    /// Ancestor addresses below the two retained in the decoder state.
+    block_stack_replay: VecDeque<Felt>,
 
     /// Buffered stack trace column data from the current clock cycle. Written to the fragment on
     /// the *next* clock cycle (since stack columns are one row behind), and returned via
@@ -138,7 +137,7 @@ impl<'a> CoreTraceGenerationTracer<'a> {
         writer: RowMajorTraceWriter<'a, Felt>,
         decoder_state: DecoderState,
         controller_rows: u64,
-        block_stack_replay: BlockStackReplay,
+        block_stack_replay: VecDeque<Felt>,
         ace_budget: &'a AceRowBudget,
     ) -> Self {
         Self {
@@ -219,7 +218,7 @@ impl<'a> CoreTraceGenerationTracer<'a> {
             _ => 1,
         };
         self.decoder_state
-            .replay_node_start(self.controller.reserve(count), &mut self.block_stack_replay)?;
+            .replay_node_start(self.controller.reserve(count), &mut self.block_stack_replay);
 
         match node {
             MastNode::Block(basic_block_node) => {
@@ -841,7 +840,7 @@ mod tests {
             writer,
             DecoderState { current_addr: ZERO, parent_addr: ZERO },
             0,
-            BlockStackReplay::default(),
+            VecDeque::new(),
             &ace_budget,
         );
 

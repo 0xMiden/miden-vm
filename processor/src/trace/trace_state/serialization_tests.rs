@@ -39,10 +39,7 @@ fn stack_state_read_rejects_depth_below_minimum() {
 #[test]
 fn execution_replay_round_trip_preserves_replay_order() {
     let mut replay = ExecutionReplay::default();
-    replay.block_stack.record_node_start_parent_addr(Felt::from_u32(7));
-    replay
-        .block_stack
-        .record_node_end(Felt::from_u32(9), Felt::from_u32(8), Felt::from_u32(7));
+    replay.block_stack.push_back(Felt::from_u32(7));
     replay.execution_context.record_execution_context(ExecutionContextSystemInfo {
         parent_ctx: ContextId::from(3),
         parent_fn_hash: Word::from([ONE, ZERO, ZERO, ZERO]),
@@ -76,11 +73,7 @@ fn execution_replay_round_trip_preserves_replay_order() {
     let bytes = replay.to_bytes();
     let mut restored = ExecutionReplay::read_from_bytes(&bytes).unwrap();
 
-    assert_eq!(restored.block_stack.replay_node_start_parent_addr().unwrap(), Felt::from_u32(7));
-    let node_end = restored.block_stack.replay_node_end().unwrap();
-    assert_eq!(node_end.ended_node_addr, Felt::from_u32(9));
-    assert_eq!(node_end.prev_addr, Felt::from_u32(8));
-    assert_eq!(node_end.prev_parent_addr, Felt::from_u32(7));
+    assert_eq!(restored.block_stack.pop_front(), Some(Felt::from_u32(7)));
     let ctx = restored.execution_context.replay_execution_context().unwrap();
     assert_eq!(ctx.parent_ctx, ContextId::from(3));
     assert_eq!(ctx.parent_fn_hash, Word::from([ONE, ZERO, ZERO, ZERO]));

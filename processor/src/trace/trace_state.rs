@@ -143,34 +143,25 @@ pub struct DecoderState {
 }
 
 impl DecoderState {
-    /// This function is called when start executing a node (e.g. `JOIN`, `SPLIT`, etc). It emulates
-    /// pushing a new node onto the block stack, and updates the decoder state to point to the
-    /// current node in the block stack. Hence, the `current_addr` is set to the controller address
-    /// of the current node, and the `parent_addr` is set to the controller address of the parent
-    /// node (i.e. the node previously on top of the block stack).
-    pub fn replay_node_start(
-        &mut self,
-        block_addr: Felt,
-        block_stack_replay: &mut BlockStackReplay,
-    ) -> Result<(), ProcessorError> {
+    /// Save the displaced ancestor above any addresses inherited from earlier fragments.
+    pub fn replay_node_start(&mut self, block_addr: Felt, ancestors: &mut VecDeque<Felt>) {
+        ancestors.push_front(self.parent_addr);
+        self.parent_addr = self.current_addr;
         self.current_addr = block_addr;
-        self.parent_addr = block_stack_replay.replay_node_start_parent_addr()?;
-        Ok(())
     }
 
-    /// This function is called when we hit an `END` operation, signaling the end of execution for a
-    /// node. It updates the decoder state to point to the previous node in the block stack (which
-    /// could be renamed to "node stack"), and returns the address of the node that just ended.
+    /// Restore the parent and return the address of the node that just ended.
     pub fn replay_node_end(
         &mut self,
-        block_stack_replay: &mut BlockStackReplay,
+        ancestors: &mut VecDeque<Felt>,
     ) -> Result<Felt, ProcessorError> {
-        let node_end_data = block_stack_replay.replay_node_end()?;
-
-        self.current_addr = node_end_data.prev_addr;
-        self.parent_addr = node_end_data.prev_parent_addr;
-
-        Ok(node_end_data.ended_node_addr)
+        let ancestor = ancestors
+            .pop_front()
+            .ok_or(ProcessorError::Internal("missing ancestor address"))?;
+        let ended = self.current_addr;
+        self.current_addr = self.parent_addr;
+        self.parent_addr = ancestor;
+        Ok(ended)
     }
 }
 
@@ -319,7 +310,8 @@ impl StackState {
     miden_test_serialization_macros::serialization_test
 )]
 pub struct ExecutionReplay {
-    pub block_stack: BlockStackReplay,
+    /// Grandparent addresses exposed by ENDs of nodes started in earlier fragments.
+    pub block_stack: VecDeque<Felt>,
     pub execution_context: ExecutionContextReplay,
     pub stack_overflow: StackOverflowReplay,
     pub memory_reads: MemoryReadsReplay,
@@ -357,59 +349,6 @@ impl ExecutionContextReplay {
         self.execution_contexts
             .pop_front()
             .ok_or(OperationError::Internal("no execution context recorded"))
-    }
-}
-
-// BLOCK STACK REPLAY
-// ================================================================================================
-
-/// Replay data for the block stack.
-#[derive(Debug, Default, PartialEq, Eq)]
-#[cfg_attr(
-    all(feature = "arbitrary", test),
-    miden_test_serialization_macros::serialization_test
-)]
-pub struct BlockStackReplay {
-    /// The parent address, recorded when a new node is started (JOIN, SPLIT, etc).
-    node_start_parent_addr: VecDeque<Felt>,
-    /// The data needed to recover the state on an END operation.
-    node_end: VecDeque<NodeEndData>,
-}
-
-impl BlockStackReplay {
-    /// Records the node's parent address
-    pub fn record_node_start_parent_addr(&mut self, parent_addr: Felt) {
-        self.node_start_parent_addr.push_back(parent_addr);
-    }
-
-    /// Records the necessary data needed to properly recover the state on an END operation.
-    ///
-    /// See [NodeEndData] for more details.
-    pub fn record_node_end(
-        &mut self,
-        ended_node_addr: Felt,
-        prev_addr: Felt,
-        prev_parent_addr: Felt,
-    ) {
-        self.node_end.push_back(NodeEndData {
-            ended_node_addr,
-            prev_addr,
-            prev_parent_addr,
-        });
-    }
-
-    /// Replays the node's parent address
-    pub fn replay_node_start_parent_addr(&mut self) -> Result<Felt, ProcessorError> {
-        self.node_start_parent_addr
-            .pop_front()
-            .ok_or(ProcessorError::Internal("no node start parent address recorded"))
-    }
-
-    /// Replays the data needed to recover the state on an END operation.
-    pub fn replay_node_end(&mut self) -> Result<NodeEndData, ProcessorError> {
-        self.node_end
-            .pop_front()
-            .ok_or(ProcessorError::Internal("no node address and flags recorded"))
     }
 }
 
@@ -451,27 +390,6 @@ impl EndBlockFlags {
 
         [is_loop_body, is_loop, restores_caller_frame, ZERO].into()
     }
-}
-
-/// The data needed to fully recover the state on an END operation.
-///
-/// We record `ended_node_addr` in order to be able to properly populate the trace row for the
-/// node operation. Additionally, we record `prev_addr` and `prev_parent_addr` to allow emulating
-/// peeking into the block stack, which is needed when processing REPEAT or RESPAN nodes.
-#[derive(Debug, PartialEq, Eq)]
-#[cfg_attr(
-    all(feature = "arbitrary", test),
-    miden_test_serialization_macros::serialization_test
-)]
-pub struct NodeEndData {
-    /// the address of the node that is ending
-    pub ended_node_addr: Felt,
-    /// the address of the node sitting on top of the block stack after the END operation (or 0 if
-    /// the block stack is empty)
-    pub prev_addr: Felt,
-    /// the parent address of the node sitting on top of the block stack after the END operation
-    /// (or 0 if the block stack is empty)
-    pub prev_parent_addr: Felt,
 }
 
 /// Data required to recover the state of an execution context when restoring it during an END
@@ -991,9 +909,8 @@ mod arbitrary {
     use proptest::prelude::*;
 
     use super::{
-        AdviceReplay, BlockStackReplay, CoreTraceState, DecoderState, ExecutionContextReplay,
-        ExecutionContextSystemInfo, KernelReplay, MemoryReadsReplay, NodeEndData, StackState,
-        SystemState,
+        AdviceReplay, CoreTraceState, DecoderState, ExecutionContextReplay,
+        ExecutionContextSystemInfo, KernelReplay, MemoryReadsReplay, StackState, SystemState,
     };
     use crate::ContextId;
 
@@ -1045,21 +962,6 @@ mod arbitrary {
         }
     }
 
-    impl Arbitrary for NodeEndData {
-        type Parameters = ();
-        type Strategy = BoxedStrategy<Self>;
-
-        fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-            (any::<Felt>(), any::<Felt>(), any::<Felt>())
-                .prop_map(|(ended_node_addr, prev_addr, prev_parent_addr)| Self {
-                    ended_node_addr,
-                    prev_addr,
-                    prev_parent_addr,
-                })
-                .boxed()
-        }
-    }
-
     impl Arbitrary for ExecutionContextSystemInfo {
         type Parameters = ();
         type Strategy = BoxedStrategy<Self>;
@@ -1082,30 +984,6 @@ mod arbitrary {
                     let mut replay = Self::default();
                     for ctx_info in contexts {
                         replay.record_execution_context(ctx_info);
-                    }
-                    replay
-                })
-                .boxed()
-        }
-    }
-
-    impl Arbitrary for BlockStackReplay {
-        type Parameters = ();
-        type Strategy = BoxedStrategy<Self>;
-
-        fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-            // Populated through the public recording API (fields are private).
-            (
-                proptest::collection::vec(any::<Felt>(), 0..=4),
-                proptest::collection::vec((any::<Felt>(), any::<Felt>(), any::<Felt>()), 0..=4),
-            )
-                .prop_map(|(parent_addrs, node_ends)| {
-                    let mut replay = Self::default();
-                    for parent_addr in parent_addrs {
-                        replay.record_node_start_parent_addr(parent_addr);
-                    }
-                    for (ended_node_addr, prev_addr, prev_parent_addr) in node_ends {
-                        replay.record_node_end(ended_node_addr, prev_addr, prev_parent_addr);
                     }
                     replay
                 })
@@ -1197,9 +1075,9 @@ mod arbitrary_replays {
     use proptest::prelude::*;
 
     use super::{
-        AdviceReplay, BlockStackReplay, CoreTraceFragmentContext, CoreTraceState,
-        ExecutionContextReplay, ExecutionReplay, HasherOp, HasherRequestReplay,
-        HasherResponseReplay, MastForestResolutionReplay, MemoryReadsReplay, StackOverflowReplay,
+        AdviceReplay, CoreTraceFragmentContext, CoreTraceState, ExecutionContextReplay,
+        ExecutionReplay, HasherOp, HasherRequestReplay, HasherResponseReplay,
+        MastForestResolutionReplay, MemoryReadsReplay, StackOverflowReplay,
     };
     impl Arbitrary for StackOverflowReplay {
         type Parameters = ();
@@ -1301,7 +1179,7 @@ mod arbitrary_replays {
         fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
             // Composes eight already-covered replay parts; all fields are pub.
             (
-                any::<BlockStackReplay>(),
+                proptest::collection::vec_deque(any::<Felt>(), 0..=4),
                 any::<ExecutionContextReplay>(),
                 any::<StackOverflowReplay>(),
                 any::<MemoryReadsReplay>(),
