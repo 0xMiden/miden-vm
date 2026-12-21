@@ -27,7 +27,7 @@ use super::{
     execution_tracer::TraceReplay,
     trace_state::{
         CoreTraceFragmentContext, CoreTraceState, ExecutionReplay, HasherOp, HasherRequestReplay,
-        KernelReplay, RangeCheckerReplay,
+        KernelReplay,
     },
 };
 use crate::{
@@ -117,7 +117,6 @@ impl VmWitness {
         let TraceReplay {
             core_trace_contexts,
             mast_forest_store,
-            range_checker_replay,
             kernel_replay,
             hasher_for_chiplet,
             fragment_size,
@@ -153,6 +152,7 @@ impl VmWitness {
 
         let ReplayedCore {
             mut core_trace_data,
+            mut range_checker,
             bitwise,
             memory_accesses,
             ace_rows,
@@ -179,8 +179,9 @@ impl VmWitness {
 
         let eidos_compression_trace_len = chiplets.eidos_compression_trace_len();
         let eidos_compression_height = pad_to_trace_length(eidos_compression_trace_len);
-        let range_checker =
-            initialize_range_checker(range_checker_replay, &chiplets, eidos_compression_height);
+        chiplets.append_range_checks(&mut range_checker);
+        chiplets
+            .append_eidos_compression_range_checks(eidos_compression_height, &mut range_checker);
 
         let core_trace_len = core_trace_data.len() / CORE_STORAGE_WIDTH;
 
@@ -308,6 +309,7 @@ fn validate_heights_within_max_trace_len(
 
 struct ReplayedCore {
     core_trace_data: Vec<Felt>,
+    range_checker: RangeChecker,
     bitwise: Bitwise,
     memory_accesses: Vec<Vec<MemoryAccess>>,
     ace_rows: usize,
@@ -387,6 +389,7 @@ fn generate_core_trace_row_major(
     let mut controller_rows = 0;
     let mut compressions = Vec::new();
     let mut bitwise = Bitwise::default();
+    let mut range_checker = RangeChecker::new();
     for (initial_rows, final_state, accesses) in fragment_results {
         if initial_rows != controller_rows {
             return Err(TraceGenerationError::InvalidReplay(
@@ -395,6 +398,9 @@ fn generate_core_trace_row_major(
         }
         controller_rows = final_state.controller_rows;
         bitwise.append(final_state.bitwise);
+        for value in final_state.range_checks {
+            range_checker.add_value(value);
+        }
         if !final_state.compressions.is_empty() {
             compressions.push(final_state.compressions);
         }
@@ -455,6 +461,7 @@ fn generate_core_trace_row_major(
 
     Ok(ReplayedCore {
         core_trace_data,
+        range_checker,
         memory_accesses,
         ace_rows: ace_budget.used(),
         bitwise,
@@ -621,27 +628,6 @@ fn push_halt_opcode_row(
     }
 
     core_trace_data.extend_from_slice(&row_data);
-}
-
-/// Initializes the range-check multiplicity collector from recorded execution and chiplet requests.
-fn initialize_range_checker(
-    range_checker_replay: RangeCheckerReplay,
-    chiplets: &Chiplets,
-    eidos_compression_height: usize,
-) -> RangeChecker {
-    let mut range_checker = RangeChecker::new();
-
-    // Add all range checks recorded during execution.
-    for values in range_checker_replay {
-        range_checker.add_range_checks(values.as_ref());
-    }
-
-    // Add all hasher- and memory-related range checks.
-    chiplets.append_range_checks(&mut range_checker);
-
-    chiplets.append_eidos_compression_range_checks(eidos_compression_height, &mut range_checker);
-
-    range_checker
 }
 
 /// Build chiplet state, recovering ACE inputs and AEAD plaintext at each invocation clock.

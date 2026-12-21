@@ -2,7 +2,10 @@ use alloc::{sync::Arc, vec::Vec};
 
 use miden_air_definitions::vm::{
     StackCols, SystemCols,
-    trace::{RowIndex, chiplets::hasher::HasherState},
+    trace::{
+        RowIndex,
+        chiplets::hasher::{HasherState, MERKLE_DEPTH_RANGE_SCALE},
+    },
 };
 use miden_core::{
     Felt, ONE, Word, ZERO,
@@ -15,7 +18,7 @@ use super::{
     super::{
         block_stack::ExecutionContextInfo,
         trace_state::{BlockStackReplay, DecoderState, HasherController, StackState, SystemState},
-        utils::RowMajorTraceWriter,
+        utils::{RowMajorTraceWriter, split_u32_into_u16},
     },
     core_trace_fragment::BasicBlockContext,
     processor::ReplayProcessor,
@@ -27,7 +30,7 @@ use crate::{
         chiplets::{AceRowBudget, Bitwise, ReplayedCompression},
         trace_state::{EndBlockFlags, EndBlockStackEntryKind},
     },
-    tracer::{OperationHelperRegisters, Tracer},
+    tracer::{OperationHelperRegisters, Tracer, merkle_index_helper_values},
 };
 
 mod trace_row;
@@ -47,6 +50,7 @@ pub(crate) struct TracerFinalState {
     pub controller_rows: u64,
     pub compressions: Vec<ReplayedCompression>,
     pub bitwise: Bitwise,
+    pub range_checks: Vec<u16>,
 }
 
 // CORE TRACE GENERATION TRACER
@@ -74,6 +78,7 @@ pub(crate) struct CoreTraceGenerationTracer<'a> {
     controller: HasherController,
     compressions: Vec<ReplayedCompression>,
     bitwise: Bitwise,
+    range_checks: Vec<u16>,
     /// Replays block stack push/pop operations (parent address and block context) from the
     /// initial execution.
     block_stack_replay: BlockStackReplay,
@@ -130,6 +135,7 @@ impl<'a> CoreTraceGenerationTracer<'a> {
             controller: HasherController { rows: controller_rows },
             compressions: Vec::new(),
             bitwise: Bitwise::default(),
+            range_checks: Vec::new(),
             block_stack_replay,
             stack_cols: None,
             system_cols: None,
@@ -159,11 +165,22 @@ impl<'a> CoreTraceGenerationTracer<'a> {
             controller_rows: self.controller.rows,
             compressions: self.compressions,
             bitwise: self.bitwise,
+            range_checks: self.range_checks,
         }
     }
 
     // HELPER METHODS
     // --------------------------------------------------------------------------------------------
+
+    fn record_merkle_range_checks(&mut self, depth: Felt, index: Felt) {
+        // The instruction checks depth in 1..=64 before invoking the tracer.
+        let depth = depth.as_canonical_u64() as u16;
+        let (_, limbs) = merkle_index_helper_values(index);
+        self.range_checks.extend([depth, (depth - 1) * MERKLE_DEPTH_RANGE_SCALE]);
+        self.range_checks.extend(limbs);
+        // Doubling the top limb enforces that the index helper fits in 63 bits.
+        self.range_checks.push(2 * limbs[3]);
+    }
 
     /// Fills a trace row for a `StartNode` continuation based on the type of node being started.
     fn fill_start_row(
@@ -627,10 +644,11 @@ impl Tracer for CoreTraceGenerationTracer<'_> {
         _: Word,
         _: Option<&MerklePath>,
         depth: Felt,
-        _: Felt,
+        index: Felt,
         _: Word,
     ) {
         self.controller.reserve(depth.as_canonical_u64());
+        self.record_merkle_range_checks(depth, index);
     }
 
     fn record_hasher_update_merkle_root(
@@ -639,11 +657,12 @@ impl Tracer for CoreTraceGenerationTracer<'_> {
         _: Word,
         _: Option<&MerklePath>,
         depth: Felt,
-        _: Felt,
+        index: Felt,
         _: Word,
         _: Word,
     ) {
         self.controller.reserve(2 * depth.as_canonical_u64());
+        self.record_merkle_range_checks(depth, index);
     }
 
     fn record_circuit(&mut self, num_rows: usize) -> Result<(), AceError> {
@@ -656,6 +675,23 @@ impl Tracer for CoreTraceGenerationTracer<'_> {
 
     fn record_u32xor(&mut self, a: u32, b: u32) {
         self.bitwise.u32xor(a, b);
+    }
+
+    fn record_u32_range_checks(&mut self, lo: Felt, hi: Felt) {
+        let (t1, t0) = split_u32_into_u16(lo.as_canonical_u64());
+        let (t3, t2) = split_u32_into_u16(hi.as_canonical_u64());
+        self.range_checks.extend([t0, t1, t2, t3]);
+    }
+
+    fn record_u32div_range_checks(
+        &mut self,
+        quotient: Felt,
+        remainder: Felt,
+        remainder_diff: Felt,
+    ) {
+        self.record_u32_range_checks(quotient, remainder);
+        let (d1, d0) = split_u32_into_u16(remainder_diff.as_canonical_u64());
+        self.range_checks.extend([d0, d1]);
     }
 }
 

@@ -25,9 +25,8 @@ use super::{
         AdviceReplay, BlockStackReplay, CoreTraceFragmentContext, CoreTraceState, DecoderState,
         ExecutionContextReplay, ExecutionContextSystemInfo, ExecutionReplay, HasherController,
         HasherRequestReplay, HasherResponseReplay, KernelReplay, MastForestResolutionReplay,
-        MemoryReadsReplay, RangeCheckerReplay, StackOverflowReplay, StackState, SystemState,
+        MemoryReadsReplay, StackOverflowReplay, StackState, SystemState,
     },
-    utils::split_u32_into_u16,
 };
 use crate::{
     AceError, Continuation, FastProcessor, ProcessorError,
@@ -72,9 +71,6 @@ pub(crate) struct TraceReplay {
     /// <https://github.com/0xMiden/miden-vm/issues/3303>.
     pub(crate) mast_forest_store: Vec<Arc<SparseMastForest>>,
 
-    // Replays that contain additional data needed to generate u32 range-lookup multiplicities and
-    // chiplets columns.
-    pub(crate) range_checker_replay: RangeCheckerReplay,
     pub(crate) hasher_for_chiplet: HasherRequestReplay,
     pub(crate) kernel_replay: KernelReplay,
 
@@ -94,7 +90,6 @@ impl Serializable for TraceReplay {
             forest.write_into(target);
         }
         self.core_trace_contexts.write_into(target);
-        self.range_checker_replay.write_into(target);
         self.hasher_for_chiplet.write_into(target);
         self.kernel_replay.write_into(target);
         self.fragment_size.write_into(target);
@@ -121,7 +116,6 @@ impl Deserializable for TraceReplay {
         let context = Self {
             mast_forest_store,
             core_trace_contexts: Vec::<CoreTraceFragmentContext>::read_from(source)?,
-            range_checker_replay: RangeCheckerReplay::read_from(source)?,
             hasher_for_chiplet: HasherRequestReplay::read_from(source)?,
             kernel_replay: KernelReplay::read_from(source)?,
             fragment_size: usize::read_from(source)?,
@@ -249,9 +243,6 @@ pub struct ExecutionTracer {
     advice: AdviceReplay,
     external: MastForestResolutionReplay,
 
-    // Replays that contain additional data needed to generate u32 range-lookup multiplicities and
-    // chiplets columns.
-    range_checker: RangeCheckerReplay,
     kernel: KernelReplay,
     hasher_for_chiplet: HasherRequestReplay,
     // Live sizing and limits only. Core replay rediscovers the invocations.
@@ -307,7 +298,6 @@ impl ExecutionTracer {
             hasher_responses: HasherResponseReplay::default(),
             aead_xof_count: 0,
             memory_reads: MemoryReadsReplay::default(),
-            range_checker: RangeCheckerReplay::default(),
             advice: AdviceReplay::default(),
             kernel: KernelReplay::default(),
             hasher_for_chiplet: HasherRequestReplay::default(),
@@ -463,7 +453,6 @@ impl ExecutionTracer {
         TraceReplay {
             core_trace_contexts: self.fragment_contexts,
             mast_forest_store,
-            range_checker_replay: self.range_checker,
             kernel_replay: self.kernel,
             hasher_for_chiplet: self.hasher_for_chiplet,
             fragment_size: self.fragment_size,
@@ -933,8 +922,6 @@ impl Tracer for ExecutionTracer {
         let addr = self.controller.reserve(depth.as_canonical_u64());
         self.hasher_responses.record_build_merkle_root(addr, output_root);
         self.hasher_for_chiplet.record_build_merkle_root(node, path.clone(), index);
-        self.range_checker.record_merkle_depth(depth);
-        self.range_checker.record_merkle_index(index);
     }
 
     #[inline(always)]
@@ -957,8 +944,6 @@ impl Tracer for ExecutionTracer {
             path.clone(),
             index,
         );
-        self.range_checker.record_merkle_depth(depth);
-        self.range_checker.record_merkle_index(index);
     }
 
     #[inline(always)]
@@ -1002,26 +987,6 @@ impl Tracer for ExecutionTracer {
     #[inline(always)]
     fn record_u32xor(&mut self, _a: u32, _b: u32) {
         self.bitwise_rows += 1;
-    }
-
-    #[inline(always)]
-    fn record_u32_range_checks(&mut self, u32_lo: Felt, u32_hi: Felt) {
-        let (t1, t0) = split_u32_into_u16(u32_lo.as_canonical_u64());
-        let (t3, t2) = split_u32_into_u16(u32_hi.as_canonical_u64());
-
-        self.range_checker.record_range_check_u32([t0, t1, t2, t3]);
-    }
-
-    #[inline(always)]
-    fn record_u32div_range_checks(
-        &mut self,
-        quotient: Felt,
-        remainder: Felt,
-        remainder_diff: Felt,
-    ) {
-        self.record_u32_range_checks(quotient, remainder);
-        let (d1, d0) = split_u32_into_u16(remainder_diff.as_canonical_u64());
-        self.range_checker.record_u32div_remainder_diff([d0, d1]);
     }
 
     #[inline(always)]
@@ -1096,7 +1061,6 @@ mod serialization_tests {
         TraceReplay {
             mast_forest_store: Vec::new(),
             core_trace_contexts: Vec::new(),
-            range_checker_replay: RangeCheckerReplay::default(),
             hasher_for_chiplet: HasherRequestReplay::default(),
             kernel_replay: KernelReplay::default(),
             fragment_size,
@@ -1139,7 +1103,6 @@ mod serialization_tests {
                 continuation: ContinuationStack::default(),
                 initial_mast_forest_id: MastForestId::from(0u32),
             }],
-            range_checker_replay: RangeCheckerReplay::default(),
             hasher_for_chiplet: HasherRequestReplay::default(),
             kernel_replay: KernelReplay::default(),
             fragment_size: 1,

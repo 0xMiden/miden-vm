@@ -1,7 +1,7 @@
 //! Binary serialization for trace fragment state.
 //!
 //! This module implements the trusted wire format for the replay state captured in
-//! [`TraceReplay`](super::TraceReplay): core trace fragment contexts, range checker, memory,
+//! [`TraceReplay`](super::TraceReplay): core trace fragment contexts, memory,
 //! and hasher replays. Sparse MAST node and digest maps are accepted as trusted
 //! replay data and are not checked against a source `MastForest` commitment on read; see
 //! <https://github.com/0xMiden/miden-vm/issues/3303>.
@@ -251,60 +251,6 @@ impl Deserializable for KernelReplay {
     }
 }
 
-impl Serializable for RangeCheckReplayValues {
-    fn write_into<W: ByteWriter>(&self, target: &mut W) {
-        match self {
-            Self::Two(values) => {
-                target.write_u8(0);
-                values.write_into(target);
-            },
-            Self::Four(values) => {
-                target.write_u8(1);
-                values.write_into(target);
-            },
-            Self::Five(values) => {
-                target.write_u8(2);
-                values.write_into(target);
-            },
-        }
-    }
-}
-
-impl Deserializable for RangeCheckReplayValues {
-    fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
-        Ok(match source.read_u8()? {
-            0 => Self::Two(<[u16; 2]>::read_from(source)?),
-            1 => Self::Four(<[u16; 4]>::read_from(source)?),
-            2 => Self::Five(<[u16; 5]>::read_from(source)?),
-            tag => {
-                return Err(DeserializationError::InvalidValue(format!(
-                    "invalid range check replay variant tag {tag}"
-                )));
-            },
-        })
-    }
-
-    // The default `size_of::<Self>()` (16) overestimates the on-wire size: the smallest variant
-    // is the one-byte tag plus two u16 limbs.
-    fn min_serialized_size() -> usize {
-        5
-    }
-}
-
-impl Serializable for RangeCheckerReplay {
-    fn write_into<W: ByteWriter>(&self, target: &mut W) {
-        self.range_checks.write_into(target);
-    }
-}
-
-impl Deserializable for RangeCheckerReplay {
-    fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
-        Ok(Self {
-            range_checks: VecDeque::read_from(source)?,
-        })
-    }
-}
-
 impl Serializable for HasherResponseReplay {
     fn write_into<W: ByteWriter>(&self, target: &mut W) {
         self.build_merkle_root_operations.write_into(target);
@@ -458,19 +404,6 @@ impl Deserializable for ExecutionReplay {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn assert_round_trip<T>(value: T)
-    where
-        T: Serializable + Deserializable + PartialEq + core::fmt::Debug,
-    {
-        let restored = T::read_from_bytes(&value.to_bytes()).unwrap();
-        assert_eq!(restored, value);
-    }
-
-    #[test]
-    fn five_limb_range_check_replay_round_trips() {
-        assert_round_trip(RangeCheckReplayValues::Five([1, 2, 3, 4, 8]));
-    }
 
     #[test]
     fn hash_control_block_rejects_non_u32_domain() {

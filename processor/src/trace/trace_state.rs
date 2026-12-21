@@ -1,9 +1,6 @@
 use alloc::{collections::VecDeque, vec::Vec};
 
-use miden_air_definitions::vm::trace::{
-    RowIndex,
-    chiplets::hasher::{CONTROLLER_ROWS_PER_HASHER_OP, MERKLE_DEPTH_RANGE_SCALE},
-};
+use miden_air_definitions::vm::trace::{RowIndex, chiplets::hasher::CONTROLLER_ROWS_PER_HASHER_OP};
 use miden_core::{
     Felt, ONE, Word, ZERO,
     crypto::merkle::MerklePath,
@@ -22,7 +19,6 @@ use crate::{
     continuation_stack::ContinuationStack,
     errors::OperationError,
     processor::{AdviceProviderInterface, HasherInterface, Processor, SystemInterface},
-    tracer::merkle_index_helper_values,
 };
 
 mod serde;
@@ -694,95 +690,6 @@ impl IntoIterator for KernelReplay {
     }
 }
 
-// RANGE CHECKER REPLAY
-// ================================================================================================
-
-/// Values requested from the 16-bit range-check table by a single operation.
-#[derive(Debug, PartialEq, Eq)]
-#[cfg_attr(
-    all(feature = "arbitrary", test),
-    miden_test_serialization_macros::serialization_test
-)]
-pub enum RangeCheckReplayValues {
-    Two([u16; 2]),
-    Four([u16; 4]),
-    Five([u16; 5]),
-}
-
-impl AsRef<[u16]> for RangeCheckReplayValues {
-    fn as_ref(&self) -> &[u16] {
-        match self {
-            Self::Two(values) => values,
-            Self::Four(values) => values,
-            Self::Five(values) => values,
-        }
-    }
-}
-
-/// Replay data for range checking operations.
-#[derive(Debug, Default, PartialEq, Eq)]
-#[cfg_attr(
-    all(feature = "arbitrary", test),
-    miden_test_serialization_macros::serialization_test
-)]
-pub struct RangeCheckerReplay {
-    range_checks: VecDeque<RangeCheckReplayValues>,
-}
-
-impl RangeCheckerReplay {
-    // MUTATIONS (populated by the fast processor)
-    // --------------------------------------------------------------------------------
-
-    /// Records the set of range checks which result from a u32 operation.
-    pub fn record_range_check_u32(&mut self, u16_limbs: [u16; 4]) {
-        self.range_checks.push_back(RangeCheckReplayValues::Four(u16_limbs));
-    }
-
-    /// Records the two range checks which enforce that a Merkle depth is in `[1, 64]`.
-    pub fn record_merkle_depth(&mut self, depth: Felt) {
-        let depth =
-            u16::try_from(depth.as_canonical_u64()).expect("Merkle depth must fit in 16 bits");
-        let scaled_depth = depth
-            .checked_sub(1)
-            .and_then(|depth_minus_one| depth_minus_one.checked_mul(MERKLE_DEPTH_RANGE_SCALE))
-            .expect("Merkle depth must be in the range 1..=64");
-
-        self.range_checks.push_back(RangeCheckReplayValues::Two([depth, scaled_depth]));
-    }
-
-    /// Records the five range checks which bind a Merkle index to its canonical field
-    /// representative: the four limbs of `y = (p - 1 - index - bit) / 2`, plus twice the top
-    /// limb to enforce `y < 2^63`.
-    pub fn record_merkle_index(&mut self, index: Felt) {
-        let (_, limbs) = merkle_index_helper_values(index);
-        let doubled_top = limbs[3]
-            .checked_mul(2)
-            .expect("canonical Merkle-index witness top limb must be below 2^15");
-        self.range_checks.push_back(RangeCheckReplayValues::Five([
-            limbs[0],
-            limbs[1],
-            limbs[2],
-            limbs[3],
-            doubled_top,
-        ]));
-    }
-
-    /// Records the two 16-bit limbs of `divisor - remainder - 1` for U32DIV.
-    pub fn record_u32div_remainder_diff(&mut self, u16_limbs: [u16; 2]) {
-        self.range_checks.push_back(RangeCheckReplayValues::Two(u16_limbs));
-    }
-}
-
-impl IntoIterator for RangeCheckerReplay {
-    type Item = RangeCheckReplayValues;
-    type IntoIter = <VecDeque<RangeCheckReplayValues> as IntoIterator>::IntoIter;
-
-    /// Returns an iterator over all range checks recorded during execution.
-    fn into_iter(self) -> Self::IntoIter {
-        self.range_checks.into_iter()
-    }
-}
-
 // HASHER CONTROLLER
 // ================================================================================================
 
@@ -1121,8 +1028,8 @@ mod arbitrary {
 
     use super::{
         AdviceReplay, BlockStackReplay, CoreTraceState, DecoderState, ExecutionContextReplay,
-        ExecutionContextSystemInfo, KernelReplay, MemoryReadsReplay, NodeEndData,
-        RangeCheckReplayValues, RangeCheckerReplay, StackState, SystemState,
+        ExecutionContextSystemInfo, KernelReplay, MemoryReadsReplay, NodeEndData, StackState,
+        SystemState,
     };
     use crate::ContextId;
 
@@ -1293,49 +1200,6 @@ mod arbitrary {
                     let mut replay = Self::default();
                     for proc_hash in hashes {
                         replay.record_kernel_proc_access(proc_hash);
-                    }
-                    replay
-                })
-                .boxed()
-        }
-    }
-
-    impl Arbitrary for RangeCheckReplayValues {
-        type Parameters = ();
-        type Strategy = BoxedStrategy<Self>;
-
-        fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-            prop_oneof![
-                any::<[u16; 2]>().prop_map(Self::Two).boxed(),
-                any::<[u16; 4]>().prop_map(Self::Four).boxed(),
-                any::<[u16; 5]>().prop_map(Self::Five).boxed(),
-            ]
-            .boxed()
-        }
-    }
-
-    impl Arbitrary for RangeCheckerReplay {
-        type Parameters = ();
-        type Strategy = BoxedStrategy<Self>;
-
-        fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-            // Record five-limb rows from canonical field indices so the doubled top limb
-            // matches the Merkle-index witness. The other rows accept independent limbs.
-            proptest::collection::vec((any::<RangeCheckReplayValues>(), any::<Felt>()), 0..=4)
-                .prop_map(|values| {
-                    let mut replay = Self::default();
-                    for (value, index) in values {
-                        match &value {
-                            RangeCheckReplayValues::Four(limbs) => {
-                                replay.record_range_check_u32(*limbs);
-                            },
-                            RangeCheckReplayValues::Two(limbs) => {
-                                replay.record_u32div_remainder_diff(*limbs);
-                            },
-                            RangeCheckReplayValues::Five(_) => {
-                                replay.record_merkle_index(index);
-                            },
-                        }
                     }
                     replay
                 })
