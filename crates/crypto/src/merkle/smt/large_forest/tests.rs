@@ -1549,6 +1549,7 @@ fn truncate_and_count_tracks_removed_roots() -> Result<()> {
     let mut forest = Forest::new(ForestInMemoryBackend::new())?;
     assert_eq!(forest.truncate_and_count(0), 0);
     let mut latest = Vec::new();
+    let mut predecessors = Vec::new();
     for (id, versions) in [(1, &[2, 5, 9, 14][..]), (2, &[1, 4, 8][..]), (3, &[3][..])] {
         let lineage = LineageId::new([id; 32]);
         let mut root = forest.add_lineage(lineage, versions[0], SmtUpdateBatch::default())?;
@@ -1556,6 +1557,9 @@ fn truncate_and_count_tracks_removed_roots() -> Result<()> {
             let mut update = SmtUpdateBatch::default();
             update.add_insert(EMPTY_WORD, Word::from([version as u32, 0, 0, 0]));
             root = forest.update_tree(lineage, version, update)?;
+            if matches!(version, 4 | 5) {
+                predecessors.push((TreeId::new(lineage, 6), root.root()));
+            }
         }
         latest.push((lineage, root.root()));
     }
@@ -1564,9 +1568,8 @@ fn truncate_and_count_tracks_removed_roots() -> Result<()> {
         assert_eq!(forest.truncate_and_count(cutoff), expected);
         assert_eq!(before - forest.tree_count(), expected);
         if cutoff == 6 {
-            for (id, predecessor) in [(1, 5), (2, 4)] {
-                let tree = |version| TreeId::new(LineageId::new([id; 32]), version);
-                assert_eq!(forest.root_info(tree(6)), forest.root_info(tree(predecessor)));
+            for &(tree, root) in &predecessors {
+                assert_eq!(forest.root_info(tree), RootInfo::HistoricalVersion(root));
             }
         }
         for &(lineage, root) in &latest {
@@ -1584,18 +1587,19 @@ fn truncate_and_count_tracks_removed_roots() -> Result<()> {
 fn truncate_counts_only_explicitly_removed_versions() -> Result<()> {
     let mut forest = Forest::with_config(
         ForestInMemoryBackend::new(),
-        Config::default().with_max_history_versions(2),
+        Config::default().with_max_history_versions(3),
     )?;
     let lineage = LineageId::new([1; 32]);
     forest.add_lineage(lineage, 1, SmtUpdateBatch::default())?;
-    for (version, value) in [(2, 2u32), (3, 3), (4, 2)] {
+    for (version, value) in [(2, 2u32), (3, 3), (4, 2), (5, 4)] {
         let mut update = SmtUpdateBatch::default();
         update.add_insert(EMPTY_WORD, Word::from([value, 0, 0, 0]));
         forest.update_tree(lineage, version, update)?;
     }
-    let tree = TreeId::new(lineage, 4);
+    let tree = TreeId::new(lineage, 5);
     let opening = forest.open(tree, EMPTY_WORD)?;
-    assert_eq!(forest.truncate_and_count(4), 2);
+    // Versions 2 and 4 share a root, and version 1 was already evicted.
+    assert_eq!(forest.truncate_and_count(5), 3);
     assert_eq!(forest.open(tree, EMPTY_WORD)?, opening);
     Ok(())
 }

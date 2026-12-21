@@ -539,8 +539,8 @@ impl<B: BackendReader> LargeSmtForest<B> {
         }
     }
 
-    /// Removes all tree versions in the forest that are older than the provided `version`, but
-    /// always retains the latest tree in each lineage.
+    /// Truncates history using the retention rules of [`Self::truncate_and_count`] and discards
+    /// the removal count.
     pub fn truncate(&mut self, version: VersionId) {
         self.truncate_and_count(version);
     }
