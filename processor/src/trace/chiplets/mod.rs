@@ -45,8 +45,8 @@ mod memory;
 pub(crate) use memory::Memory;
 
 mod ace;
-pub(crate) use ace::{Ace, CircuitInvocation, PTR_OFFSET_WORD};
-pub use ace::{MAX_EVAL_CIRCUIT_INVOCATIONS, MAX_EVAL_CIRCUIT_WIRES};
+pub(crate) use ace::{Ace, AceRowBudget, CircuitInvocation, PTR_OFFSET_WORD};
+pub use ace::{MAX_ACE_ROWS, MAX_EVAL_CIRCUIT_WIRES};
 
 mod kernel_rom;
 pub(crate) use kernel_rom::KernelRom;

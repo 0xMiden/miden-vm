@@ -342,7 +342,7 @@ pub(crate) trait Tracer {
     /// Called by: `SYSCALL`.
     fn record_kernel_proc_access(&mut self, _proc_hash: Word) {}
 
-    /// Accounts for an ACE invocation before execution spends work evaluating it.
+    /// Charges the ACE row budget before live evaluation or collecting an invocation for replay.
     fn record_circuit(&mut self, _num_rows: usize) -> Result<(), AceError> {
         Ok(())
     }

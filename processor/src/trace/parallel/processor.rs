@@ -26,10 +26,7 @@ use crate::{
     },
     host::default::NoopHost,
     processor::{Processor, StackInterface, SystemInterface},
-    trace::{
-        TraceGenerationError,
-        chiplets::{CircuitInvocation, MAX_EVAL_CIRCUIT_INVOCATIONS},
-    },
+    trace::{TraceGenerationError, chiplets::CircuitInvocation},
     tracer::Tracer,
 };
 
@@ -473,9 +470,6 @@ impl Processor for ReplayProcessor {
     }
 
     fn eval_circuit(&mut self, invocation: CircuitInvocation) -> Result<(), AceError> {
-        if self.circuits.len() >= MAX_EVAL_CIRCUIT_INVOCATIONS as usize {
-            return Err(AceError("too many eval_circuit invocations in fragment".into()));
-        }
         self.circuits.push(invocation);
         Ok(())
     }

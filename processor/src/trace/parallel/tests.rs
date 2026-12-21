@@ -874,6 +874,41 @@ fn external_program() -> Program {
     Program::new(Arc::new(program), root_join_node)
 }
 
+#[test]
+fn ace_row_budget_is_shared_across_replay_fragments() {
+    use crate::{AceError, ProcessorError, trace::chiplets::MAX_ACE_ROWS};
+
+    // The same small circuit can be evaluated more than 32 times, even across fragments.
+    let gate = 5 + (5_u64 << 30);
+    let source = format!(
+        "begin push.{gate}.{gate}.{gate}.{gate}.4 mem_storew_be dropw
+         repeat.64 eval_circuit end end"
+    );
+    let program = miden_assembly::Assembler::default()
+        .assemble_program("ace", source)
+        .unwrap()
+        .unwrap_program();
+    let inputs = [ZERO, Felt::from_u32(2), Felt::from_u32(4)];
+    let record = || record_vm_witness(&program, &inputs, 1, &mut DefaultHost::default());
+    let trace = record().build_trace(&miden_vm_stark::memory::default_budget()).unwrap();
+    assert_eq!(trace.trace_len_summary().chiplets().ace_chiplet_len(), 64 * 5);
+
+    // Enlarge the input count in the snapshots. Each fragment fits on its own, but
+    // 64 circuits at 16,385 rows each must fail before the memory chiplet runs.
+    let mut witness = record();
+    for fragment in &mut witness.trace_replay_mut().core_trace_contexts {
+        let stack = &mut fragment.state.stack;
+        if stack.get(0) == inputs[0] && stack.get(1) == inputs[1] && stack.get(2) == inputs[2] {
+            stack.stack_top[MIN_STACK_DEPTH - 2] = Felt::from_u32(32_762);
+        }
+    }
+    let error = witness.build_trace(&miden_vm_stark::memory::default_budget()).unwrap_err();
+    assert!(
+        matches!(error, TraceGenerationError::Replay(ProcessorError::Ace(AceError(message)))
+        if message == format!("ACE trace cannot exceed {MAX_ACE_ROWS} rows"))
+    );
+}
+
 /// Verifies that `build_trace` returns `Err` (instead of panicking) when a
 /// `CoreTraceFragmentContext` has an empty memory-reads replay for a program that actually reads
 /// memory (the DYN program reads the callee hash from memory).
@@ -955,6 +990,7 @@ fn replay_tracer_hook_failure_stops_at_original_error(#[case] failing_start: boo
     let mut rows = Felt::zero_vec(fragment_size * CORE_STORAGE_WIDTH);
     let writer =
         RowMajorTraceWriter::with_stride(&mut rows, CORE_STORAGE_WIDTH, CORE_STORAGE_WIDTH);
+    let ace_budget = AceRowBudget::default();
     let (mut processor, mut tracer, mut continuation_stack, mut current_forest) =
         split_trace_fragment_context(
             fragment,
@@ -962,6 +998,7 @@ fn replay_tracer_hook_failure_stops_at_original_error(#[case] failing_start: boo
             fragment_size,
             &replay.mast_forest_store,
             MIN_STACK_DEPTH,
+            &ace_budget,
         )
         .unwrap();
     let initial_clock = processor.system.clk;

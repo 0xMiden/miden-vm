@@ -35,7 +35,7 @@ use crate::{
     AceError, ContextId, Continuation, FastProcessor, ProcessorError,
     continuation_stack::ContinuationStack,
     processor::{Processor, StackInterface, SystemInterface},
-    trace::chiplets::{MAX_EVAL_CIRCUIT_INVOCATIONS, PTR_OFFSET_WORD},
+    trace::chiplets::{AceRowBudget, PTR_OFFSET_WORD},
     tracer::{OperationHelperRegisters, Tracer},
 };
 
@@ -262,8 +262,7 @@ pub struct ExecutionTracer {
     kernel: KernelReplay,
     hasher_for_chiplet: HasherRequestReplay,
     // Live sizing and limits only. Core replay rediscovers the invocations.
-    ace_rows: usize,
-    ace_calls: u32,
+    ace_budget: AceRowBudget,
 
     // Output
     fragment_contexts: Vec<CoreTraceFragmentContext>,
@@ -317,8 +316,7 @@ impl ExecutionTracer {
             bitwise: BitwiseReplay::default(),
             kernel: KernelReplay::default(),
             hasher_for_chiplet: HasherRequestReplay::default(),
-            ace_rows: 0,
-            ace_calls: 0,
+            ace_budget: AceRowBudget::default(),
             external: MastForestResolutionReplay::default(),
             fragment_contexts: Vec::new(),
             mast_forest_builders: Vec::new(),
@@ -430,7 +428,7 @@ impl ExecutionTracer {
                 .chain(core::iter::once(&self.memory_reads)),
             &self.memory_writes,
             &self.bitwise,
-            self.ace_rows,
+            self.ace_budget.used(),
         )?;
         // One compression per controller request, plus XOF requests which bypass the
         // controller. The Eidos AIR coalesces repeated requests when building the trace.
@@ -1153,14 +1151,7 @@ impl Tracer for ExecutionTracer {
 
     #[inline(always)]
     fn record_circuit(&mut self, num_rows: usize) -> Result<(), AceError> {
-        if self.ace_calls >= MAX_EVAL_CIRCUIT_INVOCATIONS {
-            return Err(AceError(format!(
-                "number of recorded eval_circuit invocations cannot exceed {MAX_EVAL_CIRCUIT_INVOCATIONS}"
-            )));
-        }
-        self.ace_calls += 1;
-        self.ace_rows += num_rows;
-        Ok(())
+        self.ace_budget.charge(num_rows)
     }
 
     #[inline(always)]

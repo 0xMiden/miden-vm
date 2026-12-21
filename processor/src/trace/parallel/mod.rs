@@ -38,8 +38,7 @@ use crate::{
     trace::{
         TraceGenerationError, VmTraceBudget,
         chiplets::{
-            Ace, AeadStream, Bitwise, CircuitInvocation, Hasher, KernelRom,
-            MAX_EVAL_CIRCUIT_INVOCATIONS, Memory,
+            Ace, AceRowBudget, AeadStream, Bitwise, CircuitInvocation, Hasher, KernelRom, Memory,
         },
         parallel::{processor::ReplayProcessor, tracer::CoreTraceGenerationTracer},
         range::RangeChecker,
@@ -340,7 +339,8 @@ fn generate_core_trace_row_major(
         })
         .collect();
 
-    // Build the core trace fragments in parallel
+    // Recompute the total from the actual replayed operands before materializing ACE reads.
+    let ace_budget = AceRowBudget::default();
     let fragment_results: Result<Vec<_>, TraceGenerationError> = core_trace_contexts
         .into_par_iter()
         .zip(writers.into_par_iter())
@@ -352,6 +352,7 @@ fn generate_core_trace_row_major(
                     fragment_size,
                     mast_forest_store,
                     max_stack_depth,
+                    &ace_budget,
                 )?;
 
             processor.execute(
@@ -380,11 +381,6 @@ fn generate_core_trace_row_major(
     for (final_state, reads, fragment_circuits) in fragment_results {
         memory_reads.push(reads);
         for invocation in fragment_circuits {
-            if circuits.len() >= MAX_EVAL_CIRCUIT_INVOCATIONS as usize {
-                return Err(TraceGenerationError::InvalidReplay(
-                    "too many eval_circuit invocations",
-                ));
-            }
             if circuits
                 .last()
                 .is_some_and(|prev: &CircuitInvocation| prev.clk >= invocation.clk)
@@ -1031,6 +1027,7 @@ fn split_trace_fragment_context<'a>(
     fragment_size: usize,
     mast_forest_store: &[Arc<SparseMastForest>],
     max_stack_depth: usize,
+    ace_budget: &'a AceRowBudget,
 ) -> Result<SplitFragmentContext<'a>, TraceGenerationError> {
     let CoreTraceFragmentContext {
         state: CoreTraceState { system, decoder, stack },
@@ -1068,8 +1065,13 @@ fn split_trace_fragment_context<'a>(
         max_stack_depth,
         fragment_size.into(),
     );
-    let tracer =
-        CoreTraceGenerationTracer::new(writer, decoder, block_address_replay, block_stack_replay);
+    let tracer = CoreTraceGenerationTracer::new(
+        writer,
+        decoder,
+        block_address_replay,
+        block_stack_replay,
+        ace_budget,
+    );
 
     Ok((processor, tracer, translated_continuation, initial_mast_forest))
 }

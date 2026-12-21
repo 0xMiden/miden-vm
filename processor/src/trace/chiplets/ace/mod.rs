@@ -1,4 +1,5 @@
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use miden_ace::instruction::{Op, decode_instruction};
 use miden_air_definitions::vm::trace::{RowIndex, chiplets::ace::ACE_CHIPLET_NUM_COLS};
@@ -30,11 +31,32 @@ const MAX_NUM_ACE_WIRES: u32 = miden_ace::instruction::MAX_ID;
 /// circuits must fit this limit (see `sys/{vm,pvm}/constraints_eval.masm` in the core library).
 pub const MAX_EVAL_CIRCUIT_WIRES: u32 = 1 << 15;
 
-/// Maximum number of `eval_circuit` invocations per recorded execution.
+/// Maximum number of ACE rows across all contexts in one recorded execution.
 ///
-/// Together with [`MAX_EVAL_CIRCUIT_WIRES`], bounds cumulative ACE work during trace
-/// construction. Execution without tracing only enforces the per-call wire limit.
-pub const MAX_EVAL_CIRCUIT_INVOCATIONS: u32 = 1 << 5;
+/// Each pair of input wires costs one row and each gate costs one row. Each row also
+/// requires a memory read. Execution without tracing only enforces the per-call wire limit.
+pub const MAX_ACE_ROWS: usize = 1 << 20;
+
+/// Recording and replay each start with a fresh budget. All parallel replay fragments
+/// share one counter so they cannot independently spend the full budget.
+#[derive(Debug, Default)]
+pub(crate) struct AceRowBudget(AtomicUsize);
+
+impl AceRowBudget {
+    pub(crate) fn used(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn charge(&self, rows: usize) -> Result<(), AceError> {
+        // Only the row count is shared. No circuit data is published through this counter.
+        self.0
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                used.checked_add(rows).filter(|&total| total <= MAX_ACE_ROWS)
+            })
+            .map(|_| ())
+            .map_err(|_| AceError(format!("ACE trace cannot exceed {MAX_ACE_ROWS} rows")))
+    }
+}
 
 /// Validated operands of one `eval_circuit`. Core replay recovers these from the live stack.
 #[derive(Debug, Clone, Copy)]

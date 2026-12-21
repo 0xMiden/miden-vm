@@ -19,9 +19,12 @@ use super::{
     processor::ReplayProcessor,
 };
 use crate::{
-    Continuation, ProcessorError,
+    AceError, Continuation, ProcessorError,
     continuation_stack::ContinuationStack,
-    trace::trace_state::{EndBlockFlags, EndBlockStackEntryKind},
+    trace::{
+        chiplets::AceRowBudget,
+        trace_state::{EndBlockFlags, EndBlockStackEntryKind},
+    },
     tracer::{OperationHelperRegisters, Tracer},
 };
 
@@ -58,6 +61,7 @@ pub(crate) struct CoreTraceGenerationTracer<'a> {
     writer: RowMajorTraceWriter<'a, Felt>,
     /// The index of the next row to write in the trace fragment.
     row_write_index: usize,
+    ace_budget: &'a AceRowBudget,
 
     /// The decoder state being replayed, tracking the current and parent block addresses.
     decoder_state: DecoderState,
@@ -109,10 +113,12 @@ impl<'a> CoreTraceGenerationTracer<'a> {
         decoder_state: DecoderState,
         block_address_replay: BlockAddressReplay,
         block_stack_replay: BlockStackReplay,
+        ace_budget: &'a AceRowBudget,
     ) -> Self {
         Self {
             writer,
             row_write_index: 0,
+            ace_budget,
             decoder_state,
             block_address_replay,
             block_stack_replay,
@@ -590,6 +596,10 @@ impl Tracer for CoreTraceGenerationTracer<'_> {
 
         Ok(())
     }
+
+    fn record_circuit(&mut self, num_rows: usize) -> Result<(), AceError> {
+        self.ace_budget.charge(num_rows)
+    }
 }
 
 // HELPER FUNCTIONS
@@ -701,11 +711,13 @@ mod tests {
         let mut buffer = vec![ZERO; CORE_TRACE_WIDTH];
         let writer = RowMajorTraceWriter::new(&mut buffer, CORE_TRACE_WIDTH);
 
+        let ace_budget = AceRowBudget::default();
         let tracer = CoreTraceGenerationTracer::new(
             writer,
             DecoderState { current_addr: ZERO, parent_addr: ZERO },
             BlockAddressReplay::default(),
             BlockStackReplay::default(),
+            &ace_budget,
         );
 
         // Call the method under test.
