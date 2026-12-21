@@ -270,19 +270,6 @@ impl Deserializable for HasherResponseReplay {
 impl Serializable for HasherOp {
     fn write_into<W: ByteWriter>(&self, target: &mut W) {
         match self {
-            Self::HashControlBlock((h1, h2, domain, expected_hash)) => {
-                1u8.write_into(target);
-                h1.write_into(target);
-                h2.write_into(target);
-                domain.write_into(target);
-                expected_hash.write_into(target);
-            },
-            Self::HashBasicBlock((forest_id, node_id, expected_hash)) => {
-                2u8.write_into(target);
-                forest_id.write_into(target);
-                node_id.write_into(target);
-                expected_hash.write_into(target);
-            },
             Self::BuildMerkleRoot((leaf, path, index)) => {
                 3u8.write_into(target);
                 leaf.write_into(target);
@@ -303,23 +290,6 @@ impl Serializable for HasherOp {
 impl Deserializable for HasherOp {
     fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
         match u8::read_from(source)? {
-            1 => {
-                let h1 = Word::read_from(source)?;
-                let h2 = Word::read_from(source)?;
-                let domain = Felt::read_from(source)?;
-                if domain.as_canonical_u64() > u64::from(u32::MAX) {
-                    return Err(DeserializationError::InvalidValue(
-                        "control-block hash domain must fit in a u32".into(),
-                    ));
-                }
-                let expected_hash = Word::read_from(source)?;
-                Ok(Self::HashControlBlock((h1, h2, domain, expected_hash)))
-            },
-            2 => Ok(Self::HashBasicBlock((
-                MastForestId::read_from(source)?,
-                MastNodeId::read_from(source)?,
-                Word::read_from(source)?,
-            ))),
             3 => Ok(Self::BuildMerkleRoot((
                 Word::read_from(source)?,
                 MerklePath::read_from(source)?,
@@ -339,9 +309,9 @@ impl Deserializable for HasherOp {
 
     fn min_serialized_size() -> usize {
         u8::min_serialized_size()
-            + (MastForestId::min_serialized_size()
-                + u32::min_serialized_size()
-                + Word::min_serialized_size())
+            + Word::min_serialized_size()
+            + Felt::min_serialized_size()
+            + 1 // path length prefix
     }
 }
 
@@ -398,28 +368,5 @@ impl Deserializable for ExecutionReplay {
             controller_rows: u64::read_from(source)?,
             mast_forest_resolution: MastForestResolutionReplay::read_from(source)?,
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hash_control_block_rejects_non_u32_domain() {
-        let op = HasherOp::HashControlBlock((
-            Word::new([ZERO; 4]),
-            Word::new([ZERO; 4]),
-            Felt::new_unchecked(u64::from(u32::MAX) + 1),
-            Word::new([ZERO; 4]),
-        ));
-
-        let error = HasherOp::read_from_bytes(&op.to_bytes())
-            .expect_err("a control-block hash domain above u32::MAX must be rejected");
-        assert!(matches!(
-            error,
-            DeserializationError::InvalidValue(message)
-                if message == "control-block hash domain must fit in a u32"
-        ));
     }
 }

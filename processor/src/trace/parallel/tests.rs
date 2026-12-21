@@ -1019,36 +1019,6 @@ fn replay_tracer_hook_failure_stops_at_original_error(#[case] failing_start: boo
     }
 }
 
-/// Verifies that `build_trace` returns `Err` (instead of panicking) when the hasher chiplet replay
-/// contains a `HashBasicBlock` entry whose `MastNodeId` does not exist in the associated
-/// `MastForest`.
-#[test]
-fn test_build_trace_returns_err_on_bad_node_id_in_hasher_replay() {
-    const MAX_FRAGMENT_SIZE: usize = 1 << 20;
-
-    let program = basic_block_program_small();
-
-    let mut vm_witness =
-        record_vm_witness(&program, DEFAULT_STACK, MAX_FRAGMENT_SIZE, &mut DefaultHost::default());
-
-    // Inject a HashBasicBlock entry that references the executed program's forest (id 0 in the
-    // store, which the tracer always populates with the entrypoint's forest) with a node ID that
-    // is well past any node actually in the sparse forest.
-    let bogus_node_id = MastNodeId::new_unchecked(u32::MAX);
-    let forest_id = MastForestId::from(0u32);
-    vm_witness.trace_replay_mut().hasher_for_chiplet.record_hash_basic_block(
-        forest_id,
-        bogus_node_id,
-        [ZERO; 4].into(),
-    );
-
-    let result = vm_witness.build_trace(&miden_vm_stark::memory::default_budget());
-    assert!(
-        result.is_err(),
-        "build_trace should return Err when hasher replay has bad node ID"
-    );
-}
-
 /// Where to tamper with a [`miden_core::mast::MastForestId`] in a [`VmWitness`].
 #[derive(Debug, Clone, Copy)]
 enum BadForestIdLocation {
@@ -1402,7 +1372,7 @@ fn test_build_hasher_chiplet_rejects_invalid_replayed_merkle_path(
     #[case] index: u64,
 ) {
     let op = replayed_merkle_path_op(update, depth, index);
-    let err = build_hasher_chiplet([op], [], &[], usize::MAX, usize::MAX).err();
+    let err = build_hasher_chiplet([op], [ReplayedHash::Merkle], usize::MAX, usize::MAX).err();
     assert!(
         matches!(err, Some(TraceGenerationError::InvalidReplay(_))),
         "expected TraceGenerationError::InvalidReplay, got: {err:?}"
@@ -1415,7 +1385,7 @@ fn test_build_hasher_chiplet_rejects_invalid_replayed_merkle_path(
 #[case::update_root(true)]
 fn test_build_hasher_chiplet_accepts_replayed_merkle_path_at_max_index(#[case] update: bool) {
     let op = replayed_merkle_path_op(update, 3, 7);
-    assert!(build_hasher_chiplet([op], [], &[], usize::MAX, usize::MAX).is_ok());
+    assert!(build_hasher_chiplet([op], [ReplayedHash::Merkle], usize::MAX, usize::MAX).is_ok());
 }
 
 /// Verifies that `build_trace` returns `TraceGenerationError::InvalidReplay` when

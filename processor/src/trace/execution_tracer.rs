@@ -7,11 +7,11 @@ use miden_air_definitions::vm::trace::{
     },
 };
 use miden_core::{
-    EMPTY_WORD, Felt, ONE, Word, ZERO,
+    Felt, ONE, Word, ZERO,
     crypto::merkle::MerklePath,
     mast::{
-        JoinNode, LoopNode, MastForest, MastForestId, MastNode, MastNodeExt, MastNodeId,
-        SparseMastForest, SparseMastForestBuilder, SplitNode, VisitKind,
+        MastForest, MastForestId, MastNode, MastNodeExt, MastNodeId, SparseMastForest,
+        SparseMastForestBuilder, VisitKind,
     },
     program::MIN_STACK_DEPTH,
     serde::{ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable},
@@ -62,8 +62,8 @@ pub(crate) struct TraceReplay {
     /// Sparse MAST forests, one per source [`MastForest`] visited during execution.
     ///
     /// Each entry contains only the [`MastNode`]s that were actually visited, while preserving the
-    /// original [`MastNodeId`]s of the source forest. References from `CoreTraceFragmentContext`,
-    /// `MastForestResolutionReplay`, and `HasherOp::HashBasicBlock` are encoded as
+    /// original [`MastNodeId`]s of the source forest. References from `CoreTraceFragmentContext`
+    /// and `MastForestResolutionReplay` are encoded as
     /// [`MastForestId`]s into this vector.
     ///
     /// Serialized entries are trusted sparse replay data. Their node and digest maps are not
@@ -183,10 +183,6 @@ fn validate_trace_generation_context_forest_ids(
                 DeserializationError::InvalidValue(format!("fragment {fragment_index}: {err}"))
             })?;
         }
-    }
-
-    for forest_id in context.hasher_for_chiplet.iter_hash_basic_block_forest_ids() {
-        validate_mast_forest_id(forest_id, store_len, "hasher HashBasicBlock replay")?;
     }
 
     Ok(())
@@ -523,77 +519,10 @@ impl ExecutionTracer {
     }
 
     #[inline(always)]
-    fn record_control_node_start<P: Processor>(
-        &mut self,
-        node: &MastNode,
-        processor: &P,
-        current_forest: &MastForest,
-    ) {
+    fn record_control_node_start<P: Processor>(&mut self, node: &MastNode, processor: &P) {
         let ctx_info = match node {
-            MastNode::Join(node) => {
-                let child1_hash = current_forest
-                    .get_node_by_id(node.first())
-                    .expect("join node's first child expected to be in the forest")
-                    .digest();
-                let child2_hash = current_forest
-                    .get_node_by_id(node.second())
-                    .expect("join node's second child expected to be in the forest")
-                    .digest();
-                self.hasher_for_chiplet.record_hash_control_block(
-                    child1_hash,
-                    child2_hash,
-                    JoinNode::DOMAIN,
-                    node.digest(),
-                );
-
-                None
-            },
-            MastNode::Split(node) => {
-                let child1_hash = current_forest
-                    .get_node_by_id(node.on_true())
-                    .expect("split node's true child expected to be in the forest")
-                    .digest();
-                let child2_hash = current_forest
-                    .get_node_by_id(node.on_false())
-                    .expect("split node's false child expected to be in the forest")
-                    .digest();
-                self.hasher_for_chiplet.record_hash_control_block(
-                    child1_hash,
-                    child2_hash,
-                    SplitNode::DOMAIN,
-                    node.digest(),
-                );
-
-                None
-            },
-            MastNode::Loop(node) => {
-                let body_hash = current_forest
-                    .get_node_by_id(node.body())
-                    .expect("loop node's body expected to be in the forest")
-                    .digest();
-
-                self.hasher_for_chiplet.record_hash_control_block(
-                    body_hash,
-                    EMPTY_WORD,
-                    LoopNode::DOMAIN,
-                    node.digest(),
-                );
-
-                None
-            },
-            MastNode::Call(node) => {
-                let callee_hash = current_forest
-                    .get_node_by_id(node.callee())
-                    .expect("call node's callee expected to be in the forest")
-                    .digest();
-
-                self.hasher_for_chiplet.record_hash_control_block(
-                    callee_hash,
-                    EMPTY_WORD,
-                    node.domain(),
-                    node.digest(),
-                );
-
+            MastNode::Join(_) | MastNode::Split(_) | MastNode::Loop(_) => None,
+            MastNode::Call(_) => {
                 let overflow_addr = self.overflow_table.last_update_clk_in_current_ctx();
                 Some(ExecutionContextInfo::new(
                     processor.system().ctx(),
@@ -603,13 +532,6 @@ impl ExecutionTracer {
                 ))
             },
             MastNode::Dyn(dyn_node) => {
-                self.hasher_for_chiplet.record_hash_control_block(
-                    EMPTY_WORD,
-                    EMPTY_WORD,
-                    dyn_node.domain(),
-                    dyn_node.digest(),
-                );
-
                 if dyn_node.is_dyncall() {
                     // DYNCALL drops the top stack element (the memory address holding the
                     // callee hash) and records the stack state *after* the drop as the new
@@ -788,14 +710,12 @@ impl Tracer for ExecutionTracer {
                     self.record_control_node_start(
                         &current_forest[mast_node_id],
                         processor,
-                        current_forest,
                     );
                 },
                 MastNode::Split(_) => {
                     self.record_control_node_start(
                         &current_forest[mast_node_id],
                         processor,
-                        current_forest,
                     );
                     self.decrement_stack_size();
                 },
@@ -803,7 +723,6 @@ impl Tracer for ExecutionTracer {
                     self.record_control_node_start(
                         &current_forest[mast_node_id],
                         processor,
-                        current_forest,
                     );
                     self.overflow_table.start_context();
                 },
@@ -811,7 +730,6 @@ impl Tracer for ExecutionTracer {
                     self.record_control_node_start(
                         &current_forest[mast_node_id],
                         processor,
-                        current_forest,
                     );
                     // DYN and DYNCALL both drop the memory address from the stack.
                     self.decrement_stack_size();
@@ -824,12 +742,6 @@ impl Tracer for ExecutionTracer {
                     }
                 },
                 MastNode::Block(basic_block_node) => {
-                    let forest_id = self.forest_id(current_forest);
-                    self.hasher_for_chiplet.record_hash_basic_block(
-                        forest_id,
-                        mast_node_id,
-                        basic_block_node.digest(),
-                    );
                     let block_addr =
                         self.controller.reserve(basic_block_node.num_op_batches() as u64);
                     let parent_addr = self.block_stack.push(block_addr, None);
@@ -1177,18 +1089,5 @@ mod serialization_tests {
             context,
             "core trace fragment MastForestResolutionReplay",
         );
-    }
-
-    #[test]
-    fn trace_generation_context_read_rejects_bad_hasher_replay_forest_id() {
-        let mut context = valid_trace_generation_context();
-        let basic_block = BasicBlockNodeBuilder::new(vec![Operation::Noop]).build().unwrap();
-        context.hasher_for_chiplet.record_hash_basic_block(
-            MastForestId::from(1u32),
-            MastNodeId::from(0),
-            basic_block.digest(),
-        );
-
-        assert_context_read_rejects_bad_forest_id(context, "hasher HashBasicBlock replay");
     }
 }

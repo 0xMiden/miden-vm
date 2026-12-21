@@ -38,6 +38,20 @@ mod trace_row;
 // TRACER FINAL STATE
 // ================================================================================================
 
+/// Hasher requests emitted in execution order. Only Merkle requests still need witness data.
+#[derive(Debug)]
+pub(in crate::trace::parallel) enum ReplayedHash {
+    Compression(ReplayedCompression),
+    Control {
+        left: Word,
+        right: Word,
+        domain: Felt,
+        digest: Word,
+    },
+    BasicBlock(Arc<SparseMastForest>, MastNodeId),
+    Merkle,
+}
+
 /// The final state of a [`CoreTraceGenerationTracer`] after trace generation completes.
 ///
 /// Contains the last stack and system trace cols (or zeros if none were written), which are needed
@@ -48,7 +62,7 @@ pub(crate) struct TracerFinalState {
     pub last_system_cols: SystemCols<Felt>,
     pub num_rows_written: usize,
     pub controller_rows: u64,
-    pub compressions: Vec<ReplayedCompression>,
+    pub(super) hashes: Vec<ReplayedHash>,
     pub bitwise: Bitwise,
     pub range_checks: Vec<u16>,
 }
@@ -76,7 +90,7 @@ pub(crate) struct CoreTraceGenerationTracer<'a> {
     decoder_state: DecoderState,
     /// Advances from the fragment's initial row count as operations claim controller rows.
     controller: HasherController,
-    compressions: Vec<ReplayedCompression>,
+    hashes: Vec<ReplayedHash>,
     bitwise: Bitwise,
     range_checks: Vec<u16>,
     /// Replays block stack push/pop operations (parent address and block context) from the
@@ -133,7 +147,7 @@ impl<'a> CoreTraceGenerationTracer<'a> {
             ace_budget,
             decoder_state,
             controller: HasherController { rows: controller_rows },
-            compressions: Vec::new(),
+            hashes: Vec::new(),
             bitwise: Bitwise::default(),
             range_checks: Vec::new(),
             block_stack_replay,
@@ -163,7 +177,7 @@ impl<'a> CoreTraceGenerationTracer<'a> {
             }),
             num_rows_written: self.row_write_index,
             controller_rows: self.controller.rows,
-            compressions: self.compressions,
+            hashes: self.hashes,
             bitwise: self.bitwise,
             range_checks: self.range_checks,
         }
@@ -171,6 +185,15 @@ impl<'a> CoreTraceGenerationTracer<'a> {
 
     // HELPER METHODS
     // --------------------------------------------------------------------------------------------
+
+    fn record_control_hash(&mut self, node: &impl MastNodeExt, left: Word, right: Word) {
+        self.hashes.push(ReplayedHash::Control {
+            left,
+            right,
+            domain: node.domain(),
+            digest: node.digest(),
+        });
+    }
 
     fn record_merkle_range_checks(&mut self, depth: Felt, index: Felt) {
         // The instruction checks depth in 1..=64 before invoking the tracer.
@@ -200,6 +223,7 @@ impl<'a> CoreTraceGenerationTracer<'a> {
 
         match node {
             MastNode::Block(basic_block_node) => {
+                self.hashes.push(ReplayedHash::BasicBlock(current_forest.clone(), node_id));
                 self.fill_basic_block_start_trace_row(
                     &processor.system,
                     &processor.stack,
@@ -239,6 +263,7 @@ impl<'a> CoreTraceGenerationTracer<'a> {
                 )?;
             },
             MastNode::Dyn(dyn_node) => {
+                self.record_control_hash(dyn_node, Word::default(), Word::default());
                 let callee_hash = self.dyn_callee_hash.take().ok_or(ProcessorError::Internal(
                     "dyn callee hash not stored at start of clock cycle",
                 ))?;
@@ -631,12 +656,17 @@ impl Tracer for CoreTraceGenerationTracer<'_> {
 
     fn record_hasher_compress(&mut self, input: HasherState, cv: Word) -> Felt {
         let addr = self.controller.reserve(1);
-        self.compressions.push(ReplayedCompression::Packed { addr, input, cv });
+        self.hashes.push(ReplayedHash::Compression(ReplayedCompression::Packed {
+            addr,
+            input,
+            cv,
+        }));
         addr
     }
 
     fn record_hasher_aead_xof(&mut self, clk: RowIndex, input: HasherState) {
-        self.compressions.push(ReplayedCompression::AeadXof { clk, input });
+        self.hashes
+            .push(ReplayedHash::Compression(ReplayedCompression::AeadXof { clk, input }));
     }
 
     fn record_hasher_build_merkle_root(
@@ -649,6 +679,7 @@ impl Tracer for CoreTraceGenerationTracer<'_> {
     ) {
         self.controller.reserve(depth.as_canonical_u64());
         self.record_merkle_range_checks(depth, index);
+        self.hashes.push(ReplayedHash::Merkle);
     }
 
     fn record_hasher_update_merkle_root(
@@ -663,6 +694,7 @@ impl Tracer for CoreTraceGenerationTracer<'_> {
     ) {
         self.controller.reserve(2 * depth.as_canonical_u64());
         self.record_merkle_range_checks(depth, index);
+        self.hashes.push(ReplayedHash::Merkle);
     }
 
     fn record_circuit(&mut self, num_rows: usize) -> Result<(), AceError> {

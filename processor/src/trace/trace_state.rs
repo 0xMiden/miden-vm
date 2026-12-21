@@ -809,16 +809,11 @@ impl HasherInterface for HasherResponseReplay {
     miden_test_serialization_macros::serialization_test
 )]
 pub enum HasherOp {
-    HashControlBlock((Word, Word, Felt, Word)),
-    /// `(forest_id, node_id, expected_hash)` — `forest_id` is an id into the
-    /// `mast_forest_store` of the trace replay that owns this operation.
-    HashBasicBlock((MastForestId, MastNodeId, Word)),
     BuildMerkleRoot((Word, MerklePath, Felt)),
     UpdateMerkleRoot((Word, Word, MerklePath, Felt)),
 }
 
-/// Records and replays all the requests made to the hasher chiplet during the execution of a
-/// program, for the purposes of generating the hasher chiplet's trace.
+/// Merkle requests consumed in execution order by the hasher chiplet.
 #[derive(Debug, Default, PartialEq, Eq)]
 #[cfg_attr(
     all(feature = "arbitrary", test),
@@ -831,27 +826,6 @@ pub struct HasherRequestReplay {
 impl HasherRequestReplay {
     pub(super) fn into_ops(self) -> Vec<HasherOp> {
         self.ops
-    }
-
-    /// Records a `Hasher::hash_control_block()` request.
-    pub fn record_hash_control_block(
-        &mut self,
-        h1: Word,
-        h2: Word,
-        domain: Felt,
-        expected_hash: Word,
-    ) {
-        self.ops.push(HasherOp::HashControlBlock((h1, h2, domain, expected_hash)));
-    }
-
-    /// Records a `Hasher::hash_basic_block()` request.
-    pub fn record_hash_basic_block(
-        &mut self,
-        forest_id: MastForestId,
-        node_id: MastNodeId,
-        expected_hash: Word,
-    ) {
-        self.ops.push(HasherOp::HashBasicBlock((forest_id, node_id, expected_hash)));
     }
 
     /// Records a `Hasher::build_merkle_root()` request.
@@ -868,16 +842,6 @@ impl HasherRequestReplay {
         index: Felt,
     ) {
         self.ops.push(HasherOp::UpdateMerkleRoot((old_value, new_value, path, index)));
-    }
-
-    /// Forests referenced by basic-block requests must exist in the finalized forest store.
-    pub(crate) fn iter_hash_basic_block_forest_ids(
-        &self,
-    ) -> impl Iterator<Item = MastForestId> + '_ {
-        self.ops.iter().filter_map(|op| match op {
-            HasherOp::HashBasicBlock((id, ..)) => Some(*id),
-            _ => None,
-        })
     }
 }
 
@@ -1265,18 +1229,7 @@ mod arbitrary_replays {
         type Strategy = BoxedStrategy<Self>;
 
         fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-            // Cover all four wire tags; control-block domains must fit in a u32.
             prop_oneof![
-                (any::<Word>(), any::<Word>(), any::<u32>(), any::<Word>())
-                    .prop_map(|(h1, h2, domain, expected_hash)| {
-                        Self::HashControlBlock((h1, h2, Felt::from(domain), expected_hash))
-                    })
-                    .boxed(),
-                (any::<MastForestId>(), any::<MastNodeId>(), any::<Word>())
-                    .prop_map(|(forest_id, node_id, expected_hash)| {
-                        Self::HashBasicBlock((forest_id, node_id, expected_hash))
-                    })
-                    .boxed(),
                 (any::<Word>(), any::<MerklePath>(), any::<Felt>())
                     .prop_map(|(leaf, path, index)| Self::BuildMerkleRoot((leaf, path, index)))
                     .boxed(),
