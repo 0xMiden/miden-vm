@@ -28,8 +28,8 @@ use super::{
     trace_state::{
         AdviceReplay, CoreTraceFragmentContext, CoreTraceState, DecoderState,
         ExecutionContextReplay, ExecutionContextSystemInfo, ExecutionReplay, HasherController,
-        KernelReplay, MastForestResolutionReplay, MemoryReadsReplay, StackOverflowReplay,
-        StackState, SystemState,
+        MastForestResolutionReplay, MemoryReadsReplay, StackOverflowReplay, StackState,
+        SystemState,
     },
 };
 use crate::{
@@ -76,7 +76,6 @@ pub(crate) struct TraceReplay {
     pub(crate) mast_forest_store: Vec<Arc<SparseMastForest>>,
 
     pub(crate) merkle_paths: Vec<MerklePath>,
-    pub(crate) kernel_replay: KernelReplay,
 
     /// The number of rows per core trace fragment, except for the last fragment which may be
     /// shorter.
@@ -95,7 +94,6 @@ impl Serializable for TraceReplay {
         }
         self.core_trace_contexts.write_into(target);
         self.merkle_paths.write_into(target);
-        self.kernel_replay.write_into(target);
         self.fragment_size.write_into(target);
         self.max_stack_depth.write_into(target);
     }
@@ -121,7 +119,6 @@ impl Deserializable for TraceReplay {
             mast_forest_store,
             core_trace_contexts: Vec::<CoreTraceFragmentContext>::read_from(source)?,
             merkle_paths: Vec::read_from(source)?,
-            kernel_replay: KernelReplay::read_from(source)?,
             fragment_size: usize::read_from(source)?,
             max_stack_depth: usize::read_from(source)?,
         };
@@ -243,7 +240,6 @@ pub struct ExecutionTracer {
     advice: AdviceReplay,
     external: MastForestResolutionReplay,
 
-    kernel: KernelReplay,
     merkle_paths: Vec<MerklePath>,
     // Live sizing and limits only. Core replay rediscovers the invocations.
     memory_rows: u64,
@@ -299,7 +295,6 @@ impl ExecutionTracer {
             aead_xof_count: 0,
             memory_reads: MemoryReadsReplay::default(),
             advice: AdviceReplay::default(),
-            kernel: KernelReplay::default(),
             merkle_paths: Vec::default(),
             memory_rows: 0,
             bitwise_rows: 0,
@@ -406,7 +401,7 @@ impl ExecutionTracer {
         let controller_rows = usize::try_from(self.controller.rows).ok()?;
         let chiplets = super::parallel::recorded_chiplet_lengths(
             controller_rows.checked_next_multiple_of(CONTROLLER_TRACE_ALIGNMENT)?,
-            kernel,
+            kernel.proc_hashes().len(),
             usize::try_from(self.memory_rows).ok()?,
             usize::try_from(self.bitwise_rows).ok()?,
             self.ace_budget.used(),
@@ -453,7 +448,6 @@ impl ExecutionTracer {
         TraceReplay {
             core_trace_contexts: self.fragment_contexts,
             mast_forest_store,
-            kernel_replay: self.kernel,
             merkle_paths: self.merkle_paths,
             fragment_size: self.fragment_size,
             max_stack_depth: self.max_stack_depth,
@@ -890,11 +884,6 @@ impl Tracer for ExecutionTracer {
     }
 
     #[inline(always)]
-    fn record_kernel_proc_access(&mut self, proc_hash: Word) {
-        self.kernel.record_kernel_proc_access(proc_hash);
-    }
-
-    #[inline(always)]
     fn record_circuit(&mut self, num_rows: usize) -> Result<(), AceError> {
         self.ace_budget.charge(num_rows)
     }
@@ -962,7 +951,6 @@ mod serialization_tests {
             mast_forest_store: Vec::new(),
             core_trace_contexts: Vec::new(),
             merkle_paths: Vec::default(),
-            kernel_replay: KernelReplay::default(),
             fragment_size,
             max_stack_depth,
         }
@@ -1004,7 +992,6 @@ mod serialization_tests {
                 initial_mast_forest_id: MastForestId::from(0u32),
             }],
             merkle_paths: Vec::default(),
-            kernel_replay: KernelReplay::default(),
             fragment_size: 1,
             max_stack_depth: MIN_STACK_DEPTH,
         }

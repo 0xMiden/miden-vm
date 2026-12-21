@@ -70,6 +70,7 @@ pub(crate) struct TracerFinalState {
     pub controller_rows: u64,
     pub(super) hashes: Vec<ReplayedHash>,
     pub bitwise: Bitwise,
+    pub(super) kernel_accesses: Vec<Word>,
     pub range_checks: Vec<u16>,
 }
 
@@ -98,6 +99,7 @@ pub(crate) struct CoreTraceGenerationTracer<'a> {
     controller: HasherController,
     hashes: Vec<ReplayedHash>,
     bitwise: Bitwise,
+    kernel_accesses: Vec<Word>,
     range_checks: Vec<u16>,
     /// Ancestor addresses below the two retained in the decoder state.
     block_stack_replay: VecDeque<Felt>,
@@ -154,6 +156,7 @@ impl<'a> CoreTraceGenerationTracer<'a> {
             controller: HasherController { rows: controller_rows },
             hashes: Vec::new(),
             bitwise: Bitwise::default(),
+            kernel_accesses: Vec::new(),
             range_checks: Vec::new(),
             block_stack_replay,
             stack_cols: None,
@@ -184,6 +187,7 @@ impl<'a> CoreTraceGenerationTracer<'a> {
             controller_rows: self.controller.rows,
             hashes: self.hashes,
             bitwise: self.bitwise,
+            kernel_accesses: self.kernel_accesses,
             range_checks: self.range_checks,
         }
     }
@@ -686,6 +690,10 @@ impl Tracer for CoreTraceGenerationTracer<'_> {
         self.record_merkle_range_checks(depth, index);
         self.hashes.push(ReplayedHash::Merkle { depth, index, value, root, update });
         self.controller.reserve_merkle_path(depth, update.is_some())
+    }
+
+    fn record_kernel_proc_access(&mut self, proc_hash: Word) {
+        self.kernel_accesses.push(proc_hash);
     }
 
     fn record_circuit(&mut self, num_rows: usize) -> Result<(), AceError> {

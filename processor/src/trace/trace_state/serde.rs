@@ -203,20 +203,6 @@ impl Deserializable for AdviceReplay {
     }
 }
 
-impl Serializable for KernelReplay {
-    fn write_into<W: ByteWriter>(&self, target: &mut W) {
-        self.kernel_proc_accesses.write_into(target);
-    }
-}
-
-impl Deserializable for KernelReplay {
-    fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
-        Ok(Self {
-            kernel_proc_accesses: VecDeque::read_from(source)?,
-        })
-    }
-}
-
 impl Serializable for StackOverflowReplay {
     fn write_into<W: ByteWriter>(&self, target: &mut W) {
         self.overflow_values.write_into(target);

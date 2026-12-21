@@ -26,7 +26,7 @@ use tracing::instrument;
 use super::{
     chiplets::{self, Chiplets},
     execution_tracer::TraceReplay,
-    trace_state::{CoreTraceFragmentContext, CoreTraceState, ExecutionReplay, KernelReplay},
+    trace_state::{CoreTraceFragmentContext, CoreTraceState, ExecutionReplay},
 };
 use crate::{
     Continuation, VmWitness,
@@ -115,7 +115,6 @@ impl VmWitness {
         let TraceReplay {
             core_trace_contexts,
             mast_forest_store,
-            kernel_replay,
             merkle_paths,
             fragment_size,
             max_stack_depth,
@@ -151,6 +150,7 @@ impl VmWitness {
         let ReplayedCore {
             mut core_trace_data,
             mut range_checker,
+            kernel_rom,
             bitwise,
             memory_accesses,
             ace_rows,
@@ -164,11 +164,10 @@ impl VmWitness {
         )?;
 
         let chiplets = initialize_chiplets(
-            program_info.kernel().clone(),
+            kernel_rom,
             memory_accesses,
             ace_rows,
             bitwise,
-            kernel_replay,
             merkle_paths,
             hashes,
             max_trace_len,
@@ -307,6 +306,7 @@ fn validate_heights_within_max_trace_len(
 struct ReplayedCore {
     core_trace_data: Vec<Felt>,
     range_checker: RangeChecker,
+    kernel_rom: KernelRom,
     bitwise: Bitwise,
     memory_accesses: Vec<Vec<MemoryAccess>>,
     ace_rows: usize,
@@ -392,6 +392,7 @@ fn generate_core_trace_row_major(
     let mut hashes = Vec::new();
     let mut bitwise = Bitwise::default();
     let mut range_checker = RangeChecker::new();
+    let mut kernel_rom = KernelRom::new(kernel);
     for (initial_rows, final_state, accesses) in fragment_results {
         if initial_rows != controller_rows {
             return Err(TraceGenerationError::InvalidReplay(
@@ -400,6 +401,9 @@ fn generate_core_trace_row_major(
         }
         controller_rows = final_state.controller_rows;
         bitwise.append(final_state.bitwise);
+        for proc_hash in final_state.kernel_accesses {
+            kernel_rom.access_proc(proc_hash)?;
+        }
         for value in final_state.range_checks {
             range_checker.add_value(value);
         }
@@ -464,6 +468,7 @@ fn generate_core_trace_row_major(
     Ok(ReplayedCore {
         core_trace_data,
         range_checker,
+        kernel_rom,
         memory_accesses,
         ace_rows: ace_budget.used(),
         bitwise,
@@ -634,11 +639,10 @@ fn push_halt_opcode_row(
 
 /// Build chiplet state, recovering ACE inputs and AEAD plaintext at each invocation clock.
 fn initialize_chiplets(
-    kernel: KernelDescriptor,
+    kernel_rom: KernelRom,
     memory_accesses: Vec<Vec<MemoryAccess>>,
     ace_rows: usize,
     bitwise: Bitwise,
-    kernel_replay: KernelReplay,
     merkle_paths: Vec<MerklePath>,
     hashes: Vec<Vec<ReplayedHash>>,
     max_trace_len: usize,
@@ -655,7 +659,7 @@ fn initialize_chiplets(
         }
     }
     let non_hasher_trace_len = non_hasher_trace_len(
-        &kernel,
+        kernel_rom.trace_len(),
         memory_rows,
         ace_rows,
         bitwise.trace_len(),
@@ -664,7 +668,7 @@ fn initialize_chiplets(
     )?;
     let max_hasher_trace_len = max_trace_len - non_hasher_trace_len;
 
-    let (hasher, (memory_chiplets, kernel_rom)) = join(
+    let (hasher, memory_chiplets) = join(
         || {
             build_hasher_chiplet(
                 merkle_paths,
@@ -673,12 +677,7 @@ fn initialize_chiplets(
                 max_trace_len,
             )
         },
-        || {
-            join(
-                || build_memory_chiplet(memory_accesses.into_iter().flatten(), max_trace_len),
-                || build_kernel_rom_chiplet(kernel, kernel_replay, max_trace_len),
-            )
-        },
+        || build_memory_chiplet(memory_accesses.into_iter().flatten(), max_trace_len),
     );
 
     let hasher = hasher?;
@@ -689,7 +688,7 @@ fn initialize_chiplets(
         bitwise,
         memory,
         ace,
-        kernel_rom: kernel_rom?,
+        kernel_rom,
     };
     debug_assert_eq!(
         non_hasher_trace_len,
@@ -705,14 +704,14 @@ fn initialize_chiplets(
 }
 
 fn non_hasher_trace_len(
-    kernel: &KernelDescriptor,
+    kernel_rows: usize,
     memory_rows: usize,
     ace_rows: usize,
     bitwise_rows: usize,
     aead_count: usize,
     max_trace_len: usize,
 ) -> Result<usize, TraceGenerationError> {
-    recorded_chiplet_lengths(0, kernel, memory_rows, bitwise_rows, ace_rows, aead_count)
+    recorded_chiplet_lengths(0, kernel_rows, memory_rows, bitwise_rows, ace_rows, aead_count)
         .and_then(|lengths| lengths.checked_trace_len())
         .filter(|&total| total <= max_trace_len)
         .ok_or(TraceGenerationError::TraceLenExceeded(max_trace_len))
@@ -720,7 +719,7 @@ fn non_hasher_trace_len(
 
 pub(super) fn recorded_chiplet_lengths(
     hasher_rows: usize,
-    kernel: &KernelDescriptor,
+    kernel_rows: usize,
     memory_rows: usize,
     bitwise_rows: usize,
     ace_rows: usize,
@@ -737,7 +736,7 @@ pub(super) fn recorded_chiplet_lengths(
         // Each ACE row adds a memory read that is absent from the witness.
         memory_rows.checked_add(ace_rows)?,
         ace_rows,
-        kernel.proc_hashes().len(),
+        kernel_rows,
     ))
 }
 
@@ -859,21 +858,6 @@ fn build_memory_chiplet(
         }
     }
     Ok((memory, ace, aead_stream))
-}
-
-fn build_kernel_rom_chiplet(
-    kernel: KernelDescriptor,
-    kernel_replay: KernelReplay,
-    max_trace_len: usize,
-) -> Result<KernelRom, TraceGenerationError> {
-    let mut kernel_rom = KernelRom::new(kernel);
-    for proc_hash in kernel_replay {
-        kernel_rom.access_proc(proc_hash)?;
-        if kernel_rom.trace_len() > max_trace_len {
-            return Err(TraceGenerationError::TraceLenExceeded(max_trace_len));
-        }
-    }
-    Ok(kernel_rom)
 }
 
 /// Pads the core trace to `core_height` rows (HALT template, CLK incremented per row).

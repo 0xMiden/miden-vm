@@ -1116,12 +1116,12 @@ fn chiplet_preflight_caps_combined_trace_len() {
     let aead_count = 1;
     let memory_rows = 1;
     let ace_rows = 0;
-    let kernel = KernelDescriptor::default();
-    let combined_len = bitwise_rows + memory_rows + 16 + 8 + 1;
+    let kernel_rows = 1;
+    let combined_len = bitwise_rows + memory_rows + kernel_rows + 16 + 8 + 1;
 
     assert!(matches!(
         non_hasher_trace_len(
-            &kernel,
+            kernel_rows,
             memory_rows,
             ace_rows,
             bitwise_rows,
@@ -1132,7 +1132,7 @@ fn chiplet_preflight_caps_combined_trace_len() {
     ));
     assert_eq!(
         non_hasher_trace_len(
-            &kernel,
+            kernel_rows,
             memory_rows,
             ace_rows,
             bitwise_rows,

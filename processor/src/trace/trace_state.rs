@@ -582,39 +582,6 @@ impl AdviceProviderInterface for AdviceReplay {
     }
 }
 
-// KERNEL REPLAY
-// ================================================================================================
-
-/// Replay data for kernel operations.
-#[derive(Debug, Default, PartialEq, Eq)]
-#[cfg_attr(
-    all(feature = "arbitrary", test),
-    miden_test_serialization_macros::serialization_test
-)]
-pub struct KernelReplay {
-    kernel_proc_accesses: VecDeque<Word>,
-}
-
-impl KernelReplay {
-    // MUTATIONS (populated by the fast processor)
-    // --------------------------------------------------------------------------------
-
-    /// Records the procedure hash of a syscall.
-    pub fn record_kernel_proc_access(&mut self, proc_hash: Word) {
-        self.kernel_proc_accesses.push_back(proc_hash);
-    }
-}
-
-impl IntoIterator for KernelReplay {
-    type Item = Word;
-    type IntoIter = <VecDeque<Word> as IntoIterator>::IntoIter;
-
-    /// Returns an iterator over all recorded kernel procedure accesses.
-    fn into_iter(self) -> Self::IntoIter {
-        self.kernel_proc_accesses.into_iter()
-    }
-}
-
 // HASHER CONTROLLER
 // ================================================================================================
 
@@ -776,7 +743,7 @@ mod arbitrary {
 
     use super::{
         AdviceReplay, CoreTraceState, DecoderState, ExecutionContextReplay,
-        ExecutionContextSystemInfo, KernelReplay, MemoryReadsReplay, StackState, SystemState,
+        ExecutionContextSystemInfo, MemoryReadsReplay, StackState, SystemState,
     };
     use crate::ContextId;
 
@@ -891,23 +858,6 @@ mod arbitrary {
                     }
                     for dword in stack_dword_pops {
                         replay.record_pop_stack_dword(dword);
-                    }
-                    replay
-                })
-                .boxed()
-        }
-    }
-
-    impl Arbitrary for KernelReplay {
-        type Parameters = ();
-        type Strategy = BoxedStrategy<Self>;
-
-        fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-            proptest::collection::vec(any::<Word>(), 0..=4)
-                .prop_map(|hashes| {
-                    let mut replay = Self::default();
-                    for proc_hash in hashes {
-                        replay.record_kernel_proc_access(proc_hash);
                     }
                     replay
                 })
