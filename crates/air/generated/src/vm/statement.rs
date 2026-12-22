@@ -4,7 +4,10 @@ use alloc::vec::Vec;
 
 use miden_air_definitions::vm as source;
 use miden_core::{Felt, field::ExtensionField};
-use miden_stark::air::{MultiAir, ReductionError};
+use miden_stark::{
+    TraceShape,
+    air::{MultiAir, ReductionError},
+};
 use p3_challenger::CanObserve;
 
 use super::{MidenAir, proof_order::AIRS};
@@ -38,9 +41,9 @@ impl<EF: ExtensionField<Felt>> MultiAir<Felt, EF> for MidenMultiAir {
         challenger: &mut C,
         air_inputs: &[Vec<Felt>],
         aux_inputs: &[Felt],
-        heights: &[u8],
+        _shape: &TraceShape,
     ) {
-        source::statement::observe(challenger, air_inputs, aux_inputs, heights)
+        source::statement::observe(challenger, air_inputs, aux_inputs)
     }
     fn eval_external(
         &self,
@@ -48,8 +51,8 @@ impl<EF: ExtensionField<Felt>> MultiAir<Felt, EF> for MidenMultiAir {
         air_inputs: &[Vec<Felt>],
         aux_inputs: &[Felt],
         aux_values: &[&[EF]],
-        heights: &[u8],
+        shape: &TraceShape,
     ) -> Result<Vec<EF>, ReductionError> {
-        source::statement::eval_external(challenges, air_inputs, aux_inputs, aux_values, heights)
+        source::statement::eval_external(challenges, air_inputs, aux_inputs, aux_values, shape)
     }
 }

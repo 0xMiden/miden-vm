@@ -56,6 +56,7 @@ pub type SecurityDescriptor = struct {
     num_lookup_boundary_terms: u16,
     lookup_fractions_per_row: u32,
     log_max_height: u8,
+    layout: u8,
     proof: ProofParameters,
 }
 
@@ -74,8 +75,8 @@ pub type StackProofParameters = struct {
 }
 
 #! The twelve-felt Fast-convention representation of SecurityDescriptor.
-#! Use this for exec signatures to keep each narrow field in its own felt, including the
-#! nested proof parameters. The unpadded record is appropriate for component-model flattening.
+#! Felt 7 holds log_max_height + 256 * layout (ordinary = 0, blinded = 2).
+#! Every other field, including each proof parameter, occupies its own felt.
 pub type StackSecurityDescriptor = struct {
     lookup_pow_bits: u8,
     lookup_pow_bits_padding: [u8; 3],
@@ -90,7 +91,8 @@ pub type StackSecurityDescriptor = struct {
     num_lookup_boundary_terms_padding: [u8; 2],
     lookup_fractions_per_row: u32,
     log_max_height: u8,
-    log_max_height_padding: [u8; 3],
+    layout: u8,
+    log_max_height_padding: [u8; 2],
     proof: StackProofParameters,
 }
 

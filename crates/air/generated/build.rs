@@ -23,6 +23,13 @@ fn main() {
         .copied()
         .map(|air| (air, CapturedAir::new(&air).expect("capture VM AIR")))
         .collect();
+    // If a product has a non-transition factors and b transition selectors, a <= d and
+    // a+b <= d+1 imply aW+br <= dW+r for masked witness degree W >= repetition r.
+    for (air, graph) in &captured {
+        let d = graph.degrees().max();
+        let dt = graph.degrees_with_transitions().expect("transition degree").max();
+        assert!(dt <= d + 1, "{} exceeds the masked degree envelope", air.name());
+    }
     let labels: Vec<_> =
         captured.iter().map(|(air, _)| format!("MidenAir::{}", air.name())).collect();
     let evals: Vec<_> = captured

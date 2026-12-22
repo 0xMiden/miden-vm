@@ -98,7 +98,7 @@ pub struct Fold4Ext2TestVectors {
 /// transcript-derived folding challenges, fold consistency, Merkle authentication, and the
 /// remainder check.
 ///
-/// The LMCS must be non-hiding: leaf digests are recomputed from the opened rows without salt.
+/// FRI leaves are unsalted. The fixture recomputes their digests from the opened rows alone.
 ///
 /// # Panics
 ///
@@ -136,7 +136,11 @@ where
         "num_queries must be between 2 and the LDE domain size"
     );
 
-    let params = FriParams { fold: FRI_FOLD_ARITY_4, log_final_degree };
+    let params = FriParams {
+        mode: crate::ProofMode::Clear,
+        fold: FRI_FOLD_ARITY_4,
+        log_final_degree,
+    };
     let folding = crate::grinding::FoldingGrinding::uniform(0);
     let mut rng = SmallRng::seed_from_u64(seed);
 
@@ -196,7 +200,7 @@ where
     for _ in &proof.rounds {
         round_indices.shrink_depth(LOG_FOLD_ARITY);
         let batch = lmcs
-            .read_batch_proof(&[OPENING_ROW_WIDTH], &round_indices, &mut channel)
+            .read_batch_proof(&[OPENING_ROW_WIDTH], 0, &round_indices, &mut channel)
             .expect("round openings should re-parse");
 
         let mut openings = Vec::new();

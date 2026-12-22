@@ -6,6 +6,7 @@
 
 - Added ML-DSA signing and verification for message words ([#4330](https://github.com/0xMiden/miden-vm/pull/4330)).
 - [BREAKING] Added SHAKE256 settlement to the precompile prover. The PVM verifier root changed ([#4335](https://github.com/0xMiden/miden-vm/pull/4335)).
+- [BREAKING] Added `Prover::prove_zk` for native VM executions with Eidos, Keccak or Blake3 and a caller-supplied cryptographic RNG. Deferred precompile witnesses remain public. Ordinary and blinded STARK proofs now encode a layout tag, original log heights and transcript. The verifier derives commitment order and capacity. Use `VerifierInstance::verify_with_log_capacity` in place of `StarkProofData::log_capacity` ([#4296](https://github.com/0xMiden/miden-vm/pull/4296)).
 - Added `RocksDbStorage::recompute_counts` to repair stored leaf and entry counts ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
 - Restored `ProgramExecutor` for custom execution engines. Implement `prepare` to consume a configured `Processor` and `run` to execute it with a host. `FastProcessor` provides the default implementation ([#4316](https://github.com/0xMiden/miden-vm/pull/4316)).
 - Added `LargeSmtForest::truncate_and_count` to return the number of historical roots removed during pruning without a separate forest scan ([#4351](https://github.com/0xMiden/miden-vm/pull/4351)).

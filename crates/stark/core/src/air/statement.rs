@@ -10,7 +10,11 @@ use p3_field::{ExtensionField, Field};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 use thiserror::Error;
 
-use crate::air::{BaseAir, LiftedAir, MultiAir, ReductionError};
+use crate::{
+    TraceShape,
+    air::{BaseAir, LiftedAir, MultiAir, ReductionError},
+    order::PreprocessedOrder,
+};
 
 // ============================================================================
 // Statement
@@ -29,6 +33,7 @@ where
     MA: MultiAir<F, EF>,
 {
     multi_air: MA,
+    preprocessed_order: PreprocessedOrder,
     air_inputs: Vec<Vec<F>>,
     aux_inputs: Vec<F>,
     _ef: PhantomData<EF>,
@@ -84,6 +89,7 @@ where
             return Err(InstanceError::AuxInputsTooLong { actual: aux_inputs.len(), max });
         }
         Ok(Self {
+            preprocessed_order: PreprocessedOrder::new::<F, EF, _>(airs),
             multi_air,
             air_inputs,
             aux_inputs,
@@ -93,6 +99,10 @@ where
 
     pub(crate) fn multi_air(&self) -> &MA {
         &self.multi_air
+    }
+
+    pub(crate) fn preprocessed_order(&self) -> &PreprocessedOrder {
+        &self.preprocessed_order
     }
 
     pub fn airs(&self) -> &[MA::Air] {
@@ -109,38 +119,41 @@ where
     }
 
     /// Evaluate cross-AIR assertions via [`MultiAir::eval_external`].
+    ///
+    /// Build `shape` against [`Self::airs`] in the same order as `aux_values`.
     pub fn eval_external(
         &self,
         challenges: &[EF],
         aux_values: &[&[EF]],
-        log_trace_heights: &[u8],
+        shape: &TraceShape,
     ) -> Result<Vec<EF>, ReductionError> {
         self.multi_air.eval_external(
             challenges,
             &self.air_inputs,
             &self.aux_inputs,
             aux_values,
-            log_trace_heights,
+            shape,
         )
     }
 
-    /// Absorb statement-owned data into the Fiat-Shamir challenger via [`MultiAir::observe`].
+    /// Bind the public inputs and original trace shape to the Fiat-Shamir challenger.
     ///
-    /// The protocol separately observes the instance count and
-    /// `log_trace_heights` in instance order after this call. Heights are passed
-    /// here only so custom `MultiAir` bindings can include height-dependent
-    /// statement data.
+    /// Build `shape` against [`Self::airs`] in instance order. [`MultiAir::observe`] binds the
+    /// public inputs first. Its default encoding absorbs the total public-input count,
+    /// flattened public inputs, [`MultiAir::max_aux_inputs`], the auxiliary input count
+    /// and the auxiliary inputs.
     ///
-    /// The default [`MultiAir::observe`] implementation absorbs, in order, the
-    /// total public-input count, public inputs flattened in instance order,
-    /// [`MultiAir::max_aux_inputs`], the
-    /// `aux_inputs` length, and `aux_inputs`.
+    /// After the hook returns, this method always absorbs the AIR count and each original
+    /// log₂ height in instance order, including for blinded proofs.
     ///
     /// # Examples
     ///
     /// ```
     /// use miden_crypto::Felt;
-    /// use miden_stark::air::{BaseAir, LiftedAir, LiftedAirBuilder, MultiAir, Statement};
+    /// use miden_stark::{
+    ///     TraceShape,
+    ///     air::{BaseAir, LiftedAir, LiftedAirBuilder, MultiAir, Statement},
+    /// };
     /// use p3_challenger::CanObserve;
     /// use p3_matrix::{Matrix, dense::RowMajorMatrix};
     ///
@@ -218,7 +231,8 @@ where
     /// .unwrap();
     ///
     /// let mut challenger = RecordingChallenger::default();
-    /// statement.observe(&mut challenger, &[3]);
+    /// let shape = TraceShape::from_log_heights::<Felt, Felt, _>(statement.airs(), vec![3]).unwrap();
+    /// statement.observe(&mut challenger, &shape);
     ///
     /// assert_eq!(
     ///     challenger.0,
@@ -230,12 +244,14 @@ where
     ///         Felt::new_unchecked(2),
     ///         Felt::new_unchecked(20),
     ///         Felt::new_unchecked(21),
+    ///         Felt::new_unchecked(1), // AIR count
+    ///         Felt::new_unchecked(3), // log₂ of the original height
     ///     ],
     /// );
     /// ```
-    pub fn observe<C: CanObserve<F>>(&self, challenger: &mut C, log_trace_heights: &[u8]) {
-        self.multi_air
-            .observe(challenger, &self.air_inputs, &self.aux_inputs, log_trace_heights);
+    pub fn observe<C: CanObserve<F>>(&self, challenger: &mut C, shape: &TraceShape) {
+        self.multi_air.observe(challenger, &self.air_inputs, &self.aux_inputs, shape);
+        shape.observe::<F, _>(challenger);
     }
 }
 
@@ -271,7 +287,7 @@ where
         statement: Statement<F, EF, MA>,
         traces: Vec<RowMajorMatrix<F>>,
     ) -> Result<Self, InstanceError> {
-        // TraceOrder stores instance indices as u8, so it can represent 256
+        // CommitmentOrder stores instance indices as u8, so it can represent 256
         // instances: indices 0 through u8::MAX.
         let max_instances = u8::MAX as usize + 1;
         if traces.len() > max_instances {
@@ -285,6 +301,14 @@ where
             });
         }
         for (idx, trace) in traces.iter().enumerate() {
+            let width = trace.width();
+            if width == 0 || !trace.values.len().is_multiple_of(width) {
+                return Err(InstanceError::InvalidTraceMatrix {
+                    air: idx,
+                    width,
+                    elements: trace.values.len(),
+                });
+            }
             let h = trace.height();
             if h < 2 {
                 return Err(InstanceError::TraceHeightTooSmall { air: idx, height: h });
@@ -353,6 +377,13 @@ pub enum InstanceError {
         max = u8::MAX as usize + 1
     )]
     TooManyInstances { count: usize },
+
+    #[error("AIR {air}: matrix width {width} does not divide its {elements} elements into rows")]
+    InvalidTraceMatrix {
+        air: usize,
+        width: usize,
+        elements: usize,
+    },
 
     #[error("AIR {air}: trace width = {actual}, but air.width() = {expected}")]
     TraceWidthMismatch {

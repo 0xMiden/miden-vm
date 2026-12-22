@@ -26,6 +26,7 @@ use miden_precompiles::{Keccak256Precompile, Sha256Precompile, Sha512Precompile}
 use miden_precompiles_stark::{
     prover::prove_precompiles,
     recursive::{PvmRecursiveVerifierInputs, PvmRecursiveVerifierInputsError},
+    verifier::verify_deferred,
 };
 use miden_processor::{
     DefaultHost, ExecutionError, Processor, ProcessorError, StackInputs, operation::OperationError,
@@ -34,7 +35,7 @@ use miden_processor::{
 use super::verifier_stack::{CALLER_WORD, VERIFIER_RETURN, VerifierStack};
 use crate::{
     helpers::{masm_push_word, masm_store_felts},
-    support::ecdsa::valid_fixture,
+    support::{ecdsa::valid_fixture, security::raw_estimator_inputs},
 };
 
 const SECURITY_PARAM_COUNT: usize = 4;
@@ -108,7 +109,7 @@ fn pvm_verifies_sha512_and_mixed_hash_claims() {
         let proof = prove_precompiles(vec![witness], HashFunction::Eidos).unwrap();
         let inputs =
             PvmRecursiveVerifierInputs::for_request(pvm_verify_proof_root(), &proof).unwrap();
-        assert_pvm_verifies(&inputs);
+        assert_pvm_verifies(&proof.proof, &inputs);
     }
 }
 
@@ -135,7 +136,7 @@ fn pvm_verifies_sha256_claims() {
         .expect("the state logs a hash claim");
     let proof = prove_precompiles(vec![witness], HashFunction::Eidos).unwrap();
     let inputs = PvmRecursiveVerifierInputs::for_request(pvm_verify_proof_root(), &proof).unwrap();
-    assert_pvm_verifies(&inputs);
+    assert_pvm_verifies(&proof.proof, &inputs);
 }
 
 #[test]
@@ -167,7 +168,7 @@ fn pvm_verifies_ml_dsa_44_when_the_caller_logs_the_returned_root() {
     assert_eq!(proof.roots, [expected_root]);
     let inputs = PvmRecursiveVerifierInputs::for_request(pvm_verify_proof_root(), &proof).unwrap();
     assert_eq!(inputs.claim_commitment(), expected_root);
-    assert_pvm_verifies(&inputs);
+    assert_pvm_verifies(&proof.proof, &inputs);
 }
 
 /// One PVM proof of a core-library execution that exercises every deferred precompile: ECDSA
@@ -254,7 +255,7 @@ fn pvm_verifies_a_session_mixing_every_precompile() {
     .expect("the mixed session must be provable");
     assert_eq!(proof.roots, [output.precompile_root()], "the proof must cover the execution");
     let inputs = PvmRecursiveVerifierInputs::for_request(pvm_verify_proof_root(), &proof).unwrap();
-    assert_pvm_verifies(&inputs);
+    assert_pvm_verifies(&proof.proof, &inputs);
 }
 
 #[test]
@@ -288,8 +289,8 @@ fn pvm_verifies_distinct_orders_and_rejects_tampering() {
         pvm_proof_order(&long),
         "fixtures must exercise distinct proof orders",
     );
-    assert_pvm_verifies(&short);
-    assert_pvm_verifies(&long);
+    assert_pvm_verifies(&short_proof.proof, &short);
+    assert_pvm_verifies(&long_proof.proof, &long);
     assert_pvm_rejects_tampering(&short);
 }
 
@@ -451,35 +452,12 @@ fn run_pvm_verifier_with_advice(
 }
 
 #[track_caller]
-fn assert_pvm_verifies(inputs: &PvmRecursiveVerifierInputs) {
-    use miden_precompiles_stark::setup::security;
-
-    let air_shape = miden_air::precompiles::protocol::metadata().air_shape;
-
+fn assert_pvm_verifies(proof: &StarkProof, inputs: &PvmRecursiveVerifierInputs) {
+    let parameters = verify_deferred(proof, inputs.claim_commitment())
+        .expect("native PVM verifier rejected a valid proof");
     let verifier_stack = run_pvm_verifier_with_advice(inputs.advice(), inputs.claim_commitment())
         .expect("PVM MASM verifier rejected a valid proof");
-
-    let stream = proof_stream(inputs);
-    let log_max_height = stream[SECURITY_PARAM_COUNT..SECURITY_PARAM_COUNT + NUM_CHIPLETS]
-        .iter()
-        .map(Felt::as_canonical_u64)
-        .max()
-        .expect("the PVM relation has chiplet AIRs");
-    let expected = [
-        u64::from(security::testing::LOOKUP_POW_BITS),
-        u64::from(air_shape.num_composed_constraints),
-        u64::from(air_shape.max_constraint_degree),
-        u64::from(air_shape.num_deep_terms.unwrap()),
-        u64::from(security::testing::LOOKUP_SHAPE.max_message_width),
-        u64::from(security::FIXED_LOOKUP_ERROR_TERMS),
-        u64::from(security::testing::LOOKUP_SHAPE.fractions_per_row),
-        log_max_height,
-        stream[0].as_canonical_u64(),
-        stream[1].as_canonical_u64(),
-        stream[2].as_canonical_u64(),
-        stream[3].as_canonical_u64(),
-    ];
-    verifier_stack.assert_outputs_and_caller(&expected);
+    verifier_stack.assert_outputs_and_caller(&raw_estimator_inputs(&parameters));
 }
 
 #[track_caller]

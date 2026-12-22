@@ -1,12 +1,44 @@
 //! PCS parameters.
 
+use core::num::NonZeroU32;
+
 use thiserror::Error;
 
-use crate::{
-    domain::LiftedDomain,
-    grinding::PcsGrinding,
-    pcs::fri::{FriParams, fold::FriFold},
-};
+use crate::{domain::LiftedDomain, grinding::PcsGrinding, pcs::fri::FriParams};
+
+/// How the prover commits private traces and how much room FRI reserves for masking.
+///
+/// The proof layout tag identifies the variant. For blinded proofs the transcript
+/// also binds the exact coefficient count and the private leaf salt width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProofMode {
+    /// Commit the original traces and use the ordinary FRI remainder bound.
+    Clear,
+    /// Commit repeated, masked traces and extend the FRI remainder bound.
+    Blinded {
+        /// Extra coefficients at the ordinary cap `C = 2^log_final_degree`. For an ordinary
+        /// terminal length `t`, FRI accepts `t + ceil(t * extra_final_coefficients / C)`
+        /// coefficients without changing the evaluation grid or fold schedule.
+        extra_final_coefficients: NonZeroU32,
+        /// Independent base-field elements appended to each private commitment leaf.
+        /// Zero disables leaf salting while retaining polynomial masking.
+        salt_width: u8,
+    },
+}
+
+impl ProofMode {
+    pub const fn is_blinded(self) -> bool {
+        matches!(self, Self::Blinded { .. })
+    }
+
+    /// Number of salt elements per private leaf. Public tables are always unsalted.
+    pub const fn salt_width(self) -> u8 {
+        match self {
+            Self::Clear => 0,
+            Self::Blinded { salt_width, .. } => salt_width,
+        }
+    }
+}
 
 /// Invalid PCS parameters or challenge grinding settings.
 #[derive(Clone, Debug, Error)]
@@ -15,6 +47,8 @@ pub enum PcsParamsError {
     InvalidFoldingArity(u8),
     #[error("log_blowup must be > 0")]
     ZeroBlowup,
+    #[error("extra coefficients must be below the ordinary cap and allow a full-arity final fold")]
+    InvalidExtraFinalCoefficients,
     #[error("num_queries must be > 0")]
     ZeroQueries,
     #[error("num_queries {0} exceeds u32::MAX")]
@@ -36,8 +70,8 @@ pub enum PcsParamsError {
     },
 }
 
-/// Geometry of the PCS: the LDE blowup, the FRI folding arity and remainder cap, and the number of
-/// queries.
+/// PCS parameters specify the proof mode, LDE blowup, FRI folding arity, remainder cap
+/// and number of queries.
 ///
 /// Proving, verification, and proof parsing check the geometry against the proof's trace height.
 /// Full folds must reach the remainder cap while keeping the coefficient bound at least one.
@@ -57,7 +91,8 @@ pub struct PcsParams {
 }
 
 impl PcsParams {
-    /// Create validated PCS parameters.
+    /// Create validated PCS parameters in [clear mode](ProofMode::Clear).
+    /// Use [`Self::with_mode`] to configure blinded proofs.
     ///
     /// # Errors
     ///
@@ -73,8 +108,7 @@ impl PcsParams {
         log_final_degree: u8,
         num_queries: usize,
     ) -> Result<Self, PcsParamsError> {
-        let fold = FriFold::new(log_folding_arity)
-            .ok_or(PcsParamsError::InvalidFoldingArity(log_folding_arity))?;
+        let fri = FriParams::new(log_folding_arity, log_final_degree, ProofMode::Clear)?;
         if log_blowup == 0 {
             return Err(PcsParamsError::ZeroBlowup);
         }
@@ -83,11 +117,7 @@ impl PcsParams {
         }
         let num_queries =
             u32::try_from(num_queries).map_err(|_| PcsParamsError::TooManyQueries(num_queries))?;
-        Ok(Self {
-            log_blowup,
-            fri: FriParams { fold, log_final_degree },
-            num_queries,
-        })
+        Ok(Self { log_blowup, fri, num_queries })
     }
 
     /// Returns whether full folds reach the remainder cap at every trace height.
@@ -95,8 +125,7 @@ impl PcsParams {
     /// This holds exactly when `log_final_degree >= log_folding_arity - 1`. Otherwise some trace
     /// heights fail proof validation with [`PcsParamsError::FoldingExceedsDegree`].
     pub fn supports_every_trace_height(&self) -> bool {
-        // `FriFold` admits only log arities 1 to 3, so the subtraction cannot underflow.
-        self.fri.log_final_degree >= self.fri.fold.log_arity() - 1
+        self.fri.supports_every_trace_height()
     }
 
     /// Checks this proof's trace height and the PCS grinding schedule.
@@ -108,8 +137,38 @@ impl PcsParams {
         domain: &LiftedDomain<F>,
         grinding: &PcsGrinding,
     ) -> Result<(), PcsParamsError> {
-        let rounds = self.fri.try_num_rounds(domain)?;
+        let rounds = self.fri.try_num_rounds(domain.log_trace_height())?;
         grinding.folding().validate_rounds(rounds)
+    }
+
+    /// Select a proof mode for this PCS geometry.
+    ///
+    /// # Errors
+    /// Returns [`PcsParamsError::InvalidExtraFinalCoefficients`] for blinded proofs if the
+    /// extra count reaches the ordinary cap or full folds cannot reach it at every trace height.
+    pub fn with_mode(mut self, mode: ProofMode) -> Result<Self, PcsParamsError> {
+        self.fri = FriParams::new(self.log_folding_arity(), self.log_final_degree(), mode)?;
+        Ok(self)
+    }
+
+    /// The configured proof mode, before any rounding at the terminal length.
+    pub const fn mode(&self) -> ProofMode {
+        self.fri.mode
+    }
+
+    /// Number of initial coefficients admitted by the terminal FRI polynomial.
+    /// Returns `None` if the LDE or coefficient count cannot be represented.
+    pub fn coefficient_bound(&self, log_rows: u8) -> Option<usize> {
+        let domain_size = 1usize.checked_shl(u32::from(log_rows) + u32::from(self.log_blowup))?;
+        let count = self.fri.coefficient_bound(log_rows)?;
+        (count <= domain_size).then_some(count)
+    }
+
+    /// Random coefficients per private base-field column for two trace openings.
+    /// Each query needs the current and successor rows. Quotient openings at z and zω
+    /// also need zω², for three extension-field points in total.
+    pub fn mask_coefficients(&self, extension_degree: usize) -> Option<usize> {
+        self.num_queries().checked_mul(2)?.checked_add(extension_degree.checked_mul(3)?)
     }
 
     /// Log₂ of the blowup factor.
@@ -130,7 +189,7 @@ impl PcsParams {
         self.fri.fold.log_arity()
     }
 
-    /// Log₂ of the maximum number of final polynomial coefficients.
+    /// Log₂ of the ordinary terminal coefficient cap, before extra coefficients.
     #[inline]
     pub fn log_final_degree(&self) -> u8 {
         self.fri.log_final_degree
@@ -142,6 +201,55 @@ mod tests {
     use miden_core::Felt;
 
     use super::*;
+    use crate::testing::params::blinded_mode;
+
+    #[test]
+    fn mask_budget_follows_query_count() {
+        for (queries, expected) in [(2, 10), (27, 60), (28, 62), (29, 64), (30, 66)] {
+            let params = PcsParams::new(3, 2, 2, queries).unwrap();
+            assert_eq!(params.mask_coefficients(2), Some(expected));
+        }
+    }
+
+    #[test]
+    fn mask_budget_overflow_is_rejected() {
+        let params = PcsParams::new(3, 2, 2, 29).unwrap();
+        assert_eq!(params.mask_coefficients(usize::MAX), None);
+        assert_eq!(params.mask_coefficients(usize::MAX / 3), None);
+    }
+
+    #[test]
+    fn coefficient_bound_rounds_at_the_terminal_polynomial() {
+        let ordinary = PcsParams::new(3, 2, 7, 28).unwrap();
+        assert_eq!(ordinary.mode(), ProofMode::Clear);
+        assert_eq!(ordinary.coefficient_bound(17), Some(1 << 17));
+        let params = ordinary.with_mode(blinded_mode(10, 4)).unwrap();
+        assert_eq!(params.coefficient_bound(16), Some(69 * 1024));
+        assert_eq!(params.coefficient_bound(17), Some(138 * 1024));
+        assert_eq!(params.coefficient_bound(5), Some(35));
+        assert_eq!(params.coefficient_bound(u8::MAX), None);
+
+        // Odd counts round up when the last fold halves the cap.
+        let odd = ordinary.with_mode(blinded_mode(9, 4)).unwrap();
+        assert_eq!(odd.coefficient_bound(16), Some(69 * 1024));
+        assert_eq!(odd.coefficient_bound(17), Some(137 * 1024));
+        assert_eq!(odd.with_mode(ProofMode::Clear).unwrap().coefficient_bound(16), Some(1 << 16));
+    }
+
+    #[test]
+    fn extra_final_coefficients_respect_the_ordinary_cap() {
+        let ordinary = PcsParams::new(3, 2, 7, 28).unwrap();
+        assert!(ordinary.with_mode(blinded_mode(127, 4)).is_ok());
+        assert!(ordinary.with_mode(blinded_mode(128, 4)).is_err());
+        assert!(PcsParams::new(1, 3, 1, 2).unwrap().with_mode(blinded_mode(1, 4)).is_err());
+
+        // The cap itself need not fit a machine word. A positive request still rounds up.
+        let huge = PcsParams::new(3, 2, u8::MAX, 1)
+            .unwrap()
+            .with_mode(blinded_mode(u32::MAX, 4))
+            .unwrap();
+        assert_eq!(huge.coefficient_bound(7), Some(129));
+    }
 
     #[test]
     fn query_count_fits_the_security_report() {

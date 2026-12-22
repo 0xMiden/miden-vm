@@ -1,11 +1,18 @@
 use {
+    BLINDED_PARAMS_PTR,
+    BLINDED_PTR,
+    LOG_AIR_TRACE_LENGTHS_PTR,
     LOG_TRACE_LENGTH_PTR,
+    NUM_QUERIES_PTR,
     PREPROCESSED_TRACE_COM_PTR,
     RELATION_DIGEST_PTR,
 } from miden::core::stark::constants
+use {
+    BLINDED_REMAINDER_MAX_COEFFICIENTS,
+    REMAINDER_MAX_COEFFICIENTS,
+} from miden::core::pcs::fri::parameters
 use miden::core::stark::types
 use {
-    AND8_LOOKUP_LOG_HEIGHT,
     AND8_PREPROCESSED_TRACE_COM_0,
     AND8_PREPROCESSED_TRACE_COM_1,
     AND8_PREPROCESSED_TRACE_COM_2,
@@ -52,6 +59,19 @@ const FIXED_LOOKUP_ERROR_TERMS = 3
 # common estimator's supported u32 domain.
 const LOG_HEIGHT_MIN = 6
 const LOG_HEIGHT_MAX = 29
+# Blinded quotient evaluation needs a root of order 16 * capacity in Goldilocks.
+const BLINDED_LOG_HEIGHT_MAX = LOG_HEIGHT_MAX - 1
+
+# The descriptor stores the layout tag in the byte above the log height.
+const BLINDED_LAYOUT = 2
+const PACKED_BLINDED_LAYOUT = BLINDED_LAYOUT * 256
+
+# The transcript binds the extra count at the full cap, even for a half-length remainder.
+const BLINDED_EXTRA_FINAL_COEFFICIENTS = BLINDED_REMAINDER_MAX_COEFFICIENTS - REMAINDER_MAX_COEFFICIENTS
+
+# Each private leaf ends in the salt word consumed by deep_queries.
+const BLINDED_SALT_WIDTH = 4
+const SALT_WIDTH_PTR = BLINDED_PARAMS_PTR + 1
 
 # Domain tag for the kernel commitment:
 # (KERNEL_COMMITMENT_DOMAIN_ID << 8) | version = (0x010000 << 8) | 1.
@@ -63,12 +83,28 @@ const FELTS_PER_KERNEL_DIGEST = 4
 # Must match KernelDescriptor::MAX_NUM_PROCEDURES.
 const MAX_NUM_KERNEL_PROCEDURES = 255
 
+#! Reads the VM layout tag from advice after the four security parameters. For tag 2 the
+#! verifier appends the fixed extra coefficient count and private salt width to the
+#! twelve-felt transcript header.
+#! The PVM has no layout field in its advice stream.
+pub proc load_proof_layout()
+    adv_push
+    dup eq.BLINDED_LAYOUT
+    swap eq.0 dup.1 or assert.err="unsupported VM proof layout"
+    # => [blinded, ...]
+    dup mem_store.BLINDED_PTR
+    dup mul.BLINDED_EXTRA_FINAL_COEFFICIENTS mem_store.BLINDED_PARAMS_PTR
+    mul.BLINDED_SALT_WIDTH mem_store.SALT_WIDTH_PTR
+end
+
 #! Loads the VM-specific AIR context used by the generic STARK verifier.
 #!
 #! Advice supplies log heights in fixed instance order:
 #!   [log_core, log_chiplets, log_eidos_compression]
 #!
-#! The And8 lookup height is fixed verifier setup.
+#! Setup fixes the And8 lookup height. Both layouts derive commitment order from the
+#! encoded heights. For blinded proofs, encoding also depends on the query count
+#! staged by `utils::load_security_params`.
 #!
 #! Writes the trace shape, proof-order routing, and relation commitments to verifier memory.
 pub proc load_air_context()
@@ -86,24 +122,59 @@ pub proc load_air_context()
 
     exec.layout::init_and8_lookup_trace_length_log
 
-    exec.layout::get_core_trace_length_log
-    exec.layout::get_chiplets_trace_length_log
-    u32max
-    exec.layout::get_eidos_compression_trace_length_log
-    u32max
-    push.AND8_LOOKUP_LOG_HEIGHT
-    u32max
+    # The tallest original AIR sets the common capacity. Within the VM's query and height
+    # bounds, the fixed And8 height leaves enough room for every smaller AIR's masking tail.
+    padw mem_loadw_le.LOG_AIR_TRACE_LENGTHS_PTR
+    dup.3 dup.3 u32max dup.2 u32max dup.1 u32max movdn.4
+    # => [core, chiplets, eidos, and8, log_capacity, ...]
+
+    mem_load.BLINDED_PTR
+    if.true
+        dup.4 u32lte.BLINDED_LOG_HEIGHT_MAX assert.err="blinded capacity exceeds maximum"
+        exec.compute_encoded_heights
+    end
+    exec.ood_frames::stage_proof_order_maps
     mem_store.LOG_TRACE_LENGTH_PTR
 
-    # Derive the height-sorted proof order once from the heights stored above, then route each
-    # AIR's canonical out-of-domain destination to its proof-order stream position. The heights are
-    # unchanged from here on, so both run once per proof; auxiliary-boundary placement, selector
-    # setup, and fold-coefficient staging reuse the same maps.
-    exec.ood_frames::stage_proof_order_maps
     exec.ood_frames::stage_ood_scatter_table
 
     exec.store_relation_digest
     exec.store_and8_preprocessed_trace_commitment
+end
+
+#! Specializes Masking::size to the VM's quotient degrees [8, 8, 2, 2] and 16/128
+#! remainder slack. The smallest admissible power of two m must cover the original
+#! height n and have room m/8 for h = 2q + 6 mask coefficients.
+#! Input:  [core, chiplets, eidos, and8, ...] (original log heights)
+#! Output: [encoded_core, encoded_chiplets, encoded_eidos, and8, ...]
+proc compute_encoded_heights(heights: word) -> word
+    # Sizing uses q before the generic verifier runs its own parameter checks.
+    exec.utils::validate_inputs
+
+    # For degree two, m >= 8h suffices since the tail 3(h-1) + 1 + m/n fits in m
+    # for n >= 64. And8 already has 65536 rows, and h <= 306.
+    mem_load.NUM_QUERIES_PTR mul.2 add.6
+    dup sub.1 u32clz push.35 swap sub
+    # => [3 + ceil_log2(h), h, core, chiplets, eidos, and8, ...]
+    movup.4 u32max
+    swap mul.9 sub.8
+    # => [base = 9(h-1) + 1, encoded_eidos, core, chiplets, and8, ...]
+    movup.3 exec.full_degree_log_height
+    swap movup.3 exec.full_degree_log_height
+    swap drop
+end
+
+#! Core and Chiplets need base + m/n <= m/8, which also implies h <= m/8.
+#! Equivalently m/8 >= base + 8*base/(n-8). Subtract one before integer division
+#! to get the last inadmissible integer, including when the division is exact.
+#! Input:  [log_n, base, ...] with 6 <= log_n <= 28 and 172 <= base <= 2746.
+#! Output: [log_m, base, ...]
+proc full_degree_log_height(log_n: u8, base: u32) -> (u8, u32)
+    dup pow2 sub.8
+    dup.2 mul.8 sub.1 swap u32div
+    dup.2 add
+    # => [base + floor((8*base-1)/(n-8)), log_n, base, ...]
+    u32clz push.35 swap sub u32max
 end
 
 proc assert_shape_log(height: felt) -> u8
@@ -173,9 +244,11 @@ end
 #! Inputs:  [num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits, ...]
 #! Outputs: [lookup_pow_bits, num_composed_constraints, max_constraint_degree, num_deep_terms,
 #!          max_message_width, num_lookup_boundary_terms, lookup_fractions_per_row,
-#!          log_max_height, num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits, ...]
+#!          packed_height, num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits, ...]
 proc build_security_descriptor(parameters: types::StackProofParameters) -> types::StackSecurityDescriptor
-    mem_load.LOG_TRACE_LENGTH_PTR
+    # Pack the verified layout beside the log height in the eighth felt.
+    mem_load.BLINDED_PTR mul.PACKED_BLINDED_LAYOUT
+    mem_load.LOG_TRACE_LENGTH_PTR add
     push.LOOKUP_FRACTIONS_PER_ROW
     mem_load.NUM_KERNEL_PROCEDURES_PTR
     add.FIXED_LOOKUP_ERROR_TERMS
@@ -197,10 +270,11 @@ end
 #! `proof_request_key(verifier_root, claim_commitment)` with `sys::build_proof_request_key`, and
 #! moves the registered proof package onto the advice stack before calling it.
 #!
-#! The four proof parameters are loaded from advice, structurally validated, and bound into the
-#! Fiat-Shamir transcript. The maximum trace height is likewise transcript-bound. The remaining
-#! descriptor fields are fixed by this verifier's relation, except for the boundary count derived
-#! from the kernel witness authenticated against the claim. The caller passes the returned twelve
+#! The verifier validates the four proof parameters and layout tag from advice. The tag selects
+#! the extra coefficient count and private salt width bound by the Fiat-Shamir transcript.
+#! Both layouts bind the original AIR heights and derive the maximum trace height from them.
+#! The relation fixes the remaining descriptor fields, except for the boundary count derived
+#! from the kernel witness authenticated against the claim. The caller passes the twelve
 #! elements unchanged to `stark::security::compute_conjectured_security_level` or
 #! `stark::security::compute_proven_security_level`, then applies its own acceptance policy. The
 #! estimation formula and policy remain outside this procedure.
@@ -209,7 +283,8 @@ end
 #! procedure.
 #!
 #! This verifier accepts 7..=150 queries, 0..=31 query/DEEP/folding grinding bits, fixed zero
-#! lookup grinding, 6..=29 for non-fixed AIR log heights, and 0..=255 kernel procedures.
+#! lookup grinding, and 0..=255 kernel procedures. Non-fixed AIR log heights range from 6
+#! through 29 for ordinary proofs and through 28 for blinded proofs.
 #! The And8 lookup height is fixed at 16.
 #!
 #! The claim preimage is encoded as `P (+0) | K (+4) | I (+8) | O (+24)`. The verifier checks its
@@ -219,8 +294,9 @@ end
 #! memory, and checks that it hashes to K. It binds the transcript to the claim commitment and
 #! checks the kernel-ROM boundary against this list.
 #!
-#! The returned deferred root is bound by the verified statement. The caller must settle it or
-#! include it in its own statement. `D == TRUE_DIGEST` means no deferred statements were logged.
+#! The verified statement binds the deferred root. Blinded proofs require `D == TRUE_DIGEST`,
+#! meaning no deferred statements were logged. For an ordinary proof with a nonempty root,
+#! the caller must settle it or include it in its own statement.
 #!
 #! Verification runs in an isolated execution context, preserving caller memory and stack elements
 #! below the claim commitment.
@@ -228,13 +304,14 @@ end
 #! Inputs:  [CLAIM_COMMITMENT(4), ...]
 #! Outputs: [lookup_pow_bits, num_composed_constraints, max_constraint_degree, num_deep_terms,
 #!           max_message_width, num_lookup_boundary_terms, lookup_fractions_per_row,
-#!           log_max_height, num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits,
+#!           packed_height, num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits,
 #!           D(4), ...]
 #!
 #! Where:
 #! - CLAIM_COMMITMENT is supplied by the caller and binds the advice-supplied claim preimage.
 #! - The first twelve elements are the common security descriptor documented by
 #!   `stark::security::compute_conjectured_security_level`.
+#! - packed_height is log_max_height + 256 * layout (ordinary = 0, blinded = 2).
 #! - D is the deferred root bound by the verified statement.
 #!
 #! Invocation: exec
@@ -268,12 +345,19 @@ proc verify_proof_inner(claim_commitment: types::Digest) -> (types::StackSecurit
     # --- Prepare MVM verifier state --------------------------------------------------------------
 
     exec.utils::load_security_params
+    exec.load_proof_layout
     # => [scratch(16)]
 
     exec.materialize_kernel_witness
     # => [scratch(16)]
 
     exec.public_inputs::stage_boundary_inputs
+    mem_load.BLINDED_PTR
+    if.true
+        # TRUE_DIGEST is the zero word. This comparison checks the exact statement root.
+        padw mem_loadw_le.DEFERRED_ROOT_PTR padw
+        assert_eqw.err="blinded proofs require an empty deferred root"
+    end
     # => [scratch(16)]
 
     exec.load_air_context

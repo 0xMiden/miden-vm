@@ -39,14 +39,33 @@ use crate::{
 ///
 /// `log_height` is `log₂` of the committed tree's leaf count. It is `≤
 /// domain.log_lde_height()`: a tree committed below the query domain (e.g. a
-/// setup-fixed preprocessed tree) is virtually lifted with
-/// [`Lmcs::open_lifted_batch`](crate::lmcs::Lmcs::open_lifted_batch).
+/// setup-fixed preprocessed tree) is virtually lifted by folding query indices
+/// to the committed depth, as in [`Lmcs::open_lifted_batch`].
 /// Full-height groups set it to `domain.log_lde_height()`.
 #[derive(Clone, Debug)]
 pub(crate) struct CommitmentGroup<C> {
     pub root: C,
     pub widths: Vec<usize>,
     pub log_height: u8,
+    pub mask: bool,
+    pub salt_width: usize,
+}
+
+impl<C: Clone> CommitmentGroup<C> {
+    pub(crate) fn aligned(&self, alignment: usize) -> Self {
+        Self {
+            widths: aligned_widths(self.widths.clone(), alignment),
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn query_widths(&self, mask_width: usize) -> Vec<usize> {
+        let mut widths = self.widths.clone();
+        if self.mask {
+            widths.push(mask_width);
+        }
+        widths
+    }
 }
 
 /// Verify polynomial evaluation claims against commitments.
@@ -145,14 +164,7 @@ where
     Ch: VerifierChannel<F = F, Commitment = L::Commitment>,
 {
     let alignment = lmcs.alignment();
-    let aligned_commitments: Vec<_> = commitments
-        .iter()
-        .map(|g| CommitmentGroup {
-            root: g.root.clone(),
-            widths: aligned_widths(g.widths.clone(), alignment),
-            log_height: g.log_height,
-        })
-        .collect();
+    let aligned_commitments: Vec<_> = commitments.iter().map(|g| g.aligned(alignment)).collect();
 
     let evals = verify(params, grinding, lmcs, &aligned_commitments, domain, eval_points, channel)?;
 

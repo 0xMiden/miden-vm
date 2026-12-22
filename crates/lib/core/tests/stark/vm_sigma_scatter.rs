@@ -77,23 +77,16 @@ fn wire_values() -> Vec<u64> {
 
 /// Stages proof-ordered boundary values and calls the production scatter with stack sentinels.
 fn source(heights: &[u64]) -> String {
-    let stores = heights
-        .iter()
-        .enumerate()
-        .map(|(air, height)| {
-            let offset = if air == 0 { String::new() } else { format!(" add.{air}") };
-            format!("    push.{height} push.LOG_AIR_TRACE_LENGTHS_PTR{offset} mem_store")
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    let [core, chiplets, eidos, and8] = heights else {
+        panic!("expected four VM heights");
+    };
     format!(
-        "use {{LOG_AIR_TRACE_LENGTHS_PTR}} from miden::core::stark::constants
-use miden::core::sys::vm::aux_trace
+        "use miden::core::sys::vm::aux_trace
 use {{AUX_BUS_BOUNDARY_PTR}} from miden::core::sys::vm::parameters
 use miden::core::sys::vm::ood_frames
 
 begin
-{stores}
+    push.{and8}.{eidos}.{chiplets}.{core}
     exec.ood_frames::stage_proof_order_maps
 
     push.{s3}.{s2}.{s1}.{s0}

@@ -245,21 +245,14 @@ fn vm_row_geometry_matches_the_generated_hook() {
 /// Stages the proof-order maps and scatter table, then calls the generated hook for both rows.
 fn generated_hook_source(heights: &[u64], ood_ptr: u32) -> String {
     let s = INITIAL_SPONGE;
-    let stores = heights
-        .iter()
-        .enumerate()
-        .map(|(air, height)| {
-            let offset = if air == 0 { String::new() } else { format!(" add.{air}") };
-            format!("        push.{height} push.LOG_AIR_TRACE_LENGTHS_PTR{offset} mem_store")
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    let [core, chiplets, eidos, and8] = heights else {
+        panic!("expected four VM heights");
+    };
     format!(
-        "use {{LOG_AIR_TRACE_LENGTHS_PTR}} from miden::core::stark::constants
-use miden::core::sys::vm::ood_frames
+        "use miden::core::sys::vm::ood_frames
 
 begin
-{stores}
+        push.{and8}.{eidos}.{chiplets}.{core}
         clk mem_store.{CLK0_PTR}
         exec.ood_frames::stage_proof_order_maps
         exec.ood_frames::stage_ood_scatter_table
@@ -403,14 +396,6 @@ fn check_scatter(
                 plan.table_felts() <= (stark_constant("RELATION_STATE_START") - table) as usize
             );
             guards = vec![table - 1, table + plan.table_felts() as u32];
-            let positions = stark_constant("PROOF_ORDER_POSITIONS_PTR");
-            let position_stores = order
-                .iter()
-                .enumerate()
-                .map(|(position, air)| {
-                    format!("push.{position} mem_store.{}\n", positions + *air as u32)
-                })
-                .collect::<String>();
             let hook = plan.render("").replace("pub proc ", "proc ");
             let guard_stores = guards
                 .iter()
@@ -424,7 +409,6 @@ fn check_scatter(
                     ),
                     1,
                 )
-                .replace("exec.ood_frames::stage_proof_order_maps", &position_stores)
                 .replace("exec.ood_frames::stage_ood_scatter_table", "exec.stage_ood_scatter_table")
                 .replace(
                     "exec.ood_frames::process_row_ood_evaluations",

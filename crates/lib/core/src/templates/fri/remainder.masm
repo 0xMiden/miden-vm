@@ -1,0 +1,30 @@
+#! Loads and absorbs {{coefficients}} extension coefficients from advice.
+proc load_remainder_{{variant}}(
+    state: types::EidosState,
+    dst: types::Address,
+) -> (types::EidosState, types::Address)
+    repeat.{{blocks}}
+        adv_pipe
+        compress
+    end
+end
+
+#! Processes N = {{coefficients}} extension coefficients using Horner's method.
+#!
+#! Coefficients are descending-degree (c0, c1) pairs at a word-aligned cursor. The point pointer
+#! must address an aligned [x0, x1, 0, 0] word. The supplied accumulator is updated; set it to zero
+#! to evaluate the polynomial.
+#!
+#! Input:  [scratch(8), preserved(4), coefficients, point_ptr, acc0, acc1, ...]
+#! Output: [coeffs(8), preserved(4), coefficients+2*N, point_ptr, acc0', acc1', ...]
+pub proc {{evaluate}}(
+    scratch0: word,
+    scratch1: word,
+    preserved: word,
+    horner: types::HornerState,
+) -> (word, word, word, types::HornerState)
+    repeat.{{blocks}}
+        mem_stream
+        horner_eval_ext
+    end
+end

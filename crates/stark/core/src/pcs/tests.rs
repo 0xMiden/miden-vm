@@ -64,6 +64,8 @@ fn run_pcs_case(params: PcsParams, trees: &[TestTree], seed: u64) -> Result<(), 
             root: t.root(),
             widths: t.widths(),
             log_height: log2_strict_u8(t.height()),
+            mask: false,
+            salt_width: 0,
         })
         .collect();
     let trace_trees: Vec<&_> = trees.iter().collect();
@@ -82,6 +84,7 @@ fn run_pcs_case(params: PcsParams, trees: &[TestTree], seed: u64) -> Result<(), 
         &max_domain,
         eval_points,
         &trace_trees,
+        None,
         &mut prover_channel,
     );
     let (prover_digest, transcript) = prover_channel.finalize();
@@ -116,6 +119,8 @@ fn run_pcs_case(params: PcsParams, trees: &[TestTree], seed: u64) -> Result<(), 
                 root: group.root,
                 widths: aligned_widths(group.widths.clone(), alignment),
                 log_height: group.log_height,
+                mask: false,
+                salt_width: 0,
             })
             .collect();
 

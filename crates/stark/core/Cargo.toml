@@ -38,6 +38,7 @@ p3-keccak-air    = { optional = true, workspace = true }
 p3-poseidon2-air = { optional = true, workspace = true }
 
 # Third-party
+chacha20.workspace  = true
 rand.workspace      = true
 serde.workspace     = true
 thiserror.workspace = true
@@ -57,6 +58,7 @@ p3-security.workspace    = true
 # Third-party
 criterion.workspace = true
 proptest.workspace  = true
+rand = { workspace = true, features = ["std_rng"] }
 
 [features]
 concurrent = ["std", "miden-crypto/concurrent", "p3-maybe-rayon/parallel"]

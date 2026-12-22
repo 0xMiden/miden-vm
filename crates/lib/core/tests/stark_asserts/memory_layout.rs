@@ -32,17 +32,16 @@ const FRI_FORWARD_REGION_SIZE: u64 = 512;
 const GENERIC_REGIONS: &[(&str, i64, u64)] = &[
     ("DOMAIN_OFFSET_PTR", 0, 1),
     ("DOMAIN_OFFSET_INV_PTR", 0, 1),
+    ("DOMAIN_POWERS_PTR", 0, 128),
     ("LDE_DOMAIN_INFO_PTR", 0, 4),
     ("LDE_DOMAIN_SIZE_PTR", 0, 1),
     ("LOG_LDE_DOMAIN_SIZE_PTR", 0, 1),
     ("LDE_DOMAIN_GENERATOR_PTR", 0, 1),
-    ("NUM_QUERIES_PTR", 0, 1),
     ("REMAINDER_POLY_SIZE_PTR", 0, 1),
     ("NUM_FRI_LAYERS_PTR", 0, 1),
     ("REMAINDER_POLY_ADDRESS_PTR", 0, 1),
     ("TRACE_LENGTH_PTR", 0, 1),
     ("FRI_QUERIES_ADDRESS_PTR", 0, 1),
-    ("LOG_TRACE_LENGTH_PTR", 0, 1),
     ("MAIN_TRACE_COM_PTR", 0, 4),
     ("AUX_TRACE_COM_PTR", 0, 4),
     ("COMPOSITION_POLY_COM_PTR", 0, 4),
@@ -61,9 +60,6 @@ const GENERIC_REGIONS: &[(&str, i64, u64)] = &[
     ("TMP4_PTR", 0, 4),
     ("CONSTRAINT_COMPOSITION_COEFS_PTR", 0, 4),
     ("DEEP_COMPOSITION_COEFS_PTR", 0, 4),
-    ("QUERY_POW_BITS_PTR", 0, 1),
-    ("DEEP_POW_BITS_PTR", 0, 1),
-    ("FOLDING_POW_BITS_PTR", 0, 1),
     ("HOOK_COMPUTE_DEEP_COMPOSITION_POLYNOMIAL_QUERIES_PTR", 0, 4),
     ("HOOK_EXECUTE_CONSTRAINT_EVALUATION_CHECK_PTR", 0, 4),
     ("HOOK_PROCESS_ROW_OOD_EVALUATIONS_PTR", 0, 4),
@@ -71,14 +67,16 @@ const GENERIC_REGIONS: &[(&str, i64, u64)] = &[
     ("HOOK_OBSERVE_AUX_TRACE_PTR", 0, 4),
     ("RANDOM_COIN_INPUT_LENGTH_PTR", 0, 1),
     ("RANDOM_COIN_OUTPUT_LENGTH_PTR", 0, 1),
-    ("Word-alignment padding before commitments", 0, 2),
+    ("BLINDED_PTR", 0, 1),
     ("LOG_AIR_TRACE_LENGTHS_PTR", 0, 16),
-    ("Unused after AIR heights", 0, 4),
     ("RELATION_DIGEST_PTR", 0, 4),
-    ("Unused after the relation digest", 0, 4),
+    ("DEEP_MASK_PTR", 0, 4),
     ("PREPROCESSED_TRACE_COM_PTR", 0, 4),
     ("RANDOM_COIN_COUNTER_PTR", 0, 1),
-    ("Unused before proof-order maps", 0, 10),
+    ("DEEP_MASK_SCALE_PTR", 0, 2),
+    // One scalar followed by one felt of padding for the word-aligned proof parameters.
+    ("LOG_TRACE_LENGTH_PTR", 0, 2),
+    ("PROOF_PARAMETERS_PTR", 0, 16),
     ("PROOF_ORDER_POSITIONS_PTR", 0, 16),
     ("PROOF_ORDER_IDS_PTR", 0, 16),
     ("OOD_SCATTER_TABLE_PTR", 0, 324),
@@ -95,7 +93,7 @@ const GENERIC_REGIONS: &[(&str, i64, u64)] = &[
 const GENERIC_ALIASES: &[&str] =
     &["LDE_DOMAIN_SIZE_PTR", "LOG_LDE_DOMAIN_SIZE_PTR", "LDE_DOMAIN_GENERATOR_PTR"];
 
-const GENERIC_FRAME_START: u64 = 3_223_322_624;
+const GENERIC_FRAME_START: u64 = 3_223_322_496;
 const VM_PUBLIC_INPUT_FELTS: u64 =
     (miden_air::vm::NUM_PUBLIC_VALUES * miden_ace::EXT_DEGREE) as u64;
 const MEMORY_ANCHORS: &[&str] =
@@ -582,6 +580,19 @@ fn verifier_memory_layout_is_complete_dense_and_disjoint() {
 
     assert_eq!(anchors.len(), MEMORY_ANCHORS.len(), "missing memory anchor");
     assert_eq!(u64::from(stark_constant("NUM_QUERIES_MAX")), NUM_QUERIES_MAX);
+    let params = generic_addresses["PROOF_PARAMETERS_PTR"];
+    assert_eq!(params % 4, 0, "proof parameters must support word loads and stores");
+    for (name, offset) in [
+        ("NUM_QUERIES_PTR", 0),
+        ("QUERY_POW_BITS_PTR", 1),
+        ("DEEP_POW_BITS_PTR", 2),
+        ("FOLDING_POW_BITS_PTR", 3),
+        ("LOG_BLOWUP_PTR", 4),
+        ("AUXILIARY_POW_BITS_PTR", 8),
+        ("BLINDED_PARAMS_PTR", 12),
+    ] {
+        assert_eq!(generic_addresses[name], params + offset, "{name}");
+    }
     let state_start = anchors["RELATION_STATE_START"];
     let challenges_start = generic_addresses["AUX_RAND_ELEM_PTR"];
     let query_row_start = anchors["CURRENT_TRACE_ROW_PTR"];

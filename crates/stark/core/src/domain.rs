@@ -419,17 +419,33 @@ impl<F: TwoAdicField> LiftedDomain<F> {
                 parent: log_trace,
             });
         }
-        let log_blowup = self.log_blowup();
-        let log_lift_ratio_inc = log_trace - smaller_log_trace_height;
-        let new_log_lift_ratio = self.log_lift_ratio + log_lift_ratio_inc;
-        let new_log_lde = smaller_log_trace_height + log_blowup;
-        let shift = Self::canonical_lde_shift(new_log_lde)
-            .expect("new_log_lde ≤ parent log_lde_height ≤ F::TWO_ADICITY");
-        Ok(Self {
-            trace_subgroup: TwoAdicSubgroup::new(smaller_log_trace_height),
-            lde_coset: TwoAdicCoset::new(TwoAdicSubgroup::new(new_log_lde), shift),
-            log_lift_ratio: new_log_lift_ratio,
-        })
+        Ok(self.project_rows(log_trace - smaller_log_trace_height))
+    }
+
+    /// Move to the odd half of the doubled LDE, preserving the row subgroup and lift.
+    /// The blinded encoder checks that the extra two-adic bit is available.
+    pub(crate) fn odd_lde_coset(self) -> Self {
+        let shift =
+            self.lde_shift() * F::two_adic_generator(usize::from(self.log_lde_height()) + 1);
+        Self {
+            lde_coset: TwoAdicCoset::new(*self.lde_coset.subgroup(), shift),
+            ..self
+        }
+    }
+
+    /// Project to a shorter row domain by `X -> X^(2^log_repeat)`, preserving the blowup.
+    pub(crate) fn project_rows(self, log_repeat: u8) -> Self {
+        if log_repeat == 0 {
+            return self;
+        }
+        Self {
+            trace_subgroup: self.trace_subgroup.shrink(log_repeat),
+            lde_coset: TwoAdicCoset::new(
+                self.lde_coset.subgroup().shrink(log_repeat),
+                self.lde_shift().exp_power_of_2(log_repeat.into()),
+            ),
+            log_lift_ratio: self.log_lift_ratio + log_repeat,
+        }
     }
 
     // ============ Subgroup / coset accessors ============
@@ -703,7 +719,7 @@ impl<F: TwoAdicField> EvaluationDomain<F> {
     }
 
     /// Derive the ACE quotient-recomposition inputs from this evaluation domain.
-    fn recomposition_inputs(&self) -> QuotientRecompositionInputs<F> {
+    pub(crate) fn recomposition_inputs(&self) -> QuotientRecompositionInputs<F> {
         let quotient_degree = self.quotient_degree();
         let shift_ratio = self.subgroup().shrink(self.log_trace_height()).generator();
         let first_shift = self.shift().exp_power_of_2(self.log_trace_height() as usize);
@@ -807,11 +823,13 @@ impl<F: TwoAdicField> EvaluationDomain<F> {
     /// Reconstruct `Q(z)` from `D` quotient chunk evaluations.
     ///
     /// The quotient `Q` is committed as `D = self.quotient_degree()` chunk
-    /// polynomials `qₜ` of degree `< N`, one per `H`-coset inside `J`: `qₜ`
+    /// polynomials `qₜ`, one per `H`-coset inside `J`. Each `qₜ`
     /// agrees with `Q` on the coset `g · ω_Jᵗ · H`. The verifier opens all
     /// `qₜ(z)` at the same OOD point `z` and recombines them into `Q(z)` here.
+    /// Ordinary chunks have degree `< N`. Blinded chunks can have higher degree,
+    /// with masks chosen so the same weighted sum recovers `Q(z)` at every opening point.
     ///
-    /// The map `x → xᴺ` collapses each coset `g · ω_Jᵗ · H` to a single
+    /// The map `x → (x/g)ᴺ` collapses each coset `g · ω_Jᵗ · H` to a single
     /// `D`-th root of unity. Let `ωₛ = ω_Jᴺ` (a `D`-th root of unity) and
     /// `u = (z / s)ᴺ` where `s = self.shift()`. Then `Q(z)` is the
     /// barycentric interpolation of the values `qₜ(z)` at the points `ωₛᵗ`:
@@ -840,8 +858,11 @@ impl<F: TwoAdicField> EvaluationDomain<F> {
         let mut omega_s_t = F::ONE;
 
         for &q_t in chunks.iter() {
-            let a_t = u - omega_s_t;
-            let w_t = a_t.inverse() * omega_s_t;
+            let Some(inverse) = (u - omega_s_t).try_inverse() else {
+                // At a reconstruction node the corresponding chunk equals Q directly.
+                return q_t;
+            };
+            let w_t = inverse * omega_s_t;
             numerator += w_t * q_t;
             denominator += w_t;
             omega_s_t *= omega_s;
@@ -875,6 +896,19 @@ impl<F: TwoAdicField> Coset<F> for EvaluationDomain<F> {
         // Routed through TwoAdicSubgroup so F::two_adic_generator stays
         // confined to the single canonical site.
         self.subgroup().generator()
+    }
+}
+
+/// Lift bit-reversed evaluations by repeating each entry in a contiguous run.
+/// Both heights are powers of two and the target is at least the current height.
+pub(crate) fn lift_rows<T: Copy + Send + Sync>(rows: &mut Vec<T>, height: usize) {
+    if rows.len() != height {
+        let from = rows.len();
+        let _span =
+            tracing::trace_span!(target: "miden::vm::prove", "upsample states", from, to = height)
+                .entered();
+        let shift = p3_util::log2_strict_usize(height / from);
+        *rows = (0..height).into_par_iter().map(|i| rows[i >> shift]).collect();
     }
 }
 

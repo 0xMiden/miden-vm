@@ -4,7 +4,7 @@
 //! first, the tree is opened via the PCS, and the per-AIR window is fed to the
 //! constraint folders. Preprocessed content is served through
 //! [`BaseAir::preprocessed_trace`]; the prover bundles it via
-//! [`Preprocessed::build`] + [`ProverInstance::new`], and the verifier receives
+//! [`Preprocessed::build`] + [`prove`](crate::prove), and the verifier receives
 //! the commitment via [`VerifierInstance::new`] and native table heights from the AIRs.
 
 use alloc::{sync::Arc, vec, vec::Vec};
@@ -14,8 +14,7 @@ use p3_field::{Algebra, Field, PackedValue, PrimeCharacteristicRing};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 
 use crate::{
-    Preprocessed, PreprocessedValidationError, ProverInstance, ShapeError, VerifierError,
-    VerifierInstance,
+    Preprocessed, PreprocessedValidationError, ShapeError, VerifierError, VerifierInstance,
     air::{
         AirBuilder, BaseAir, ExtensionBuilder, LiftedAir, LiftedAirBuilder, MultiAir,
         ProverStatement, Statement, WindowAccess, log2_strict_u8,
@@ -23,8 +22,12 @@ use crate::{
     check_constraints,
     pcs::params::PcsParams,
     proof::{StarkOutput, StarkProof},
-    testing::configs::goldilocks_poseidon2::{
-        Felt, Lmcs, PackedFelt, PackedQuadFelt, QuadFelt, TestConfig, test_challenger, test_config,
+    testing::{
+        configs::goldilocks_poseidon2::{
+            Felt, Lmcs, PackedFelt, PackedQuadFelt, QuadFelt, TestConfig, test_challenger,
+            test_config,
+        },
+        params::blinded_mode,
     },
 };
 
@@ -43,6 +46,7 @@ struct RowCounterAir {
     preprocessed: RowMajorMatrix<Felt>,
     declared_width: usize,
     declared_log_height: Option<u8>,
+    transition_power: u64,
 }
 
 impl RowCounterAir {
@@ -51,6 +55,7 @@ impl RowCounterAir {
             declared_width: preprocessed.width(),
             declared_log_height: Some(log2_strict_u8(preprocessed.height())),
             preprocessed,
+            transition_power: 1,
         }
     }
 }
@@ -111,9 +116,8 @@ impl LiftedAir<Felt, QuadFelt> for RowCounterAir {
         let challenge: AB::ExprEF = builder.permutation_randomness()[0].into();
 
         builder.when_first_row().assert_eq(local_main.clone(), local_preproc.clone());
-        builder
-            .when_transition()
-            .assert_eq(next_main - local_main, next_preproc - local_preproc);
+        let delta = (next_main - local_main) - (next_preproc - local_preproc);
+        builder.when_transition().assert_zero(delta.exp_u64(self.transition_power));
         builder.when_first_row().assert_eq_ext(aux_local, challenge);
     }
 }
@@ -312,10 +316,10 @@ where
     MA: MultiAir<Felt, QuadFelt>,
     <MA::Air as LiftedAir<Felt, QuadFelt>>::EvalData<PackedFelt, PackedQuadFelt>: Sync,
 {
-    let preprocessed = Preprocessed::build(ps.statement(), config).expect("has preprocessed");
-    let prover_instance =
-        ProverInstance::new(config, ps, Some(&preprocessed)).expect("valid preprocessed setup");
-    let (output, statement) = prover_instance.prove(test_challenger()).expect("prove succeeds");
+    let preprocessed =
+        Preprocessed::build(ps.statement().multi_air(), config).expect("has preprocessed");
+    let (output, statement) =
+        crate::prove(config, ps, Some(&preprocessed), test_challenger()).expect("prove succeeds");
     (output, preprocessed, statement)
 }
 
@@ -324,21 +328,23 @@ fn verify_and_reparse<MA>(
     statement: &Statement<Felt, QuadFelt, MA>,
     output: &TestOutput,
     preprocessed: &TestPreprocessed,
-) where
+) -> (u8, StarkProof<QuadFelt, Lmcs>)
+where
     MA: MultiAir<Felt, QuadFelt>,
 {
     let verifier_instance =
         VerifierInstance::new(config, statement, Some(preprocessed.commitment()))
             .expect("valid preprocessed setup");
-    let digest = verifier_instance
-        .verify(&output.proof, test_challenger())
+    let (digest, log_capacity) = verifier_instance
+        .verify_with_log_capacity(&output.proof, test_challenger())
         .expect("verify succeeds");
     assert_eq!(output.digest, digest);
 
-    let (_, reparse_digest) =
+    let (parsed, reparse_digest) =
         StarkProof::from_data(&verifier_instance, &output.proof, test_challenger())
             .expect("preprocessed transcript re-parse should succeed");
     assert_eq!(output.digest, reparse_digest);
+    (log_capacity, parsed)
 }
 
 fn prove_verify_reparse<MA>(ps: ProverStatement<Felt, QuadFelt, MA>)
@@ -395,12 +401,17 @@ fn rejects_width_mismatch() {
     let ps = prover_statement(vec![air], vec![row_index_trace(height)]);
     let config = test_config();
 
-    let preprocessed = Preprocessed::build(ps.statement(), &config).expect("has preprocessed");
-    let result = ProverInstance::new(&config, ps, Some(&preprocessed));
+    let preprocessed =
+        Preprocessed::build(ps.statement().multi_air(), &config).expect("has preprocessed");
+    let result = crate::prove(&config, ps, Some(&preprocessed), test_challenger());
     assert!(
         matches!(
             result,
-            Err(PreprocessedValidationError::WidthMismatch { expected: 2, actual: 1, .. })
+            Err(crate::ProverError::Preprocessed(PreprocessedValidationError::WidthMismatch {
+                expected: 2,
+                actual: 1,
+                ..
+            }))
         ),
         "expected WidthMismatch {{ expected: 2, actual: 1 }}",
     );
@@ -413,16 +424,19 @@ fn rejects_height_mismatch() {
         prover_statement(vec![RowCounterAir::new(row_index_trace(4))], vec![row_index_trace(8)]);
     let config = test_config();
 
-    let preprocessed = Preprocessed::build(ps.statement(), &config).expect("has preprocessed");
-    let result = ProverInstance::new(&config, ps, Some(&preprocessed));
+    let preprocessed =
+        Preprocessed::build(ps.statement().multi_air(), &config).expect("has preprocessed");
+    let result = crate::prove(&config, ps, Some(&preprocessed), test_challenger());
     assert!(
         matches!(
             result,
-            Err(PreprocessedValidationError::Shape(ShapeError::PreprocessedHeightMismatch {
-                air: 0,
-                log_trace_height: 3,
-                log_preprocessed_height: 2,
-            }))
+            Err(crate::ProverError::Preprocessed(PreprocessedValidationError::Shape(
+                ShapeError::PreprocessedHeightMismatch {
+                    air: 0,
+                    log_trace_height: 3,
+                    log_preprocessed_height: 2,
+                }
+            )))
         ),
         "main trace height must match the AIR's fixed preprocessing height",
     );
@@ -431,13 +445,18 @@ fn rejects_height_mismatch() {
 #[test]
 fn rejects_setup_with_different_preprocessed_height() {
     let config = test_config();
-    let setup_statement = row_counter_statement(vec![row_index_trace(4)]);
-    let setup =
-        Preprocessed::build(setup_statement.statement(), &config).expect("has preprocessed");
+    let multi_air = PreprocMultiAir {
+        airs: vec![RowCounterAir::new(row_index_trace(4))],
+    };
+    let setup = Preprocessed::build(&multi_air, &config).expect("has preprocessed");
     let ps = row_counter_statement(vec![row_index_trace(8)]);
     assert!(matches!(
-        ProverInstance::new(&config, ps, Some(&setup)),
-        Err(PreprocessedValidationError::HeightMismatch { air: 0, main: 8, preprocessed: 4 })
+        crate::prove(&config, ps, Some(&setup), test_challenger()),
+        Err(crate::ProverError::Preprocessed(PreprocessedValidationError::HeightMismatch {
+            air: 0,
+            main: 8,
+            preprocessed: 4
+        }))
     ));
 }
 
@@ -447,20 +466,22 @@ fn rejects_log_blowup_mismatch() {
     let ps = row_counter_statement(vec![row_index_trace(height)]);
     let build_config = test_config();
     let preprocessed =
-        Preprocessed::build(ps.statement(), &build_config).expect("has preprocessed");
+        Preprocessed::build(ps.statement().multi_air(), &build_config).expect("has preprocessed");
 
     let mut proving_config = test_config();
     proving_config.pcs = PcsParams::new(2, 2, 2, 2).expect("valid PCS params");
-    let result = ProverInstance::new(&proving_config, ps, Some(&preprocessed));
+    let result = crate::prove(&proving_config, ps, Some(&preprocessed), test_challenger());
     assert!(
         matches!(
             result,
-            Err(PreprocessedValidationError::LdeHeightMismatch {
-                log_blowup: 2,
-                expected: 32,
-                actual: 64,
-                ..
-            })
+            Err(crate::ProverError::Preprocessed(
+                PreprocessedValidationError::LdeHeightMismatch {
+                    log_blowup: 2,
+                    expected: 32,
+                    actual: 64,
+                    ..
+                }
+            ))
         ),
         "expected LdeHeightMismatch for setup built with a different log_blowup",
     );
@@ -471,7 +492,7 @@ fn rejects_reassigned_preprocessed_tables() {
     let config = test_config();
     let intended = row_counter_statement(vec![row_index_trace(4), row_index_trace(8)]);
     let intended_setup =
-        Preprocessed::build(intended.statement(), &config).expect("has preprocessed");
+        Preprocessed::build(intended.statement().multi_air(), &config).expect("has preprocessed");
     let reassigned = row_counter_statement(vec![row_index_trace(8), row_index_trace(4)]);
     let (output, reassigned_setup, statement) = prove_with_preprocessed(&config, reassigned);
 
@@ -503,7 +524,7 @@ fn rejects_reassigned_equal_height_preprocessed_tables() {
     let tables = [row_index_trace(4), shifted_row_index_trace(4)];
     let intended = row_counter_statement(tables.to_vec());
     let intended_setup =
-        Preprocessed::build(intended.statement(), &config).expect("has preprocessed");
+        Preprocessed::build(intended.statement().multi_air(), &config).expect("has preprocessed");
     let reassigned = row_counter_statement(tables.into_iter().rev().collect());
     let (output, reassigned_setup, statement) = prove_with_preprocessed(&config, reassigned);
 
@@ -525,9 +546,7 @@ fn rejects_reassigned_equal_height_preprocessed_tables() {
 fn setup_rejects_incorrect_declared_height() {
     let mut air = RowCounterAir::new(row_index_trace(4));
     air.declared_log_height = Some(3);
-    let statement =
-        Statement::new(PreprocMultiAir { airs: vec![air] }, vec![], vec![]).expect("statement");
-    Preprocessed::build(&statement, &test_config());
+    Preprocessed::build(&PreprocMultiAir { airs: vec![air] }, &test_config());
 }
 
 #[test]
@@ -538,19 +557,49 @@ fn reuses_setup_with_equal_table_heights_and_variable_main_height() {
         MixedAir::RowCounter(RowCounterAir::new(row_index_trace(4))),
         MixedAir::RowCounter(RowCounterAir::new(shifted_row_index_trace(4))),
     ];
-    let statement =
-        Statement::new(PreprocMultiAir { airs: airs.clone() }, vec![], vec![]).expect("statement");
-    let setup = Preprocessed::build(&statement, &config).expect("has preprocessed");
+    let multi_air = PreprocMultiAir { airs };
+    let setup = Preprocessed::build(&multi_air, &config).expect("has preprocessed");
     for height in [2, 4, 8] {
         let ps = prover_statement(
-            airs.clone(),
+            multi_air.airs.clone(),
             vec![squaring_trace(height), row_index_trace(4), shifted_row_index_trace(4)],
         );
-        let (output, statement) = ProverInstance::new(&config, ps, Some(&setup))
-            .expect("valid setup")
-            .prove(test_challenger())
-            .expect("prove succeeds");
+        let (output, statement) =
+            crate::prove(&config, ps, Some(&setup), test_challenger()).expect("prove succeeds");
         verify_and_reparse(&config, &statement, &output, &setup);
+    }
+}
+
+#[test]
+fn blinding_changes_private_order_but_reuses_fixed_tables() {
+    use rand::{SeedableRng, rngs::StdRng};
+
+    let witness = || row_counter_statement(vec![row_index_trace(16), shifted_row_index_trace(8)]);
+    let mut config = test_config();
+    let (ordinary, setup, statement) = prove_with_preprocessed(&config, witness());
+    let (_, parsed) = verify_and_reparse(&config, &statement, &ordinary, &setup);
+    assert_eq!(parsed.air_order(), [1, 0]);
+
+    // Repetition puts AIR 0 first in the private tree. AIR 1 still owns setup slot 0.
+    for (width, wrong_width) in [(0, 4), (2, 4), (4, 0), (u8::MAX, 2)] {
+        config.pcs = config.pcs.with_mode(blinded_mode(1, width)).unwrap();
+        let (blinded, statement) = crate::prove_zk(
+            &config,
+            witness(),
+            Some(&setup),
+            test_challenger(),
+            &mut StdRng::seed_from_u64(12),
+        )
+        .unwrap();
+        let (_, parsed) = verify_and_reparse(&config, &statement, &blinded, &setup);
+        assert_eq!(parsed.air_order(), [0, 1]);
+        assert_eq!(statement.preprocessed_order().tables(), &[(3, 1), (4, 0)]);
+
+        // Use the same challenger to isolate the leaf layout from transcript binding.
+        config.pcs = config.pcs.with_mode(blinded_mode(1, wrong_width)).unwrap();
+        let verifier =
+            VerifierInstance::new(&config, &statement, Some(setup.commitment())).unwrap();
+        assert!(verifier.verify(&blinded.proof, test_challenger()).is_err());
     }
 }
 
@@ -561,9 +610,10 @@ fn rejects_wrong_trusted_preprocessed_commitment() {
     let config = test_config();
     let (output, _preprocessed, statement) = prove_with_preprocessed(&config, ps);
 
-    let wrong_ps = row_counter_statement(vec![shifted_row_index_trace(height)]);
-    let wrong_preprocessed =
-        Preprocessed::build(wrong_ps.statement(), &config).expect("has preprocessed");
+    let wrong_air = PreprocMultiAir {
+        airs: vec![RowCounterAir::new(shifted_row_index_trace(height))],
+    };
+    let wrong_preprocessed = Preprocessed::build(&wrong_air, &config).expect("has preprocessed");
     let verifier_instance =
         VerifierInstance::new(&config, &statement, Some(wrong_preprocessed.commitment()))
             .expect("presence is valid");
@@ -780,15 +830,16 @@ fn prover_reuses_setup_and_evaluation_data() {
     };
     let config = test_config();
     let first = make_statement();
-    let preprocessed = Preprocessed::build(first.statement(), &config).expect("has preprocessed");
+    let preprocessed =
+        Preprocessed::build(first.statement().multi_air(), &config).expect("has preprocessed");
     let original_addresses: Vec<_> = preprocessed
         .raw_traces()
         .iter()
         .map(|trace| trace.as_ref().map_or(0, |trace| trace.values.as_ptr() as usize))
         .collect();
     for ps in [first, make_statement()] {
-        let prover = ProverInstance::new(&config, ps, Some(&preprocessed)).expect("valid setup");
-        let (output, statement) = prover.prove(test_challenger()).expect("prove");
+        let (output, statement) =
+            crate::prove(&config, ps, Some(&preprocessed), test_challenger()).expect("prove");
         verify_and_reparse(&config, &statement, &output, &preprocessed);
         for (air, &address) in airs.iter().zip(&original_addresses) {
             assert_eq!(
@@ -831,4 +882,63 @@ fn constraint_checker_uses_prover_hooks() {
             "both the base and full passes must use the prepared evaluator",
         );
     }
+}
+
+#[test]
+fn blinded_selected_cosets_use_projected_preprocessed_rows() {
+    use rand::{SeedableRng, rngs::StdRng};
+
+    use crate::grinding::{GrindingSchedule, PcsGrinding};
+
+    // Exercise a committed subcoset and a separate compact scratch pair.
+    for (transition_power, log_d) in [(3, 1), (9, 3)] {
+        let trace = row_index_trace(8);
+        let air = RowCounterAir {
+            transition_power,
+            ..RowCounterAir::new(trace.clone())
+        };
+        let air = CountedAir::new(MixedAir::RowCounter(air));
+        assert_eq!(crate::log_quotient_degree(&air), log_d);
+        let witness = prover_statement(vec![air.clone()], vec![trace]);
+        let mut config = test_config();
+        config.pcs = config.pcs.with_mode(blinded_mode(1, 4)).unwrap();
+        config.grinding = GrindingSchedule::new(1, 2, 3, PcsGrinding::NONE).unwrap();
+        let setup = Preprocessed::build(witness.statement().multi_air(), &config).unwrap();
+        let (output, statement) = crate::prove_zk(
+            &config,
+            witness,
+            Some(&setup),
+            test_challenger(),
+            &mut StdRng::seed_from_u64(12),
+        )
+        .unwrap();
+        let (log_capacity, _) = verify_and_reparse(&config, &statement, &output, &setup);
+        assert!(log_capacity > output.proof.log_trace_heights()[0]);
+
+        config.grinding = GrindingSchedule::NONE;
+        let verifier =
+            VerifierInstance::new(&config, &statement, Some(setup.commitment())).unwrap();
+        assert!(verifier.verify(&output.proof, test_challenger()).is_err());
+
+        // This single AIR fills the proof domain. A shared preparation sees all
+        // native packs plus the additional packs used to recover the masked tail.
+        let native_rows = 1usize << (log_capacity + log_d);
+        let native_packs = native_rows.div_ceil(<Felt as Field>::Packing::WIDTH);
+        assert!(air.max_batch_evaluations.load(Ordering::Relaxed) > native_packs);
+    }
+}
+
+#[test]
+fn blinded_proof_requires_blinded_mode() {
+    use rand::{SeedableRng, rngs::StdRng};
+
+    let witness = row_counter_statement(vec![row_index_trace(32)]);
+    let config = test_config();
+    let setup = Preprocessed::build(witness.statement().multi_air(), &config).unwrap();
+    let mut rng = StdRng::seed_from_u64(12);
+    let result = crate::prove_zk(&config, witness, Some(&setup), test_challenger(), &mut rng);
+    assert!(matches!(
+        result,
+        Err(crate::ProverError::Shape(ShapeError::UnsupportedBlinding)),
+    ));
 }

@@ -35,7 +35,7 @@ use miden_core::{
 use miden_serde_utils::deserialize_schema_exact;
 use miden_stark::{
     StarkConfig, VerifierInstance,
-    air::{LiftedAir, Statement},
+    air::Statement,
     config::protocol_challenger,
     proof::{StarkProof, StarkProofData},
     recursive::advice::{
@@ -45,7 +45,7 @@ use miden_stark::{
 };
 use serde_wincode::SerdeCompat;
 
-use self::ace::{proof_order_from_log_heights, shared_pvm_recursive_circuit};
+use self::ace::shared_pvm_recursive_circuit;
 use crate::setup::{
     commitments,
     config::{EidosConfig, eidos_config},
@@ -178,6 +178,11 @@ fn build_verifier_advice(
         )
         .map_err(|err| PvmRecursiveVerifierInputsError::ProofDeserialization(err.to_string()))?;
 
+    if proof_data.is_blinded() {
+        return Err(PvmRecursiveVerifierInputsError::InvalidProofShape(
+            "blinded inner proofs are unsupported",
+        ));
+    }
     let public_root = claim.root();
     let statement = Statement::new(
         ChipletMultiAir::new(),
@@ -200,33 +205,6 @@ fn build_advice(
     let log_heights: [u8; NUM_CHIPLETS] = stark.log_trace_heights().try_into().map_err(|_| {
         PvmRecursiveVerifierInputsError::InvalidProofShape("unexpected AIR-height count")
     })?;
-    if stark.all_aux_values.len() != NUM_CHIPLETS {
-        return Err(PvmRecursiveVerifierInputsError::InvalidProofShape(
-            "unexpected number of aux-final groups",
-        ));
-    }
-    // The MASM ingest scatters each chiplet's data from proof order to the canonical address read
-    // by the circuit. Validate each group width and the proof-carried permutation against the
-    // native stable (height, instance-index) order.
-    let proof_order = proof_order_from_log_heights(&log_heights);
-    let airs = ChipletAir::all();
-    if stark.all_aux_values.iter().zip(proof_order).any(|(values, air_index)| {
-        values.len() != <ChipletAir as LiftedAir<Felt, Challenge>>::num_aux_values(&airs[air_index])
-    }) {
-        return Err(PvmRecursiveVerifierInputsError::InvalidProofShape(
-            "unexpected proof-ordered aux-final group width",
-        ));
-    }
-    if stark
-        .air_order()
-        .iter()
-        .map(|&index| usize::from(index))
-        .ne(proof_order.iter().copied())
-    {
-        return Err(PvmRecursiveVerifierInputsError::InvalidProofShape(
-            "proof ordering does not match the PVM height-sorted convention",
-        ));
-    }
 
     let mut advice_stack = security_parameter_words(config.pcs(), config.grinding())?.to_vec();
     advice_stack.extend(log_heights.iter().copied().map(Felt::from_u8));

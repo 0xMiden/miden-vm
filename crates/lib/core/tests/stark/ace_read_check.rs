@@ -10,7 +10,7 @@ use miden_ace::{
 use miden_air::vm::{MIDEN_AIR_COUNT, config};
 use miden_air_definitions::compiler::vm::build_canonical_multi_air_ace_circuit;
 use miden_core::{
-    Felt,
+    Felt, WORD_SIZE,
     field::{BasedVectorSpace, PrimeCharacteristicRing, QuadFelt, TwoAdicField},
 };
 use miden_core_lib::CoreLibrary;
@@ -23,7 +23,7 @@ use miden_utils_testing::Test;
 use rstest::rstest;
 
 use super::{
-    vm_layout_const,
+    ADVICE_SUPPLIED_HEIGHTS, FIRST_LOG_HEIGHT, vm_layout_const,
     vm_scatter_bench::{RowGeometry, expected_frame_memory, proof_order},
 };
 use crate::helpers::{masm_store_felts, read_memory_felt, stark_constant};
@@ -33,11 +33,12 @@ pub(super) fn assert_proof_stream_read_sections(
     proof_stream: &[u64],
     claim: &[u64],
 ) {
-    const MAIN_OFFSET: usize = 11;
-    const AUX_COMMIT_OFFSET: usize = 15;
-    const AUX_VALUES_OFFSET: usize = 19;
-    const QUOTIENT_COMMIT_OFFSET: usize = 27;
-    const OOD_OFFSET: usize = 33;
+    const MAIN_OFFSET: usize = FIRST_LOG_HEIGHT + ADVICE_SUPPLIED_HEIGHTS;
+    const AUX_COMMIT_OFFSET: usize = MAIN_OFFSET + WORD_SIZE;
+    const AUX_VALUES_OFFSET: usize = AUX_COMMIT_OFFSET + WORD_SIZE;
+    const QUOTIENT_COMMIT_OFFSET: usize = AUX_VALUES_OFFSET + 2 * MIDEN_AIR_COUNT;
+    // The two coordinates of the DEEP column challenge precede the OOD rows.
+    const OOD_OFFSET: usize = QUOTIENT_COMMIT_OFFSET + WORD_SIZE + 2;
     let ood_evaluations_ptr = stark_constant("OOD_EVALUATIONS_PTR");
     let aux_bus_boundary_ptr = vm_layout_const("AUX_BUS_BOUNDARY_PTR");
     let ood_felts = usize::try_from(aux_bus_boundary_ptr - ood_evaluations_ptr)
@@ -487,7 +488,6 @@ fn base_to_extension_copy_preserves_values_and_caller(
 #[case::full_trace_cycle(true)]
 fn lifted_selectors_match_native_domains_at_every_supported_height(#[case] full_trace_cycle: bool) {
     const HEIGHTS_PTR: u32 = 100_000;
-    const ORDER_PTR: u32 = 101_000;
     const STARK_VARS_PTR: u32 = 100_100;
     const FIRST_SELECTOR_OFFSET: u32 = 20;
     const SELECTOR_STRIDE: u32 = 6;
@@ -498,7 +498,7 @@ fn lifted_selectors_match_native_domains_at_every_supported_height(#[case] full_
     let quotient = quotient_recomposition_inputs::<Felt>(log_blowup, log_blowup).unwrap();
 
     // Include empty and single-AIR inputs, all supported heights, and ties. Mixed canonical order
-    // checks both incremental lifting and placement; the full-trace cycle needs no squaring.
+    // checks that selectors use original heights regardless of which AIR comes first.
     let height_sets = [
         vec![],
         vec![6],
@@ -507,49 +507,44 @@ fn lifted_selectors_match_native_domains_at_every_supported_height(#[case] full_
         (1..=max_log_height).rev().chain([1, max_log_height]).collect(),
     ];
     let caller: [u64; 16] = core::array::from_fn(|i| 501 + i as u64);
-    for mut heights in height_sets {
-        let max_log = heights.iter().copied().max().unwrap_or(6);
+    let cases = height_sets.into_iter().map(|heights| {
+        let capacity = heights.iter().copied().max().unwrap_or(6);
+        (heights, capacity)
+    });
+    // Blinded proofs can lift every AIR, including the tallest one, into a larger domain.
+    for (mut heights, max_log) in cases.chain([(vec![19, 8, 8, 16], 21)]) {
         let cycle_log = if full_trace_cycle { max_log } else { 5 };
         if !heights.is_empty() {
             heights.rotate_left(1);
         }
-        let mut order: Vec<_> = (0..heights.len()).collect();
-        order.sort_by_key(|&id| (heights[id], id));
         let domain = canonical_domain::<Felt>(max_log, log_blowup);
-        let z_n = z.exp_power_of_2(max_log as usize);
-        let ood: Vec<_> = z_n
-            .as_basis_coefficients_slice()
-            .iter()
-            .chain(z.as_basis_coefficients_slice())
-            .copied()
-            .collect();
         let source = format!(
             "
             use miden::core::stark::constraints_eval_inputs
-            use {{LOG_TRACE_LENGTH_PTR, TRACE_DOMAIN_GENERATOR_PTR}}
+            use miden::core::stark::random_coin
+            use {{LOG_TRACE_LENGTH_PTR, RANDOM_COIN_OUTPUT_LENGTH_PTR, TRACE_DOMAIN_GENERATOR_PTR}}
                 from miden::core::stark::constants
             begin
                 push.{max_log} mem_store.LOG_TRACE_LENGTH_PTR
                 push.{generator} mem_store.TRACE_DOMAIN_GENERATOR_PTR
-                {ood_stores}
+                {z_stores}
+                push.2 mem_store.RANDOM_COIN_OUTPUT_LENGTH_PTR
+                exec.random_coin::generate_z_zN
                 {height_stores}
-                {order_stores}
                 push.123 mem_store.{before_output}
                 push.456 mem_store.{after_output}
-                push.{ORDER_PTR}
                 push.{ratio}.{shift}.{weight}.{STARK_VARS_PTR}.{HEIGHTS_PTR}.{num_airs}.{cycle_log}
                 exec.constraints_eval_inputs::set_up_auxiliary_inputs_ace
             end
             ",
             generator = Felt::two_adic_generator(max_log as usize),
-            ood_stores = masm_store_felts(&ood, stark_constant("OOD_POINT_PTR")),
+            z_stores = masm_store_felts(
+                z.as_basis_coefficients_slice(),
+                stark_constant("RANDOM_COIN_OUTPUT_WORD_PTR") + 2,
+            ),
             height_stores = masm_store_felts(
                 &heights.iter().copied().map(Felt::from_u8).collect::<Vec<_>>(),
                 HEIGHTS_PTR,
-            ),
-            order_stores = masm_store_felts(
-                &order.iter().copied().map(Felt::from_usize).collect::<Vec<_>>(),
-                ORDER_PTR,
             ),
             ratio = quotient.shift_ratio,
             shift = quotient.first_shift,
@@ -561,7 +556,6 @@ fn lifted_selectors_match_native_domains_at_every_supported_height(#[case] full_
         );
         let (program, ..) = build_test!(source, &caller).compile().unwrap();
         let mut host = DefaultHost::default().with_library(&CoreLibrary::default()).unwrap();
-        // A zero squaring count must skip the loop instead of underflowing its counter.
         let options = ExecutionOptions::new(
             Some(1 << 16),
             64,
@@ -583,9 +577,8 @@ fn lifted_selectors_match_native_domains_at_every_supported_height(#[case] full_
             ),
             Felt::from_u32(456),
         );
-        for (i, (&height, &id)) in heights.iter().zip(&order).enumerate() {
+        for (i, &height) in heights.iter().enumerate() {
             assert_eq!(read_memory_felt(&output, HEIGHTS_PTR + i as u32), Felt::from_u8(height));
-            assert_eq!(read_memory_felt(&output, ORDER_PTR + i as u32), Felt::from_usize(id));
         }
         let z_k = QuadFelt::new([
             read_memory_felt(&output, STARK_VARS_PTR + 4),
