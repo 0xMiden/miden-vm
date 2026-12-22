@@ -60,7 +60,7 @@ impl ProtocolParams {
     ///
     /// Ordinary proofs end after the schedule. Blinded proofs append the extra coefficient
     /// count at the full cap and the private salt width, then pad to an eight-felt Eidos block.
-    pub fn to_elements(&self) -> impl Iterator<Item = Felt> + '_ {
+    pub(crate) fn transcript_elements(&self) -> impl Iterator<Item = Felt> + '_ {
         use miden_crypto::hash::eidos::BLOCK_LEN;
 
         let explicit = self.folding_grinding.per_round_bits();
@@ -824,7 +824,7 @@ mod tests {
                 .to_vec();
             expected.extend(entries.iter().copied().map(Felt::from_u8));
             let elements = |params: &PcsParams| {
-                protocol_params(params, &grinding).to_elements().collect::<Vec<_>>()
+                protocol_params(params, &grinding).transcript_elements().collect::<Vec<_>>()
             };
             assert_eq!(elements(&pcs), expected);
 

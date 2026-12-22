@@ -39,7 +39,7 @@ fn repeated_trace_and_scratch_match_polynomial_evaluation() {
         )
         .unwrap();
         let tree = result.committed.tree();
-        assert_eq!(tree.salt_width(), 4);
+        assert_eq!(tree.salt(0).unwrap().len(), 4);
         let (coefficients, remainder) = result.tails[0].as_chunks::<2>();
         assert!(remainder.is_empty());
         let expected = |x: Felt| {

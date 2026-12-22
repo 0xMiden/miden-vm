@@ -3,7 +3,7 @@
 //! Downstream crates use the same configuration for unsalted and salted commitments.
 
 use miden_crypto::hash::stateful::StatefulSponge;
-use miden_stark::lmcs::{Lmcs, LmcsTree, config::LmcsConfig};
+use miden_stark::lmcs::{Lmcs, config::LmcsConfig};
 use p3_field::Field;
 use p3_goldilocks::{Goldilocks, Poseidon2Goldilocks};
 use p3_matrix::dense::RowMajorMatrix;
@@ -27,6 +27,6 @@ fn constructs_public_lmcs_configs_from_external_crate() {
         let leaves = vec![RowMajorMatrix::rand(&mut rng, 8, 2)];
         let salt = (width > 0).then(|| RowMajorMatrix::rand(&mut rng, 8, width));
         let tree = config.build_aligned_with_optional_salt(leaves, salt);
-        assert_eq!(tree.salt_width(), width);
+        assert_eq!(tree.salt(0).map(<[_]>::len), (width > 0).then_some(width));
     }
 }

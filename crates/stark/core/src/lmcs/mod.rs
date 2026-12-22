@@ -360,9 +360,6 @@ pub trait LmcsTree<F, Commitment, M> {
     /// Get the tree root (commitment).
     fn root(&self) -> Commitment;
 
-    /// Number of raw salt elements per leaf, or zero for an unsalted tree.
-    fn salt_width(&self) -> usize;
-
     /// Get the height of the largest matrix (i.e. the number of leaves of the Merkle tree).
     fn height(&self) -> usize;
 

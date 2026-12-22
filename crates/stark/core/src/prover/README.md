@@ -166,8 +166,9 @@ T(X^{m/n}) + (X^m - 1) \rho(X).
 $$
 
 The first term repeats the rows. The mask vanishes on those rows. Main and
-auxiliary columns use the same encoder with fresh masks, and each private
-tree has independent leaf salts. Public auxiliary claims remain visible.
+auxiliary columns use the same encoder with fresh masks. When `salt_width`
+is nonzero, each private tree also uses independent leaf salts. Public
+auxiliary claims remain visible.
 
 The lift from $m$ to $L$ replaces $X$ by $X^{L/m}$. Selectors, periodic
 columns and preprocessed values use the original height, so at a native

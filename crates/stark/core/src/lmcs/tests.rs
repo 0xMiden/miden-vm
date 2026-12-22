@@ -59,6 +59,7 @@ where
 pub(crate) fn roundtrip_open_batch<C, M>(
     lmcs: &C,
     tree: &C::Tree<M>,
+    salt_width: usize,
     indices: &[usize],
 ) -> Result<(TestTranscriptData, OpenedRows), LmcsError>
 where
@@ -78,7 +79,7 @@ where
         lmcs,
         &tree.root(),
         &widths,
-        tree.salt_width(),
+        salt_width,
         &tree_indices,
         &transcript,
         &prover_digest,
@@ -108,7 +109,7 @@ fn lmcs_roundtrip() {
         let indices: Vec<usize> =
             (0..num_queries).map(|_| rng.random_range(0..max_height)).collect();
         let (_transcript, opened_rows) =
-            roundtrip_open_batch(&lmcs, &tree, &indices).expect("batch opening should verify");
+            roundtrip_open_batch(&lmcs, &tree, 0, &indices).expect("batch opening should verify");
 
         for (&leaf_idx, rows_for_query) in &opened_rows {
             assert_eq!(rows_for_query.num_rows(), widths.len());
@@ -133,7 +134,7 @@ fn lmcs_duplicate_indices_roundtrip() {
     let indices = [3usize, 1, 3, 0, 1];
 
     let (transcript, opened_rows) =
-        roundtrip_open_batch(&lmcs, &tree, &indices).expect("batch opening should verify");
+        roundtrip_open_batch(&lmcs, &tree, 0, &indices).expect("batch opening should verify");
 
     // BTreeMap coalesces duplicates: 5 indices → 3 unique keys
     assert_eq!(opened_rows.len(), 3);
@@ -172,8 +173,8 @@ fn hiding_roundtrip() {
             matrices,
             Some(RowMajorMatrix::rand(&mut rng, height, SALT)),
         );
-        let (_transcript, opened_rows) =
-            roundtrip_open_batch(&config, &tree, indices).expect("batch opening should verify");
+        let (_transcript, opened_rows) = roundtrip_open_batch(&config, &tree, SALT, indices)
+            .expect("batch opening should verify");
 
         for (&leaf_idx, rows) in &opened_rows {
             assert_eq!(*rows, tree.aligned_rows(leaf_idx));
@@ -199,6 +200,7 @@ fn hiding_roundtrip() {
 fn assert_typed_streamed_parity<C, M>(
     lmcs: &C,
     tree: &C::Tree<M>,
+    salt_width: usize,
     query_indices: &[usize],
     query_depth: u8,
 ) where
@@ -216,7 +218,7 @@ fn assert_typed_streamed_parity<C, M>(
     let streamed = lmcs
         .read_lifted_batch_proof(
             &tree.aligned_widths(),
-            tree.salt_width(),
+            salt_width,
             &indices,
             tree_depth,
             &mut verifier_channel,
@@ -227,6 +229,7 @@ fn assert_typed_streamed_parity<C, M>(
     assert_eq!(typed.indices().collect::<Vec<_>>(), streamed.indices().collect::<Vec<_>>());
     for index in typed.indices() {
         assert_eq!(typed.opening(index), streamed.opening(index));
+        assert_eq!(typed.salt(index).unwrap().len(), salt_width);
         assert_eq!(typed.salt(index), streamed.salt(index));
         assert_eq!(typed.leaf_hash(index), streamed.leaf_hash(index));
         assert_eq!(typed.path(index), streamed.path(index));
@@ -241,20 +244,20 @@ fn typed_batch_proof_matches_streamed_openings() {
     // Public tables use no salt even when the same configuration also commits private rows.
     let lmcs = gl::test_lmcs();
     let tree = lmcs.build_aligned_tree(matrices.clone());
-    assert_typed_streamed_parity(&lmcs, &tree, &[63, 1, 17, 1, 32, 0], 6);
-    assert_typed_streamed_parity(&lmcs, &tree, &[127, 63, 64, 0, 65], 7);
-    assert_typed_streamed_parity(&lmcs, &tree, &[], 6);
-    assert_typed_streamed_parity(&lmcs, &tree, &(0..64).collect::<Vec<_>>(), 6);
+    assert_typed_streamed_parity(&lmcs, &tree, 0, &[63, 1, 17, 1, 32, 0], 6);
+    assert_typed_streamed_parity(&lmcs, &tree, 0, &[127, 63, 64, 0, 65], 7);
+    assert_typed_streamed_parity(&lmcs, &tree, 0, &[], 6);
+    assert_typed_streamed_parity(&lmcs, &tree, 0, &(0..64).collect::<Vec<_>>(), 6);
 
     let unaligned_tree = lmcs.build_tree(matrices.clone());
-    assert_typed_streamed_parity(&lmcs, &unaligned_tree, &[63, 1, 17, 1, 32, 0], 6);
+    assert_typed_streamed_parity(&lmcs, &unaligned_tree, 0, &[63, 1, 17, 1, 32, 0], 6);
 
     let single = lmcs.build_tree(vec![RowMajorMatrix::rand(&mut rng, 1, 2)]);
-    assert_typed_streamed_parity(&lmcs, &single, &[0, 1, 7], 3);
+    assert_typed_streamed_parity(&lmcs, &single, 0, &[0, 1, 7], 3);
 
     let salt = RowMajorMatrix::rand(&mut rng, 64, SALT);
     let hiding_tree = lmcs.build_aligned_with_optional_salt(matrices, Some(salt));
-    assert_typed_streamed_parity(&lmcs, &hiding_tree, &[127, 63, 64, 0, 65], 7);
+    assert_typed_streamed_parity(&lmcs, &hiding_tree, SALT, &[127, 63, 64, 0, 65], 7);
 
     let wrong_depth = TreeIndices::new([0], 7).unwrap();
     assert!(matches!(lmcs.batch_proof(&tree, &wrong_depth), Err(LmcsError::InvalidProof)));
@@ -323,7 +326,7 @@ fn build_tree_alignment_modes() {
     assert_eq!(widths_u, widths_unaligned);
 
     let indices = [0usize, 1usize];
-    let (_transcript, opened_rows) = roundtrip_open_batch(&lmcs, &tree_aligned, &indices)
+    let (_transcript, opened_rows) = roundtrip_open_batch(&lmcs, &tree_aligned, 0, &indices)
         .expect("aligned opening should verify");
     for (&idx, rows) in &opened_rows {
         assert_eq!(*rows, tree_aligned.aligned_rows(idx));
@@ -382,7 +385,7 @@ fn block_consumer_preserves_salted_openings() {
         let expected = lmcs.build_aligned_with_optional_salt(matrices.clone(), Some(salt.clone()));
         let expected_root = expected.root();
         let indices = [0, expected.height() / 2, expected.height() - 1];
-        let (expected_proof, _) = roundtrip_open_batch(&lmcs, &expected, &indices).unwrap();
+        let (expected_proof, _) = roundtrip_open_batch(&lmcs, &expected, SALT, &indices).unwrap();
         drop(expected);
         let matrix = matrices.pop().unwrap();
         let actual = lmcs.build_aligned_tree_with_blocks_and_salt(
@@ -406,9 +409,15 @@ fn block_consumer_preserves_salted_openings() {
             },
         );
         assert_eq!(actual.root(), expected_root);
-        let (actual_proof, _) = roundtrip_open_batch(&lmcs, &actual, &indices).unwrap();
+        let (actual_proof, _) = roundtrip_open_batch(&lmcs, &actual, SALT, &indices).unwrap();
         assert_eq!(actual_proof.as_slices(), expected_proof.as_slices());
-        assert_typed_streamed_parity(&lmcs, &actual, &indices, log2_strict_u8(actual.height()));
+        assert_typed_streamed_parity(
+            &lmcs,
+            &actual,
+            SALT,
+            &indices,
+            log2_strict_u8(actual.height()),
+        );
     }
 }
 

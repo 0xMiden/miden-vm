@@ -74,11 +74,12 @@ const GENERIC_REGIONS: &[(&str, i64, u64)] = &[
     ("PREPROCESSED_TRACE_COM_PTR", 0, 4),
     ("RANDOM_COIN_COUNTER_PTR", 0, 1),
     ("DEEP_MASK_SCALE_PTR", 0, 2),
-    ("Alignment padding before the security descriptor", 0, 6),
-    ("SECURITY_DESCRIPTOR_PTR", 0, 32),
+    // One scalar followed by one felt of padding for the word-aligned proof parameters.
+    ("LOG_TRACE_LENGTH_PTR", 0, 2),
+    ("PROOF_PARAMETERS_PTR", 0, 16),
     ("PROOF_ORDER_POSITIONS_PTR", 0, 16),
     ("PROOF_ORDER_IDS_PTR", 0, 16),
-    ("OOD_SCATTER_TABLE_PTR", 0, 304),
+    ("OOD_SCATTER_TABLE_PTR", 0, 324),
     ("AUX_RAND_ELEM_PTR", 0, 8),
     // One word per accepted query grows backward; FRI layers and the remainder grow forward.
     (
@@ -579,24 +580,18 @@ fn verifier_memory_layout_is_complete_dense_and_disjoint() {
 
     assert_eq!(anchors.len(), MEMORY_ANCHORS.len(), "missing memory anchor");
     assert_eq!(u64::from(stark_constant("NUM_QUERIES_MAX")), NUM_QUERIES_MAX);
-    let descriptor = generic_addresses["SECURITY_DESCRIPTOR_PTR"];
-    assert_eq!(descriptor % 8, 0, "the security descriptor must be Eidos block aligned");
+    let params = generic_addresses["PROOF_PARAMETERS_PTR"];
+    assert_eq!(params % 4, 0, "proof parameters must support word loads and stores");
     for (name, offset) in [
-        ("PROOF_PARAMETERS_PTR", 0),
         ("NUM_QUERIES_PTR", 0),
         ("QUERY_POW_BITS_PTR", 1),
         ("DEEP_POW_BITS_PTR", 2),
         ("FOLDING_POW_BITS_PTR", 3),
         ("LOG_BLOWUP_PTR", 4),
         ("AUXILIARY_POW_BITS_PTR", 8),
-        ("SCHEDULE_AND_SLACK_PTR", 12),
-        ("NUM_COMPOSED_CONSTRAINTS_PTR", 24),
-        ("NUM_LOOKUP_BOUNDARY_TERMS_PTR", 28),
-        ("LOOKUP_FRACTIONS_PER_ROW_PTR", 29),
-        ("LOG_TRACE_LENGTH_PTR", 30),
-        ("PROOF_LAYOUT_PTR", 31),
+        ("BLINDED_PARAMS_PTR", 12),
     ] {
-        assert_eq!(generic_addresses[name], descriptor + offset, "{name}");
+        assert_eq!(generic_addresses[name], params + offset, "{name}");
     }
     let state_start = anchors["RELATION_STATE_START"];
     let challenges_start = generic_addresses["AUX_RAND_ELEM_PTR"];

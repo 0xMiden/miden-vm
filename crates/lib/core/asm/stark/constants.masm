@@ -172,48 +172,30 @@ pub const LOG_AIR_TRACE_LENGTHS_PTR = 3223322744
 pub const DEEP_MASK_SCALE_PTR = 3223322760
 pub const DEEP_MASK_SCALE_HI_PTR = DEEP_MASK_SCALE_PTR + 1
 
-### Alignment padding before the security descriptor: 6 felts at 3223322762..3223322768.
+### Verified log capacity for lifted-domain math. One unused felt follows it to align
+### the transcript header for word loads and stores.
+pub const LOG_TRACE_LENGTH_PTR = 3223322762
 
-### Felt offsets shared by the verifier and estimators opening a SecurityDescriptor in locals.
-pub const LOG_BLOWUP_OFFSET = 4
-pub const EXPLICIT_SCHEDULE_OFFSET = 7
-pub const AUXILIARY_POW_BITS_OFFSET = 8
-pub const SCHEDULE_AND_SLACK_OFFSET = 12
-pub const NUM_COMPOSED_CONSTRAINTS_OFFSET = 24
-pub const NUM_LOOKUP_BOUNDARY_TERMS_OFFSET = 28
-pub const LOG_TRACE_LENGTH_OFFSET = 30
-pub const PROOF_LAYOUT_OFFSET = 31
-
-### SecurityDescriptor occupies four aligned Eidos blocks. Its first three blocks hold the
-### ProofParameters record in transcript order.
-pub const SECURITY_DESCRIPTOR_PTR = 3223322768
-pub const PROOF_PARAMETERS_PTR = SECURITY_DESCRIPTOR_PTR
+### The uniform FRI transcript header occupies three words, plus a fourth for blinded proofs.
+pub const PROOF_PARAMETERS_PTR = 3223322764
 pub const NUM_QUERIES_PTR = PROOF_PARAMETERS_PTR
 pub const QUERY_POW_BITS_PTR = PROOF_PARAMETERS_PTR + 1
 pub const DEEP_POW_BITS_PTR = PROOF_PARAMETERS_PTR + 2
 pub const FOLDING_POW_BITS_PTR = PROOF_PARAMETERS_PTR + 3
-pub const LOG_BLOWUP_PTR = PROOF_PARAMETERS_PTR + LOG_BLOWUP_OFFSET
-pub const AUXILIARY_POW_BITS_PTR = PROOF_PARAMETERS_PTR + AUXILIARY_POW_BITS_OFFSET
-pub const SCHEDULE_AND_SLACK_PTR = PROOF_PARAMETERS_PTR + SCHEDULE_AND_SLACK_OFFSET
-
-### The estimator block holds the relation's AIR and lookup bounds, the checked log capacity
-### used for lifted-domain math, and the layout tag (ordinary = 0, blinded = 2).
-pub const NUM_COMPOSED_CONSTRAINTS_PTR = SECURITY_DESCRIPTOR_PTR + NUM_COMPOSED_CONSTRAINTS_OFFSET
-pub const NUM_LOOKUP_BOUNDARY_TERMS_PTR = SECURITY_DESCRIPTOR_PTR + NUM_LOOKUP_BOUNDARY_TERMS_OFFSET
-pub const LOOKUP_FRACTIONS_PER_ROW_PTR = SECURITY_DESCRIPTOR_PTR + 29
-pub const LOG_TRACE_LENGTH_PTR = SECURITY_DESCRIPTOR_PTR + LOG_TRACE_LENGTH_OFFSET
-pub const PROOF_LAYOUT_PTR = SECURITY_DESCRIPTOR_PTR + PROOF_LAYOUT_OFFSET
+pub const LOG_BLOWUP_PTR = PROOF_PARAMETERS_PTR + 4
+pub const AUXILIARY_POW_BITS_PTR = PROOF_PARAMETERS_PTR + 8
+pub const BLINDED_PARAMS_PTR = PROOF_PARAMETERS_PTR + 12
 
 ### Proof-order maps, with sixteen scalar cells each.
 ### The positions map sends canonical AIR ids to proof positions; the ids map is its inverse.
 ### The verifier derives these maps from encoded heights, which include any trace repetition.
-pub const PROOF_ORDER_POSITIONS_PTR = 3223322800
-pub const PROOF_ORDER_IDS_PTR = 3223322816
+pub const PROOF_ORDER_POSITIONS_PTR = 3223322780
+pub const PROOF_ORDER_IDS_PTR = 3223322796
 
 ### OOD dispatch storage: row pointer, packed destination/pipe pairs, then pipe-procedure digests.
 ### Occupies the rest of the generic frame, up to RELATION_STATE_START. Each generator checks
 ### its scatter plan fits this reservation, independently of the relation's AIR count.
-pub const OOD_SCATTER_TABLE_PTR = 3223322832
+pub const OOD_SCATTER_TABLE_PTR = 3223322812
 
 ## FRI
 ##

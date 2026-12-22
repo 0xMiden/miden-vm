@@ -1,4 +1,8 @@
-use {COMPOSITION_POLY_COM_PTR, MAIN_TRACE_COM_PTR} from miden::core::stark::constants
+use {
+    COMPOSITION_POLY_COM_PTR,
+    MAIN_TRACE_COM_PTR,
+    PROOF_PARAMETERS_PTR,
+} from miden::core::stark::constants
 use miden::core::stark::types
 use miden::core::pcs::fri::frie2f4
 use miden::core::pcs::fri::helper
@@ -23,7 +27,7 @@ use miden::core::stark::utils
 #!
 #! Before calling this procedure, a relation wrapper must:
 #!
-#! - initialize the descriptor's proof parameters with `utils::load_security_params`, then set the
+#! - initialize the proof parameters with `utils::load_security_params`, then set the
 #!   validated layout flag, extra coefficient count and private salt width;
 #! - store its relation digest, preprocessed commitment at `PREPROCESSED_TRACE_COM_PTR`, and
 #!   canonical AIR heights; and
@@ -51,8 +55,8 @@ use miden::core::stark::utils
 #! does not change the Fiat-Shamir transcript, so the order of challenges is the same.
 #!
 #! Inputs:  [D0(4), D1(4), D2(4), D3(4), D4(4), ...]
-#! Outputs: [...]
-pub proc verify(hooks: types::VerifierHooks)
+#! Outputs: [num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits, ...]
+pub proc verify(hooks: types::VerifierHooks) -> types::StackProofParameters
 
     #==============================================================================================
     #       I)  Observe proof context and load public inputs
@@ -187,4 +191,7 @@ pub proc verify(hooks: types::VerifierHooks)
     #============================================
 
     exec.frie2f4::verify
+
+    # Return the four validated parameters in transcript order.
+    padw mem_loadw_le.PROOF_PARAMETERS_PTR
 end

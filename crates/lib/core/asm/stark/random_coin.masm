@@ -19,6 +19,7 @@
 use {
     AUXILIARY_POW_BITS_PTR,
     AUX_RAND_ELEM_PTR,
+    BLINDED_PARAMS_PTR,
     BLINDED_PTR,
     CONSTRAINT_COMPOSITION_COEFS_PTR,
     DEEP_ALPHA_ADVICE_PTR,
@@ -54,7 +55,6 @@ use {
     RANDOM_COIN_OUTPUT_LENGTH_PTR,
     RANDOM_COIN_OUTPUT_WORD_PTR,
     RELATION_DIGEST_PTR,
-    SCHEDULE_AND_SLACK_PTR,
     TMP3_PTR,
     TRACE_DOMAIN_GENERATOR_PTR,
     TRACE_LENGTH_PTR,
@@ -437,7 +437,7 @@ end
 #!
 #! The blowup factor is fixed to 8.
 #!
-#! Requires the descriptor's uniform proof parameters, layout flag, relation digest,
+#! Requires the uniform proof parameters, layout flag, relation digest,
 #! preprocessed commitment and trace-height metadata in verifier memory.
 #!
 #! Input: [...]
@@ -455,7 +455,7 @@ pub proc init_seed()
     padw mem_loadw_le.RELATION_DIGEST_PTR
     exec.eidos_init_challenger
 
-    # Read the active prefix of ProofParameters in native transcript order.
+    # Read the first eight proof parameters in native transcript order.
     padw mem_loadw_le.LOG_BLOWUP_PTR
     padw mem_loadw_le.PROOF_PARAMETERS_PTR
     exec.eidos_absorb_block
@@ -465,7 +465,7 @@ pub proc init_seed()
     padw mem_loadw_le.AUXILIARY_POW_BITS_PTR
     mem_load.BLINDED_PTR
     if.true
-        padw mem_loadw_le.SCHEDULE_AND_SLACK_PTR
+        padw mem_loadw_le.BLINDED_PARAMS_PTR
         swapw exec.eidos_absorb_block
     else
         exec.eidos_observe_word
@@ -719,7 +719,8 @@ end
 #!
 #! The column challenge must equal the advised challenge used to fold the OOD rows. Stores
 #! `[beta0, beta1, alpha0, alpha1]` at `DEEP_COMPOSITION_COEFS_PTR`, where alpha batches columns
-#! and beta weights the next-row quotient.
+#! and beta weights the next-row quotient. For blinded proofs, a third challenge scales
+#! the DEEP polynomial before adding the mask. It is stored at `DEEP_MASK_SCALE_PTR`.
 #!
 #! Input: [...]
 #! Output: [...]

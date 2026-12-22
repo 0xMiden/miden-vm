@@ -1,12 +1,6 @@
 use {LOG_AIR_TRACE_LENGTHS_PTR} from miden::core::stark::constants
 use {AND8_LOOKUP_LOG_HEIGHT} from miden::core::sys::vm::parameters
 
-pub use {
-    ACE_CIRCUIT_STREAM_PTR,
-    AUXILIARY_ACE_INPUTS_PTR,
-    PUBLIC_INPUTS_PTR,
-} from miden::core::sys::vm::parameters
-
 ### Statement storage and AIR-height access for the Miden VM verifier.
 ###
 ### The shared STARK layout owns protocol state and per-AIR scratch. This module owns the

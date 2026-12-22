@@ -135,10 +135,6 @@ where
         Hash::from(self.digest_layers[0][0])
     }
 
-    fn salt_width(&self) -> usize {
-        self.salt.as_ref().map_or(0, Matrix::width)
-    }
-
     fn height(&self) -> usize {
         self.leaves.last().unwrap().height()
     }
@@ -929,20 +925,22 @@ mod tests {
 
         let tree = lmcs.build_tree(matrices.clone());
         assert_eq!(tree.digest_layers.len(), stored_layers);
-        roundtrip_open_batch(&lmcs, &tree, &indices).expect("pruned opening should verify");
+        roundtrip_open_batch(&lmcs, &tree, 0, &indices).expect("pruned opening should verify");
 
         let aligned = lmcs.build_aligned_tree(matrices.clone());
         assert_eq!(aligned.digest_layers.len(), stored_layers);
-        roundtrip_open_batch(&lmcs, &aligned, &indices).expect("aligned opening should verify");
+        roundtrip_open_batch(&lmcs, &aligned, 0, &indices).expect("aligned opening should verify");
 
-        let salt = RowMajorMatrix::rand(&mut rng, 256, 4);
+        let salt_width = 4;
+        let salt = RowMajorMatrix::rand(&mut rng, 256, salt_width);
         let salted = lmcs.build_aligned_with_optional_salt(matrices, Some(salt));
         assert_eq!(salted.digest_layers.len(), stored_layers);
-        roundtrip_open_batch(&lmcs, &salted, &indices).expect("salted opening should verify");
+        roundtrip_open_batch(&lmcs, &salted, salt_width, &indices)
+            .expect("salted opening should verify");
 
         // A tree no taller than 2^PRUNED_LAYERS keeps only its root.
         let short = lmcs.build_tree(vec![RowMajorMatrix::<Felt>::rand(&mut rng, 8, 3)]);
         assert_eq!(short.digest_layers.len(), 1);
-        roundtrip_open_batch(&lmcs, &short, &[2, 5]).expect("short opening should verify");
+        roundtrip_open_batch(&lmcs, &short, 0, &[2, 5]).expect("short opening should verify");
     }
 }

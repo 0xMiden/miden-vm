@@ -31,12 +31,11 @@ use miden_precompiles_stark::{
 use miden_processor::{
     DefaultHost, ExecutionError, Processor, ProcessorError, StackInputs, operation::OperationError,
 };
-use miden_stark::recursive::SecurityDescriptor;
 
 use super::verifier_stack::{CALLER_WORD, VERIFIER_RETURN, VerifierStack};
 use crate::{
     helpers::{masm_push_word, masm_store_felts},
-    support::ecdsa::valid_fixture,
+    support::{ecdsa::valid_fixture, security::raw_estimator_inputs},
 };
 
 const SECURITY_PARAM_COUNT: usize = 4;
@@ -435,7 +434,7 @@ fn run_pvm_verifier_with_advice(
             exec.sys::build_proof_request_key
             adv.push_mapval dropw
             exec.pvm::verify_proof
-            # => [descriptor_digest(4), ...]
+            # => [security_descriptor(12), ...]
             trace.VERIFIER_RETURN
             exec.sys::truncate_stack
         end
@@ -456,11 +455,9 @@ fn run_pvm_verifier_with_advice(
 fn assert_pvm_verifies(proof: &StarkProof, inputs: &PvmRecursiveVerifierInputs) {
     let parameters = verify_deferred(proof, inputs.claim_commitment())
         .expect("native PVM verifier rejected a valid proof");
-    let descriptor = SecurityDescriptor::try_from(&parameters).unwrap();
-
     let verifier_stack = run_pvm_verifier_with_advice(inputs.advice(), inputs.claim_commitment())
         .expect("PVM MASM verifier rejected a valid proof");
-    verifier_stack.assert_outputs_and_caller(&<[u64; 4]>::from(descriptor.commitment()));
+    verifier_stack.assert_outputs_and_caller(&raw_estimator_inputs(&parameters));
 }
 
 #[track_caller]

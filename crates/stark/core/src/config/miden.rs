@@ -61,7 +61,7 @@ pub fn relation_digest(protocol_id: u64, circuit_digest: &Word) -> RelationDiges
 pub fn protocol_challenger<SC: StarkConfig<Felt, QuadFelt>>(config: &SC) -> SC::Challenger {
     let mut challenger = config.challenger();
     let params = protocol_params(config.pcs(), config.grinding());
-    for element in params.to_elements() {
+    for element in params.transcript_elements() {
         challenger.observe(element);
     }
     challenger

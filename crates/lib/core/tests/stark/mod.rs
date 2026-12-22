@@ -9,10 +9,7 @@ use miden_core::{
 };
 use miden_mast_package::Package;
 use miden_processor::{DefaultHost, Processor, Program, WitnessOutput};
-use miden_stark::{
-    pcs::PcsParams,
-    recursive::{SecurityDescriptor, advice::security_parameter_words},
-};
+use miden_stark::{pcs::PcsParams, recursive::advice::security_parameter_words};
 use miden_utils_testing::{
     Prover, Test,
     recursive_verifier::{VerifierData, generate_advice_inputs},
@@ -44,6 +41,8 @@ mod vm_scatter_bench;
 mod vm_sigma_scatter;
 
 use verifier_stack::{CALLER_WORD, VERIFIER_RETURN, VerifierStack};
+
+use crate::support::security::raw_estimator_inputs;
 
 // The VM proof stream starts with four security parameters, the layout tag, the deferred
 // root and the execution-dependent heights. And8Lookup has a fixed setup height.
@@ -119,36 +118,37 @@ fn stark_verifier_e2f4_blinded() {
 
     let native = miden_verifier::Verifier::new().verify(&claim, &proof).unwrap();
     let parameters = native.vm_security_parameters();
-    let descriptor = SecurityDescriptor::try_from(parameters).unwrap();
     let expected_bits = parameters.conjectured_security_level();
     let proven_bits = parameters.proven_security_level();
     assert_eq!(proven_bits, 58);
-    let consumer = "
+    let consumer = format!(
+        "
         use miden::core::sys
         use miden::core::sys::vm
         use miden::core::stark::security
+        const VERIFIER_RETURN = event(\"{VERIFIER_RETURN}\")
+
         begin
             exec.vm::verify_proof
-            mem_storew_le.0
-            dupw
+            trace.VERIFIER_RETURN
+            # Give each estimator a copy of the three descriptor words above D.
+            dupw.2 dupw.2 dupw.2
             exec.security::compute_proven_security_level
-            mem_store.4
+            mem_store.0
             exec.security::compute_conjectured_security_level
             exec.sys::truncate_stack
         end
-    ";
-    let test = build_test!(
-        consumer,
-        &honest.initial_stack(),
-        honest.advice_stack(),
-        honest.store.clone(),
-        honest.advice_map.clone()
+        "
     );
+    let (test, verifier_stack) = traced_verifier_test(&honest, &consumer);
     let (output, _) = test.execute_for_output().expect("valid blinded proof must verify and grade");
-    assert_eq!(crate::helpers::read_memory_word(&output, 0), descriptor.commitment());
-    assert_eq!(crate::helpers::read_memory_felt(&output, 4), Felt::from_u32(proven_bits));
+    let mut expected = raw_estimator_inputs(parameters).to_vec();
+    expected.extend([0; WORD_SIZE]);
+    verifier_stack.assert_outputs_and_caller(&expected);
+    assert_eq!(crate::helpers::read_memory_felt(&output, 0), Felt::from_u32(proven_bits));
     assert_eq!(output.stack[0], Felt::from_u32(expected_bits));
     assert_eq!(output.stack.get_num_elements(5)[1..], [Felt::ZERO; WORD_SIZE]);
+    assert_eq!(output.stack.get_num_elements(9)[5..], CALLER_WORD.map(Felt::new_unchecked));
 
     // The three salted groups have distinct opening widths. A quotient opening carries
     // one extra block for the padded mask immediately before the four-felt salt.
@@ -535,10 +535,10 @@ fn request_consumer_source(bound: &str, target: u32) -> String {
             adv.push_mapval dropw
             # => [CLAIM_COMMITMENT]
 
-            # 3) Verify the claim; vm::verify_proof returns the descriptor commitment followed
+            # 3) Verify the claim; vm::verify_proof returns the common security descriptor followed
             #    by the deferred obligation.
             exec.vm::verify_proof
-            # => [descriptor_digest(4), D]
+            # => [security_descriptor(12), D]
 
             # 4) Compute the security level and enforce the consumer's threshold.
             exec.security::compute_{bound}_security_level
@@ -651,7 +651,7 @@ fn stark_verifier_e2f4_request_multi_proof() {
             dupw
             procref.vm::verify_proof exec.sys::build_proof_request_key
             adv.push_mapval dropw                        # => [CLAIM_COMMITMENT]
-            exec.vm::verify_proof                        # => [descriptor_digest(4), D]
+            exec.vm::verify_proof                        # => [security_descriptor(12), D]
             exec.security::compute_conjectured_security_level # => [level, D]
             u32lt.96 assertz.err=\"proof security level is below the accepted target\"
             # => [D]
@@ -679,7 +679,7 @@ fn vm_verify_proof_program() -> String {
 
         begin
             exec.vm::verify_proof
-            # => [descriptor_digest(4), D, ...]
+            # => [security_descriptor(12), D, ...]
             trace.VERIFIER_RETURN
             exec.sys::truncate_stack
         end
@@ -693,6 +693,21 @@ fn check_vm_execution(source: &str, stack_inputs: Vec<u64>, kernel: Option<&str>
     run_recursive_verifier(&data, &proof, &claim)
 }
 
+fn traced_verifier_test(data: &VerifierData, source: &str) -> (Test, VerifierStack) {
+    let mut initial_stack = data.initial_stack().to_vec();
+    initial_stack.extend(CALLER_WORD);
+    let verifier_stack = VerifierStack::default();
+    let test = build_test!(
+        source,
+        &initial_stack,
+        data.advice_stack(),
+        data.store.clone(),
+        data.advice_map.clone()
+    )
+    .with_trace_handler(VERIFIER_RETURN, verifier_stack.clone());
+    (test, verifier_stack)
+}
+
 fn run_recursive_verifier(
     data: &VerifierData,
     proof: &ExecutionProof,
@@ -700,24 +715,11 @@ fn run_recursive_verifier(
 ) -> Vec<usize> {
     let parameters = miden_vm_stark::verifier::verify(claim, proof.vm())
         .expect("native VM verifier rejected a valid proof");
-    let descriptor = SecurityDescriptor::try_from(&parameters).unwrap();
-
-    let source = vm_verify_proof_program();
-    let mut initial_stack = data.initial_stack().to_vec();
-    initial_stack.extend(CALLER_WORD);
-    let verifier_stack = VerifierStack::default();
-    let test = build_test!(
-        source.as_str(),
-        &initial_stack,
-        data.advice_stack(),
-        data.store.clone(),
-        data.advice_map.clone()
-    )
-    .with_trace_handler(VERIFIER_RETURN, verifier_stack.clone());
+    let (test, verifier_stack) = traced_verifier_test(data, &vm_verify_proof_program());
     let order = ace_read_check::execute_and_check(&test, &data.proof_stream, &data.claim_advice);
     assert_eq!(order, expected_order_from_shape(data));
 
-    let mut expected = <[u64; 4]>::from(descriptor.commitment()).to_vec();
+    let mut expected = raw_estimator_inputs(&parameters).to_vec();
     expected.extend_from_slice(&data.proof_stream[DEFERRED_ROOT_OFFSET..FIRST_LOG_HEIGHT]);
     verifier_stack.assert_outputs_and_caller(&expected);
     order

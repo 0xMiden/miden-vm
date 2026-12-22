@@ -51,9 +51,9 @@ remain outstanding. The hiding argument below covers Eidos. For each hash,
 both layouts use the same And8 setup root and query its leaves directly.
 Recursive advice uses tag 0 for ordinary Eidos proofs and tag 2 for blinded
 Eidos proofs with an empty deferred root. The recursive verifier authenticates the salts
-and quotient mask and commits to the verified layout in its security descriptor.
-Both recursive estimators open this commitment and account for the larger FRI remainder
-and the extra DEEP batching challenge.
+and quotient mask and returns the verified layout alongside the log height in the
+eighth felt of the security descriptor. Both recursive estimators use the layout to
+account for the larger FRI remainder and the extra DEEP batching challenge.
 
 ### Restricting the lifted relation to original blocks
 

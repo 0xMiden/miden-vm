@@ -204,7 +204,7 @@ fn compute_artifacts() -> io::Result<ComputedArtifacts> {
     })
 }
 
-/// Specialize the fixed-length loaders, evaluators and thin query wrappers. The MASM module
+/// Specialize the fixed-length loaders, evaluators and query loops. The MASM module
 /// shares the fold and cursor operations and dispatches once before the query loop.
 fn render_fri_module(module: &str, template: &str, prefix: &str) -> String {
     let mut procedures = String::new();
@@ -214,8 +214,15 @@ fn render_fri_module(module: &str, template: &str, prefix: &str) -> String {
         ("blinded_half", "BLINDED_REMAINDER_HALF", "evaluate_blinded_remainder_half"),
         ("blinded_max", "BLINDED_REMAINDER_MAX", "evaluate_blinded_remainder_max"),
     ] {
+        // Only the ordinary variants expose a standalone query verifier.
+        let standalone_query = match variant {
+            "half" | "max" => include_str!("templates/fri/standalone_query.masm"),
+            _ => "",
+        };
         procedures.push_str(
             &template
+                .replace("{{standalone_query}}", standalone_query)
+                .trim_start()
                 .replace("{{variant}}", variant)
                 .replace("{{coefficients}}", &format!("{size}_COEFFICIENTS"))
                 .replace("{{blocks}}", &format!("{size}_BLOCKS"))
@@ -819,7 +826,7 @@ fn render_constraints_eval_file(
     render_masm_constraints_eval(&MasmConstraintsEvalConfig {
         generated_by: "cargo run -p miden-core-lib --features constraints-tools --bin \
                            regenerate-constraints -- --write",
-        layout_module: "miden::core::sys::vm::layout",
+        layout_module: "miden::core::sys::vm::parameters",
         num_inputs: circuit.num_inputs,
         num_eval_gates: circuit.num_eval_gates,
         stream_len: circuit.stream_len,
@@ -1042,7 +1049,7 @@ pub fn security_masm_matches_air() -> Result<(), String> {
     for (name, (source, path), expected) in [
         (
             "LOOKUP_POW_BITS",
-            (&utils, GENERIC_UTILS_PATH),
+            wrapper_source,
             miden_air::vm::security::LOOKUP_POW_BITS as u64,
         ),
         (

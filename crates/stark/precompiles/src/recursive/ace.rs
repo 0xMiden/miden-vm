@@ -668,7 +668,7 @@ mod tests {
         for (name, path, expected) in [
             (
                 "LOOKUP_POW_BITS",
-                GENERIC_UTILS_PATH,
+                PVM_WRAPPER_PATH,
                 u64::from(pvm_security::testing::LOOKUP_POW_BITS),
             ),
             (

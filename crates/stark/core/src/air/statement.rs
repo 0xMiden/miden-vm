@@ -97,8 +97,7 @@ where
         })
     }
 
-    /// The trusted AIR definition used to build this statement and its preprocessed setup.
-    pub fn multi_air(&self) -> &MA {
+    pub(crate) fn multi_air(&self) -> &MA {
         &self.multi_air
     }
 

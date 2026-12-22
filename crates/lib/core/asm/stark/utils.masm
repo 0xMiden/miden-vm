@@ -1,5 +1,6 @@
 use {
     AUXILIARY_POW_BITS_PTR,
+    BLINDED_PARAMS_PTR,
     FRI_FOLD_ARITY,
     HOOK_COMPUTE_DEEP_COMPOSITION_POLYNOMIAL_QUERIES_PTR,
     HOOK_EXECUTE_CONSTRAINT_EVALUATION_CHECK_PTR,
@@ -12,7 +13,6 @@ use {
     NUM_QUERIES_MAX,
     PROOF_PARAMETERS_PTR,
     ROOT_UNITY,
-    SCHEDULE_AND_SLACK_PTR,
 } from miden::core::stark::constants
 use miden::core::stark::types
 
@@ -20,9 +20,8 @@ use miden::core::stark::types
 # also define the domain over which its returned descriptor may be passed to the common estimator.
 const NUM_QUERIES_MIN = 7
 const POW_BITS_MAX = 31
-const LOOKUP_POW_BITS = 0
 
-#! Initializes the descriptor's `ProofParameters` in transcript order for uniform FRI grinding.
+#! Stores the proof parameters in transcript order for uniform FRI grinding.
 #! The VM wrapper writes the extra coefficient count and salt width after validating the layout tag.
 #!
 #! Advice order: [num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits].
@@ -34,15 +33,11 @@ pub proc load_security_params()
     mem_storew_le.LOG_BLOWUP_PTR
     adv_loadw mem_storew_le.PROOF_PARAMETERS_PTR dropw
 
-    # Clear all twelve extension cells, including the padding covered by the commitment.
+    # Uniform FRI has no per-round schedule. Auxiliary, composition and OOD grinding
+    # are fixed to zero. The VM fills the first two suffix cells for blinded proofs.
     padw
-    mem_storew_le.SCHEDULE_AND_SLACK_PTR
-    push.SCHEDULE_AND_SLACK_PTR add.4 mem_storew_le
-    push.SCHEDULE_AND_SLACK_PTR add.8 mem_storew_le
-
-    # [auxiliary difficulty, composition difficulty, OOD difficulty, schedule length]
-    drop push.LOOKUP_POW_BITS
-    mem_storew_le.AUXILIARY_POW_BITS_PTR dropw
+    mem_storew_le.AUXILIARY_POW_BITS_PTR
+    mem_storew_le.BLINDED_PARAMS_PTR dropw
 end
 
 #! Compute the LDE domain generator from the log2 of its size.

@@ -20,15 +20,15 @@ default = ["std"]
 testing = []
 std = ["miden-air/std", "miden-air-definitions/std", "miden-core/std", "miden-stark/std", "thiserror/std"]
 concurrent = ["std", "miden-air/concurrent", "miden-stark/concurrent"]
-prover = ["dep:tracing"]
+prover = ["dep:rand", "dep:tracing"]
 
 [dependencies]
-rand.workspace = true
 miden-air.workspace = true
 miden-air-definitions.workspace = true
 miden-core.workspace = true
 miden-stark.workspace = true
 miden-serde-utils.workspace = true
+rand = { workspace = true, optional = true }
 serde.workspace = true
 serde-wincode.workspace = true
 thiserror.workspace = true

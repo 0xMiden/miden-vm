@@ -656,9 +656,8 @@ fn init_seed_matches_the_rust_transcript_seeding(
         .execute_for_output()
         .expect("init_seed must execute");
 
-    // Estimators rely on the verifier's geometry and canonical suffix, including cells
-    // that are committed but never absorbed by the transcript.
-    let mut expected = [0; 24];
+    // Both modes share the uniform header. Only blinded proofs absorb the suffix word.
+    let mut expected = [0; 16];
     expected[..4].copy_from_slice(&advice[..4]);
     expected[4..8].copy_from_slice(&[3, 7, 4, 0]);
     if layout == 2 {

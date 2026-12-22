@@ -31,7 +31,7 @@ fn mvm_verifier_preserves_caller_state() {
         .with_stack(AdviceStack::try_from_values(data.proof_stream).unwrap())
         .with_map(data.advice_map)
         .with_merkle_store(data.store);
-    check_caller_state("vm", data.claim_commitment, advice, 2);
+    check_caller_state("vm", data.claim_commitment, advice, 4);
 }
 
 #[test]
@@ -46,7 +46,7 @@ fn pvm_verifier_preserves_caller_state() {
     let key = miden_core::program::proof_request_key(core_lib.pvm_recursive_verifier_root(), claim);
     let stream = map.remove(&key).expect("the proof package must contain its stream");
     stack.append_elements(stream.iter().copied());
-    check_caller_state("pvm", claim, AdviceInputs::new(stack, map, store), 1);
+    check_caller_state("pvm", claim, AdviceInputs::new(stack, map, store), 3);
 }
 
 fn check_caller_state(relation: &str, claim: Word, advice: AdviceInputs, output_words: usize) {

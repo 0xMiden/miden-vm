@@ -2,7 +2,7 @@ use miden_core::{
     Felt, Word,
     program::domain::{
         DEFERRED_CHUNKS, EXECUTION_CLAIM, FALCON_PRODUCT_CHECK, FALCON_PRODUCT_CHECK_PAYLOAD_LEN,
-        KERNEL_COMMITMENT, PROOF_REQUEST, SECURITY_DESCRIPTOR, STARK_TRANSCRIPT, domain_tag,
+        KERNEL_COMMITMENT, PROOF_REQUEST, STARK_TRANSCRIPT, domain_tag,
     },
 };
 use miden_crypto::hash::eidos::{
@@ -32,7 +32,6 @@ const KECCAK: &str = include_str!("../../asm/precompiles/hashes/keccak256.masm")
 const SHA256: &str = include_str!("../../asm/precompiles/hashes/sha256.masm");
 const SHA512: &str = include_str!("../../asm/precompiles/hashes/sha512.masm");
 const RANDOM_COIN: &str = include_str!("../../asm/stark/random_coin.masm");
-const DESCRIPTOR: &str = include_str!("../../asm/stark/security_descriptor.masm");
 const SYS: &str = include_str!("../../asm/sys/mod.masm");
 const VM: &str = include_str!("../../asm/sys/vm/mod.masm");
 const CLAIM: &str = include_str!("../../asm/sys/vm/claim.masm");
@@ -297,11 +296,6 @@ fn masm_initial_chaining_words_match_rust() {
         Eidos::init_chaining_word(PROOF_REQUEST, (2 * Word::NUM_ELEMENTS) as u32),
     );
     assert_word(CLAIM, "CLAIM_INIT_CV", Eidos::init_chaining_word(EXECUTION_CLAIM, 40));
-    assert_word(
-        DESCRIPTOR,
-        "DESCRIPTOR_INIT_CV",
-        Eidos::init_chaining_word(SECURITY_DESCRIPTOR, 32),
-    );
 
     assert_word(FRI, "FRI_ROW_HASH_INIT_CV", Eidos::init_chaining_word(LMCS_LEAF, 8));
     for parameters in [VM_PARAMETERS, PVM_PARAMETERS] {

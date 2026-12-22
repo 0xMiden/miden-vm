@@ -239,34 +239,26 @@ impl EcStackTraces {
         }
     }
 
-    /// The subset's AIRs have no public inputs.
-    fn prover_statement(&self) -> ProverStatement<Felt, QuadFelt, EcStackMultiAir> {
-        let statement = Statement::new(EcStackMultiAir::new(), Vec::new(), Vec::new())
-            .expect("subset statement inputs are valid");
-        let mains: Vec<RowMajorMatrix<Felt>> = self.0.to_vec();
-        ProverStatement::new(statement, mains).expect("subset trace shapes are valid")
-    }
-
     /// Prove the subset under the test config and re-verify the proof,
     /// asserting the prover and verifier digests agree.
     fn prove_and_verify(&self) {
         let config = test_config();
-        let prover_statement = self.prover_statement();
-        // The subset includes BytePairLut, which declares preprocessed
-        // columns, so the bundle is `Some`.
-        let preprocessed = Preprocessed::build(prover_statement.statement().multi_air(), &config);
+        let multi_air = EcStackMultiAir::new();
+        let preprocessed = Preprocessed::build(&multi_air, &config)
+            .expect("BytePairLut declares preprocessed columns");
+        // The subset's AIRs have no public inputs.
+        let statement = Statement::new(multi_air, Vec::new(), Vec::new())
+            .expect("subset statement inputs are valid");
+        let prover_statement = ProverStatement::new(statement, self.0.to_vec())
+            .expect("subset trace shapes are valid");
         let (output, statement) =
-            miden_stark::prove(&config, prover_statement, preprocessed.as_ref(), test_challenger())
+            miden_stark::prove(&config, prover_statement, Some(&preprocessed), test_challenger())
                 .expect("prove");
 
-        let digest = VerifierInstance::new(
-            &config,
-            &statement,
-            preprocessed.as_ref().map(Preprocessed::commitment),
-        )
-        .expect("preprocessed commitment matches the declared columns")
-        .verify(&output.proof, test_challenger())
-        .expect("the arithmetic + EC subset must verify");
+        let digest = VerifierInstance::new(&config, &statement, Some(preprocessed.commitment()))
+            .expect("preprocessed commitment matches the declared columns")
+            .verify(&output.proof, test_challenger())
+            .expect("the arithmetic + EC subset must verify");
         assert_eq!(digest, output.digest, "prover/verifier digests must agree");
     }
 }

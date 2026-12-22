@@ -10,7 +10,7 @@ use {
     ACE_CIRCUIT_STREAM_PTR,
     AUXILIARY_ACE_INPUTS_PTR,
     PUBLIC_INPUTS_PTR,
-} from miden::core::sys::vm::layout
+} from miden::core::sys::vm::parameters
 
 # CONSTANTS
 # =================================================================================================

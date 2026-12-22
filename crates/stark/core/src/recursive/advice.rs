@@ -20,8 +20,8 @@ use crate::{
     grinding::GrindingSchedule,
     lmcs::{Lmcs, proof::BatchProofView},
     pcs::{OpenedValues, PcsParams},
-    proof::{ProofLayout, StarkProof},
-    security::{ProtocolParams, protocol_params},
+    proof::StarkProof,
+    security::protocol_params,
 };
 
 /// A malformed proof component encountered while encoding recursive verifier advice.
@@ -86,26 +86,6 @@ pub fn security_parameter_words(
     grinding: &GrindingSchedule,
 ) -> Result<[Felt; 4], AdviceError> {
     let params = protocol_params(params, grinding);
-    check_geometry_and_grinding(&params)?;
-    recursive_layout(params.mode).ok_or(AdviceError::UnsupportedParameters)?;
-    let mut elements = params.to_elements();
-    Ok(core::array::from_fn(|_| elements.next().expect("four-felt protocol header")))
-}
-
-/// MASM derives both blinded parameters from the layout tag. They must match the
-/// native transcript even when two modes have the same terminal length.
-pub(super) fn recursive_layout(mode: ProofMode) -> Option<ProofLayout> {
-    match mode {
-        ProofMode::Clear => Some(ProofLayout::Ordinary),
-        ProofMode::Blinded {
-            extra_final_coefficients: extra,
-            salt_width: 4,
-        } if extra.get() == 16 => Some(ProofLayout::Blinded),
-        ProofMode::Blinded { .. } => None,
-    }
-}
-
-pub(super) fn check_geometry_and_grinding(params: &ProtocolParams) -> Result<(), AdviceError> {
     let supported_geometry = params.log_blowup == RECURSIVE_LOG_BLOWUP
         && params.log_folding_arity == RECURSIVE_LOG_FOLDING_ARITY
         && params.log_final_degree == RECURSIVE_LOG_FINAL_DEGREE
@@ -122,7 +102,16 @@ pub(super) fn check_geometry_and_grinding(params: &ProtocolParams) -> Result<(),
     {
         return Err(AdviceError::UnsupportedGrinding);
     }
-    Ok(())
+
+    // MASM derives both blinded parameters from the layout tag. They must match the
+    // native transcript even when two modes have the same terminal length.
+    if let ProofMode::Blinded { extra_final_coefficients, salt_width } = params.mode
+        && (extra_final_coefficients.get() != 16 || salt_width != 4)
+    {
+        return Err(AdviceError::UnsupportedParameters);
+    }
+    let mut elements = params.transcript_elements();
+    Ok(core::array::from_fn(|_| elements.next().expect("four-felt protocol header")))
 }
 
 /// Appends commitments, auxiliary finals, DEEP evaluations and witnesses, and the FRI proof.
