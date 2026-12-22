@@ -19,6 +19,7 @@
 - [BREAKING] `DapExecutor::new` now returns `Result<Self, ExecutionError>` and initializes the VM before a debugger client attaches ([#4316](https://github.com/0xMiden/miden-vm/pull/4316)).
 - Normalized internal imports while preserving public re-export paths ([#4228](https://github.com/0xMiden/miden-vm/pull/4228)).
 - [BREAKING] Keyed `MastForest::merge` and `SparseMastForest::merge` strictly on MAST digest, collapsing nodes that differ only by runtime error codes to the first node traversed. Removed `MastForestContributor::fingerprint_for_node` and `MastForestError::ConflictingNodeDigestOnMerge`. `SparseMastForest::to_mast_forest_with_externals` now coalesces only external and digest-only entries against full local procedure bodies ([#4331](https://github.com/0xMiden/miden-vm/pull/4331)).
+- Improved `LargeSmtForest` reader creation by sharing historical deltas across snapshots and copying them only when a writer changes them ([#4353](https://github.com/0xMiden/miden-vm/pull/4353)).
 
 #### Fixes
 

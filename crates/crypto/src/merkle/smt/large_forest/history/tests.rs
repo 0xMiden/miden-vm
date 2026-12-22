@@ -252,8 +252,11 @@ fn truncate() -> Result<()> {
 
     // If we truncate to a version that is not known, the newest relevant version should be
     // retained.
+    let pinned = history.clone();
     assert_eq!(history.truncate(16), 1);
-    assert_eq!(history.num_versions(), 2);
+    assert_eq!(history.roots().collect::<Vec<_>>(), [root_4, root_3]);
+    assert_eq!(history.get_view_at(16)?.delta.root, root_3);
+    assert_eq!(pinned.roots().collect::<Vec<_>>(), [root_4, root_3, root_2]);
 
     // If we truncate to a version beyond the newest known, only that should be retained.
     assert_eq!(history.truncate(25), 1);
@@ -702,4 +705,39 @@ proptest! {
             }
         }
     }
+}
+
+#[test]
+fn cloned_history_detaches_only_on_mutation() -> Result<()> {
+    let mut history = History::empty(2);
+    let node = |v| NodeIndex::new(2, v).unwrap();
+    let add = |history: &mut History, version: u32| {
+        let value = Word::from([version, 0, 0, 0]);
+        history.add_version(
+            value,
+            version.into(),
+            [(node(u64::from(version)), value)].into_iter().collect(),
+            [(EMPTY_WORD, value)].into_iter().collect(),
+            version as usize,
+        )
+    };
+    add(&mut history, 1)?;
+    add(&mut history, 2)?;
+    let snapshot = history.clone();
+    assert!(add(&mut history, 2).is_err());
+    assert_eq!(history.truncate(1), 0);
+    assert!(core::ptr::eq(history.get_view_at(1)?.delta, snapshot.get_view_at(1)?.delta));
+    add(&mut history, 3)?;
+    assert!(history.get_view_at(1).is_err());
+    let old = snapshot.get_view_at(1)?;
+    assert_eq!(old.entry_count(), 1);
+    assert_eq!(old.node_value(&node(2)), Some(&Word::from([2u32, 0, 0, 0])));
+    assert_eq!(snapshot.get_view_at(2)?.node_value(&node(3)), None);
+    assert_eq!(history.get_view_at(2)?.node_value(&node(3)), Some(&Word::from([3u32, 0, 0, 0])));
+    assert_eq!(old.value(&EMPTY_WORD), Some(Word::from([1u32, 0, 0, 0])));
+    assert_eq!(
+        snapshot.roots().collect::<Vec<_>>(),
+        [Word::from([2u32, 0, 0, 0]), Word::from([1u32, 0, 0, 0])]
+    );
+    Ok(())
 }
