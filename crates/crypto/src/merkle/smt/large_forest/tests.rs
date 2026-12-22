@@ -16,7 +16,7 @@ use rand_chacha::ChaCha20Rng;
 
 use super::{Config, Result, test_utils::UNUSED_ENTRY_COUNT};
 use crate::{
-    EMPTY_WORD, Map, Set, Word,
+    EMPTY_WORD, Set, Word,
     merkle::{
         EmptySubtreeRoots,
         smt::{
@@ -1625,7 +1625,7 @@ fn truncate_removes_emptied_lineages_from_non_empty_histories() {
         latest_root: root,
     };
 
-    let mut lineage_map = Map::default();
+    let mut lineage_map = super::LineageMap::default();
     lineage_map.insert(lineage, lineage_data);
 
     let mut non_empty = Set::default();
@@ -1675,7 +1675,7 @@ fn truncate_retains_non_empty_lineages_in_non_empty_histories() {
         latest_root: root,
     };
 
-    let mut lineage_map = Map::new();
+    let mut lineage_map = super::LineageMap::default();
     lineage_map.insert(lineage, lineage_data);
 
     let mut non_empty = Set::default();
@@ -1803,7 +1803,10 @@ fn entry_count_historical_bypasses_fallible_entries_iterator() -> Result<()> {
     Ok(())
 }
 
-fn check_reader_history<B: super::Backend>(backend: B) -> Result<()> {
+fn check_reader_history<B: super::Backend>(backend: B) -> Result<()>
+where
+    B::Reader: Clone,
+{
     let mut forest = LargeSmtForest::new(backend)?;
     let lineages = [1, 2, 3].map(|id| LineageId::new([id; 32]));
     let key = Word::from([1u32, 0, 0, 0]);
@@ -1834,6 +1837,18 @@ fn check_reader_history<B: super::Backend>(backend: B) -> Result<()> {
         }
     }
     let old = forest.reader()?;
+    assert_eq!(forest.truncate_and_count(0), 0);
+    for lineage in &lineages {
+        assert!(core::ptr::eq(
+            old.lineage_data.get(lineage).unwrap(),
+            forest.lineage_data.get(lineage).unwrap(),
+        ));
+    }
+    let mut independently_pruned = old.clone();
+    assert_eq!(independently_pruned.truncate_and_count(9), 6);
+    assert_eq!(independently_pruned.truncate_and_count(9), 0);
+    assert_eq!(forest.tree_count(), 9);
+    assert_eq!(old.tree_count(), 9);
     forest.update_forest(10, SmtForestUpdateBatch::empty())?;
     let mut batch = SmtForestUpdateBatch::empty();
     for lineage in &lineages[..2] {
@@ -1843,9 +1858,10 @@ fn check_reader_history<B: super::Backend>(backend: B) -> Result<()> {
         ops.add_insert(inserted, key);
     }
     let updated = forest.update_forest(14, batch)?;
-    forest.truncate(6);
+    assert_eq!(forest.truncate_and_count(6), 3);
+    assert_eq!(forest.truncate_and_count(6), 0);
     let partial = forest.reader()?;
-    forest.truncate(14);
+    assert_eq!(forest.truncate_and_count(14), 5);
     let latest = forest.reader()?;
     for (tree, root, entries, member, absent) in expected {
         let mut observed = old.entries(tree)?.collect::<Result<Vec<_>>>()?;
@@ -1856,6 +1872,7 @@ fn check_reader_history<B: super::Backend>(backend: B) -> Result<()> {
             RootInfo::HistoricalVersion(root)
         };
         assert_eq!(old.root_info(tree), captured);
+        assert_eq!(old.entry_count(tree)?, entries.len());
         assert_eq!(observed, entries);
         assert_eq!(old.open(tree, key)?, member);
         assert_eq!(old.open(tree, inserted)?, absent);

@@ -211,7 +211,7 @@ fn add_version_from_mutation_set() -> Result<()> {
 }
 
 #[test]
-fn truncate() -> Result<()> {
+fn prune_history_prefix() -> Result<()> {
     let mut rng = ChaCha20Rng::from_seed([0x17; 32]);
 
     // Start by setting up the test data
@@ -238,29 +238,41 @@ fn truncate() -> Result<()> {
 
     assert_eq!(history.num_versions(), 4);
 
-    // If we truncate to the oldest version or before, nothing should be removed.
-    assert_eq!(history.truncate(0), 0);
-    assert_eq!(history.num_versions(), 4);
-    assert_eq!(history.truncate(4), 0);
-    assert_eq!(history.num_versions(), 4);
-    assert_eq!(history.truncate(id_1), 0);
-    assert_eq!(history.num_versions(), 4);
+    for cutoff in [0, 4, id_1] {
+        let count = history.removable_prefix(cutoff);
+        assert_eq!(count, 0);
+        history.remove_prefix(count);
+        assert_eq!(history.num_versions(), 4);
+    }
 
-    // If we truncate to a specific known version, it should remove all previous versions.
-    assert_eq!(history.truncate(id_2), 1);
+    // At a recorded version, remove the preceding versions.
+    let count = history.removable_prefix(id_2);
+    assert_eq!(count, 1);
+    history.remove_prefix(count);
     assert_eq!(history.num_versions(), 3);
 
-    // If we truncate to a version that is not known, the newest relevant version should be
-    // retained.
+    // In a gap, retain the predecessor that serves the cutoff.
     let pinned = history.clone();
-    assert_eq!(history.truncate(16), 1);
+    let count = history.removable_prefix(16);
+    assert_eq!(count, 1);
+    history.remove_prefix(count);
     assert_eq!(history.roots().collect::<Vec<_>>(), [root_4, root_3]);
-    assert_eq!(history.get_view_at(16)?.delta.root, root_3);
+    assert_eq!(history.root_for_version(16)?, root_3);
     assert_eq!(pinned.roots().collect::<Vec<_>>(), [root_4, root_3, root_2]);
 
-    // If we truncate to a version beyond the newest known, only that should be retained.
-    assert_eq!(history.truncate(25), 1);
+    // Beyond the newest historical version, that version is still needed.
+    let count = history.removable_prefix(25);
+    assert_eq!(count, 1);
+    history.remove_prefix(count);
     assert_eq!(history.num_versions(), 1);
+    assert_eq!(history.root_for_version(25)?, root_4);
+
+    // A caller whose current tree can serve the cutoff can remove the whole prefix.
+    let snapshot = history.clone();
+    history.remove_prefix(history.num_versions());
+    assert_eq!(history.num_versions(), 0);
+    assert_eq!(history.removable_prefix(25), 0);
+    assert_eq!(snapshot.root_for_version(25)?, root_4);
 
     Ok(())
 }
@@ -597,7 +609,8 @@ fn entry_count_after_truncation() -> Result<()> {
     history.add_version(rng.random(), 15, NodeChanges::default(), ChangedKeys::default(), 12)?;
 
     // Truncate to version 10, removing version 5.
-    history.truncate(10);
+    let count = history.removable_prefix(10);
+    history.remove_prefix(count);
     assert_eq!(history.num_versions(), 2);
 
     // The surviving versions should retain their entry counts.
@@ -725,7 +738,9 @@ fn cloned_history_detaches_only_on_mutation() -> Result<()> {
     add(&mut history, 2)?;
     let snapshot = history.clone();
     assert!(add(&mut history, 2).is_err());
-    assert_eq!(history.truncate(1), 0);
+    let count = history.removable_prefix(1);
+    assert_eq!(count, 0);
+    history.remove_prefix(count);
     assert!(core::ptr::eq(history.get_view_at(1)?.delta, snapshot.get_view_at(1)?.delta));
     add(&mut history, 3)?;
     assert!(history.get_view_at(1).is_err());
