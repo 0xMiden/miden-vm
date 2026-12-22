@@ -212,8 +212,14 @@ impl Eidos {
         Self::hash_felt_iter_in_domain(iter, len, domain)
     }
 
-    /// Hashes a Felt sequence whose iterator yields exactly `len` elements.
-    pub(crate) fn hash_felt_iter_in_domain<D: EidosDomain<Encoding = FeltSequence>>(
+    /// Hashes a stream of field elements with the framing of [`Self::hash_elements_in_domain`].
+    /// The initial chaining value commits to `len`, so the caller supplies the element count
+    /// before the first block is absorbed.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `len` exceeds `u32::MAX` or the iterator yields a different number of elements.
+    pub fn hash_felt_iter_in_domain<D: EidosDomain<Encoding = FeltSequence>>(
         elements: impl Iterator<Item = Felt>,
         len: usize,
         _: D,
@@ -688,7 +694,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "iterator yielded a different length than its size_hint")]
+    #[should_panic(expected = "iterator length differs from the declared input length")]
     fn dishonest_exact_size_hint_is_rejected() {
         let iter = DishonestSizeHint {
             inner: [Felt::ONE, Felt::ONE].into_iter(),

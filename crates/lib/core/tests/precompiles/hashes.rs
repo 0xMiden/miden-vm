@@ -1,10 +1,14 @@
 use std::sync::Arc;
 
 use miden_assembly::{Assembler, Linkage};
-use miden_core::{Felt, deferred::Node, utils::bytes_to_packed_u32_elements};
+use miden_core::{Felt, deferred::Node, events::EventName, utils::bytes_to_packed_u32_elements};
 use miden_core_lib::{
     CoreLibrary,
-    handlers::precompiles::{sha256::SHA256_DIGEST_EVENT_NAME, sha512::SHA512_DIGEST_EVENT_NAME},
+    handlers::precompiles::{
+        fips202::{SHA3_512_EVENT_NAME, SHAKE256_EVENT_NAME},
+        sha256::SHA256_DIGEST_EVENT_NAME,
+        sha512::SHA512_DIGEST_EVENT_NAME,
+    },
 };
 use miden_crypto::hash::{
     keccak::Keccak256,
@@ -21,8 +25,9 @@ use miden_processor::{
 };
 
 use super::helpers::{
-    TRUNCATE_STACK_TO_OUTPUT_PROC, assert_precompile_witness_round_trips, masm_store_felts,
-    read_memory_felts, read_stack_felts, run_precompile_program,
+    TRUNCATE_STACK_TO_OUTPUT_PROC, assert_precompile_witness_round_trips,
+    assert_sha3_512_unsupported, masm_store_felts, read_memory_felts, read_stack_felts,
+    run_precompile_program,
 };
 
 const IN_PTR: u32 = 128;
@@ -581,11 +586,12 @@ fn shake256_handler_rejects_invalid_buffers() {
     let last_aligned = u32::MAX - 3;
     let too_long = MAX_SEGMENT_BYTES + 1;
     let limit = ExecutionOptions::DEFAULT_MAX_HASH_LEN_BYTES as u32;
+    let length = format!("SHAKE256 segment length {too_long} exceeds {MAX_SEGMENT_BYTES} bytes");
     for (ptr, input, output, cause) in [
         (1, 1, 1, "address 1 is not word-aligned"),
         (last_aligned, 1, 1, &format!("start: {last_aligned}, padded length: 16 felts")),
-        (0, too_long, 0, "SHAKE256 segment length"),
-        (0, 0, too_long, "SHAKE256 segment length"),
+        (0, too_long, 0, &length),
+        (0, 0, too_long, &length),
         (0, 1, limit, "SHAKE256 hash work limit"),
     ] {
         let program = format!(
@@ -593,57 +599,163 @@ fn shake256_handler_rejects_invalid_buffers() {
             exec.::miden::core::precompiles::hashes::fips202::shake256_with_root dropw end"
         );
         let err = run_precompile_program(&program).expect_err("invalid SHAKE256 buffer");
-        assert_shake256_event_error(&err, cause);
+        assert_hash_event_error(&err, SHAKE256_EVENT_NAME, cause);
     }
 }
 
 #[test]
+fn sha3_512_wrapper_registers_the_digest_across_chunk_and_rate_boundaries() {
+    use miden_core::deferred::{TRUE_DIGEST, fold_deferred_root};
+    use miden_precompiles::fips202::{Fips202Request, sha3_512};
+
+    for len in [0, 31, 32, 33, 64, 71, 72, 73, 144] {
+        let input: Vec<_> = (0..len).map(|i| i as u8).collect();
+        let stores = masm_store_felts(&bytes_to_packed_u32_elements(&input), IN_PTR);
+        let source = format!(
+            "begin {stores} push.{len}.{IN_PTR}
+            exec.::miden::core::precompiles::hashes::fips202::sha3_512_with_root
+            exec.::miden::core::precompiles::log_deferred end"
+        );
+        let execution = run_precompile_program(&source).unwrap();
+
+        let input_chunks = Node::chunks_from_bytes(&input);
+        let output_chunks = Node::chunks_from_bytes(&sha3_512(&input));
+        let message = input_chunks.payload().as_chunks();
+        let digest = output_chunks.payload().as_chunks();
+        let limbs = message.as_flattened();
+        assert_eq!(read_memory_felts(&execution, IN_PTR, limbs.len()), limbs);
+        let out_ptr = IN_PTR + limbs.len() as u32;
+        assert_eq!(read_memory_felts(&execution, out_ptr, 16), digest.as_flattened());
+        assert_precompile_witness_round_trips(&execution);
+
+        let frame = Fips202Request::Sha3_512 { input: len }.frame();
+        let claim = Node::try_data(frame, [message, digest].concat()).unwrap();
+        let root = fold_deferred_root(TRUE_DIGEST, claim.digest());
+        assert_eq!(execution.precompile_root(), root);
+        assert_sha3_512_unsupported(execution.precompile_witness.unwrap());
+    }
+}
+
+#[test]
+fn sha3_512_handler_rejects_invalid_buffers() {
+    use miden_precompiles::fips202::MAX_SEGMENT_BYTES;
+
+    // A 33-byte input occupies two chunks, followed by two digest chunks.
+    let ptr = u32::MAX - 31;
+    let too_long = MAX_SEGMENT_BYTES + 1;
+    let length = format!("SHA3-512 segment length {too_long} exceeds {MAX_SEGMENT_BYTES} bytes");
+    for (ptr, len, cause) in [
+        (1, 0, "address 1 is not word-aligned"),
+        (ptr, 33, &format!("start: {ptr}, padded length: 32 felts")),
+        (0, too_long, &length),
+    ] {
+        let source = format!(
+            "begin push.{len}.{ptr}
+            exec.::miden::core::precompiles::hashes::fips202::sha3_512_with_root dropw end"
+        );
+        let err = run_precompile_program(&source).expect_err("invalid SHA3-512 buffer");
+        assert_hash_event_error(&err, SHA3_512_EVENT_NAME, cause);
+    }
+}
+
+#[test]
+fn sha3_512_rejects_a_forged_digest() {
+    use miden_core::deferred::PrecompileError;
+
+    let source = "begin push.72.128
+        exec.::miden::core::precompiles::hashes::fips202::sha3_512_with_root
+        exec.::miden::core::precompiles::log_deferred end";
+    let library = CoreLibrary::default();
+    let (program, ..) = build_test!(source, &[]).compile().unwrap();
+    let run = |digest: [u8; 64]| {
+        let handler: Arc<dyn EventHandler> =
+            Arc::new(move |_: &miden_processor::ProcessorState<'_>| {
+                let mut advice = AdviceStack::new();
+                advice.append_for_adv_pipe(&bytes_to_packed_u32_elements(&digest));
+                Ok(vec![AdviceMutation::extend_advice_stack(advice)])
+            });
+        let mut host = DefaultHost::default().with_library(&library).unwrap();
+        assert!(host.replace_handler(SHA3_512_EVENT_NAME, handler).unwrap());
+        Processor::new(&program).execute().run_sync(&mut host)
+    };
+    let digest = miden_precompiles::fips202::sha3_512(&[0; 72]);
+    run(digest).expect("the host's digest is the claimed one");
+    let mut forged = digest;
+    forged[63] ^= 1;
+    let err = run(forged).expect_err("the last digest chunk must be authenticated");
+    assert!(
+        matches!(err.kind(), ProcessorError::Deferred(source)
+            if matches!(source.root(), PrecompileError::AssertionFailed)),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn sha3_512_limits_charge_the_unpadded_input_and_digest() {
+    let source = "begin push.33.128
+        exec.::miden::core::precompiles::hashes::fips202::sha3_512_with_root
+        exec.::miden::core::precompiles::log_deferred end";
+    assert_hash_work_limit(source, SHA3_512_EVENT_NAME, 33, 64);
+}
+
+#[test]
 fn shake256_limits_charge_the_requested_output_before_padding() {
+    // The ML-DSA-44 sampler absorbs 32 bytes and requests two 136-byte rate blocks.
+    let source = "begin push.272.32.128
+        exec.::miden::core::precompiles::hashes::fips202::shake256_with_root
+        exec.::miden::core::precompiles::log_deferred end";
+    assert_hash_work_limit(source, SHAKE256_EVENT_NAME, 32, 272);
+}
+
+fn assert_hash_work_limit(source: &str, event: EventName, input: u32, output: u32) {
     use miden_core::deferred::{
         PrecompileError, PrecompileLimitError, PreparationError, WorkLimit,
     };
     use miden_precompiles::{HASH_WORK, default_verification_precompile_limits, registry};
     use miden_processor::ExecutionOptions;
 
-    // The ML-DSA-44 sampler absorbs 32 bytes and requests two 136-byte rate blocks.
-    let source = "begin push.272.32.128
-        exec.::miden::core::precompiles::hashes::fips202::shake256_with_root
-        exec.::miden::core::precompiles::log_deferred end";
+    let bytes = input + output;
+    let below = bytes - 1;
     let (program, ..) = build_test!(source, &[]).compile().unwrap();
-    let run = |limit| {
-        let options = ExecutionOptions::default().with_max_hash_len_bytes(limit);
+    let run = |limit: u32| {
+        let options = ExecutionOptions::default().with_max_hash_len_bytes(limit as usize);
         let mut host = DefaultHost::default().with_library(&CoreLibrary::default()).unwrap();
         Processor::new(&program).with_options(options).execute().run_sync(&mut host)
     };
-    let err = run(303).expect_err("input and output require 304 bytes");
-    assert_shake256_event_error(
+    let err = run(below).expect_err("the limit is one byte short");
+    assert_hash_event_error(
         &err,
-        "hash work limit of 303 bytes exceeded (input: 32 B, output: 272 B)",
+        event,
+        &format!(
+            "hash work limit of {below} bytes exceeded (input: {input} B, output: {output} B)"
+        ),
     );
-    let witness = run(304).unwrap().precompile_witness.unwrap();
+    let witness = run(bytes).unwrap().precompile_witness.unwrap();
     let limits = |max_size| {
         let limit = WorkLimit {
             max_count: 1,
-            max_total_size: 304,
+            max_total_size: bytes.into(),
             max_size,
         };
         default_verification_precompile_limits().with_class(HASH_WORK, limit)
     };
     assert!(matches!(
-        witness.clone().prepare(Arc::new(registry()), &limits(303)),
+        witness.clone().prepare(Arc::new(registry()), &limits(below)),
         Err(PreparationError::Precompile(PrecompileError::Limit(
-            PrecompileLimitError::ItemSize { actual: 304, max: 303, .. }
-        )))
+            PrecompileLimitError::ItemSize { actual, max, .. }
+        ))) if actual == bytes && max == below
     ));
-    witness.prepare(Arc::new(registry()), &limits(304)).unwrap().evaluate().unwrap();
+    witness
+        .prepare(Arc::new(registry()), &limits(bytes))
+        .unwrap()
+        .evaluate()
+        .unwrap();
 }
 
-fn assert_shake256_event_error(err: &ExecutionError, cause: &str) {
-    use miden_core_lib::handlers::precompiles::fips202::SHAKE256_EVENT_NAME;
-
+fn assert_hash_event_error(err: &ExecutionError, event: EventName, cause: &str) {
     let ProcessorError::Event { event_id, source, .. } = err.kind() else {
-        panic!("expected a SHAKE256 event error, got {err:?}");
+        panic!("expected a hash event error, got {err:?}");
     };
-    assert_eq!(*event_id, SHAKE256_EVENT_NAME.to_event_id());
+    assert_eq!(*event_id, event.to_event_id());
     assert!(source.to_string().contains(cause), "expected {cause:?}, got {source}");
 }
