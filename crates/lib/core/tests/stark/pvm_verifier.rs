@@ -10,7 +10,7 @@ use miden_core::{
     crypto::hash::Keccak256,
     deferred::{
         DEFERRED_AND_FRAME, DeferredState, Node, PrecompileWitness, PrecompileWitnessEntry,
-        deferred_chunks_frame,
+        TRUE_DIGEST, deferred_chunks_frame, fold_deferred_root,
     },
     program::proof_request_key,
     proof::{HashFunction, PrecompileProof, StarkProof},
@@ -26,15 +26,16 @@ use miden_precompiles::{Keccak256Precompile, Sha256Precompile, Sha512Precompile}
 use miden_precompiles_stark::{
     prover::prove_precompiles,
     recursive::{PvmRecursiveVerifierInputs, PvmRecursiveVerifierInputsError},
+    verifier::verify_deferred,
 };
 use miden_processor::{
-    DefaultHost, ExecutionError, Processor, ProcessorError, operation::OperationError,
+    DefaultHost, ExecutionError, Processor, ProcessorError, StackInputs, operation::OperationError,
 };
 
 use super::verifier_stack::{CALLER_WORD, VERIFIER_RETURN, VerifierStack};
 use crate::{
     helpers::{masm_push_word, masm_store_felts},
-    support::ecdsa::valid_fixture,
+    support::{ecdsa::valid_fixture, security::raw_estimator_inputs},
 };
 
 const SECURITY_PARAM_COUNT: usize = 4;
@@ -108,7 +109,7 @@ fn pvm_verifies_sha512_and_mixed_hash_claims() {
         let proof = prove_precompiles(vec![witness], HashFunction::Eidos).unwrap();
         let inputs =
             PvmRecursiveVerifierInputs::for_request(pvm_verify_proof_root(), &proof).unwrap();
-        assert_pvm_verifies(&inputs);
+        assert_pvm_verifies(&proof.proof, &inputs);
     }
 }
 
@@ -135,19 +136,53 @@ fn pvm_verifies_sha256_claims() {
         .expect("the state logs a hash claim");
     let proof = prove_precompiles(vec![witness], HashFunction::Eidos).unwrap();
     let inputs = PvmRecursiveVerifierInputs::for_request(pvm_verify_proof_root(), &proof).unwrap();
-    assert_pvm_verifies(&inputs);
+    assert_pvm_verifies(&proof.proof, &inputs);
+}
+
+#[test]
+fn pvm_verifies_ml_dsa_44_when_the_caller_logs_the_returned_root() {
+    use miden_core_lib::dsa::ml_dsa::{ParameterSet, PreparedPublicKey};
+
+    let (public_key, signature) = include_bytes!("../crypto/ml_dsa/ml_dsa_44.bin").split_at(1312);
+    let key = PreparedPublicKey::new(ParameterSet::MlDsa44, public_key).unwrap();
+    let message = Word::from([1u32, 2, 3, 4]);
+    let advice = key.encode_signature(message, signature).unwrap();
+    let source = "
+        begin
+            exec.::miden::core::crypto::dsa::ml_dsa_44::verify_with_root
+            dupw
+            exec.::miden::core::precompiles::log_deferred
+        end";
+    let mut test = build_test!(source);
+    test.stack_inputs =
+        StackInputs::new(Word::words_as_elements(&[key.to_commitment(), message])).unwrap();
+    test.advice_inputs = AdviceInputs::default().with_stack(advice.into());
+    let (output, _) = test.execute_for_output().unwrap();
+
+    let returned_root = output.stack.get_word(0).unwrap();
+    assert_ne!(returned_root, TRUE_DIGEST, "ML-DSA must defer its SHAKE256 claims");
+    let expected_root = fold_deferred_root(TRUE_DIGEST, returned_root);
+    assert_eq!(output.precompile_root(), expected_root);
+    let witness = output.precompile_witness.expect("the caller logged the signature claim root");
+    let proof = prove_precompiles(vec![witness], HashFunction::Eidos).unwrap();
+    assert_eq!(proof.roots, [expected_root]);
+    let inputs = PvmRecursiveVerifierInputs::for_request(pvm_verify_proof_root(), &proof).unwrap();
+    assert_eq!(inputs.claim_commitment(), expected_root);
+    assert_pvm_verifies(&proof.proof, &inputs);
 }
 
 /// One PVM proof of a core-library execution that exercises every deferred precompile: ECDSA
 /// secp256k1 verification (Keccak and a secp256k1 MSM), Ed25519 verification (SHA-512 and an
-/// Ed25519 MSM), ECDSA P-256 verification (SHA-256 and a P-256 MSM), and SHA-256 at its
-/// padding boundaries and across multiple blocks.
+/// Ed25519 MSM), ECDSA P-256 verification (SHA-256 and a P-256 MSM), SHA-256 at its
+/// padding boundaries, and SHAKE256 with multiple absorption and output blocks.
 #[test]
 fn pvm_verifies_a_session_mixing_every_precompile() {
     const SHA256_LENGTHS: [usize; 6] = [0, 55, 56, 64, 120, 1000];
     // Each message gets its own zero-initialized buffer, so every final chunk is zero-padded.
     const SHA256_BUFFER_BASE: u32 = 1 << 12;
     const SHA256_BUFFER_STRIDE: u32 = 1 << 8;
+    const SHAKE256_BUFFER: u32 = 1 << 14;
+    const SHAKE256_OUTPUT_BYTES: u32 = 272;
 
     let core_lib = CoreLibrary::default();
     let k256 = valid_fixture();
@@ -165,6 +200,7 @@ fn pvm_verifies_a_session_mixing_every_precompile() {
             stores = masm_store_felts(&bytes_to_packed_u32_elements(&message), ptr),
         ));
     }
+    let shake_input = [0xa3; 137];
     let source = format!(
         "
         begin
@@ -178,6 +214,10 @@ fn pvm_verifies_a_session_mixing_every_precompile() {
             {p256_commitment}
             exec.::miden::core::crypto::dsa::ecdsa_p256_sha256::verify
             {sha256_calls}
+            {shake_stores}
+            push.{SHAKE256_OUTPUT_BYTES}.{shake_input_len}.{SHAKE256_BUFFER}
+            exec.::miden::core::precompiles::hashes::fips202::shake256_with_root
+            exec.::miden::core::precompiles::log_deferred
         end
         ",
         message = masm_push_word(&k256.message),
@@ -186,6 +226,9 @@ fn pvm_verifies_a_session_mixing_every_precompile() {
             masm_push_word(&eddsa_25519_sha512::public_key_commitment(&ed25519_key.public_key())),
         p256_commitment =
             masm_push_word(&ecdsa_p256_sha256::public_key_commitment(p256_key.verifying_key())),
+        shake_input_len = shake_input.len(),
+        shake_stores =
+            masm_store_felts(&bytes_to_packed_u32_elements(&shake_input), SHAKE256_BUFFER),
     );
     let program = Assembler::default()
         .with_package(core_lib.package(), Linkage::Dynamic)
@@ -212,7 +255,7 @@ fn pvm_verifies_a_session_mixing_every_precompile() {
     .expect("the mixed session must be provable");
     assert_eq!(proof.roots, [output.precompile_root()], "the proof must cover the execution");
     let inputs = PvmRecursiveVerifierInputs::for_request(pvm_verify_proof_root(), &proof).unwrap();
-    assert_pvm_verifies(&inputs);
+    assert_pvm_verifies(&proof.proof, &inputs);
 }
 
 #[test]
@@ -246,8 +289,8 @@ fn pvm_verifies_distinct_orders_and_rejects_tampering() {
         pvm_proof_order(&long),
         "fixtures must exercise distinct proof orders",
     );
-    assert_pvm_verifies(&short);
-    assert_pvm_verifies(&long);
+    assert_pvm_verifies(&short_proof.proof, &short);
+    assert_pvm_verifies(&long_proof.proof, &long);
     assert_pvm_rejects_tampering(&short);
 }
 
@@ -409,35 +452,12 @@ fn run_pvm_verifier_with_advice(
 }
 
 #[track_caller]
-fn assert_pvm_verifies(inputs: &PvmRecursiveVerifierInputs) {
-    use miden_precompiles_stark::setup::security;
-
-    let air_shape = miden_air::precompiles::protocol::metadata().air_shape;
-
+fn assert_pvm_verifies(proof: &StarkProof, inputs: &PvmRecursiveVerifierInputs) {
+    let parameters = verify_deferred(proof, inputs.claim_commitment())
+        .expect("native PVM verifier rejected a valid proof");
     let verifier_stack = run_pvm_verifier_with_advice(inputs.advice(), inputs.claim_commitment())
         .expect("PVM MASM verifier rejected a valid proof");
-
-    let stream = proof_stream(inputs);
-    let log_max_height = stream[SECURITY_PARAM_COUNT..SECURITY_PARAM_COUNT + NUM_CHIPLETS]
-        .iter()
-        .map(Felt::as_canonical_u64)
-        .max()
-        .expect("the PVM relation has chiplet AIRs");
-    let expected = [
-        u64::from(security::testing::LOOKUP_POW_BITS),
-        u64::from(air_shape.num_composed_constraints),
-        u64::from(air_shape.max_constraint_degree),
-        u64::from(air_shape.num_deep_terms.unwrap()),
-        u64::from(security::testing::LOOKUP_SHAPE.max_message_width),
-        u64::from(security::FIXED_LOOKUP_ERROR_TERMS),
-        u64::from(security::testing::LOOKUP_SHAPE.fractions_per_row),
-        log_max_height,
-        stream[0].as_canonical_u64(),
-        stream[1].as_canonical_u64(),
-        stream[2].as_canonical_u64(),
-        stream[3].as_canonical_u64(),
-    ];
-    verifier_stack.assert_outputs_and_caller(&expected);
+    verifier_stack.assert_outputs_and_caller(&raw_estimator_inputs(&parameters));
 }
 
 #[track_caller]

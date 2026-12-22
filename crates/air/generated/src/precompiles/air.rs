@@ -8,8 +8,12 @@ use miden_core::{
     field::{Algebra, QuadFelt},
     utils::RowMajorMatrix,
 };
-use miden_stark::air::{
-    BaseAir, ConstraintDegrees, EvalInputs, LiftedAir, LiftedAirBuilder, MultiAir, ReductionError,
+use miden_stark::{
+    TraceShape,
+    air::{
+        BaseAir, ConstraintDegrees, EvalInputs, LiftedAir, LiftedAirBuilder, MultiAir,
+        ReductionError,
+    },
 };
 
 include!(concat!(env!("OUT_DIR"), "/pvm_degrees.rs"));
@@ -221,10 +225,8 @@ impl MultiAir<Felt, QuadFelt> for ChipletMultiAir {
         air_inputs: &[Vec<Felt>],
         aux_inputs: &[Felt],
         aux_values: &[&[QuadFelt]],
-        heights: &[u8],
+        shape: &TraceShape,
     ) -> Result<Vec<QuadFelt>, ReductionError> {
-        definitions::statement::eval_external(
-            challenges, air_inputs, aux_inputs, aux_values, heights,
-        )
+        definitions::statement::eval_external(challenges, air_inputs, aux_inputs, aux_values, shape)
     }
 }

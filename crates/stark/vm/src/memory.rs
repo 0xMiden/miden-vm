@@ -20,10 +20,18 @@ pub const DEFAULT_MAX_PROVER_MEMORY_BYTES: u64 = 64 << 30;
 
 /// Supplies the canonical VM model with the caller's byte limit.
 pub fn canonical_budget(limit_bytes: u64) -> ProvingBudget<MIDEN_AIR_COUNT> {
-    ProvingBudget::new(
-        memory_model(&miden_air::vm::config::pcs_params()).expect("canonical VM memory model fits"),
-        limit_bytes,
-    )
+    budget_for(limit_bytes, false)
+}
+
+/// Applies the selected proof layout to VM memory admission.
+pub fn budget_for(limit_bytes: u64, blinded: bool) -> ProvingBudget<MIDEN_AIR_COUNT> {
+    let params = if blinded {
+        miden_air::vm::config::zk_pcs_params()
+    } else {
+        miden_air::vm::config::pcs_params()
+    };
+    let model = memory_model(&params).expect("canonical VM model fits");
+    ProvingBudget::new(model, limit_bytes)
 }
 
 /// Supplies the canonical VM model with its default byte limit.
@@ -33,9 +41,12 @@ pub fn default_budget() -> ProvingBudget<MIDEN_AIR_COUNT> {
 
 #[cfg(test)]
 mod tests {
-    use miden_air::vm::{AIRS, BaseAir, LiftedAir, MidenAir, config::pcs_params};
+    use miden_air::vm::{AIRS, MidenAir, config::pcs_params};
     use miden_air_definitions::vm::trace::and8_lookup::AND8_LOOKUP_TRACE_HEIGHT;
-    use miden_stark::log_quotient_degree;
+    use miden_stark::{
+        air::{BaseAir, LiftedAir},
+        log_quotient_degree,
+    };
 
     use super::*;
 

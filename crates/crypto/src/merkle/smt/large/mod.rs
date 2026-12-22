@@ -241,9 +241,9 @@ use alloc::{sync::Arc, vec::Vec};
 
 use super::{
     EmptySubtreeRoots, InnerNode, InnerNodeInfo, LeafIndex, MerkleError, NodeIndex, NodeMutation,
-    SMT_DEPTH, SmtLeaf, SmtProof, SparseMerkleTree, SparseMerkleTreeReader, Word,
+    SMT_DEPTH, SmtLeaf, SmtProof, SparseMerkleTree, SparseMerkleTreeReader,
 };
-use crate::EMPTY_WORD;
+use crate::{EMPTY_WORD, Word};
 
 mod error;
 pub use error::{LargeSmtError, LargeSmtResult};

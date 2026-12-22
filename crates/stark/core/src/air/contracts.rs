@@ -3,15 +3,17 @@
 
 use alloc::{boxed::Box, vec::Vec};
 
-use p3_air::BaseAir;
 use p3_challenger::CanObserve;
 use p3_field::{Algebra, ExtensionField, Field};
 use p3_matrix::dense::RowMajorMatrix;
 
-use crate::air::{
-    LiftedAirBuilder,
-    symbolic::{
-        AirLayout, SymbolicAirBuilder, SymbolicExpression, SymbolicExpressionExt, eval_air,
+use crate::{
+    TraceShape,
+    air::{
+        BaseAir, LiftedAirBuilder,
+        symbolic::{
+            AirLayout, SymbolicAirBuilder, SymbolicExpression, SymbolicExpressionExt, eval_air,
+        },
     },
 };
 
@@ -47,6 +49,28 @@ pub struct EvalInputs<'a, B, E> {
 /// declared dimensions. Use [`crate::air::debug::check_builder_shape`] to check that a concrete
 /// builder has matching dimensions before evaluation.
 ///
+/// # Liftability
+///
+/// Both ordinary and blinded proofs assume that satisfying the lifted relation implies
+/// the statement at the original trace heights, including its public auxiliary claims.
+/// This applies even to a single AIR if masking requires extra rows. AIR authors must
+/// justify the implication for their constraints, in particular for successor reads
+/// across original trace boundaries. Extracting one unchanged block is sufficient.
+///
+/// # Masked degree bound
+///
+/// Blinded proving trusts this bound for every AIR, even when its trace is never repeated.
+/// Let `D` be the number of quotient chunks derived from [`Self::constraint_degree`]. Each
+/// constraint must have symbolic degree at most `D + 1` when transition selectors have
+/// weight zero and at most `D + 2` when they have weight one. Check these bounds at AIR
+/// compilation time. The prover performs no extra symbolic traversal.
+///
+/// For a trace repeated from height `n` to `m` with `h` mask coefficients, each masked
+/// column has degree at most `W = m + h - 1` and each transition selector has degree
+/// `r = m/n`. Since `r ≤ W`, the two bounds limit the numerator degree to `(D + 1)W + r`.
+/// Dividing by `X^m - 1` leaves at most `(D + 1)(h - 1) + r + 1` coefficients beyond
+/// the ordinary `D * m` coefficients. The prover uses this count to size the extra coset.
+///
 /// # Type Parameters
 /// - `F`: Base field
 /// - `EF`: Extension field (for aux trace challenges and aux values)
@@ -59,9 +83,9 @@ pub trait LiftedAir<F: Field, EF>: Sync + BaseAir<F> {
     /// Return `None` when [`BaseAir::preprocessed_width`] is zero. Otherwise return
     /// `Some(log_height)`, where `log_height` is at least 1 and `2^log_height` equals the height of
     /// the matrix returned by [`BaseAir::preprocessed_trace`].
-    /// This AIR's main and preprocessed traces must have the same native height. Shape validation
-    /// enforces this equality before deriving the committed table order. Return the log height
-    /// without constructing the matrix.
+    /// The statement derives the fixed table order from these declarations. Shape validation
+    /// requires this AIR's main trace to have the same native height as its table.
+    /// Return the log height without constructing the matrix.
     fn log_preprocessed_height(&self) -> Option<u8> {
         None
     }
@@ -340,10 +364,8 @@ where
     /// - `air_inputs`: public inputs per AIR in instance order, with lengths validated by
     ///   [`Statement::new`](crate::air::Statement::new).
     /// - `aux_inputs`: the extra inputs from the [`Statement`](crate::air::Statement).
-    /// - `aux_values`, `log_trace_heights`: parallel per-AIR slices in instance order.
-    ///   `aux_values[i]` and `log_trace_heights[i]` both describe `self.airs()[i]`. The protocol
-    ///   derives proof order by stable-sorting instance indices by `(log_trace_height,
-    ///   instance_index)`.
+    /// - `aux_values` and `shape` use instance order. For each `i`, `aux_values[i]` belongs to
+    ///   `self.airs()[i]` and `shape.height(i)` gives its original row count before repetition.
     ///
     /// Default: refuses to be called with non-empty `aux_inputs`; otherwise
     /// emits no assertions.
@@ -353,26 +375,24 @@ where
         air_inputs: &[Vec<F>],
         aux_inputs: &[F],
         aux_values: &[&[EF]],
-        log_trace_heights: &[u8],
+        shape: &TraceShape,
     ) -> Result<Vec<EF>, ReductionError> {
         if !aux_inputs.is_empty() {
             return Err("default `eval_external` received non-empty `aux_inputs` — override \
                  `eval_external` to consume them"
                 .into());
         }
-        let _ = (challenges, air_inputs, aux_values, log_trace_heights);
+        let _ = (challenges, air_inputs, aux_values, shape);
         Ok(Vec::new())
     }
 
     /// Absorb statement-owned public inputs into the Fiat-Shamir challenger.
     ///
     /// The default order is the total public-input count, public inputs flattened in instance
-    /// order, `max_aux_inputs()`, `aux_inputs.len()`, then `aux_inputs`. The protocol
-    /// observes the instance count and `log_trace_heights` separately after this
-    /// hook, but passes the heights here so custom bindings can include AIR
-    /// metadata that depends on the prover-chosen trace ordering or heights.
-    /// See [`Statement::observe`](crate::air::Statement::observe) for a runnable
-    /// example of the default binding sequence.
+    /// order, `max_aux_inputs()`, `aux_inputs.len()`, then `aux_inputs`. Custom implementations
+    /// may consult `shape` for height-dependent statement data. Leave the AIR count and
+    /// original log heights to [`Statement::observe`](crate::air::Statement::observe), which
+    /// appends them after this hook returns. Its example shows the complete binding sequence.
     ///
     /// # Soundness gap (TODO)
     ///
@@ -387,15 +407,14 @@ where
         challenger: &mut C,
         air_inputs: &[Vec<F>],
         aux_inputs: &[F],
-        log_trace_heights: &[u8],
+        shape: &TraceShape,
     ) {
         crate::air::StatementEncoding {
             num_public_values: air_inputs.iter().map(Vec::len).sum(),
             max_aux_inputs: self.max_aux_inputs(),
             num_aux_inputs: aux_inputs.len(),
-            num_airs: self.airs().len(),
+            num_airs: shape.num_airs(),
         }
         .observe(challenger, air_inputs.iter().flatten().copied(), aux_inputs);
-        let _ = log_trace_heights;
     }
 }

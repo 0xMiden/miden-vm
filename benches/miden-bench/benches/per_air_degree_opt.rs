@@ -14,8 +14,7 @@
 //!   `chip_height * 4`.
 //! - **Optimized**: Core forced to `constraint_degree = 9` (`D = 8`), Chip to `constraint_degree =
 //!   5` (`D = 4`). Chip evaluates on its native domain (size `chip_height * 4`), divides by the
-//!   native vanishing polynomial, and `upsample_evals` lifts the resulting quotient to the target
-//!   (`chip_height * 8`).
+//!   native vanishing polynomial, and lifts the quotient coefficients into the batch accumulator.
 //!
 //! Run:
 //! ```bash
@@ -29,7 +28,7 @@ use std::{borrow::Cow, time::Instant};
 
 use eidos::{Dft, Felt, QuadFelt, test_challenger, test_lmcs};
 use miden_stark::{
-    GenericStarkConfig, ProverInstance,
+    GenericStarkConfig,
     air::{AirBuilder, BaseAir, ConstraintDegrees, LiftedAir, LiftedAirBuilder, WindowAccess},
     testing::{MultiAir, PcsParams, ProverStatement, Statement},
 };
@@ -306,9 +305,7 @@ fn run_prove(
     eprintln!("{}\n", "=".repeat(70));
 
     let start = Instant::now();
-    let _output = ProverInstance::new(&config, prover_statement, None)
-        .expect("no preprocessed columns")
-        .prove(test_challenger())
+    let _output = miden_stark::prove(&config, prover_statement, None, test_challenger())
         .expect("prove succeeds");
     let elapsed = start.elapsed();
 
@@ -332,10 +329,10 @@ fn main() {
     let chip_height = 1 << 16;
 
     // Baseline: force both AIRs to report log_qd = 3 (global max). Chip loses the
-    // optimization and evaluates on chip_height*8 points directly, no upsample.
-    run_prove("baseline (no upsample)", 3, 3, core_height, chip_height);
+    // optimization and evaluates on chip_height*8 points directly.
+    run_prove("common degree", 3, 3, core_height, chip_height);
 
     // Optimized: Core at natural log_qd=3, Chip at natural log_qd=2. Chip evaluates
-    // on chip_height*4 points natively, then upsamples to chip_height*8.
-    run_prove("optimized (upsample fires)", 3, 2, core_height, chip_height);
+    // on chip_height*4 points natively, then lifts the quotient in coefficient form.
+    run_prove("per-AIR degrees", 3, 2, core_height, chip_height);
 }

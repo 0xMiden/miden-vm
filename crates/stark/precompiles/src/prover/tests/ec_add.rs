@@ -15,11 +15,11 @@ use std::{collections::HashMap, format, string::String, vec, vec::Vec};
 use k256::{ProjectivePoint, Scalar, elliptic_curve::sec1::ToSec1Point};
 use miden_core::{
     Felt,
-    field::QuadFelt,
+    field::{PrimeCharacteristicRing, QuadFelt},
     utils::{Matrix, RowMajorMatrix},
 };
 use miden_stark::{
-    Preprocessed, ProverInstance, VerifierInstance,
+    Preprocessed, TraceShape, VerifierInstance,
     air::{MultiAir, ProverStatement, ReductionError, Statement},
     lookup::Challenges,
 };
@@ -199,14 +199,13 @@ impl MultiAir<Felt, QuadFelt> for EcStackMultiAir {
         _air_inputs: &[Vec<Felt>],
         _aux_inputs: &[Felt],
         aux_values: &[&[QuadFelt]],
-        log_trace_heights: &[u8],
+        shape: &TraceShape,
     ) -> Result<Vec<QuadFelt>, ReductionError> {
         let weighted_sum = aux_values
             .iter()
-            .zip(log_trace_heights)
-            .map(|(values, &log_height)| {
-                values.iter().copied().sum::<QuadFelt>()
-                    * Felt::new_unchecked(1_u64 << u32::from(log_height))
+            .enumerate()
+            .map(|(index, values)| {
+                values.iter().copied().sum::<QuadFelt>() * Felt::from_usize(shape.height(index))
             })
             .sum::<QuadFelt>();
         Ok(vec![weighted_sum])
@@ -240,36 +239,26 @@ impl EcStackTraces {
         }
     }
 
-    /// The subset's AIRs have no public inputs.
-    fn prover_statement(&self) -> ProverStatement<Felt, QuadFelt, EcStackMultiAir> {
-        let statement = Statement::new(EcStackMultiAir::new(), Vec::new(), Vec::new())
-            .expect("subset statement inputs are valid");
-        let mains: Vec<RowMajorMatrix<Felt>> = self.0.to_vec();
-        ProverStatement::new(statement, mains).expect("subset trace shapes are valid")
-    }
-
     /// Prove the subset under the test config and re-verify the proof,
     /// asserting the prover and verifier digests agree.
     fn prove_and_verify(&self) {
         let config = test_config();
-        let prover_statement = self.prover_statement();
-        // The subset includes BytePairLut, which declares preprocessed
-        // columns, so the bundle is `Some`.
-        let preprocessed = Preprocessed::build(prover_statement.statement(), &config);
+        let multi_air = EcStackMultiAir::new();
+        let preprocessed = Preprocessed::build(&multi_air, &config)
+            .expect("BytePairLut declares preprocessed columns");
+        // The subset's AIRs have no public inputs.
+        let statement = Statement::new(multi_air, Vec::new(), Vec::new())
+            .expect("subset statement inputs are valid");
+        let prover_statement = ProverStatement::new(statement, self.0.to_vec())
+            .expect("subset trace shapes are valid");
         let (output, statement) =
-            ProverInstance::new(&config, prover_statement, preprocessed.as_ref())
-                .expect("preprocessed bundle matches the declared columns")
-                .prove(test_challenger())
+            miden_stark::prove(&config, prover_statement, Some(&preprocessed), test_challenger())
                 .expect("prove");
 
-        let digest = VerifierInstance::new(
-            &config,
-            &statement,
-            preprocessed.as_ref().map(Preprocessed::commitment),
-        )
-        .expect("preprocessed commitment matches the declared columns")
-        .verify(&output.proof, test_challenger())
-        .expect("the arithmetic + EC subset must verify");
+        let digest = VerifierInstance::new(&config, &statement, Some(preprocessed.commitment()))
+            .expect("preprocessed commitment matches the declared columns")
+            .verify(&output.proof, test_challenger())
+            .expect("the arithmetic + EC subset must verify");
         assert_eq!(digest, output.digest, "prover/verifier digests must agree");
     }
 }

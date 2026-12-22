@@ -13,6 +13,7 @@
 
 pub mod digest;
 pub mod node;
+pub mod output;
 pub mod reference;
 pub mod round;
 pub mod sponge;

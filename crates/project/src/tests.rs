@@ -3,12 +3,14 @@ use std::{boxed::Box, fs, path::Path, sync::Arc};
 
 use miden_assembly_syntax::{
     Path as MasmPath,
-    debuginfo::{DefaultSourceManager, SourceLanguage, SourceManager, SourceManagerExt, Uri},
+    debuginfo::{DefaultSourceManager, SourceLanguage, SourceManager, SourceManagerExt},
     diagnostics::Report,
 };
 use tempfile::TempDir;
 
-use crate::{DependencyVersionScheme, Linkage, Project, TargetType, Workspace, ast::ProjectFile};
+use crate::{
+    DependencyVersionScheme, Linkage, Project, TargetType, Uri, Workspace, ast::ProjectFile,
+};
 
 struct TestContext {
     pub source_manager: Arc<dyn SourceManager>,

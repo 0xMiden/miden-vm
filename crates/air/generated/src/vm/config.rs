@@ -3,8 +3,13 @@
 //! This module owns the immutable VM PCS preset, protocol ID, and accepted relation and setup
 //! identities. Concrete runtime configuration construction belongs to the VM STARK backend.
 
+use core::num::NonZeroU32;
+
 use miden_core::Felt;
-use miden_stark::grinding::{FoldingGrinding, PcsGrinding};
+use miden_stark::{
+    ProofMode,
+    grinding::{FoldingGrinding, PcsGrinding},
+};
 pub use miden_stark::{config::RelationDigest, grinding::GrindingSchedule, pcs::PcsParams};
 
 // PCS PARAMETERS
@@ -14,7 +19,7 @@ pub use miden_stark::{config::RelationDigest, grinding::GrindingSchedule, pcs::P
 pub const LOG_BLOWUP: u8 = 3;
 /// Log2 of the FRI folding arity (arity = 4).
 pub const LOG_FOLDING_ARITY: u8 = 2;
-/// Log2 of the final polynomial degree (degree = 128).
+/// Log2 of the ordinary FRI remainder cap (128 coefficients).
 const LOG_FINAL_DEGREE: u8 = 7;
 /// Proof-of-work bits for FRI folding challenges.
 const FOLDING_POW_BITS: u8 = 4;
@@ -31,7 +36,25 @@ const QUERY_POW_BITS: u8 = 17;
 /// These are protocol constants. They must not depend on the process environment or benchmark
 /// settings because the same factory is used by production provers and verifiers.
 pub fn pcs_params() -> PcsParams {
-    PcsParams::new(LOG_BLOWUP, LOG_FOLDING_ARITY, LOG_FINAL_DEGREE, NUM_QUERIES)
+    params_with_queries(NUM_QUERIES)
+}
+
+/// Private leaves use four independent salt elements.
+/// Blinded proofs extend a 128-coefficient FRI remainder to 144. If folding leaves only
+/// 64 ordinary coefficients, the prover adds eight for a total of 72.
+/// With 29 queries and three quadratic-extension openings, each private column needs
+/// 2 × 29 + 3 × 2 = 64 random base-field coefficients.
+pub fn zk_pcs_params() -> PcsParams {
+    params_with_queries(29)
+        .with_mode(ProofMode::Blinded {
+            extra_final_coefficients: NonZeroU32::new(16).unwrap(),
+            salt_width: 4,
+        })
+        .expect("valid blinded VM remainder bound")
+}
+
+fn params_with_queries(queries: usize) -> PcsParams {
+    PcsParams::new(LOG_BLOWUP, LOG_FOLDING_ARITY, LOG_FINAL_DEGREE, queries)
         .expect("invalid PCS parameters")
 }
 

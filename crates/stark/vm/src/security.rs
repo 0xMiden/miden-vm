@@ -107,7 +107,9 @@ pub mod testing;
 
 #[cfg(test)]
 mod tests {
-    use miden_stark::grinding::FoldingGrinding;
+    use core::num::NonZeroU32;
+
+    use miden_stark::{ProofMode, grinding::FoldingGrinding};
     use p3_security::{ErrorBits, fixed};
 
     use super::{testing::*, *};
@@ -122,6 +124,91 @@ mod tests {
             ood_pow_bits: params.ood_pow_bits,
             deep_pow_bits: params.deep_pow_bits,
             folding_pow_bits: params.folding_grinding.uniform_bits().unwrap() as u32,
+        }
+    }
+
+    #[test]
+    fn blinded_vm_mask_and_remainder_lengths() {
+        let pcs = config::zk_pcs_params();
+        assert_eq!(pcs.mask_coefficients(2), Some(64));
+        for log_rows in 16u8..=28 {
+            let arity = pcs.log_folding_arity();
+            let folded = (log_rows - pcs.log_final_degree()).div_ceil(arity) * arity;
+            let terminal = pcs.coefficient_bound(log_rows).unwrap() >> folded;
+            assert_eq!(terminal, if log_rows % 2 == 0 { 72 } else { 144 });
+        }
+    }
+
+    #[test]
+    fn masked_security_charges_the_rounded_fri_rate() {
+        use p3_security::budget::report::{
+            DEEP_COMPOSITION_LABEL, FOLDING_LABEL, OUT_OF_DOMAIN_LABEL,
+        };
+
+        let base = PcsParams::new(3, 2, 7, 28).unwrap();
+        // Both heights take five arity-four folds. With a 64-coefficient remainder, nine
+        // and ten extra coefficients at the cap both round to five. At 128 they stay distinct.
+        for (log_rows, extra, terminal) in
+            [(16u8, 10, 69), (17, 10, 138), (16, 9, 69), (17, 9, 137)]
+        {
+            let params = |pcs: &PcsParams| {
+                proof_security_parameters(
+                    pcs,
+                    &config::grinding(),
+                    u32::from(log_rows),
+                    0,
+                    COMMITMENT_ALIGNMENT,
+                    HashFunction::Eidos,
+                )
+            };
+            let ordinary = params(&base).conjectured_security_report();
+            let pcs = base
+                .with_mode(ProofMode::Blinded {
+                    extra_final_coefficients: NonZeroU32::new(extra).unwrap(),
+                    salt_width: 4,
+                })
+                .unwrap();
+            let accepted = terminal * 4usize.pow(5);
+            assert_eq!(pcs.coefficient_bound(log_rows), Some(accepted));
+            let masked = params(&pcs);
+            let report = masked.conjectured_security_report();
+            let bits = |r: &SecurityReport, label: &str| {
+                r.terms().iter().find(|term| term.label == label).unwrap().bits
+            };
+            let rate = accepted as f64 / (8usize << log_rows) as f64;
+            let field_bits = CHALLENGE_FIELD_BITS as f64 / fixed::ONE as f64;
+            let cutoff = rate * (1.0 + (core::f64::consts::E / rate).log2() / field_bits);
+            let expected = 17.0 - 28.0 * cutoff.log2();
+            let actual = bits(&report, QUERY_LABEL) as f64 / fixed::ONE as f64;
+            assert!((0.0..0.002).contains(&(expected - actual)));
+            assert_eq!(report.security_level(), 96);
+            assert_eq!(bits(&report, FOLDING_LABEL), bits(&ordinary, FOLDING_LABEL));
+            assert_eq!(bits(&report, LOOKUP_LABEL), bits(&ordinary, LOOKUP_LABEL));
+            assert!(bits(&report, OUT_OF_DOMAIN_LABEL) < bits(&ordinary, OUT_OF_DOMAIN_LABEL));
+            assert!(
+                bits(&report, DEEP_COMPOSITION_LABEL) < bits(&ordinary, DEEP_COMPOSITION_LABEL)
+            );
+
+            // Use the rounded wire length independently of the native report. Both regimes
+            // are query-bound here, including the two additional OOD opening slots.
+            let proven = masked.proven_security_report();
+            let height = (1u64 << log_rows) as f64;
+            let expanded = accepted as f64 + 2.0;
+            let rho = expanded / (8.0 * height);
+            let udr = 17.0 - 28.0 * ((1.0 + rho) / 2.0).log2();
+            let ldr = 17.0 - 28.0 * (rho.sqrt() * (1.0 + 0.5 / 1000.0)).log2();
+            assert!((proven.udr.security_bits() - udr).abs() < 1e-10);
+            assert!((proven.ldr.unwrap().security_bits() - ldr).abs() < 1e-10);
+
+            let term =
+                |label| proven.udr.terms().iter().find(|t| t.label == label).unwrap().bits.bits();
+            let degree = 9.0 * (expanded - 1.0) + height - 1.0;
+            let n = f64::from(masked.air_shape.num_deep_terms.unwrap());
+            let batch = 125.0 + 12.0 - (n * 8.0 * height).log2();
+            assert!(
+                (term(p3_security::report::DEEP_LABEL) - (125.0 - degree.log2())).abs() < 1e-10
+            );
+            assert!((term(p3_security::report::BATCH_LABEL) - batch).abs() < 1e-10);
         }
     }
 
@@ -509,52 +596,61 @@ mod tests {
     /// Parameters built for an MVM proof must reproduce the independent MVM security report.
     #[test]
     fn proof_security_parameters_match_mvm_security_report() {
-        let pcs_params = config::pcs_params();
-        let expected_protocol_params = protocol_params(&pcs_params, &config::grinding());
-        let security_parameters = proof_security_parameters(
-            &pcs_params,
-            &config::grinding(),
-            22,
-            255,
-            COMMITMENT_ALIGNMENT,
-            HashFunction::Eidos,
-        );
+        for pcs in [config::pcs_params(), config::zk_pcs_params()] {
+            let expected = protocol_params(&pcs, &config::grinding());
+            let params = proof_security_parameters(
+                &pcs,
+                &config::grinding(),
+                22,
+                255,
+                COMMITMENT_ALIGNMENT,
+                HashFunction::Eidos,
+            );
 
-        assert_eq!(
-            security_parameters.conjectured_security_report(),
-            security_report(&expected_protocol_params, 22, HashFunction::Eidos, 255)
-        );
-        assert_eq!(
-            security_parameters.protocol_params.log_final_degree,
-            u32::from(pcs_params.log_final_degree())
-        );
-        assert_eq!(security_parameters.num_ood_points, NUM_OOD_POINTS);
+            assert_eq!(
+                params.conjectured_security_report(),
+                security_report(&expected, 22, HashFunction::Eidos, 255)
+            );
+            assert_eq!(params.protocol_params.log_final_degree, u32::from(pcs.log_final_degree()));
+            assert_eq!(params.protocol_params.mode, pcs.mode());
+            assert_eq!(params.num_ood_points, NUM_OOD_POINTS);
+        }
     }
 
-    /// Pins the deployed preset's computed security level and binding term at representative trace
-    /// heights.
+    /// The lookup bound is `115 - log_height` whole bits for both presets. At the crossover it
+    /// ties the query grade in whole bits, so also check which term actually binds.
     #[test]
     fn deployed_preset_grades_by_trace_height() {
-        let params = protocol_params(&config::pcs_params(), &config::grinding());
-
-        for (log_height, expected_level, expected_binding) in [
-            (18, 96, QUERY_LABEL),
-            (20, 95, LOOKUP_LABEL),
-            (22, 93, LOOKUP_LABEL),
-            (24, 91, LOOKUP_LABEL),
-            (29, 86, LOOKUP_LABEL),
+        for (pcs, max_height, first_lookup, query_bits, proven_bits) in [
+            (config::pcs_params(), 29, 19, 96, 57),
+            (config::zk_pcs_params(), 28, 18, 97, 58),
         ] {
-            let report = security_report(&params, log_height, HashFunction::Eidos, 0);
-            assert_eq!(
-                report.security_level(),
-                expected_level,
-                "unexpected level at log height {log_height}"
-            );
-            assert_eq!(
-                report.binding_term().label,
-                expected_binding,
-                "unexpected binding round at log height {log_height}"
-            );
+            for log_height in 16..=max_height {
+                let params = proof_security_parameters(
+                    &pcs,
+                    &config::grinding(),
+                    log_height,
+                    0,
+                    COMMITMENT_ALIGNMENT,
+                    HashFunction::Eidos,
+                );
+                let report = params.conjectured_security_report();
+                let query = report.terms().iter().find(|term| term.label == QUERY_LABEL).unwrap();
+                assert_eq!(fixed::to_bits(query.bits), query_bits, "{params:?}");
+                let expected = if log_height < first_lookup {
+                    (query_bits, QUERY_LABEL)
+                } else {
+                    (115 - log_height, LOOKUP_LABEL)
+                };
+                assert_eq!(
+                    (report.security_level(), report.binding_term().label),
+                    expected,
+                    "{params:?}"
+                );
+                let proven = params.proven_security_report();
+                assert_eq!(proven.security_bits() as u32, proven_bits, "{params:?}");
+                assert_eq!(proven.binding().1.label, p3_security::report::LDT_LABEL, "{params:?}");
+            }
         }
     }
 
@@ -660,22 +756,6 @@ mod tests {
                 "unexpected level at {params:?}, log height {log_height}"
             );
         }
-    }
-
-    /// Pins the height at which lookup overtakes the deployed preset's query bound.
-    #[test]
-    fn lookup_round_overtakes_the_query_phase_at_height_nineteen() {
-        let params = protocol_params(&config::pcs_params(), &config::grinding());
-        let crossover = (6..=30)
-            .find(|&log_height| {
-                security_report(&params, log_height, HashFunction::Eidos, 0)
-                    .binding_term()
-                    .label
-                    == LOOKUP_LABEL
-            })
-            .expect("the lookup round must bind at some supported height");
-
-        assert_eq!(crossover, 19, "unexpected lookup/query crossover");
     }
 
     /// A proof with the maximum kernel witness reports a lower lookup-round bound than a bare one

@@ -436,6 +436,13 @@ check-precompile-masm: ## Check generated precompile MASM artifacts for drift
 	cp crates/lib/core/asm/precompiles/fields/p256_base.masm "$$generated_masm_tmp/tracked/asm/fields/p256_base.masm"; \
 	cp crates/lib/core/asm/precompiles/fields/p256_scalar.masm "$$generated_masm_tmp/tracked/asm/fields/p256_scalar.masm"; \
 	cp crates/lib/core/asm/precompiles/curves/p256.masm "$$generated_masm_tmp/tracked/asm/curves/p256.masm"; \
+	dsa=crates/lib/core/asm/crypto/dsa; \
+	tracked_dsa="$$generated_masm_tmp/tracked/asm/crypto/dsa"; \
+	mkdir -p "$$tracked_dsa/ml_dsa"; \
+	for set in 44 65 87; do \
+		cp "$$dsa/ml_dsa_$$set.masm" "$$tracked_dsa/"; \
+		cp "$$dsa/ml_dsa/set_$$set.masm" "$$tracked_dsa/ml_dsa/"; \
+	done; \
 	diff -ru "$$generated_masm_tmp/tracked" "$$generated_masm_tmp/generated"
 
 .PHONY: regenerate-pvm-proof-fixture

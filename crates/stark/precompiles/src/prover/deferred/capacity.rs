@@ -5,12 +5,18 @@
 //! Like the trace-memory model, this is not an allocator quota or a bound on process RSS (including
 //! caller-owned inputs, allocator overhead, and other concurrent requests).
 
-use miden_air_definitions::precompiles::primitives::byte_pair_lut::eidos;
+use miden_air_definitions::precompiles::{
+    hash::keccak::node::SPONGE_RATE_BYTES, primitives::byte_pair_lut::eidos,
+};
 use miden_core::deferred::{DataChunk, PrecompileWitness, PrecompileWitnessEntry, PreparedNode};
-use miden_precompiles::{CurveOp, Keccak256Precompile, Sha256Precompile, Sha512Precompile};
+use miden_precompiles::{
+    CurveOp, Keccak256Precompile, Sha256Precompile, Sha512Precompile,
+    fips202::shake256_frame_lengths,
+};
 
 use crate::prover::{
-    PrecompileProvingError, primitives::byte_pair_lut::NUM_BYTE_PAIRS, relations::ProvideMult,
+    PrecompileProvingError, hash::keccak::sponge::trace::shake256_permutations,
+    primitives::byte_pair_lut::NUM_BYTE_PAIRS, relations::ProvideMult,
 };
 
 // Per-entry allowance for wire/prepared headers, the commitment index, canonical DFS scratch,
@@ -90,6 +96,10 @@ pub(super) fn import_bytes(prepared: &PreparedNode) -> Option<u64> {
         })
         .or_else(|| {
             Sha256Precompile::decode_assert_frame(frame).expect("preparation validates hash frames")
+        })
+        .or_else(|| {
+            let (input_len, output_len) = shake256_frame_lengths(frame)?;
+            Some(shake256_permutations(input_len, output_len) * SPONGE_RATE_BYTES)
         });
     if let Some(bytes) = hash_bytes {
         return IMPORT_BYTES_PER_NODE

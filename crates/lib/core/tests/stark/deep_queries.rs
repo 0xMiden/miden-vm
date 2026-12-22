@@ -139,7 +139,7 @@ pub(super) fn check_vm_queries(source: &str) {
         config::EIDOS_PREPROCESSED_COMMITMENT,
     );
     let data = generate_advice_inputs(super::vm_verify_proof_root(), &proof, &claim).unwrap();
-    super::run_recursive_verifier(&data);
+    super::run_recursive_verifier(&data, &proof, &claim);
     let test = build_test!(
         &super::vm_verify_proof_program(),
         &data.initial_stack(),
@@ -212,6 +212,7 @@ fn query_source(
     gz: QuadFelt,
     beta: QuadFelt,
     zero_numerators: bool,
+    masking: Option<(QuadFelt, QuadFelt)>,
 ) -> String {
     let mut points = (-z).as_basis_coefficients_slice().to_vec();
     points.extend_from_slice((-gz).as_basis_coefficients_slice());
@@ -219,6 +220,23 @@ fn query_source(
         ([0; 2], [0; 2], [0; 2])
     } else {
         (Q_X, Q_Z, Q_GZ)
+    };
+    let (proc, mask_inputs) = match masking {
+        Some((mask, scale)) => (
+            "compute_blinded_deep_query",
+            [
+                masm_store_felts(
+                    mask.as_basis_coefficients_slice(),
+                    stark_constant("DEEP_MASK_PTR"),
+                ),
+                masm_store_felts(
+                    scale.as_basis_coefficients_slice(),
+                    stark_constant("DEEP_MASK_SCALE_PTR"),
+                ),
+            ]
+            .join("\n"),
+        ),
+        None => ("compute_deep_query", String::new()),
     };
     let frame = [
         501,
@@ -248,8 +266,9 @@ fn query_source(
             {beta}
             push.{DOMAIN_GENERATOR} mem_store.LDE_DOMAIN_GENERATOR_PTR
             push.{DOMAIN_OFFSET} mem_store.DOMAIN_OFFSET_PTR
+            {mask_inputs}
             {frame}
-            exec.deep_queries::compute_deep_query
+            exec.deep_queries::{proc}
             mem_store.{FLAG_PTR}
             dropw
             repeat.7 drop end
@@ -272,11 +291,13 @@ fn deep_query_matches_two_quotients(
     #[case] index: u32,
     #[case] beta: [u32; 2],
     #[values(false, true)] with_caller: bool,
+    #[values(false, true)] blinded: bool,
 ) {
     let z = quad([3, 5]);
     let gz = quad([11, 13]);
     let beta = quad(beta);
-    let source = query_source(index, z, gz, beta, false);
+    let masking = blinded.then(|| (quad([41, 43]), quad([47, 53])));
+    let source = query_source(index, z, gz, beta, false, masking);
     let caller: [u64; 16] = core::array::from_fn(|i| 501 + i as u64);
     let inputs = if with_caller { caller.as_slice() } else { &[] };
     let test = build_test!(&source, inputs);
@@ -285,6 +306,7 @@ fn deep_query_matches_two_quotients(
     let poe = Felt::from_u32(DOMAIN_GENERATOR).exp_u64(u64::from(index));
     let x = QuadFelt::from(poe * Felt::from_u32(DOMAIN_OFFSET));
     let expected = (quad(Q_X) + quad(Q_Z)) / (x - z) + beta * ((quad(Q_X) + quad(Q_GZ)) / (x - gz));
+    let expected = masking.map_or(expected, |(mask, scale)| mask + scale * expected);
     assert_eq!(read_memory_felt(&output, QUERY_PTR), poe);
     assert_eq!(read_memory_felt(&output, QUERY_PTR + 1), Felt::from_u32(index));
     let coefficients: &[Felt] = expected.as_basis_coefficients_slice();
@@ -314,7 +336,7 @@ fn deep_query_rejects_zero_denominators_with_zero_numerators(
     let x = QuadFelt::from(poe * Felt::from_u32(DOMAIN_OFFSET));
     let z = if zero_z { x } else { quad([3, 5]) };
     let gz = if zero_gz { x } else { quad([11, 13]) };
-    let source = query_source(index, z, gz, QuadFelt::ZERO, true);
+    let source = query_source(index, z, gz, QuadFelt::ZERO, true, None);
     let error = build_test!(&source, &[])
         .execute()
         .expect_err("zero denominator must be rejected");

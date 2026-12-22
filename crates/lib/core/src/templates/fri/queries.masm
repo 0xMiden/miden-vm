@@ -1,0 +1,20 @@
+{{standalone_query}}
+proc verify_frame_{{variant}}(frame: QueryFrame) -> (word, word, word)
+    exec.fold_query
+    exec.helper::{{evaluate}}
+    exec.check_remainder
+end
+
+#! Verifies the nonempty query region with the same evaluator on every iteration.
+proc verify_{{variant}}(
+    cursor: QueryCursor,
+    scratch0: word,
+    scratch1: word,
+) -> (QueryCursor, word, word)
+    do
+        exec.load_query
+        exec.verify_frame_{{variant}}
+    while
+        exec.advance_query
+    end
+end

@@ -48,8 +48,13 @@ pub const OOD_EVALUATIONS_PTR = 3225419784
 pub const CURRENT_TRACE_ROW_PTR = 3238002688
 
 ## General
-## The generic frame reserves 512 felts at 3223322624..3223323136. Each verifier uses this
+## The generic frame reserves 640 felts at 3223322496..3223323136. Each verifier uses this
 ## frame together with its relation's allocations in the same execution context.
+
+### One word per log height h, indexed by the original height even for blinded proofs.
+### The first three lanes hold [z^(N/2^h)_0, z^(N/2^h)_1, g_h^(-1)]. The last is unused.
+### The 32 words cover h = 0..=H for every supported log capacity H <= 29.
+pub const DOMAIN_POWERS_PTR = 3223322496
 
 ### Addresses to store the LDE domain parameters
 ### The info word layout is [lde_size, log(lde_size), lde_g, 0]; log(lde_size) is also the depth
@@ -59,40 +64,39 @@ pub const LDE_DOMAIN_SIZE_PTR = 3223322624
 pub const LOG_LDE_DOMAIN_SIZE_PTR = 3223322625
 pub const LDE_DOMAIN_GENERATOR_PTR = 3223322626
 
-### Address to store the number of FRI queries
-pub const NUM_QUERIES_PTR = 3223322628
-
 ### Address to store the size of the FRI remainder polynomial: the number of coefficients,
 ### equivalently its degree plus one.
-pub const REMAINDER_POLY_SIZE_PTR = 3223322629
+pub const REMAINDER_POLY_SIZE_PTR = 3223322628
 
 ### Address to store the number of FRI folded oracles
-pub const NUM_FRI_LAYERS_PTR = 3223322630
+pub const NUM_FRI_LAYERS_PTR = 3223322629
 
 ### The first address of the region of memory storing the FRI remainder polynomial
-pub const REMAINDER_POLY_ADDRESS_PTR = 3223322631
-
-### Address to store the length of the execution trace
-pub const TRACE_LENGTH_PTR = 3223322632
+pub const REMAINDER_POLY_ADDRESS_PTR = 3223322630
 
 ### The first address of the region of memory storing the FRI queries, together with some useful
 ### data for running FRI check
-pub const FRI_QUERIES_ADDRESS_PTR = 3223322633
+pub const FRI_QUERIES_ADDRESS_PTR = 3223322631
 
-### Address storing the maximum per-AIR log height.
-### Used for the lifted-domain math (LDE size, max-AIR selectors, vanishing).
-pub const LOG_TRACE_LENGTH_PTR = 3223322634
+### Length and generator of the lifted trace domain.
+pub const TRACE_LENGTH_PTR = 3223322632
+pub const TRACE_DOMAIN_GENERATOR_PTR = 3223322633
 
 ### The LDE coset offset is the canonical lifted-domain shift
 ### `g^(2^(TWO_ADICITY - log_lde))` (g = 7, the field generator), so it depends on the
 ### LDE domain size and is computed per proof in `random_coin::init_seed`.
-pub const DOMAIN_OFFSET_PTR = 3223322635
-pub const DOMAIN_OFFSET_INV_PTR = 3223322636
+pub const DOMAIN_OFFSET_PTR = 3223322634
+pub const DOMAIN_OFFSET_INV_PTR = 3223322635
 
-### Address storing the trace-domain generator.
-pub const TRACE_DOMAIN_GENERATOR_PTR = 3223322637
+### Random-coin buffer lengths.
+### The input length counts pending block elements awaiting compression (0..8).
+### The output length counts cached elements still available for sampling (0..4).
+pub const RANDOM_COIN_INPUT_LENGTH_PTR = 3223322636
+pub const RANDOM_COIN_OUTPUT_LENGTH_PTR = 3223322637
+pub const RANDOM_COIN_COUNTER_PTR = 3223322638
 
-### Word-alignment padding before commitments: 2 felts at 3223322638..3223322640.
+### Boolean derived from the VM layout tag. The PVM always uses ordinary commitments.
+pub const BLINDED_PTR = 3223322639
 
 ### Addresses to store the commitments to main, auxiliary and constraints composition polynomials traces
 pub const MAIN_TRACE_COM_PTR = 3223322640
@@ -134,7 +138,7 @@ pub const TMP3_PTR = 3223322692
 pub const TMP4_PTR = 3223322696
 
 ### Scratch word used by the FRI verifier to persist loop state between queries.
-### Stores [query_ptr, layer_ptr, rem_ptr, g].
+### Stores [query_ptr, layer_ptr, rem_ptr, 0].
 pub const FRI_VERIFY_STATE_PTR = 3223322700
 
 ### Address of the composition challenges [alpha0, alpha1, beta0, beta1].
@@ -154,7 +158,9 @@ pub const HOOK_OBSERVE_AUX_TRACE_PTR = 3223322728
 
 ### Relation metadata for this verifier instance.
 pub const RELATION_DIGEST_PTR = 3223322732
-### Unused after the relation digest: 4 felts at 3223322736..3223322740.
+### Authenticated quotient mask [m0, m1, 0, 0] for the current blinded DEEP query.
+pub const DEEP_MASK_PTR = 3223322736
+pub const DEEP_MASK_HI_PTR = DEEP_MASK_PTR + 1
 pub const PREPROCESSED_TRACE_COM_PTR = 3223322740
 
 ### Per-AIR log-height scratch, with sixteen scalar cells. Each relation assigns meaning to
@@ -162,28 +168,27 @@ pub const PREPROCESSED_TRACE_COM_PTR = 3223322740
 ### miden_ace::MAX_ORDER_AIRS (u32 permutation tags).
 pub const LOG_AIR_TRACE_LENGTHS_PTR = 3223322744
 
-### Unused after AIR heights: 4 felts at 3223322760..3223322764.
+### Blinded DEEP challenge sampled after the column and point challenges.
+pub const DEEP_MASK_SCALE_PTR = 3223322760
+pub const DEEP_MASK_SCALE_HI_PTR = DEEP_MASK_SCALE_PTR + 1
 
-### Addresses to store proof-of-work bit counts.
-### query_pow_bits: PoW before query index sampling (PCS_PARAMS.query_pow_bits)
-### deep_pow_bits: PoW before DEEP challenge sampling (PCS_PARAMS.deep.deep_pow_bits)
-### folding_pow_bits: PoW per FRI folding round (PCS_PARAMS.fri.folding_pow_bits), same for all layers
-pub const QUERY_POW_BITS_PTR = 3223322764
-pub const DEEP_POW_BITS_PTR = 3223322765
-pub const FOLDING_POW_BITS_PTR = 3223322766
+### Verified log capacity for lifted-domain math. One unused felt follows it to align
+### the transcript header for word loads and stores.
+pub const LOG_TRACE_LENGTH_PTR = 3223322762
 
-### Random-coin buffer lengths.
-### The input length counts pending block elements awaiting compression (0..8).
-### The output length counts cached elements still available for sampling (0..4).
-pub const RANDOM_COIN_INPUT_LENGTH_PTR = 3223322767
-pub const RANDOM_COIN_OUTPUT_LENGTH_PTR = 3223322768
-pub const RANDOM_COIN_COUNTER_PTR = 3223322769
-
-### Unused before proof-order maps: 10 felts at 3223322770..3223322780.
+### The uniform FRI transcript header occupies three words, plus a fourth for blinded proofs.
+pub const PROOF_PARAMETERS_PTR = 3223322764
+pub const NUM_QUERIES_PTR = PROOF_PARAMETERS_PTR
+pub const QUERY_POW_BITS_PTR = PROOF_PARAMETERS_PTR + 1
+pub const DEEP_POW_BITS_PTR = PROOF_PARAMETERS_PTR + 2
+pub const FOLDING_POW_BITS_PTR = PROOF_PARAMETERS_PTR + 3
+pub const LOG_BLOWUP_PTR = PROOF_PARAMETERS_PTR + 4
+pub const AUXILIARY_POW_BITS_PTR = PROOF_PARAMETERS_PTR + 8
+pub const BLINDED_PARAMS_PTR = PROOF_PARAMETERS_PTR + 12
 
 ### Proof-order maps, with sixteen scalar cells each.
 ### The positions map sends canonical AIR ids to proof positions; the ids map is its inverse.
-### The generated proof-order pass fills the live entries from validated AIR heights.
+### The verifier derives these maps from encoded heights, which include any trace repetition.
 pub const PROOF_ORDER_POSITIONS_PTR = 3223322780
 pub const PROOF_ORDER_IDS_PTR = 3223322796
 
@@ -198,9 +203,9 @@ pub const OOD_SCATTER_TABLE_PTR = 3223322812
 ## FRI_COM_PTR - 4 * NUM_QUERIES_MAX. Layer records and the remainder grow forward.
 ##
 ## Each layer uses eight felts: a commitment word and a word holding its folding challenge and
-## domain parameters. The 512-felt forward reservation allows up to 32 layer records plus 128
-## quadratic-extension remainder coefficients. The remainder starts immediately after the last
-## layer record; REMAINDER_POLY_ADDRESS_PTR stores its address.
+## domain parameters. Allowing for eleven fold-4 records and the largest blinded remainder of
+## 144 quadratic-extension coefficients bounds usage at 376 of the 512 felts.
+## REMAINDER_POLY_ADDRESS_PTR stores the address immediately after the last layer record.
 # FRI_FORWARD_REGION_SIZE = 512
 pub const FRI_COM_PTR = 4294912800
 

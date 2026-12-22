@@ -488,7 +488,7 @@ fn honest_keccak_side(msgs: &[&[u8]]) -> KeccakSide {
 
     let root_hash = root.hash();
     let eval = eval_trace(eval, root);
-    let cns = cns_trace(chunk, node, sponge);
+    let cns = cns_trace(chunk, node, sponge, &[]);
     let eidos = eidos_trace(eidos, &mut bpl);
     let round = round_trace(round, &mut bpl);
     KeccakSide {

@@ -7,8 +7,8 @@ sidebar_position: 9
 
 ## Verifier contracts
 
-`C` is the commitment to the execution-claim (program, kernel, input stack, output stack), and `D` is its
-deferred root.
+`C` is the commitment to the execution claim (program, kernel, input stack, output stack)
+and `D` is its deferred root. Each occupies one word.
 
 | Procedure | Input stack | Output stack |
 | --- | --- | --- |
@@ -18,7 +18,8 @@ deferred root.
 | `stark::security::compute_conjectured_security_level` | `[security_descriptor(12), ...]` | `[level, ...]` |
 | `stark::security::compute_proven_security_level` | `[security_descriptor(12), ...]` | `[level, ...]` |
 
-Both verifiers consume their proof data from the advice stack.
+Both verifiers consume Eidos proof data from the advice stack. The VM verifier accepts
+blinded proofs only when `D = TRUE_DIGEST`. The PVM verifier accepts ordinary proofs only.
 
 `D = TRUE_DIGEST` (`[0, 0, 0, 0]`) means the execution left no deferred work,
 so no PVM proof is needed.
@@ -26,17 +27,34 @@ Otherwise, to fully close verification we need to settle `D` or explicitly propa
 
 ## Checking proof security
 
-Both verifiers return the same twelve-field descriptor, in this stack order:
+Both verifiers return twelve felts with `lookup_pow_bits` on top of the stack.
 
 ```text
 [lookup_pow_bits, num_composed_constraints, max_constraint_degree, num_deep_terms,
  max_message_width, num_lookup_boundary_terms, lookup_fractions_per_row,
- log_max_height, num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits]
+ packed_height, num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits]
 ```
 
 Pass the descriptor unchanged to `compute_conjectured_security_level` or
-`compute_proven_security_level` and check the returned bit count against your required minimum
-security target for each MVM and PVM proof. The proven estimator selects the stronger complete
+`compute_proven_security_level`. Both estimators rely on the parameters and layout
+checked by the verifier.
+
+If you read the fields directly, the eighth felt is `log_max_height + 256 * layout`.
+Ordinary VM and PVM proofs have layout 0. Blinded VM proofs have layout 2. At log
+height 16 the two encodings are 16 and 528, respectively. The upper two bytes are zero.
+
+The recursive verifiers support uniform FRI grinding. Ordinary proofs absorb twelve
+parameter felts. Blinded proofs append the word `[16, 4, 0, 0]` to the transcript.
+The first felt allows 16 extra coefficients at the ordinary FRI remainder cap of 128.
+If folding leaves only 64 ordinary coefficients, the verifier allows eight extra
+coefficients. The second felt specifies four salt elements per private commitment leaf.
+
+For blinded proofs both estimators account for the larger FRI remainder and add one
+mask term to the raw `num_deep_terms`. The proven estimator also accounts for both
+openings in the blinded query rates and the higher degree of the out-of-domain identity.
+
+Check the returned bit count against your required minimum security target for each proof.
+The proven estimator selects the stronger complete
 unique- or list-decoding bound, rounded conservatively to whole bits. It retains the hash and
 Fiat-Shamir assumptions, including Eidos pseudorandomness. Because the descriptor omits the
 quotient-chunk count, the MASM estimate conservatively uses the verifier's maximum of eight
@@ -48,8 +66,8 @@ Remember that the weakest proof limits the security of the whole.
 
 ## Example: settle a deferred execution
 
-`proof` is a Miden VM `ExecutionProof` with a nonzero deferred root, and `claim` is its
-`ExecutionClaim`:
+This example uses an `ExecutionProof` named `proof` with an ordinary Eidos VM proof
+and a nonzero deferred root. The corresponding `ExecutionClaim` is named `claim`.
 
 ```rust
 use miden_core_lib::CoreLibrary;

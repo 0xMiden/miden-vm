@@ -1,16 +1,20 @@
 use alloc::boxed::Box;
 
-use miden_air_definitions::vm::trace::chiplets::hasher::{MAX_MERKLE_DEPTH, STATE_WIDTH};
+use miden_air_definitions::vm::trace::{
+    RowIndex,
+    chiplets::hasher::{MAX_MERKLE_DEPTH, STATE_WIDTH},
+};
 use miden_core::{
+    Felt, ONE, Word, ZERO,
     chiplets::{eidos_compression, hasher::CV_RANGE},
     crypto::merkle::MerklePath,
+    field::{BasedVectorSpace, QuadFelt},
 };
 
 use super::{DOUBLE_WORD_SIZE, WORD_SIZE_FELT};
 use crate::{
-    ContextId, Felt, MemoryError, ONE, ProcessorError, RowIndex, Word, ZERO,
+    ContextId, MemoryError, ProcessorError,
     errors::{MerklePathVerificationFailedInner, OperationError},
-    field::{BasedVectorSpace, QuadFelt},
     processor::{
         AdviceProviderInterface, HasherInterface, MemoryInterface, Processor, StackInterface,
         SystemInterface,

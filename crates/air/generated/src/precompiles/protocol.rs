@@ -29,16 +29,16 @@ pub struct RelationPins {
 #[rustfmt::skip]
 pub const PINS: RelationPins = RelationPins {
     relation_digest: [
-        1711101849943531846,
-        2869618498248604217,
-        6764713486846565819,
-        1547072685243089758,
+        6496619449094680289,
+        4700417627553407333,
+        4555374998658437406,
+        5297014836982611969,
     ],
     ace_circuit_digest: [
-        3214319045014639882,
-        6009003144160433012,
-        5861575214370787649,
-        6941221240305074754,
+        6711936120937878222,
+        585576491011331851,
+        8360183699605117126,
+        1422827016949075464,
     ],
     preprocessed_commitment: [
         1070440981155119101,
@@ -160,11 +160,9 @@ mod tests {
 
     #[test]
     fn preprocessed_commitment_matches_the_authored_setup() {
-        use alloc::vec;
-
         use miden_air_definitions::precompiles as source;
         use miden_core::field::QuadFelt;
-        use miden_stark::air::{MultiAir, Statement};
+        use miden_stark::air::MultiAir;
 
         // Setup must be reconstructed from authored AIRs, independently of the production
         // evaluator adapter. Preprocessing only needs this list, not relation hook logic.
@@ -177,15 +175,7 @@ mod tests {
             }
         }
 
-        let statement = Statement::<Felt, QuadFelt, _>::new(
-            AuthoredAirs(source::ChipletAir::all()),
-            vec![(
-                source::ChipletAir::TRANSCRIPT_EVAL_INDEX,
-                vec![Felt::ZERO; source::logup::NUM_PUBLIC_VALUES],
-            )],
-            vec![],
-        )
-        .unwrap();
+        let multi_air = AuthoredAirs(source::ChipletAir::all());
         let relation_digest = PINS.relation_digest.map(Felt::new_unchecked);
         let blake3_config = miden_stark::config::blake3_256_config(
             policy::precompile_pcs_params(),
@@ -194,7 +184,7 @@ mod tests {
         );
         assert_eq!(
             <[u8; 32]>::from(
-                miden_stark::Preprocessed::build(&statement, &blake3_config)
+                miden_stark::Preprocessed::build(&multi_air, &blake3_config)
                     .unwrap()
                     .commitment(),
             ),
@@ -208,7 +198,7 @@ mod tests {
         );
         assert_eq!(
             <[u64; 4]>::from(
-                miden_stark::Preprocessed::build(&statement, &keccak_config)
+                miden_stark::Preprocessed::build(&multi_air, &keccak_config)
                     .unwrap()
                     .commitment(),
             ),
@@ -222,7 +212,7 @@ mod tests {
             miden_core::program::domain::STARK_TRANSCRIPT,
         );
         let commitment = <[u64; 4]>::from(
-            miden_stark::Preprocessed::build(&statement, &config).unwrap().commitment(),
+            miden_stark::Preprocessed::build(&multi_air, &config).unwrap().commitment(),
         );
         assert_eq!(commitment, PVM_PREPROCESSED_COMMITMENT, "{UPDATE_HINT}");
     }

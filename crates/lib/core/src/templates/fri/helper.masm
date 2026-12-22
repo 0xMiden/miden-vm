@@ -1,0 +1,188 @@
+# Generated from src/templates/fri by make regenerate-constraints. Do not edit.
+
+use {
+    BLINDED_PTR,
+    FRI_COM_PTR,
+    FRI_QUERIES_ADDRESS_PTR,
+    LDE_DOMAIN_INFO_PTR,
+    LOG_TRACE_LENGTH_PTR,
+    NUM_FRI_LAYERS_PTR,
+    NUM_QUERIES_PTR,
+    RANDOM_COIN_CV_PTR,
+    RANDOM_COIN_INPUT_LENGTH_PTR,
+    REMAINDER_POLY_ADDRESS_PTR,
+    REMAINDER_POLY_SIZE_PTR,
+    TMP1_PTR,
+} from miden::core::stark::constants
+use miden::core::stark::types
+use miden::core::stark::random_coin
+use {
+    BLINDED_REMAINDER_MAX_COEFFICIENTS,
+    LOG_FINAL_DEGREE,
+    REMAINDER_MAX_COEFFICIENTS,
+} from miden::core::pcs::fri::parameters
+
+# CONSTANTS
+# =================================================================================================
+
+# One eight-felt block contains four quadratic-extension coefficients.
+const REMAINDER_MAX_BLOCKS = REMAINDER_MAX_COEFFICIENTS // 4
+pub const REMAINDER_HALF_COEFFICIENTS = REMAINDER_MAX_COEFFICIENTS // 2
+const REMAINDER_HALF_BLOCKS = REMAINDER_MAX_BLOCKS // 2
+pub const BLINDED_REMAINDER_HALF_COEFFICIENTS = BLINDED_REMAINDER_MAX_COEFFICIENTS // 2
+const BLINDED_REMAINDER_MAX_BLOCKS = BLINDED_REMAINDER_MAX_COEFFICIENTS // 4
+const BLINDED_REMAINDER_HALF_BLOCKS = BLINDED_REMAINDER_MAX_BLOCKS // 2
+const REMAINDER_HALF_LOG_DEGREE = LOG_FINAL_DEGREE - 1
+
+# HELPERS
+# =================================================================================================
+
+{{specializations}}
+
+#! Both layouts use the same folds. The verified layout selects the coefficient allowance,
+#! then capacity parity determines whether the remainder has the full or half length.
+#! LOG_TRACE_LENGTH_PTR must hold at least LOG_FINAL_DEGREE - 1.
+pub proc generate_fri_parameters()
+    push.REMAINDER_MAX_COEFFICIENTS.BLINDED_REMAINDER_MAX_COEFFICIENTS
+    mem_load.BLINDED_PTR cdrop
+    mem_load.LOG_TRACE_LENGTH_PTR
+    sub.REMAINDER_HALF_LOG_DEGREE
+    dup is_odd
+    if.true
+        sub.1 swap
+    else
+        swap u32shr.1
+    end
+    # => [remainder_coefficients, twice_num_fri_layers, ...]
+    mem_store.REMAINDER_POLY_SIZE_PTR
+    div.2 mem_store.NUM_FRI_LAYERS_PTR
+end
+
+#! Get FRI layer commitments and reseed with them in order to draw folding challenges.
+#!
+#! Input: [...]
+#! Output: [...]
+pub proc load_fri_layer_commitments()
+    # We need to store the current FRI layer LDE domain size and its logarithm.
+    padw mem_loadw_le.LDE_DOMAIN_INFO_PTR
+    mem_storew_le.TMP1_PTR
+    # => [Y, ...] where `Y` is a garbage word
+
+    # Address containing the first layer commitment
+    push.0.0
+    push.FRI_COM_PTR
+    mem_load.NUM_FRI_LAYERS_PTR
+    # => [num_layers, ptr_layer, y, y, Y, ...] where `y` values are garbage
+
+    dup
+    push.0
+    neq
+    while.true
+        swapw
+        adv_loadw
+        # => [COM, num_layers, ptr_layer, y, y, ...]
+
+        # Save FRI layer commitment
+        dup.5
+        add.4
+        swap.6
+        mem_storew_le
+        #=> [COM, num_layers, ptr_layer + 4, y, y, ...]
+
+        # Reseed with commitment, check the per-round PoW witness, and sample alpha.
+        adv_push
+        exec.random_coin::reseed_check_folding_pow_and_sample_alpha
+        #=> [a0, a1, num_layers, ptr_layer + 4, y, y, ...]
+        padw
+        mem_loadw_le.TMP1_PTR
+        # => [lde_size, log2(lde_size), lde_generator, 0, a0, a1,
+        #     num_layers, ptr_layer + 4, y, y, ...]
+
+        # Compute and save to memory new lde_size and its new logarithm
+        div.4
+        swap
+        sub.2
+        swap
+        mem_storew_le.TMP1_PTR
+        # => [lde_size / 4, log2(lde_size) - 2, lde_generator, 0, a0, a1, num_layers, ptr_layer + 4, y, y, ...]
+
+        # Move the pointer higher up the stack
+        movup.2 drop
+        movup.2 drop
+        # => [lde_size / 4, log2(lde_size) - 2, a0, a1, num_layers, ptr_layer + 4, y, y, ...]
+        # Save [lde_size / 4, log2(lde_size) - 2, a0, a1] in memory next to the layer commitment
+        dup.5
+        add.4
+        swap.6
+        mem_storew_le
+        swapw
+        # => [num_layers, ptr_layer + 8, y, y, lde_size / 4, log2(lde_size) - 2, a0, a1, ...]
+
+        # Decrement the FRI layer counter
+        sub.1
+        dup
+        push.0
+        neq
+    end
+    # => [Y, Y, ...]
+    dropw
+    dropw
+    #=> [...]
+end
+
+#! Loads the remainder coefficients from advice into memory and absorbs them into the transcript.
+#!
+#! Requires an empty transcript buffer and a remainder length derived from the verified layout
+#! and capacity. Coefficients arrive in descending degree order.
+#! `frie2f4::verify` checks their evaluations against folded queries.
+#!
+#! Inputs:  [...]
+#! Outputs: [...]
+pub proc load_and_verify_remainder()
+    # Each FRI layer stores [root(4), d_size, t_depth, alpha0, alpha1] in eight cells.
+    # The remainder coefficients follow these layers in memory.
+    mem_load.NUM_FRI_LAYERS_PTR
+    mul.8 push.FRI_COM_PTR add
+    # => [remainder_poly_ptr, ...]
+    dup mem_store.REMAINDER_POLY_ADDRESS_PTR
+    #=> [remainder_poly_ptr, ...]
+
+    mem_load.RANDOM_COIN_INPUT_LENGTH_PTR
+    assertz.err="FRI remainder absorption requires an empty transcript buffer"
+
+    padw mem_loadw_le.RANDOM_COIN_CV_PTR
+    padw padw
+    # => [Y, Y, cv, remainder_poly_ptr, ...]
+
+{{dispatch}}
+    # => [Y, Y, cv, remainder_end_ptr, ...]
+
+    # Store the updated transcript CV and reopen the absorbing phase with an empty buffer.
+    swapw.2
+    mem_storew_le.RANDOM_COIN_CV_PTR
+    dropw dropw dropw
+    exec.random_coin::eidos_clear_buffer
+    exec.random_coin::eidos_enter_absorbing
+    drop
+    #=> [...]
+end
+
+#! Stores the start of the query records in FRI_QUERIES_ADDRESS_PTR.
+#!
+#! Each query occupies four felts immediately before the layer commitments, so the start is
+#! FRI_COM_PTR minus four times the number of queries.
+#!
+#! Input: [...]
+#! Output: [...]
+pub proc compute_query_pointer()
+    push.FRI_COM_PTR
+    mem_load.NUM_QUERIES_PTR
+    mul.4
+    # => [num_queries*4, FRI_COM_PTR,  ...]
+
+    sub
+    # => [query_ptr, ...]
+
+    mem_store.FRI_QUERIES_ADDRESS_PTR
+    # => [...]
+end

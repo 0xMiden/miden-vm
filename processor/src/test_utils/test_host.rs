@@ -1,15 +1,15 @@
 use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 
-use miden_core::Felt;
+#[cfg(test)]
+use miden_core::mast::MastForest;
+use miden_core::{Felt, Word};
 use miden_debug_types::{
     DefaultSourceManager, Location, SourceFile, SourceManager, SourceManagerSync, SourceSpan,
 };
 
-#[cfg(test)]
-use crate::mast::MastForest;
 use crate::{
     BaseHost, LoadedMastForest, MastForestLoadError, MastForestStore, MemMastForestStore,
-    ProcessorState, SyncHost, Word,
+    ProcessorState, SyncHost,
     advice::AdviceMutation,
     event::{EventError, TraceError},
 };
@@ -215,9 +215,10 @@ mod tests {
     use alloc::vec::Vec;
 
     use miden_assembly::Assembler;
+    use miden_core::program::Program;
 
     use super::TestHost;
-    use crate::{Processor, Program};
+    use crate::Processor;
 
     #[test]
     fn test_host_records_trace_and_snapshot() {

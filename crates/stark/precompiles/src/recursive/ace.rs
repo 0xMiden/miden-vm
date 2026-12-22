@@ -13,10 +13,9 @@
 #[cfg(test)]
 use alloc::vec::Vec;
 
-#[cfg(test)]
-use miden_air::precompiles::ChipletAir;
-use miden_air::precompiles::NUM_CHIPLETS;
 pub use miden_air::precompiles::protocol::PvmRecursiveAceCircuit;
+#[cfg(test)]
+use miden_air::precompiles::{ChipletAir, NUM_CHIPLETS};
 #[cfg(test)]
 use miden_air_definitions::compiler::precompiles::{
     build_canonical_precompile_ace_circuit, build_pvm_recursive_verifier_ace_circuit,
@@ -26,13 +25,6 @@ use miden_air_definitions::compiler::precompiles::{
 pub fn shared_pvm_recursive_circuit() -> &'static PvmRecursiveAceCircuit {
     static CIRCUIT: std::sync::OnceLock<PvmRecursiveAceCircuit> = std::sync::OnceLock::new();
     CIRCUIT.get_or_init(miden_air::precompiles::protocol::recursive_circuit)
-}
-
-/// Returns [`miden_air::precompiles::ChipletAir::all`] instance indices in committed-trace order.
-pub fn proof_order_from_log_heights(log_heights: &[u8; NUM_CHIPLETS]) -> [usize; NUM_CHIPLETS] {
-    let mut order = core::array::from_fn(|index| index);
-    order.sort_by_key(|&index| (log_heights[index], index));
-    order
 }
 
 /// Orders used by semantic checks: identity, reversal, adjacent swaps, each chiplet
@@ -91,8 +83,11 @@ mod tests {
     use miden_ace::InputKey;
     use miden_air::precompiles::policy::precompile_pcs_params;
     use miden_air_definitions::precompiles::ace::LMCS_ALIGNMENT;
-    use miden_core::{Felt, Word, crypto::hash::Eidos, field::QuadFelt};
-    use miden_crypto::field::PrimeCharacteristicRing;
+    use miden_core::{
+        Felt, Word,
+        crypto::hash::Eidos,
+        field::{PrimeCharacteristicRing, QuadFelt},
+    };
 
     use super::*;
     use crate::recursive::ace_constants::{
@@ -107,10 +102,6 @@ mod tests {
         concat!(env!("CARGO_MANIFEST_DIR"), "/../../lib/core/asm/stark/security.masm");
     const GENERIC_UTILS_PATH: &str =
         concat!(env!("CARGO_MANIFEST_DIR"), "/../../lib/core/asm/stark/utils.masm");
-
-    fn canonical_order() -> Vec<usize> {
-        (0..NUM_CHIPLETS).collect()
-    }
 
     /// Deterministic extension-field inputs.
     fn pseudo_random_inputs(len: usize) -> Vec<QuadFelt> {
@@ -758,20 +749,6 @@ mod tests {
         );
     }
 
-    /// Proof ordering is stable for equal heights and sorts taller traces last.
-    #[test]
-    fn proof_order_sorts_by_height_then_instance_index() {
-        let mut log_heights = [10u8; NUM_CHIPLETS];
-        assert_eq!(proof_order_from_log_heights(&log_heights).to_vec(), canonical_order());
-
-        log_heights[0] = 12;
-        let order = proof_order_from_log_heights(&log_heights);
-        assert_eq!(*order.last().expect("nonempty"), 0, "tallest AIR sorts last");
-        let mut sorted = order;
-        sorted.sort_unstable();
-        assert_eq!(sorted.to_vec(), canonical_order(), "order is a permutation");
-    }
-
     /// The circuit digest binds the generated circuit but not the external assertion, so each
     /// protocol version pins that assertion's exact value on a fixed, non-zero fixture. The
     /// fixture is spelled out rather than derived from `num_aux_values`, so a change to either
@@ -781,18 +758,20 @@ mod tests {
     fn external_assertion_matches_the_protocol_version() {
         use miden_air::precompiles::{ChipletAir, ChipletMultiAir};
         use miden_air_definitions::precompiles::logup::NUM_PUBLIC_VALUES;
-        use miden_stark::air::Statement;
+        use miden_stark::{TraceShape, air::Statement};
 
+        // Use the fixed byte-pair table height for every AIR. Normalize the pinned raw
+        // sums by that height so the external assertion recovers the same contributions.
+        const LOG_HEIGHT: u8 = 16;
         let challenges = [
             QuadFelt::new([Felt::from(3u32), Felt::from(5u32)]),
             QuadFelt::new([Felt::from(7u32), Felt::from(11u32)]),
         ];
         let aux_values: Vec<Vec<QuadFelt>> = (0..NUM_CHIPLETS)
             .map(|i| {
-                alloc::vec![QuadFelt::new([
-                    Felt::from((i + 1) as u32),
-                    Felt::from((2 * i + 1) as u32)
-                ])]
+                let sum =
+                    QuadFelt::new([Felt::from((i + 1) as u32), Felt::from((2 * i + 1) as u32)]);
+                alloc::vec![sum.div_2exp_u64(u64::from(LOG_HEIGHT))]
             })
             .collect();
         let aux_refs: Vec<&[QuadFelt]> = aux_values.iter().map(Vec::as_slice).collect();
@@ -806,8 +785,13 @@ mod tests {
             alloc::vec![],
         )
         .unwrap();
+        let shape = TraceShape::from_log_heights::<Felt, QuadFelt, _>(
+            statement.airs(),
+            alloc::vec![LOG_HEIGHT; NUM_CHIPLETS],
+        )
+        .unwrap();
         let actual = statement
-            .eval_external(&challenges, &aux_refs, &[0; NUM_CHIPLETS])
+            .eval_external(&challenges, &aux_refs, &shape)
             .expect("fixture denominators are non-zero");
         let expected = match crate::recursive::ace_constants::PVM_PROTOCOL_ID {
             // Fixed secp256k1, Ed25519 and P-256 boundary denominators plus one value per chiplet.

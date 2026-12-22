@@ -9,8 +9,9 @@
 //! Before calling `vm::verify_proof`, the consumer places this proof stream on top of the advice
 //! stack:
 //!
-//!   security params (nq, query_pow, deep_pow, folding_pow) ->
-//!   authenticated precompile root -> Miden AIR heights -> main commit -> aux commit ->
+//!   security params (nq, query_pow, deep_pow, folding_pow) -> layout tag ->
+//!   authenticated precompile root -> Miden AIR heights ->
+//!   main commit -> aux commit ->
 //!   aux finals -> quotient commit -> deep alpha -> OOD evals ->
 //!   DEEP PoW witness -> FRI rounds -> FRI remainder -> query PoW witness
 //!
@@ -40,7 +41,7 @@ use miden_stark::{
     PreprocessedValidationError, StarkConfig, VerifierInstance,
     air::Statement,
     config::protocol_challenger,
-    proof::{StarkProof, StarkProofData},
+    proof::{ProofLayout, StarkProof, StarkProofData},
     recursive::advice::{
         AdviceError, MerkleAdvice, append_proof_payload, build_merkle_advice, package_for_request,
         security_parameter_words,
@@ -49,7 +50,7 @@ use miden_stark::{
 };
 use serde_wincode::{SerdeCompat, wincode};
 
-use crate::setup::config::eidos_config;
+use crate::setup::config::{eidos_config, pcs_params_for_layout};
 
 // TYPES
 // ================================================================================================
@@ -60,7 +61,7 @@ type RecursiveLmcs = <RecursiveConfig as StarkConfig<Felt, Challenge>>::Lmcs;
 type RecursiveProofData = StarkProofData<Felt, Challenge, RecursiveConfig>;
 
 /// The And8 lookup trace is the verifier-fixed full byte-pair table.
-const AND8_LOOKUP_LOG_HEIGHT: usize = 16;
+const AND8_LOOKUP_LOG_HEIGHT: u8 = 16;
 
 /// Request-packaged inputs for MASM recursive verification.
 ///
@@ -75,8 +76,8 @@ pub struct RecursiveVerifierInputs {
 impl RecursiveVerifierInputs {
     /// Builds a proof package addressed by the verifier and claim commitments.
     ///
-    /// The VM component must be an Eidos proof because the recursive verifier supports only
-    /// Eidos STARKs.
+    /// The VM component must be an Eidos proof. Blinded proofs require an empty
+    /// deferred root (`TRUE_DIGEST`). Use an ordinary proof for deferred execution.
     ///
     /// # Errors
     ///
@@ -170,11 +171,6 @@ impl From<AdviceError> for RecursiveVerifierInputsError {
     }
 }
 
-/// The per-AIR log trace heights in the fixed instance order streamed to the verifier.
-struct MidenTraceHeights {
-    instance_log_heights: [usize; MIDEN_AIR_COUNT],
-}
-
 // ADVICE CONSTRUCTION
 // ================================================================================================
 
@@ -183,9 +179,14 @@ fn build_from_proof_bytes(
     pub_inputs: &PublicInputs,
     claim_commitment: Word,
 ) -> Result<RecursiveVerifierInputs, RecursiveVerifierInputsError> {
-    let config = eidos_config(config::pcs_params(), config::grinding(), config::RELATION_DIGEST);
-
     let proof = deserialize_proof(proof_bytes)?;
+    if proof.is_blinded() && pub_inputs.deferred_root() != miden_core::deferred::TRUE_DIGEST {
+        return Err(RecursiveVerifierInputsError::InvalidProofShape(
+            "blinded proofs require an empty deferred root",
+        ));
+    }
+    let params = pcs_params_for_layout(proof.layout());
+    let config = eidos_config(params, config::grinding(), config::RELATION_DIGEST);
 
     let (public_values, aux_inputs) = pub_inputs.to_air_inputs();
     let challenger = protocol_challenger(&config);
@@ -201,9 +202,7 @@ fn build_from_proof_bytes(
 
     let (stark, _digest) = StarkProof::from_data(&verifier_instance, &proof, challenger)?;
 
-    let heights = miden_trace_heights(&stark)?;
-
-    build_advice(&config, &stark, heights, pub_inputs, claim_commitment)
+    build_advice(&config, &stark, proof.layout(), pub_inputs, claim_commitment)
 }
 
 /// Deserializes a wincode-encoded Eidos STARK proof, enforcing the total byte limit,
@@ -224,25 +223,11 @@ fn deserialize_proof(
         .map_err(|e| RecursiveVerifierInputsError::ProofDeserialization(e.to_string()))
 }
 
-fn miden_trace_heights(
-    stark: &StarkProof<Challenge, RecursiveLmcs>,
-) -> Result<MidenTraceHeights, RecursiveVerifierInputsError> {
-    let log_heights = stark.log_trace_heights();
-    let Ok(log_heights): Result<[u8; MIDEN_AIR_COUNT], _> = log_heights.try_into() else {
-        return Err(RecursiveVerifierInputsError::InvalidProofShape(
-            "unexpected number of AIR log heights",
-        ));
-    };
-    Ok(MidenTraceHeights {
-        instance_log_heights: log_heights.map(usize::from),
-    })
-}
-
 /// Packs the parsed STARK transcript into the advice-stack stream, Merkle store, and advice map.
 fn build_advice(
     config: &RecursiveConfig,
     stark: &StarkProof<Challenge, RecursiveLmcs>,
-    heights: MidenTraceHeights,
+    layout: ProofLayout,
     pub_inputs: &PublicInputs,
     claim_commitment: Word,
 ) -> Result<RecursiveVerifierInputs, RecursiveVerifierInputsError> {
@@ -260,20 +245,23 @@ fn build_advice(
     // pinned against the MASM verifier by the stark e2e differential tests.
 
     let mut advice_stack = security_parameter_words(config.pcs(), config.grinding())?.to_vec();
+    advice_stack.push(Felt::from_u8(layout.into()));
 
     // Final deferred root, loaded by `public_inputs::stage_boundary_inputs`.
     advice_stack.extend_from_slice(pub_inputs.deferred_root().as_ref());
 
-    if heights.instance_log_heights[3] != AND8_LOOKUP_LOG_HEIGHT {
+    let &[core, chiplets, eidos, and8] = stark.log_trace_heights() else {
+        return Err(RecursiveVerifierInputsError::InvalidProofShape(
+            "unexpected number of AIR log heights",
+        ));
+    };
+    if and8 != AND8_LOOKUP_LOG_HEIGHT {
         return Err(RecursiveVerifierInputsError::InvalidProofShape(
             "unexpected And8Lookup log height",
         ));
     }
-    // The MASM wrapper hardcodes the trusted And8 table height and consumes only the three
-    // execution-dependent heights from advice.
-    for &height in &heights.instance_log_heights[..3] {
-        advice_stack.push(Felt::new_unchecked(height as u64));
-    }
+    // MASM fixes And8's height and derives the commitment order for both layouts.
+    advice_stack.extend([core, chiplets, eidos].map(Felt::from_u8));
 
     append_proof_payload(&mut advice_stack, stark)?;
 
@@ -360,19 +348,30 @@ mod tests {
     fn eidos_preprocessed_commitment_matches_recursive_verifier_constant() {
         let config =
             eidos_config(config::pcs_params(), config::grinding(), config::RELATION_DIGEST);
-        let statement = Statement::<Felt, Challenge, _>::new(
-            MidenMultiAir::new(),
-            vec![(0, vec![Felt::ZERO; miden_air::vm::NUM_PUBLIC_VALUES])],
-            vec![],
-        )
-        .expect("valid Miden statement shape");
-        let commitment: [u64; 4] = Preprocessed::build(&statement, &config)
+        let commitment: [u64; 4] = Preprocessed::build(&MidenMultiAir::new(), &config)
             .expect("And8 declares a preprocessed table")
             .commitment()
             .into();
 
         let fixed = config::EIDOS_PREPROCESSED_COMMITMENT;
         assert_eq!(commitment, fixed);
+    }
+
+    #[test]
+    fn proof_deserialization_rejects_unknown_layouts() {
+        use miden_core::serde::Deserializable;
+
+        let proof =
+            VmProof::read_from_bytes(include_bytes!("../../tests/fixtures/vm_eidos_v1_0.bin"))
+                .unwrap();
+        let mut bytes = proof.proof.bytes().to_vec();
+        for tag in [1, 3, u8::MAX] {
+            bytes[0] = tag;
+            assert!(matches!(
+                deserialize_proof(&bytes),
+                Err(RecursiveVerifierInputsError::ProofDeserialization(_))
+            ));
+        }
     }
 
     #[test]
@@ -435,8 +434,10 @@ mod tests {
     /// Pins the complete packaged advice from a fixed, independently verified VM proof.
     #[test]
     fn packaged_advice_matches_current_fixture() {
-        use miden_core::serde::{Deserializable, Serializable};
-        use miden_crypto::hash::blake::Blake3_256;
+        use miden_core::{
+            crypto::hash::Blake3_256,
+            serde::{Deserializable, Serializable},
+        };
 
         let vm = VmProof::read_from_bytes(include_bytes!("../../tests/fixtures/vm_eidos_v1_0.bin"))
             .expect("valid VM proof fixture encoding");
@@ -475,8 +476,8 @@ mod tests {
         assert_eq!(
             digest,
             [
-                60, 109, 91, 55, 108, 67, 144, 1, 137, 237, 54, 229, 27, 137, 225, 61, 182, 126,
-                26, 14, 239, 184, 104, 250, 185, 224, 236, 47, 108, 23, 126, 246
+                244, 126, 99, 111, 21, 32, 161, 160, 245, 179, 60, 106, 73, 65, 50, 239, 64, 181,
+                54, 105, 247, 187, 94, 75, 225, 169, 150, 146, 76, 96, 29, 55
             ],
         );
     }

@@ -8,7 +8,7 @@ use p3_field::{Algebra, PrimeCharacteristicRing};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 
 use crate::{
-    ProverInstance, VerifierInstance,
+    TraceShape, VerifierInstance,
     air::{
         AirBuilder, BaseAir, ExtensionBuilder, LiftedAir, LiftedAirBuilder, MultiAir,
         ProverStatement, ReductionError, Statement, WindowAccess,
@@ -120,7 +120,7 @@ impl MultiAir<Felt, QuadFelt> for ExternalMultiAir {
         _air_inputs: &[Vec<Felt>],
         aux_inputs: &[Felt],
         aux_values: &[&[QuadFelt]],
-        _log_trace_heights: &[u8],
+        _shape: &TraceShape,
     ) -> Result<Vec<QuadFelt>, ReductionError> {
         let aux = aux_values.first().ok_or("expected aux values for the instance")?;
         let input = *aux_inputs.first().ok_or("missing external input")?;
@@ -132,17 +132,21 @@ impl MultiAir<Felt, QuadFelt> for ExternalMultiAir {
 
 fn external_prover_statement(
     input: Felt,
-    trace: RowMajorMatrix<Felt>,
-    air_inputs: Vec<Felt>,
     aux_inputs: Vec<Felt>,
 ) -> ProverStatement<Felt, QuadFelt, ExternalMultiAir> {
+    // The shorter AIR commits first and has a different auxiliary value. The external
+    // assertion must still receive the taller AIR's value in slot zero.
+    let start = Felt::from_u64(2);
     let statement = Statement::new(
-        ExternalMultiAir { airs: vec![ExternalAir { input }] },
-        vec![(0, air_inputs)],
+        ExternalMultiAir {
+            airs: vec![ExternalAir { input }, ExternalAir { input: input + Felt::ONE }],
+        },
+        vec![(0, vec![start]), (1, vec![start])],
         aux_inputs,
     )
     .expect("statement inputs valid");
-    ProverStatement::new(statement, vec![trace]).expect("trace shape valid")
+    let traces = vec![generate_pow4_trace(start, 16), generate_pow4_trace(start, 8)];
+    ProverStatement::new(statement, traces).expect("trace shape valid")
 }
 
 // ---------------------------------------------------------------------------
@@ -150,19 +154,13 @@ fn external_prover_statement(
 // ---------------------------------------------------------------------------
 
 #[test]
-fn external_assertion_holds() {
+fn external_assertion_holds_in_instance_order() {
     let config = test_config();
-
     let input = Felt::from_u64(42);
-    let start = Felt::from_u64(2);
+    let prover_statement = external_prover_statement(input, vec![input]);
 
-    let trace = generate_pow4_trace(start, 8);
-    let prover_statement = external_prover_statement(input, trace, vec![start], vec![input]);
-
-    let prover_instance =
-        ProverInstance::new(&config, prover_statement, None).expect("no preprocessed columns");
-    let (output, statement) =
-        prover_instance.prove(test_challenger()).expect("proving should succeed");
+    let (output, statement) = crate::prove(&config, prover_statement, None, test_challenger())
+        .expect("proving should succeed");
 
     let verifier_digest = VerifierInstance::new(&config, &statement, None)
         .expect("no preprocessed columns")
@@ -174,22 +172,10 @@ fn external_assertion_holds() {
 #[test]
 fn missing_external_input_fails_proving() {
     let config = test_config();
+    // The prover checks the external assertions before committing the auxiliary trace.
+    let broken = external_prover_statement(Felt::from_u64(42), vec![]);
 
-    let input = Felt::from_u64(42);
-    let start = Felt::from_u64(2);
-
-    let trace = generate_pow4_trace(start, 8);
-
-    // Empty `aux_inputs`: `eval_external` runs out of inputs and surfaces a
-    // ReductionError. The prover mirrors the verifier's external assertion
-    // evaluation after aux values are available, so malformed statements fail
-    // early; this could become a debug assertion if proving needs to skip this
-    // verifier-side sanity check.
-    let broken = external_prover_statement(input, trace, vec![start], vec![]);
-
-    let err = ProverInstance::new(&config, broken, None)
-        .expect("no preprocessed columns")
-        .prove(test_challenger())
+    let err = crate::prove(&config, broken, None, test_challenger())
         .err()
         .expect("missing external input should fail proving");
     assert!(

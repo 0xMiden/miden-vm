@@ -2,8 +2,8 @@
 
 use std::{format, string::String};
 
-use miden_core::{Felt, Word};
-use miden_crypto::hash::eidos::{Eidos, domains::GENERIC_FELT_SEQUENCE};
+use miden_core::{Felt, Word, crypto::hash::Eidos};
+use miden_crypto::hash::eidos::domains::GENERIC_FELT_SEQUENCE;
 use miden_stark::QuotientRecompositionInputs;
 
 use crate::AceError;
@@ -13,8 +13,8 @@ use crate::AceError;
 pub struct MasmConstraintsEvalConfig<'a> {
     /// Command responsible for regenerating the artifact, shown in its header.
     pub generated_by: &'a str,
-    /// Module exporting this relation's `PUBLIC_INPUTS_PTR`, `AUXILIARY_ACE_INPUTS_PTR`, and
-    /// `ACE_CIRCUIT_STREAM_PTR` constants.
+    /// Module exporting this relation's `PUBLIC_INPUTS_PTR`, `AUXILIARY_ACE_INPUTS_PTR`,
+    /// and `ACE_CIRCUIT_STREAM_PTR`.
     pub layout_module: &'a str,
     /// Number of READ variables in the encoded ACE circuit.
     pub num_inputs: usize,
@@ -43,7 +43,8 @@ pub struct MasmConstraintsEvalConfig<'a> {
 /// `id_by_pos` from the last proof position to the first produces every power with one
 /// multiplication between consecutive positions, each written to the slot of the AIR at that
 /// position.
-fn render_fold_coefficient_staging(coefficient_offset: usize, num_airs: usize) -> String {
+fn render_fold_coefficient_staging(config: &MasmConstraintsEvalConfig<'_>) -> String {
+    let num_airs = config.num_airs;
     let mut steps = Vec::with_capacity(num_airs);
     for position in (0..num_airs).rev() {
         let load = if position == 0 {
@@ -64,7 +65,7 @@ fn render_fold_coefficient_staging(coefficient_offset: usize, num_airs: usize) -
     format!(
         "#! Stages AIR k's multi-AIR fold coefficient `beta^(NUM_AIRS - 1 - pos_k)` in its READ slot.\n\
          #!\n\
-         #! The native verifier folds the per-AIR constraint evaluations in height-sorted proof\n\
+         #! The native verifier folds the per-AIR constraint evaluations in commitment\n\
          #! order, so the AIR opened last carries `beta^0` and the one opened first\n\
          #! `beta^(NUM_AIRS - 1)`. Walking `id_by_pos` from the last proof position to the first\n\
          #! produces every power with one multiplication between consecutive positions; each is written\n\
@@ -82,7 +83,7 @@ fn render_fold_coefficient_staging(coefficient_offset: usize, num_airs: usize) -
          {steps}\n    \
          drop drop drop drop drop drop\n\
          end\n",
-        offset = coefficient_offset,
+        offset = config.fold_coefficient_offset,
         steps = steps.join("\n"),
     )
 }
@@ -109,8 +110,6 @@ pub fn render_masm_constraints_eval(
     let stream_init_cv = Eidos::init_chaining_word(GENERIC_FELT_SEQUENCE, stream_felts);
     let circuit_digest = config.circuit_digest;
     let quotient = config.quotient_inputs;
-    let fold_coefficient_proc =
-        render_fold_coefficient_staging(config.fold_coefficient_offset, config.num_airs);
 
     Ok(format!(
         concat!(
@@ -165,14 +164,13 @@ pub fn render_masm_constraints_eval(
             "#! Prepares selector and fold-coefficient inputs, authenticates the ACE circuit, and\n",
             "#! checks that the circuit evaluates to zero.\n",
             "#!\n",
-            "#! Requires bounded AIR heights, a complete height-sorted proof-order map, and the\n",
-            "#! relation's public, lookup-boundary, and OOD values in ACE READ order. The transcript\n",
-            "#! must have stored the OOD point and constraint-composition challenges.\n",
+            "#! Requires bounded original AIR heights, commitment-order IDs, and the relation's public,\n",
+            "#! lookup-boundary, and OOD values in ACE READ order. The transcript must have stored the\n",
+            "#! lifted domain powers and constraint-composition challenges.\n",
             "#!\n",
             "#! Inputs:  [...]\n",
             "#! Outputs: [...]\n",
             "pub proc execute_constraint_evaluation_check()\n",
-            "    push.PROOF_ORDER_IDS_PTR\n",
             "    push.QUOTIENT_SHIFT_RATIO\n",
             "    push.QUOTIENT_FIRST_SHIFT\n",
             "    push.QUOTIENT_FIRST_WEIGHT\n",
@@ -223,7 +221,7 @@ pub fn render_masm_constraints_eval(
         quotient_shift_ratio = quotient.shift_ratio.as_canonical_u64(),
         quotient_first_shift = quotient.first_shift.as_canonical_u64(),
         quotient_first_weight = quotient.first_weight.as_canonical_u64(),
-        fold_coefficient_proc = fold_coefficient_proc,
+        fold_coefficient_proc = render_fold_coefficient_staging(config),
         stream_init_cv_0 = stream_init_cv[0].as_canonical_u64(),
         stream_init_cv_1 = stream_init_cv[1].as_canonical_u64(),
         stream_init_cv_2 = stream_init_cv[2].as_canonical_u64(),
@@ -259,6 +257,15 @@ mod tests {
             },
             circuit_digest: [7, 11, 13, 17].map(Felt::new_unchecked).into(),
         }
+    }
+
+    #[test]
+    fn only_fold_coefficients_use_commitment_order() {
+        let masm = render_masm_constraints_eval(&config()).unwrap();
+        let (setup, folding) = masm.split_once("proc stage_air_fold_coefficients").unwrap();
+        assert!(setup.contains("push.LOG_AIR_TRACE_LENGTHS_PTR"));
+        assert!(!setup.contains("push.PROOF_ORDER_IDS_PTR"));
+        assert!(folding.contains("push.PROOF_ORDER_IDS_PTR"));
     }
 
     /// The single authenticated segment must be a whole number of `adv_pipe` blocks.

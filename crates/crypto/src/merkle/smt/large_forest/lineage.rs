@@ -35,33 +35,19 @@ impl LineageData {
         once(self.latest_root).chain(self.history.roots())
     }
 
-    /// Truncates the information on this tree to the provided `version`, returning `true` if the
-    /// history is empty after truncation, and `false` otherwise.
+    /// Returns the number of historical versions that can be removed while retaining the latest
+    /// tree and the history needed to serve queries from `cutoff` onward.
     ///
-    /// If the latest version in the lineage is older than the specified `version`, this latest
-    /// version is always retained. In other words, the method cannot prune a lineage from the
-    /// forest entirely.
-    pub(super) fn truncate(&mut self, version: VersionId) -> bool {
-        if version >= self.latest_version {
-            // Truncation in the history is defined such that it never removes a version that could
-            // possibly serve as the latest delta for a newer version. This is because it cannot
-            // safely know if a version `v` is between the latest delta `d` and the current version
-            // `c`, as it has no knowledge of the current version.
-            //
-            // Thus, if we have a version `v` such that `d <= v < c`, we need to retain the
-            // reversion delta `d` in the history to correctly service queries for `v`. If, however,
-            // we have `d < c <= v` we need to explicitly remove the last delta as well.
-            //
-            // To that end, we handle the latter case first, by explicitly calling
-            // `History::clear()`.
-            self.history.clear();
-            true
+    /// The latest tree is stored separately from its reversion deltas. If its version is at or
+    /// before the cutoff, all deltas can be removed and the lineage still has its latest root.
+    /// If the cutoff falls between the newest delta and the latest tree, queries at the cutoff
+    /// still need that delta. In that case, as with a gap between historical versions, we keep
+    /// the newest delta at or before the cutoff.
+    pub(super) fn removable_versions(&self, cutoff: VersionId) -> usize {
+        if cutoff >= self.latest_version {
+            self.history.num_versions()
         } else {
-            // The other case is `v < c`, which is handled simply by the truncation mechanism in the
-            // history as we want. In other words, it retains the necessary delta, and so we can
-            // just call it here.
-            self.history.truncate(version);
-            false
+            self.history.removable_prefix(cutoff)
         }
     }
 }

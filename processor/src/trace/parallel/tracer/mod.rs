@@ -1,7 +1,11 @@
 use alloc::sync::Arc;
 
 use miden_air_definitions::vm::{StackCols, SystemCols};
-use miden_core::program::MIN_STACK_DEPTH;
+use miden_core::{
+    Felt, ONE, Word, ZERO,
+    mast::{ExecutableMastForest, MastNode, MastNodeExt, MastNodeId, SparseMastForest},
+    program::MIN_STACK_DEPTH,
+};
 
 use super::{
     super::{
@@ -15,9 +19,8 @@ use super::{
     processor::ReplayProcessor,
 };
 use crate::{
-    Felt, ONE, ProcessorError, Word, ZERO,
-    continuation_stack::{Continuation, ContinuationStack},
-    mast::{ExecutableMastForest, MastNode, MastNodeExt, MastNodeId, SparseMastForest},
+    Continuation, ProcessorError,
+    continuation_stack::ContinuationStack,
     trace::trace_state::{EndBlockFlags, EndBlockStackEntryKind},
     tracer::{OperationHelperRegisters, Tracer},
 };
@@ -416,7 +419,7 @@ impl Tracer for CoreTraceGenerationTracer<'_> {
         op_helper_registers: OperationHelperRegisters,
         current_forest: &Arc<SparseMastForest>,
     ) -> Result<(), ProcessorError> {
-        use Continuation::*;
+        use crate::Continuation::*;
 
         let continuation = self
             .continuation

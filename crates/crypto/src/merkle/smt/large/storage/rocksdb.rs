@@ -871,7 +871,7 @@ impl SmtStorage for RocksDbStorage {
     /// - [`StorageError::BadValueLen`] if a stored count has the wrong length.
     /// - [`StorageError::Backend`] if a RocksDB read or write fails.
     fn apply(&mut self, updates: StorageUpdates) -> StorageResult<()> {
-        use p3_maybe_rayon::prelude::*;
+        use crate::parallel::*;
 
         let mut batch = WriteBatch::default();
 
@@ -1514,7 +1514,7 @@ fn read_subtrees(
     indices: &[NodeIndex],
     options: &ReadOptions,
 ) -> StorageResult<Vec<Option<Subtree>>> {
-    use p3_maybe_rayon::prelude::*;
+    use crate::parallel::*;
 
     let mut depth_buckets: [Vec<(usize, NodeIndex)>; SubtreeColumn::ALL.len()] = Default::default();
 

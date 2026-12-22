@@ -2,7 +2,6 @@ use alloc::vec::Vec;
 use core::mem;
 
 use num::Integer;
-use p3_maybe_rayon::prelude::*;
 
 use super::{
     IN_MEMORY_DEPTH, LargeSmt, LargeSmtError, LargeSmtResult, SMT_DEPTH, SmtStorage,
@@ -19,6 +18,7 @@ use crate::{
         },
         leaf_insert_error, removals_first, sort_removals_first,
     },
+    parallel::*,
 };
 
 // TYPES

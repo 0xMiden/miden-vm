@@ -3,10 +3,11 @@
 use std::{fs, io, path::Path};
 
 use miden_assembly::diagnostics::Report;
-use miden_vm::{
-    CURVE_WORK, ExecutionOptions, HASH_WORK, MSM_WORK, PrecompileLimits, Prover, UINT_WORK,
-    Verifier, processor::ExecutionOptionsError,
-};
+use miden_core::deferred::PrecompileLimits;
+use miden_precompiles::{CURVE_WORK, HASH_WORK, MSM_WORK, UINT_WORK};
+use miden_processor::{ExecutionOptions, ExecutionOptionsError};
+use miden_prover::Prover;
+use miden_verifier::Verifier;
 
 mod schema;
 

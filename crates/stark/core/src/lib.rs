@@ -13,9 +13,9 @@
 //!    [`debug::assert_prover_setup`].
 //!
 //! 2. **Runtime inputs = validated** — [`Statement::new`](air::Statement::new),
-//!    [`ProverStatement::new`](air::ProverStatement::new), internal trace-order reconstruction, and
-//!    domain checks validate caller/proof shape data and return typed [`ProverError`] /
-//!    [`VerifierError`] values.
+//!    [`ProverStatement::new`](air::ProverStatement::new), commitment order derivation, and domain
+//!    checks validate caller/proof shape data and return typed [`ProverError`] / [`VerifierError`]
+//!    values.
 //!
 //! 3. **Proof = untrusted** — Transcript data is verified cryptographically (PCS errors, constraint
 //!    mismatch, etc.).
@@ -24,7 +24,7 @@
 //!
 //! Checked before cryptographic work begins: [`Statement::new`](air::Statement::new) /
 //! [`ProverStatement::new`](air::ProverStatement::new) for caller inputs and prover trace shape,
-//! internal trace-order reconstruction for proof/caller heights, and domain checks for
+//! validation of original trace heights, and domain checks for
 //! `log_quotient_degree(air) ≤ log_blowup`:
 //!
 //! - **Shape well-formedness** — ≤ 256 instances, with the maximum LDE order `log_trace_height +
@@ -85,21 +85,21 @@ pub mod prover;
 pub mod recursive;
 pub mod security;
 mod selectors;
+mod shape;
 pub mod transcript;
 pub(crate) mod util;
 pub mod verifier;
 
 pub use config::{GenericStarkConfig, StarkConfig};
 pub use debug::check_constraints;
-// `domain` and `order` are internal modules. Their error types surface through the public
-// `ProverError` / `VerifierError`, and quotient-degree derivation is part of the relation
-// configuration contract, so these items need public paths of their own.
+// Public types and helpers from the internal domain and ordering modules.
 pub use domain::{
     DomainError, QuotientRecompositionInputs, log_quotient_degree, quotient_recomposition_inputs,
 };
-pub use order::ShapeError;
+pub use order::{ShapeError, TraceShape};
+pub use pcs::ProofMode;
 pub use preprocessed::{Preprocessed, PreprocessedValidationError};
-pub use prover::{ProverError, ProverInstance};
+pub use prover::{ProverError, prove, prove_zk};
 pub use verifier::{VerifierError, VerifierInstance};
 
 // ============================================================================

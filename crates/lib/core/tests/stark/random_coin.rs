@@ -22,6 +22,7 @@ use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use rstest::rstest;
 
+use super::vm_security_header;
 use crate::helpers::{
     masm_push_word, masm_store_felts, read_memory_felt, read_memory_word, stark_constant,
 };
@@ -488,7 +489,8 @@ fn ood_rejection_matches_rust_and_preserves_the_transcript(#[case] log_height: u
                 {lookahead}",
             ),
         );
-        let test = build_test!(&source, &caller);
+        let advice = vm_security_header(config::pcs_params(), 0);
+        let test = build_test!(&source, &caller, &advice);
         let (output, _) = test.execute_for_output().unwrap_or_else(|err| {
             panic!("{case} at height 2^{log_height}: OOD sampling failed: {err}")
         });
@@ -535,15 +537,17 @@ fn ood_point_matches_the_rust_sampler_at_every_supported_height() {
         };
         let source = format!(
             "{RANDOM_COIN_IMPORTS}
-            use {{LOG_TRACE_LENGTH_PTR}} from miden::core::stark::constants
+            use {{LOG_TRACE_LENGTH_PTR, TRACE_DOMAIN_GENERATOR_PTR}} from miden::core::stark::constants
             begin
                 {store}
                 push.{log_height} mem_store.LOG_TRACE_LENGTH_PTR
+                push.{generator} mem_store.TRACE_DOMAIN_GENERATOR_PTR
                 exec.random_coin::generate_z_zN
                 {lookahead}
             end
             ",
             store = store_random_coin(&state, 4 - output_len),
+            generator = Felt::two_adic_generator(log_height as usize),
         );
         let (output, _) = build_test!(&source, &[])
             .execute_for_output()
@@ -576,6 +580,16 @@ fn ood_point_matches_the_rust_sampler_at_every_supported_height() {
         }
         let z_n = z.exp_power_of_2(log_height as usize);
 
+        // Every cached power comes from the accepted challenge and the original subgroup.
+        let powers = stark_constant("DOMAIN_POWERS_PTR");
+        for h in 0..=log_height {
+            let point = z.exp_power_of_2((log_height - h) as usize);
+            let generator_inv = Felt::two_adic_generator(h as usize).inverse();
+            let word = read_memory_word(&output, powers + 4 * u32::from(h));
+            assert_eq!(QuadFelt::new([word[0], word[1]]), point);
+            assert_eq!(word[2], generator_inv);
+        }
+
         let ood_point = stark_constant("OOD_POINT_PTR");
         let expected: Vec<Felt> =
             [z_n.as_basis_coefficients_slice(), z.as_basis_coefficients_slice()].concat();
@@ -599,22 +613,18 @@ fn init_seed_source(
     imports: &str,
     extra: &str,
 ) -> String {
-    let params = config::pcs_params();
-    let grinding = config::grinding();
-    let pcs = grinding.pcs();
     format!(
         "
+        use miden::core::sys::vm
         use miden::core::stark::random_coin
+        use miden::core::stark::utils
         {imports}
         use {{
-            DEEP_POW_BITS_PTR, FOLDING_POW_BITS_PTR, LOG_TRACE_LENGTH_PTR, NUM_QUERIES_PTR,
-            QUERY_POW_BITS_PTR, RELATION_DIGEST_PTR, PREPROCESSED_TRACE_COM_PTR
+            LOG_TRACE_LENGTH_PTR, RELATION_DIGEST_PTR, PREPROCESSED_TRACE_COM_PTR
         }} from miden::core::stark::constants
         begin
-            push.{num_queries} mem_store.NUM_QUERIES_PTR
-            push.{query_pow_bits} mem_store.QUERY_POW_BITS_PTR
-            push.{deep_pow_bits} mem_store.DEEP_POW_BITS_PTR
-            push.{folding_pow_bits} mem_store.FOLDING_POW_BITS_PTR
+            exec.utils::load_security_params
+            exec.vm::load_proof_layout
             {digest} mem_storew_le.RELATION_DIGEST_PTR dropw
             push.{log_height} mem_store.LOG_TRACE_LENGTH_PTR
             padw mem_storew_le.PREPROCESSED_TRACE_COM_PTR dropw
@@ -622,17 +632,18 @@ fn init_seed_source(
             {extra}
         end
         ",
-        num_queries = params.num_queries(),
-        query_pow_bits = pcs.query(),
-        deep_pow_bits = pcs.deep(),
-        folding_pow_bits = pcs.folding().uniform_bits().expect("uniform FRI grinding"),
         digest = masm_push_word(&Word::from(*relation_digest)),
     )
 }
 
 /// The first sampled word binds the relation, PCS parameters, and preprocessed commitment.
-#[test]
-fn init_seed_matches_the_rust_transcript_seeding() {
+#[rstest]
+#[case::ordinary(0, config::pcs_params())]
+#[case::blinded(2, config::zk_pcs_params())]
+fn init_seed_matches_the_rust_transcript_seeding(
+    #[case] layout: u64,
+    #[case] params: miden_stark::pcs::PcsParams,
+) {
     let mut rng = ChaCha20Rng::seed_from_u64(2355);
     let relation_digest = random_word(&mut rng);
     let draws = (0..4)
@@ -640,10 +651,35 @@ fn init_seed_matches_the_rust_transcript_seeding() {
         .collect::<Vec<_>>()
         .join("\n");
     let source = init_seed_source(&relation_digest, 10, "", &draws);
-    let (output, _) =
-        build_test!(&source, &[]).execute_for_output().expect("init_seed must execute");
+    let advice = vm_security_header(params, layout);
+    let (output, _) = build_test!(&source, &[], &advice)
+        .execute_for_output()
+        .expect("init_seed must execute");
 
-    let config = eidos_config(config::pcs_params(), config::grinding(), relation_digest);
+    // Both modes share the uniform header. Only blinded proofs absorb the suffix word.
+    let mut expected = [0; 16];
+    expected[..4].copy_from_slice(&advice[..4]);
+    expected[4..8].copy_from_slice(&[3, 7, 4, 0]);
+    if layout == 2 {
+        expected[12..14].copy_from_slice(&[16, 4]);
+    }
+    let (extra, width) = match params.mode() {
+        miden_stark::ProofMode::Clear => (0, 0),
+        miden_stark::ProofMode::Blinded { extra_final_coefficients, salt_width } => {
+            (extra_final_coefficients.get(), salt_width)
+        },
+    };
+    assert_eq!([u64::from(extra), u64::from(width)], expected[12..14]);
+    let base = stark_constant("PROOF_PARAMETERS_PTR");
+    for (i, value) in expected.into_iter().enumerate() {
+        assert_eq!(
+            read_memory_felt(&output, base + i as u32).as_canonical_u64(),
+            value,
+            "proof parameter at offset {i}"
+        );
+    }
+
+    let config = eidos_config(params, config::grinding(), relation_digest);
     let mut challenger = miden_stark::config::protocol_challenger(&config);
     for _ in 0..4 {
         challenger.observe(Felt::ZERO);
@@ -657,10 +693,15 @@ fn init_seed_matches_the_rust_transcript_seeding() {
     }
 }
 
-#[test]
-fn domain_and_fri_parameters_match_rust_at_every_supported_height() {
-    let params = config::pcs_params();
+#[rstest]
+#[case::ordinary(0, config::pcs_params())]
+#[case::blinded(2, config::zk_pcs_params())]
+fn domain_and_fri_parameters_match_rust_at_every_supported_height(
+    #[case] layout: u64,
+    #[case] params: miden_stark::pcs::PcsParams,
+) {
     let relation_digest = [Felt::ZERO; 4];
+    let advice = vm_security_header(params, layout);
     for log_height in supported_log_heights() {
         let source = init_seed_source(
             &relation_digest,
@@ -668,9 +709,10 @@ fn domain_and_fri_parameters_match_rust_at_every_supported_height() {
             "use miden::core::pcs::fri::helper",
             "exec.helper::generate_fri_parameters",
         );
-        let (output, _) = build_test!(&source, &[]).execute_for_output().unwrap_or_else(|err| {
-            panic!("height 2^{log_height}: parameter derivation failed: {err}")
-        });
+        let (output, _) =
+            build_test!(&source, &[], &advice).execute_for_output().unwrap_or_else(|err| {
+                panic!("height 2^{log_height}: parameter derivation failed: {err}")
+            });
         let read = |name: &str| read_memory_felt(&output, stark_constant(name));
 
         let domain = canonical_domain::<Felt>(log_height, params.log_blowup());

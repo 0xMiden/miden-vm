@@ -49,7 +49,7 @@ pub use crate::{
         deep::interpolate::PointQuotients, fri::fold::FriFold, params::PcsParams,
         prover::open_with_channel,
     },
-    prover::quotient::commit_quotient,
+    prover::quotient::quotient_chunk_lde_from_coefficients,
 };
 
 // =============================================================================
@@ -66,6 +66,22 @@ pub use crate::{
 pub fn canonical_domain<F: TwoAdicField>(log_trace_height: u8, log_blowup: u8) -> LiftedDomain<F> {
     LiftedDomain::try_canonical(log_trace_height, log_blowup)
         .expect("canonical domain parameters out of range")
+}
+
+/// Derive the native blinded proof order for recursive verifier fixtures without building a trace.
+pub fn blinded_commitment_order<F, EF, A>(
+    config: &impl crate::StarkConfig<F, EF>,
+    airs: &[A],
+    log_heights: Vec<u8>,
+) -> Result<Vec<u8>, crate::ShapeError>
+where
+    F: TwoAdicField,
+    EF: ExtensionField<F>,
+    A: crate::air::LiftedAir<F, EF>,
+{
+    let heights = crate::TraceShape::from_log_heights::<F, EF, A>(airs, log_heights)?;
+    let shape = crate::shape::ProofShape::new(config, airs, heights, true)?;
+    Ok(shape.commitment_order.instance_indices().to_vec())
 }
 
 /// Number of FRI folding rounds the verifier expects for a codeword on `domain` under `params`.

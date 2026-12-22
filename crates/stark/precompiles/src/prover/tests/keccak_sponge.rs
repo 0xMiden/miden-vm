@@ -10,9 +10,9 @@ use std::{borrow::Cow, vec, vec::Vec};
 
 use miden_core::{
     Felt,
+    crypto::hash::Keccak256,
     field::{Algebra, PrimeCharacteristicRing, QuadFelt},
 };
-use miden_crypto::hash::keccak::Keccak256;
 use miden_stark::{
     air::{BaseAir, ConstraintDegrees, LiftedAir},
     lookup::debug::{ValidateLayout, ValidateLookupAir},
@@ -61,69 +61,35 @@ fn check_invocation(_seed: u64, inv: Invocation) {
 }
 
 #[test]
-fn keccak_sponge_msg_encodes_with_keccak_sponge_bus_prefix() {
-    // Use a small fixed (α, β) so we can hand-compute the expected
-    // encoding.
+fn sponge_request_encoding_binds_the_bus_and_fields_in_order() {
     let alpha = QuadFelt::from_u64(11);
     let beta = QuadFelt::from_u64(13);
     let challenges = Challenges::<QuadFelt>::new(alpha, beta, MAX_MESSAGE_WIDTH, NUM_BUS_IDS);
-
-    let sponge_seq_id = Felt::from(42u32);
-    let chunk_ptr = Felt::from(12u32);
-    let len_bytes = Felt::from(200u32);
-    let msg = KeccakSpongeMsg { sponge_seq_id, chunk_ptr, len_bytes };
-
-    let enc = msg.encode(&challenges);
-
-    // Expected encoding: bus_prefix[KeccakSponge] + β⁰·sponge_seq_id +
-    // β¹·chunk_ptr + β²·len_bytes (the `Challenges::encode` layout,
-    // with the KeccakSponge bus prefix as the additive base).
-    let bus_prefix = alpha
+    let prefix = alpha
         + beta.exp_u64(MAX_MESSAGE_WIDTH as u64)
             * QuadFelt::from_u64((BusId::KeccakSponge as u64) + 1);
-    let expected = bus_prefix
-        + QuadFelt::from(sponge_seq_id)
-        + beta * QuadFelt::from(chunk_ptr)
-        + beta * beta * QuadFelt::from(len_bytes);
 
-    assert_eq!(enc, expected);
-}
-
-#[test]
-fn keccak_sponge_msg_encoding_is_bus_distinct_from_memory64() {
-    // The same (sponge_seq_id, chunk_ptr, len_bytes) payload encoded
-    // as a KeccakSpongeMsg must differ from the same numeric payload
-    // encoded under any other bus prefix (Memory64 here as a
-    // sanity check), so the two buses can never coincide in the
-    // running sum.
-
-    let alpha = QuadFelt::from_u64(7);
-    let beta = QuadFelt::from_u64(5);
-    let challenges = Challenges::<QuadFelt>::new(alpha, beta, MAX_MESSAGE_WIDTH, NUM_BUS_IDS);
-
-    let payload = [Felt::from(42u32), Felt::from(12u32), Felt::from(200u32)];
-
-    let enc_sponge = KeccakSpongeMsg::<Felt> {
-        sponge_seq_id: payload[0],
-        chunk_ptr: payload[1],
-        len_bytes: payload[2],
+    // Keccak-256 has no output segment. Distinct nonzero SHAKE256 fields expose transpositions.
+    for payload in [[42, 12, 200, 0, 0, 0, 0], [42, 12, 200, 1, 19, 272, 28]] {
+        let payload = payload.map(Felt::from_u32);
+        let msg = KeccakSpongeMsg {
+            sponge_seq_id: payload[0],
+            chunk_ptr: payload[1],
+            len_bytes: payload[2],
+            is_shake: payload[3],
+            output_chunk_ptr: payload[4],
+            output_len: payload[5],
+            output_end: payload[6],
+        };
+        let expected = payload.iter().rev().fold(QuadFelt::ZERO, |acc, &field| acc * beta + field);
+        let encoded = msg.encode(&challenges);
+        assert_eq!(encoded, prefix + expected);
+        assert_ne!(encoded, challenges.encode(BusId::Memory64 as usize, payload));
     }
-    .encode(&challenges);
-
-    let enc_memory = challenges.encode(BusId::Memory64 as usize, payload);
-
-    assert_ne!(enc_sponge, enc_memory);
 }
 
 #[test]
 fn main_column_layout_matches_sponge_band() {
-    // The 40 main witness columns are partitioned into these half-open ranges:
-    // - Structural (5): sponge_seq_id through chunk_ptr, 0..5.
-    // - Padding state (9): flags, offset bits and their product, and suffix limbs, 5..14.
-    // - Squeeze value (2): state_out as u32 lo/hi, 14..16.
-    // - Byte lanes (24): chunk, state_prev, state_new, each eight little-endian bytes, 16..40.
-    //
-    // Pin these boundaries so a layout change cannot silently shift a neighboring group.
     assert_eq!(COL_SPONGE_SEQ_ID, 0);
     assert_eq!(COL_CHUNK_PTR, 4);
     assert_eq!(COL_IS_PAD_BLOCK, 7);
@@ -136,9 +102,7 @@ fn main_column_layout_matches_sponge_band() {
     assert_eq!(CHUNK_BYTES_RANGE, 16..24);
     assert_eq!(STATE_PREV_BYTES_RANGE, 24..32);
     assert_eq!(STATE_NEW_BYTES_RANGE, 32..40);
-    // Total matches the spec.
-    assert_eq!(NUM_MAIN_COLS, 40);
-    // `BaseAir::width()` agrees.
+    assert_eq!(NUM_MAIN_COLS, 46);
     assert_eq!(<KeccakSpongeAir as BaseAir<Felt>>::width(&KeccakSpongeAir), NUM_MAIN_COLS);
 }
 

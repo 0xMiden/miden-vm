@@ -7,6 +7,7 @@ use super::{
 };
 use crate::support::security::{
     LOG_HEIGHT_MAX, MVM_LOG_HEIGHT_MIN, NUM_QUERIES_MAX, POW_BITS_MAX, PVM_LOG_HEIGHT_MIN,
+    packed_height,
 };
 
 #[test]
@@ -274,11 +275,20 @@ fn vm_security_descriptor(
 /// The MVM constructor supplies the shared PCS, field, and commitment settings. Every value carried
 /// by the descriptor is then replaced with the synthetic test value.
 fn native_level(descriptor: &SecurityDescriptor) -> u64 {
+    native_level_for_layout(descriptor, false)
+}
+
+fn native_level_for_layout(descriptor: &SecurityDescriptor, blinded: bool) -> u64 {
     use miden_air::vm::config;
     use miden_vm_stark::security;
 
+    let pcs = if blinded {
+        config::zk_pcs_params()
+    } else {
+        config::pcs_params()
+    };
     let mut params = security::proof_security_parameters(
-        &config::pcs_params(),
+        &pcs,
         &config::grinding(),
         descriptor.log_max_height as u32,
         0,
@@ -304,16 +314,94 @@ fn native_level(descriptor: &SecurityDescriptor) -> u64 {
 }
 
 fn run_estimator(descriptor: SecurityDescriptor) -> Result<u64, miden_processor::ExecutionError> {
+    run_estimator_for_layout(descriptor, 0)
+}
+
+fn run_estimator_for_layout(
+    descriptor: SecurityDescriptor,
+    layout: u64,
+) -> Result<u64, miden_processor::ExecutionError> {
     let source = "
         use miden::core::stark::security
-
         begin
             exec.security::compute_conjectured_security_level
         end
-        ";
-    build_test!(source, &descriptor.into_stack())
+    ";
+    let mut fields = descriptor.into_stack();
+    fields[7] = packed_height(descriptor.log_max_height, layout);
+    build_test!(source, &fields)
         .execute_for_output()
         .map(|(output, _)| output.stack.get_num_elements(1)[0].as_canonical_u64())
+}
+
+#[test]
+fn blinded_layout_accounts_for_rate_and_deep_mask() {
+    for log_max_height in [16, 17, 28] {
+        let base = SecurityDescriptor {
+            log_max_height,
+            ..minimal_synthetic_shape()
+        };
+        for descriptor in [
+            // Query binds with both FRI rates and the minimum raw DEEP count of one.
+            SecurityDescriptor {
+                num_queries: 7,
+                query_pow_bits: 0,
+                ..base
+            },
+            // The mask takes the DEEP count from a power of two to the next rounding interval.
+            SecurityDescriptor {
+                num_deep_terms: 256,
+                deep_pow_bits: 0,
+                ..base
+            },
+            // The raw limit still allows a blinded mask as the 8193rd term.
+            SecurityDescriptor {
+                num_deep_terms: 8192,
+                deep_pow_bits: 0,
+                ..base
+            },
+        ] {
+            let ordinary = run_estimator_for_layout(descriptor, 0).unwrap();
+            let blinded = run_estimator_for_layout(descriptor, 2).unwrap();
+            assert_eq!(ordinary, native_level_for_layout(&descriptor, false));
+            assert_eq!(blinded, native_level_for_layout(&descriptor, true));
+            assert!(blinded < ordinary);
+        }
+    }
+}
+
+#[test]
+fn estimators_check_packed_height_and_raw_deep_terms() {
+    for bound in ["conjectured", "proven"] {
+        let source = format!(
+            "begin exec.::miden::core::stark::security::compute_{bound}_security_level end"
+        );
+        let mut fields = vm_security_descriptor(29, 17, 12, 4, 16, 0);
+        // Dividing the packed value by 256 must leave exactly 0 or 2 in the quotient.
+        for (packed, message) in [
+            (16 + (1 << 8), "unsupported security descriptor layout"),
+            (16 + (2 << 8) + (1 << 16), "unsupported security descriptor layout"),
+            (29 + (2 << 8), "blinded log trace height exceeds the estimator envelope"),
+        ] {
+            fields[7] = packed;
+            expect_assert_error_code_from_msg!(build_test!(source.as_str(), &fields), message);
+        }
+        fields[7] = 16 + (1 << 32);
+        assert!(build_test!(source.as_str(), &fields).execute_for_output().is_err());
+
+        // Check the raw count before adding the mask term in the blinded layout.
+        for layout in [0, 2] {
+            fields[7] = packed_height(16, layout);
+            for (count, message) in [
+                (0, "num_deep_terms must be positive"),
+                (8193, "num_deep_terms exceeds the estimator envelope"),
+            ] {
+                fields[3] = count;
+                let test = build_test!(source.as_str(), &fields);
+                expect_assert_error_code_from_msg!(test, message);
+            }
+        }
+    }
 }
 
 /// Exercises each branch used to compute the query and lookup terms.
@@ -563,8 +651,6 @@ fn estimator_envelope_violations_trap() {
                 ..baseline
             },
         ),
-        ("zero DEEP terms", SecurityDescriptor { num_deep_terms: 0, ..baseline }),
-        ("DEEP terms ceiling", SecurityDescriptor { num_deep_terms: 8193, ..baseline }),
         (
             "boundary terms",
             SecurityDescriptor {
@@ -996,8 +1082,6 @@ fn proven_security_estimator_rejects_invalid_descriptors() {
         (1, 0),
         (1, 8193),
         (2, 10),
-        (3, 0),
-        (3, 8193),
         (4, 65535),
         (5, 4097),
         (6, 65537),
@@ -1032,14 +1116,18 @@ fn proven_security_estimator_cycles_and_caller_state() {
     use miden_processor::ContextId;
 
     let caller_values = [91001, 91002, 91003, 91004];
-    for (queries, query_pow, deep_pow, folding_pow, height) in [
-        (27, 17, 12, 4, 20),
-        (150, 31, 0, 0, 29),
-        (27, 17, 12, 4, 6),
-        (150, 31, 31, 31, 29),
+    for (layout, queries, query_pow, deep_pow, folding_pow, height) in [
+        (0, 27, 17, 12, 4, 20),
+        (0, 150, 31, 0, 0, 29),
+        (0, 27, 17, 12, 4, 6),
+        (0, 150, 31, 31, 31, 29),
+        (2, 29, 17, 12, 4, 16),
+        (2, 29, 17, 12, 4, 6),
+        (2, 150, 31, 0, 0, 28),
     ] {
         let mut inputs =
             vm_security_descriptor(queries, query_pow, deep_pow, folding_pow, height, 255).to_vec();
+        inputs[7] = packed_height(inputs[7], layout);
         inputs.extend(caller_values);
         for estimator in ["compute_conjectured_security_level", "compute_proven_security_level"] {
             let source = format!(
@@ -1068,11 +1156,11 @@ fn proven_security_estimator_cycles_and_caller_state() {
             };
             assert_eq!(read(1024), 123456);
             let cycles = read(1) - read(0);
-            // Includes clock overhead. These descriptors take the UDR or M-endpoint shortcut;
-            // the proven matrix bounds the full search.
-            assert!(cycles < 1_600, "{estimator} consumed {cycles} cycles");
+            // Includes clock overhead. These descriptors take the UDR or M-endpoint shortcut.
+            // The proven matrix bounds the full search.
+            assert!(cycles < 1_600, "{estimator} consumed {cycles} cycles, layout {layout}");
             println!(
-                "{estimator}: h={height}, queries={queries}, pow=({query_pow},{deep_pow},{folding_pow}), level={}, cycles={cycles}",
+                "{estimator}: layout={layout}, h={height}, queries={queries}, pow=({query_pow},{deep_pow},{folding_pow}), level={}, cycles={cycles}",
                 actual[0]
             );
         }
@@ -1082,6 +1170,21 @@ fn proven_security_estimator_cycles_and_caller_state() {
 /// Hardcoded MASM coefficients must be revisited when either recursive protocol changes.
 #[test]
 fn proven_estimator_protocol_assumptions_match_both_verifiers() {
+    use core::num::NonZeroU32;
+
+    use miden_stark::ProofMode;
+
+    let blinded = miden_air::vm::config::zk_pcs_params();
+    assert_eq!(
+        blinded.mode(),
+        ProofMode::Blinded {
+            extra_final_coefficients: NonZeroU32::new(16).unwrap(),
+            salt_width: 4,
+        }
+    );
+    for log_height in 6..=28 {
+        assert_eq!(blinded.coefficient_bound(log_height), Some(9 << (log_height - 3)));
+    }
     let vm = miden_vm_stark::security::proof_security_parameters(
         &miden_air::vm::config::pcs_params(),
         &miden_air::vm::config::grinding(),

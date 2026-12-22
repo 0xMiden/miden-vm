@@ -4,8 +4,12 @@
 
 #### Features
 
+- Added ML-DSA signing and verification for message words ([#4330](https://github.com/0xMiden/miden-vm/pull/4330)).
+- [BREAKING] Added SHAKE256 settlement to the precompile prover. The PVM verifier root changed ([#4335](https://github.com/0xMiden/miden-vm/pull/4335)).
+- [BREAKING] Added `Prover::prove_zk` for native VM executions with Eidos, Keccak or Blake3 and a caller-supplied cryptographic RNG. Deferred precompile witnesses remain public. Ordinary and blinded STARK proofs now encode a layout tag, original log heights and transcript. The verifier derives commitment order and capacity. Use `VerifierInstance::verify_with_log_capacity` in place of `StarkProofData::log_capacity` ([#4296](https://github.com/0xMiden/miden-vm/pull/4296)).
 - Added `RocksDbStorage::recompute_counts` to repair stored leaf and entry counts ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
 - Restored `ProgramExecutor` for custom execution engines. Implement `prepare` to consume a configured `Processor` and `run` to execute it with a host. `FastProcessor` provides the default implementation ([#4316](https://github.com/0xMiden/miden-vm/pull/4316)).
+- Added `LargeSmtForest::truncate_and_count` to return the number of historical roots removed during pruning without a separate forest scan ([#4351](https://github.com/0xMiden/miden-vm/pull/4351)).
 
 #### Changes
 
@@ -14,9 +18,15 @@
 - [BREAKING] `miden-vm prove` now writes a deferred proof when the program uses precompiles. Its raw witness can disclose inputs from private advice. Use `prove-complete` to generate a fully STARK-backed proof. `verify` accepts either proof type, `verify-complete` requires a complete proof, and `verify-partial` requires a deferred proof and validates its witness. See [Complete and deferred proofs](docs/src/usage.md#complete-and-deferred-proofs) ([#4272](https://github.com/0xMiden/miden-vm/pull/4272)).
 - [BREAKING] Configure `miden-vm` with `miden-vm.toml`, `--config PATH` and repeatable `--set KEY=VALUE`. Execution and proving limits, display settings and bundle release mode replace their dedicated flags. The CLI now uses Eidos for proving by default. Set `proving.hasher = "blake3-256"` to keep the former hash selection. See the [migration table](docs/src/usage.md#migrating-command-lines) ([#4272](https://github.com/0xMiden/miden-vm/pull/4272)).
 - [BREAKING] `DapExecutor::new` now returns `Result<Self, ExecutionError>` and initializes the VM before a debugger client attaches ([#4316](https://github.com/0xMiden/miden-vm/pull/4316)).
+- Normalized internal imports while preserving public re-export paths ([#4228](https://github.com/0xMiden/miden-vm/pull/4228)).
+- [BREAKING] Keyed `MastForest::merge` and `SparseMastForest::merge` strictly on MAST digest, collapsing nodes that differ only by runtime error codes to the first node traversed. Removed `MastForestContributor::fingerprint_for_node` and `MastForestError::ConflictingNodeDigestOnMerge`. `SparseMastForest::to_mast_forest_with_externals` now coalesces only external and digest-only entries against full local procedure bodies ([#4331](https://github.com/0xMiden/miden-vm/pull/4331)).
+- Improved `LargeSmtForest` reader creation by sharing historical deltas across snapshots and copying them only when a writer changes them ([#4353](https://github.com/0xMiden/miden-vm/pull/4353)).
+- Improved `LargeSmtForest` reader creation and sparse updates by sharing forest records and RocksDB metadata in copy-on-write lineage shards ([#4352](https://github.com/0xMiden/miden-vm/pull/4352)).
 
 #### Fixes
 
+- Updated the documentation preview to use `parse5` 8.1.1 to address [GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84).
+- Fixed debugger `Event` ordering to compare by event ID, the same key `Eq` and `Hash` use. A named event and its unknown form no longer sort on opposite sides of a third event ([#4342](https://github.com/0xMiden/miden-vm/pull/4342)).
 - [BREAKING] At some trace heights, the last full FRI fold enforced a weaker degree bound than the trace required. Proving, verification, and proof parsing now reject those heights with `FoldingExceedsDegree`, replacing the constructor's `FinalDegreeUnreachable` check. Both deployed presets satisfy `PcsParams::supports_every_trace_height` ([#4278](https://github.com/0xMiden/miden-vm/pull/4278)).
 - Fixed `Forest::with_height` panicking with a misleading size message for heights its docs called valid. The bound now matches `Forest::MAX_LEAVES`: heights above 31 on 64-bit targets (30 on 32-bit) panic with a message naming the height bound ([#4262](https://github.com/0xMiden/miden-vm/pull/4262)).
 - Fixed RocksDB leaf and entry counts for partial bulk writes, leaf removals, single-key edits involving stored zero values, and incremental batches. Storage writes treat a leaf with no entries as a removal. `RocksDbStorage::apply` rejects count underflow and overflow before writing ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).

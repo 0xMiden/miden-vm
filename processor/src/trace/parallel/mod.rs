@@ -3,7 +3,8 @@ use core::borrow::{Borrow, BorrowMut};
 
 use itertools::Itertools;
 use miden_air_definitions::vm::{
-    AIRS, CoreCols, Felt, MIDEN_AIR_COUNT, MidenAir, StackCols, SystemCols,
+    AIRS, ChipletsLengths, CoreCols, MIDEN_AIR_COUNT, MidenAir, StackCols, SystemCols,
+    TraceLenSummary, VmTrace,
     trace::{
         DECODER_TRACE_WIDTH, MIN_TRACE_LEN, MainTrace, RowIndex, STACK_TRACE_WIDTH,
         SYS_TRACE_WIDTH,
@@ -12,7 +13,7 @@ use miden_air_definitions::vm::{
     },
 };
 use miden_core::{
-    ONE, Word, ZERO,
+    Felt, ONE, Word, ZERO,
     field::{PrimeCharacteristicRing, batch_inversion_allow_zeros},
     mast::{ExecutableMastForest, MastForestId, MastNode, SparseMastForest},
     operations::opcodes,
@@ -32,10 +33,10 @@ use super::{
     },
 };
 use crate::{
-    ContextId,
-    continuation_stack::{Continuation, ContinuationStack},
+    ContextId, Continuation, VmWitness,
+    continuation_stack::ContinuationStack,
     trace::{
-        ChipletsLengths, TraceGenerationError, TraceLenSummary, VmTrace, VmTraceBudget, VmWitness,
+        TraceGenerationError, VmTraceBudget,
         chiplets::{Ace, AeadStream, Bitwise, Hasher, KernelRom, Memory},
         parallel::{processor::ReplayProcessor, tracer::CoreTraceGenerationTracer},
         range::RangeChecker,
@@ -196,12 +197,9 @@ impl VmWitness {
         let heights: [usize; MIDEN_AIR_COUNT] =
             [core_height, chiplets_height, eidos_compression_height, byte_pair_lookup_rows];
         validate_heights_within_max_trace_len(&heights)?;
-        let estimated_bytes = budget.prover_peak_bytes(&heights).ok_or(
-            TraceGenerationError::ProverMemoryExceeded {
-                estimated_bytes: u64::MAX,
-                budget_bytes: max_prover_memory_bytes,
-            },
-        )?;
+        let estimated_bytes = budget
+            .prover_peak_bytes(&heights)
+            .ok_or(TraceGenerationError::ProverMemoryEstimateOverflow)?;
         if estimated_bytes > max_prover_memory_bytes {
             return Err(TraceGenerationError::ProverMemoryExceeded {
                 estimated_bytes,

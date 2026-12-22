@@ -49,6 +49,19 @@ The lockfile uses `http-cache-semantics` 4.3.0 to address
 [GHSA-ch52-4w7c-c8xp](https://github.com/advisories/GHSA-ch52-4w7c-c8xp).
 The audit no longer accepts an exception for that advisory.
 
+The lockfile pins `css-what` to 8.1.0 through an override to address
+[GHSA-4x64-245j-54h4](https://github.com/advisories/GHSA-4x64-245j-54h4),
+[GHSA-2xp8-p559-r942](https://github.com/advisories/GHSA-2xp8-p559-r942), and
+[GHSA-9j36-46c5-8qff](https://github.com/advisories/GHSA-9j36-46c5-8qff).
+`css-select`, `cheerio-select`, and `svgo` still request the 6.x line, so the
+patched major version needs the override. The release is ESM-only, and Node 22
+loads it through `require()`. The docs build and local search work with it.
+
+The preview overrides `parse5` to require 8.1.1 or newer in the 8.x line for
+[GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84).
+Cheerio and the HTML utilities used by the Markdown build still request 7.x.
+Remove the override once all consumers resolve to a patched version on their own.
+
 `scripts/audit.mjs` checks the advisory ID and every affected locked version.
 It also accepts findings inherited solely from reviewed advisories, prints the
 full npm report, and fails when an exception expires or a patched release is

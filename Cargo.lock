@@ -643,6 +643,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
 dependencies = [
  "hybrid-array",
+ "zeroize",
 ]
 
 [[package]]
@@ -794,9 +795,9 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "chacha20"
-version = "0.10.1"
+version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d524456ba66e72eb8b115ff89e01e497f8e6d11d78b70b1aa13c0fbd97540a81"
+checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
 dependencies = [
  "cfg-if",
  "cipher",
@@ -943,9 +944,9 @@ dependencies = [
 
 [[package]]
 name = "codspeed"
-version = "6.0.0"
+version = "6.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e7c21807b937b8e535f2745cd83c525fc250524021cd662b9ba4d3e399bb504"
+checksum = "b4a421b41e765c0882236030e4431c948bb77f95e7b1c3252a95e03ac996f94e"
 dependencies = [
  "anyhow",
  "cc",
@@ -960,9 +961,9 @@ dependencies = [
 
 [[package]]
 name = "codspeed-criterion-compat"
-version = "6.0.0"
+version = "6.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8a14939cf9e46182bdfbf6de618a8a110361c15a27eccff8f5ad4380249e9c14"
+checksum = "13cb33de1bd72ed48368e2ee28359bf1899bfbb6f3d092ec1bc64906c956e68c"
 dependencies = [
  "clap",
  "codspeed",
@@ -973,9 +974,9 @@ dependencies = [
 
 [[package]]
 name = "codspeed-criterion-compat-walltime"
-version = "6.0.0"
+version = "6.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "af785573a72d17af663e661a45e1d617a2bab9f3a13a219ca0ae6ef9412ea1d8"
+checksum = "a1cc00b86b754510c75c78ea8e4264f6efc839d0d425f65aa59dfde5f1306b31"
 dependencies = [
  "anes",
  "cast",
@@ -1522,6 +1523,7 @@ dependencies = [
  "const-oid",
  "crypto-common 0.2.2",
  "ctutils",
+ "zeroize",
 ]
 
 [[package]]
@@ -1553,9 +1555,9 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "ecdsa"
-version = "0.17.0"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0"
+checksum = "b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53"
 dependencies = [
  "der",
  "digest 0.11.3",
@@ -1611,9 +1613,9 @@ checksum = "9e5e8f6c15a24b9a3ee5efec809ccd006d3b30e8b3bb63c39af737c7f87daa1d"
 
 [[package]]
 name = "elliptic-curve"
-version = "0.14.1"
+version = "0.14.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d65aa39b3a5c1c9c1b745c9a019234bb7a21b77abcb4f4d266d706e2d577d65"
+checksum = "900f37e7e18d74a2347389af6cd69e3a30d5cc9e697f40004865679aa75e9c7c"
 dependencies = [
  "base16ct",
  "crypto-bigint",
@@ -2185,6 +2187,7 @@ version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "707114b52a152fa7bdb290cd7cd5912d9467273b6d74e21b8d81aca1f8533f6b"
 dependencies = [
+ "ctutils",
  "subtle",
  "typenum",
  "zeroize",
@@ -2733,7 +2736,6 @@ dependencies = [
  "miden-crypto",
  "miden-stark",
  "p3-dft",
- "p3-matrix",
  "proptest",
  "thiserror 2.0.19",
 ]
@@ -2750,6 +2752,7 @@ dependencies = [
  "miden-crypto",
  "miden-stark",
  "p3-challenger",
+ "p3-dft",
  "p3-field",
  "p3-security",
 ]
@@ -2765,12 +2768,9 @@ dependencies = [
  "miden-precompiles",
  "miden-stark",
  "miden-test-serialization-macros",
- "miden-utils-indexing",
  "miden-utils-sync",
  "p3-challenger",
  "p3-field",
- "p3-matrix",
- "p3-security",
  "proptest",
  "ruint",
  "thiserror 2.0.19",
@@ -2934,6 +2934,7 @@ dependencies = [
  "rand_chacha 0.10.0",
  "rstest",
  "serde-wincode",
+ "shake",
  "thiserror 2.0.19",
  "tokio",
 ]
@@ -2969,13 +2970,13 @@ dependencies = [
  "miden-field",
  "miden-serde-utils",
  "miden-test-serialization-macros",
+ "ml-dsa",
  "num",
  "num-complex",
  "once_cell",
  "p3-blake3",
  "p3-bn254",
  "p3-challenger",
- "p3-field",
  "p3-goldilocks",
  "p3-keccak",
  "p3-maybe-rayon",
@@ -3273,6 +3274,7 @@ dependencies = [
  "miden-core",
  "miden-crypto",
  "ruint",
+ "shake",
 ]
 
 [[package]]
@@ -3319,7 +3321,6 @@ dependencies = [
  "miden-test-serialization-macros",
  "miden-test-utils",
  "miden-utils-diagnostics",
- "miden-utils-indexing",
  "miden-vm-stark",
  "p3-maybe-rayon",
  "paste",
@@ -3370,6 +3371,7 @@ dependencies = [
  "miden-utils-diagnostics",
  "miden-verifier",
  "miden-vm-stark",
+ "rand 0.10.2",
  "rayon",
  "thiserror 2.0.19",
  "tokio",
@@ -3446,6 +3448,7 @@ dependencies = [
 name = "miden-stark"
 version = "1.0.0-rc.3"
 dependencies = [
+ "chacha20",
  "criterion",
  "miden-core",
  "miden-crypto",
@@ -3632,10 +3635,10 @@ dependencies = [
  "miden-air",
  "miden-air-definitions",
  "miden-core",
- "miden-crypto",
  "miden-serde-utils",
  "miden-stark",
  "p3-security",
+ "rand 0.10.2",
  "serde",
  "serde-wincode",
  "thiserror 2.0.19",
@@ -3740,6 +3743,34 @@ dependencies = [
  "log",
  "wasi",
  "windows-sys",
+]
+
+[[package]]
+name = "ml-dsa"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "38e28827319205698f363692c269e81a627ed8a4817b0e2e94e26a062c39614f"
+dependencies = [
+ "crypto-common 0.2.2",
+ "ctutils",
+ "hybrid-array",
+ "module-lattice",
+ "pkcs8",
+ "shake",
+ "signature",
+ "zeroize",
+]
+
+[[package]]
+name = "module-lattice"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd2d44726fa99101900dbaee1ee3821fecffe3eac435ac75ffa18be3a538e8aa"
+dependencies = [
+ "ctutils",
+ "hybrid-array",
+ "num-traits",
+ "zeroize",
 ]
 
 [[package]]
@@ -5860,6 +5891,9 @@ name = "sponge-cursor"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
+dependencies = [
+ "zeroize",
+]
 
 [[package]]
 name = "static_assertions"

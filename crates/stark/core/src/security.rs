@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use miden_core::{
     Felt,
-    field::{BasedVectorSpace, PrimeField64, QuadFelt, TwoAdicField},
+    field::{BasedVectorSpace, PrimeCharacteristicRing, PrimeField64, QuadFelt, TwoAdicField},
     proof::HashFunction,
 };
 pub use p3_security::budget::{AirShape, InstanceShape, LookupShape, SecurityReport, SecurityTerm};
@@ -19,19 +19,22 @@ use p3_security::{
 };
 
 use crate::{
+    ProofMode,
     grinding::{FoldingGrinding, GrindingSchedule},
-    pcs::{PcsParams, fri::fold::FriFold},
+    pcs::{PcsParams, fri::FriParams},
 };
 
-/// Transcript parameters used to grade a verified proof.
+/// Protocol parameters bound by the transcript and used to grade a verified proof.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProtocolParams {
     /// Log2 of the LDE blowup factor.
     pub log_blowup: u32,
     /// Log2 of the fixed FRI folding arity.
     pub log_folding_arity: u32,
-    /// Log2 of the maximum number of final polynomial coefficients.
+    /// Log2 of the ordinary final polynomial coefficient cap.
     pub log_final_degree: u32,
+    /// Proof mode, including the extra coefficient count and salt width for blinded proofs.
+    pub mode: ProofMode,
     /// Number of FRI query repetitions.
     pub num_queries: u32,
     /// Grinding before sampling query positions.
@@ -49,9 +52,65 @@ pub struct ProtocolParams {
 }
 
 impl ProtocolParams {
+    /// Encodes the protocol parameters in Fiat-Shamir order for every Miden challenger.
+    ///
+    /// The twelve-felt header binds the PCS geometry and grinding settings. An explicit
+    /// schedule sets the uniform difficulty to zero and appends all configured entries,
+    /// including unused rounds. Its flag distinguishes an empty schedule from uniform grinding.
+    ///
+    /// Ordinary proofs end after the schedule. Blinded proofs append the extra coefficient
+    /// count at the full cap and the private salt width, then pad to an eight-felt Eidos block.
+    pub(crate) fn transcript_elements(&self) -> impl Iterator<Item = Felt> + '_ {
+        use miden_crypto::hash::eidos::BLOCK_LEN;
+
+        let explicit = self.folding_grinding.per_round_bits();
+        let entries = explicit.unwrap_or_default();
+        let header = [
+            Felt::from_u32(self.num_queries),
+            Felt::from_u32(self.query_pow_bits),
+            Felt::from_u32(self.deep_pow_bits),
+            Felt::from_u32(self.folding_grinding.uniform_bits().unwrap_or(0) as u32),
+            Felt::from_u32(self.log_blowup),
+            Felt::from_u32(self.log_final_degree),
+            Felt::ONE.mul_2exp_u64(u64::from(self.log_folding_arity)),
+            Felt::from_u32(u32::from(explicit.is_some())),
+            Felt::from_u32(self.lookup_pow_bits),
+            Felt::from_u32(self.composition_pow_bits),
+            Felt::from_u32(self.ood_pow_bits),
+            Felt::from_u32(entries.len() as u32),
+        ];
+        // With one slot left in the current block, the salt width starts a new block.
+        let mut suffix = [Felt::ZERO; BLOCK_LEN + 1];
+        let suffix_len =
+            if let ProofMode::Blinded { extra_final_coefficients, salt_width } = self.mode {
+                suffix[0] = Felt::from_u32(extra_final_coefficients.get());
+                suffix[1] = Felt::from_u8(salt_width);
+                let prefix_len = header.len() + entries.len();
+                (prefix_len + 2).next_multiple_of(BLOCK_LEN) - prefix_len
+            } else {
+                0
+            };
+        header
+            .into_iter()
+            .chain(entries.iter().copied().map(Felt::from_u8))
+            .chain(suffix.into_iter().take(suffix_len))
+    }
+
+    fn fri_params(&self) -> Option<FriParams> {
+        FriParams::new(
+            self.log_folding_arity.try_into().ok()?,
+            self.log_final_degree.try_into().ok()?,
+            self.mode,
+        )
+        .ok()
+    }
+
     fn num_rounds(&self, log_height: u32) -> Option<usize> {
-        let fold = FriFold::new(u8::try_from(self.log_folding_arity).ok()?)?;
-        fold.num_rounds(log_height, self.log_final_degree)
+        self.fri_params()?.try_num_rounds(log_height.try_into().ok()?).ok()
+    }
+
+    fn coefficient_bound(&self, log_height: u32) -> Option<usize> {
+        self.fri_params()?.coefficient_bound(log_height.try_into().ok()?)
     }
 
     fn budget_params(&self, folding_pow_bits: u32) -> p3_security::budget::ProtocolParams {
@@ -201,6 +260,11 @@ pub const EIDOS_CHALLENGE_SAMPLE_BITS: u64 = fixed::from_bits(63 * EXTENSION_DEG
 
 /// Computes conjectured security bounds for the proof's hash and challenger configuration.
 ///
+/// For blinded proofs this includes the DEEP mask and the extra coefficients admitted by the
+/// actual FRI remainder length. Pass the AIR shape before masking. For verified proofs,
+/// [`ProofSecurityParameters::conjectured_security_report`] also accounts for lookup boundary
+/// terms.
+///
 /// Eidos root-counting bounds use its 126-bit sampling support. The FRI query rate still uses
 /// `instance.field_bits`, and the commitment cap uses `instance.collision_resistance`.
 pub fn security_report_with_hash(
@@ -218,10 +282,42 @@ pub fn security_report_with_hash(
         ..*instance
     };
     let budget = params.budget_params(params.folding_grinding.bits(0).unwrap_or(0) as u32);
-    let report = p3_security::budget::security_report(&budget, &sampling_instance, air);
+    let mut air = *air;
+    if params.mode.is_blinded() {
+        // S = R + gamma * d introduces one further degree-one batching challenge.
+        air.num_deep_terms = air.num_deep_terms.map(|n| n + 1);
+    }
+    let report = p3_security::budget::security_report(&budget, &sampling_instance, &air);
     let cap = instance.cap();
+    // Folding and DEEP batching charge the physical LDE size, which is unchanged. The
+    // Plonky3 OOD bound is max(d(H + combo - 1) + H - 1, (c + 1)H + combo - 1).
+    // Enlarging polynomial capacity from H to K increases the first term by at most
+    // d(K - H) and the second by K - H (the selector and vanishing degrees still use H).
+    // Both therefore grow by at most K/H. Round up the loss in bits.
+    let (ood_loss, per_query) = if !params.mode.is_blinded() || cap == 0 {
+        (0, fixed::bits_per_query(params.log_blowup, instance.field_bits))
+    } else {
+        let log_rows = instance.log_max_height;
+        // The last fold can undershoot the cap. Charge every coefficient admitted by
+        // the resulting wire length, including the effect of rounding at that fold.
+        let Some(bound) = params.coefficient_bound(log_rows) else {
+            return SecurityReport::new(
+                (*report.terms()).map(|term| SecurityTerm::new(term.label, 0)),
+            );
+        };
+        let k = bound as u64;
+        let loss = fixed::ceil_log2(k) - fixed::from_bits(log_rows);
+        // Plonky3's random-words bound uses b = log2(|LDE| / K). Round b down for
+        // the positive term and up inside the subtracted log2(1 + (log2(e) + b)/field_bits).
+        let log_lde = fixed::from_bits(log_rows + params.log_blowup);
+        let lower = log_lde.saturating_sub(fixed::ceil_log2(k));
+        let upper = log_lde.saturating_sub(fixed::floor_log2(k));
+        let field = instance.field_bits;
+        let correction = fixed::ceil_log2(field + fixed::LOG2_E + upper) - fixed::floor_log2(field);
+        (loss, lower.saturating_sub(correction))
+    };
     let query_bits = u64::from(params.num_queries)
-        .saturating_mul(fixed::bits_per_query(params.log_blowup, instance.field_bits))
+        .saturating_mul(per_query)
         .saturating_add(fixed::from_bits(params.query_pow_bits));
     SecurityReport::new((*report.terms()).map(|term| match term.label {
         QUERY_LABEL => SecurityTerm::new(QUERY_LABEL, query_bits.min(cap)),
@@ -232,13 +328,14 @@ pub fn security_report_with_hash(
         ),
         FOLDING_LABEL => SecurityTerm::new(
             FOLDING_LABEL,
-            conjectured_folding_bits(params, &sampling_instance, air, term.bits, cap),
+            conjectured_folding_bits(params, &sampling_instance, &air, term.bits, cap),
         ),
         // OOD rejection removes only base-field points. At most 2^63 of the 2^126 Eidos candidates
         // are in the base field; one Q16 unit conservatively covers this conditioning.
-        OUT_OF_DOMAIN_LABEL if hash_fn == HashFunction::Eidos => {
-            SecurityTerm::new(OUT_OF_DOMAIN_LABEL, term.bits.saturating_sub(1))
-        },
+        OUT_OF_DOMAIN_LABEL => SecurityTerm::new(
+            OUT_OF_DOMAIN_LABEL,
+            term.bits.saturating_sub(ood_loss + u64::from(hash_fn == HashFunction::Eidos)),
+        ),
         _ => term,
     }))
 }
@@ -306,6 +403,7 @@ pub fn protocol_params(params: &PcsParams, grinding: &GrindingSchedule) -> Proto
         log_blowup: u32::from(params.log_blowup()),
         log_folding_arity: u32::from(params.log_folding_arity()),
         log_final_degree: u32::from(params.log_final_degree()),
+        mode: params.mode(),
         num_queries: params.num_queries,
         query_pow_bits: pcs.query() as u32,
         lookup_pow_bits: grinding.auxiliary() as u32,
@@ -393,6 +491,10 @@ impl ProofSecurityParameters {
     /// The Eidos sampling support is rounded down to 125 bits, which also covers rejecting
     /// base-field OOD points. Lookup challenges follow the main-trace commitment, so each
     /// list-decoding candidate is composed with the lookup term charged its own list size.
+    ///
+    /// Blinded proofs use the rounded FRI coefficient bound for query agreement and DEEP-ALI
+    /// degree, and include the independent mask challenge in the batching degree. The physical
+    /// trace and LDE sizes stay fixed.
     pub fn proven_security_report(&self) -> ProvenSecurityReport {
         use p3_security::{
             proximity::{list_size_ldr_m, list_size_udr},
@@ -407,17 +509,44 @@ impl ProofSecurityParameters {
             return ProvenSecurityReport::zero();
         }
 
-        let Some(num_rounds) = self.protocol_params.num_rounds(self.instance_shape.log_max_height)
-        else {
+        let log_height = self.instance_shape.log_max_height;
+        let Some(num_rounds) = self.protocol_params.num_rounds(log_height) else {
             return ProvenSecurityReport::zero();
         };
         let active_folds = match self.protocol_params.folding_grinding.per_round_bits() {
-            Some(schedule) if schedule.len() < num_rounds => return ProvenSecurityReport::zero(),
+            Some(schedule) if schedule.len() < num_rounds => {
+                return ProvenSecurityReport::zero();
+            },
             Some(schedule) => Some(&schedule[..num_rounds]),
             None => None,
         };
-        let ProvenInputs { fri, air, shape, grinding, lookup_bits } =
-            self.proven_inputs(num_rounds);
+        let ProvenInputs {
+            fri,
+            mut air,
+            shape,
+            grinding,
+            lookup_bits,
+        } = self.proven_inputs(num_rounds);
+
+        // Let H be the trace height, N the LDE size, K the accepted coefficient count and
+        // b the number of OOD openings. Plonky3 expresses the expanded dimension as H + max_combo.
+        // Substitute K + b for UDR and DEEP-ALI only. This gives the identity degree bound
+        // max(d(K + b - 1) + H - 1, chunks * H + K + b - 1), retaining the original selectors.
+        let base_air = air;
+        let blinded_rate = if self.protocol_params.mode.is_blinded() {
+            let Some(k) = self.protocol_params.coefficient_bound(log_height) else {
+                return ProvenSecurityReport::zero();
+            };
+            let expanded = k as u64 + base_air.max_combo as u64;
+            let domain = 1u64 << log_lde_height;
+            if expanded >= domain {
+                return ProvenSecurityReport::zero();
+            }
+            air.max_combo = (expanded - (1u64 << log_height)) as usize;
+            Some(expanded as f64 / domain as f64)
+        } else {
+            None
+        };
         // Without a lookup round there is no lookup challenge to charge.
         let lookup = |list_size: f64| {
             self.air_shape.lookup.map(|_| {
@@ -458,9 +587,27 @@ impl ProofSecurityParameters {
             .udr,
             composition_bits,
         );
-        let ldr = p3_security::fri::ldr_candidates(&baseline, &air, &shape)
+        // Keep the ordinary search range and conservative list and proximity losses. At fixed
+        // m, replacing H by K >= H can only decrease both (m + 1/2) / sqrt(H/N) and the
+        // exceptional-line count proportional to N²/(H - 1). Full folds preserve K/H.
+        let ldr = p3_security::fri::ldr_candidates(&baseline, &base_air, &shape)
             .into_iter()
             .filter_map(|(m, bound)| {
+                // Use the expanded agreement threshold from Haböck, ePrint 2022/1216, Thm 8.
+                // The ordinary query gives at least as many bits. Taking the minimum with
+                // the blinded query keeps any tighter folding bound from Plonky3.
+                let bound = if let Some(rate) = blinded_rate {
+                    let t = 1.0 + 0.5 / m as f64;
+                    let alpha_squared = t * t * rate;
+                    if alpha_squared >= 1.0 {
+                        return None;
+                    }
+                    let per_query = 0.5 * ErrorBits::from_prob(alpha_squared).bits();
+                    let query = per_query * fri.num_queries as f64 + fri.query_pow_bits as f64;
+                    ErrorBits::min(&[bound, ErrorBits::from_log2(query)])
+                } else {
+                    bound
+                };
                 let list_size = list_size_ldr_m(fri.log_blowup, m);
                 let ldt = FriCandidate {
                     ldr: Some((m, with_folds(bound, Some(m)))),
@@ -511,7 +658,9 @@ impl ProofSecurityParameters {
             collision_resistance: self.instance_shape.collision_resistance as usize,
             // The stored count includes both column- and opening-point-batching slots. It
             // conservatively bounds the sum of the two independent challenges' curve degrees.
-            num_batched_functions: self.air_shape.num_deep_terms.unwrap_or(1) as usize,
+            // The independent scale in mask + scale * DEEP adds one more degree.
+            num_batched_functions: self.air_shape.num_deep_terms.unwrap_or(1) as usize
+                + usize::from(params.mode.is_blinded()),
         };
         let air = StarkAirParams {
             num_constraints: self.air_shape.num_composed_constraints as usize,
@@ -620,7 +769,7 @@ mod tests {
     use alloc::vec;
 
     use super::*;
-    use crate::grinding::PcsGrinding;
+    use crate::{grinding::PcsGrinding, testing::params::blinded_mode};
 
     fn parameters() -> ProofSecurityParameters {
         ProofSecurityParameters {
@@ -654,6 +803,47 @@ mod tests {
             num_ood_points: 2,
             num_lookup_boundary_terms: 0,
         }
+    }
+
+    #[test]
+    fn protocol_elements_bind_long_schedules_coefficient_count_and_salt_width() {
+        let pcs = PcsParams::new(3, 2, 7, 29).unwrap();
+        let first = pcs.with_mode(blinded_mode(15, 4)).unwrap();
+        let second = pcs.with_mode(blinded_mode(16, 4)).unwrap();
+        // At height 2^16 both remainders have 72 coefficients. The transcript still
+        // distinguishes their respective full lengths of 143 and 144.
+        assert_eq!(first.coefficient_bound(16), second.coefficient_bound(16));
+        assert_ne!(first.coefficient_bound(17), second.coefficient_bound(17));
+
+        // Ten entries leave two slots in the third block. Eleven push the width into the fourth.
+        for (entries, padded_len) in [(&[3; 10][..], 24), (&[3; 11][..], 32), (&[7; 63][..], 80)] {
+            let folding = FoldingGrinding::per_round(entries).unwrap();
+            let grinding = GrindingSchedule::from_pcs(PcsGrinding::new(11, folding, 13).unwrap());
+            let mut expected = [29, 13, 11, 0, 3, 7, 4, 1, 0, 0, 0, entries.len() as u32]
+                .map(Felt::from_u32)
+                .to_vec();
+            expected.extend(entries.iter().copied().map(Felt::from_u8));
+            let elements = |params: &PcsParams| {
+                protocol_params(params, &grinding).transcript_elements().collect::<Vec<_>>()
+            };
+            assert_eq!(elements(&pcs), expected);
+
+            let unsalted = pcs.with_mode(blinded_mode(16, 0)).unwrap();
+            for (params, extra, width) in [(first, 15, 4), (second, 16, 4), (unsalted, 16, 0)] {
+                let mut blinded = expected.clone();
+                blinded.extend([Felt::from_u32(extra), Felt::from_u8(width)]);
+                blinded.resize(padded_len, Felt::ZERO);
+                assert_eq!(elements(&params), blinded);
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_remainder_extension_earns_zero_bits() {
+        let mut parameters = parameters();
+        parameters.protocol_params.mode = blinded_mode(128, 4);
+        assert_eq!(parameters.conjectured_security_level(), 0);
+        assert_eq!(parameters.proven_security_level(), 0);
     }
 
     #[test]

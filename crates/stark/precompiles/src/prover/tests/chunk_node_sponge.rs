@@ -4,10 +4,12 @@ use std::{vec, vec::Vec};
 
 use miden_core::{
     Felt,
+    crypto::hash::Keccak256,
+    deferred::Node,
     field::{PrimeCharacteristicRing, QuadFelt},
     utils::{Matrix, RowMajorMatrix, bytes_to_packed_u32_elements},
 };
-use miden_crypto::hash::keccak::Keccak256;
+use miden_precompiles::fips202::shake256;
 use miden_stark::{
     air::{BaseAir, ConstraintDegrees},
     lookup::{
@@ -42,7 +44,7 @@ use crate::prover::{
     logup::{Challenges, NUM_LOGUP_VALUES, NUM_RANDOMNESS},
     primitives::byte_pair_lut::BytePairLutRequires,
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
-    session::Session,
+    session::{Session, Truthy},
     tests::{
         assert_same_rational_fold, log_quotient_degree, lookup_column_folds, lookup_fractions,
         sum_rational_folds,
@@ -70,15 +72,162 @@ fn all_suffix_offsets_match_keccak_and_close_the_chiplet_stack() {
 }
 
 #[test]
+fn shake256_checks_both_length_boundaries_and_shares_the_round_table() {
+    use miden_air_definitions::precompiles::hash::{chunk_node_sponge::shake, keccak::output};
+
+    let mut session = Session::new();
+    let (_, keccak) = session.keccak(&[0x1e; 137]);
+    let mut claims = vec![keccak];
+    for (input_len, output_len) in [
+        (0, 0),
+        (1, 1),
+        (1, 2),
+        (1, 3),
+        (1, 4),
+        (1, 5),
+        (1, 6),
+        (1, 7),
+        (31, 32),
+        (32, 31),
+        (33, 33),
+        (135, 135),
+        (136, 136),
+        (137, 137),
+        (0, 137),
+        (137, 0),
+        (137, 1024),
+    ] {
+        let input: Vec<_> = (0..input_len).map(|i| i as u8).collect();
+        claims.push(record_shake256(&mut session, &input, &shake256(&input, output_len)));
+    }
+    let root = session.assert_and_fold(claims);
+    let expected_heights = session.trace_heights().unwrap();
+    let traces = session.finish(root);
+    assert_eq!(traces.mains().map(Matrix::height), expected_heights);
+    traces.check();
+
+    let main = traces.mains()[0];
+    let (rows, []) = main.values.as_chunks::<NUM_MAIN_COLS>() else {
+        panic!("partial trace row")
+    };
+    let is_output = |row: &[Felt; NUM_MAIN_COLS]| row[sponge::COL_IS_OUTPUT] == Felt::ONE;
+    let last_full_lane = rows
+        .iter()
+        .rposition(|row| {
+            is_output(row) && row[shake::OUTPUT_OFFSET + output::COL_FULL] == Felt::ONE
+        })
+        .unwrap();
+    // Four to seven output bytes select the high limb for the byte decomposition.
+    let partial_high_limb = rows
+        .iter()
+        .position(|row| {
+            is_output(row) && row[shake::OUTPUT_OFFSET + output::COL_COUNT_BITS + 2] == Felt::ONE
+        })
+        .unwrap();
+    let (continuation_end, _) = rows
+        .iter()
+        .enumerate()
+        .skip(sponge::SPONGE_PERIOD - 1)
+        .step_by(sponge::SPONGE_PERIOD)
+        .find(|(_, row)| is_output(row) && row[sponge::COL_IS_LAST_BLOCK] == Felt::ZERO)
+        .unwrap();
+
+    // The empty SHAKE256 call follows the two Keccak periods. A continuing output
+    // block needs a nonzero inverse of the remaining byte count at its last row.
+    for (row, column, value) in [
+        (2 * sponge::SPONGE_PERIOD, output::COL_REMAINING, Felt::ONE),
+        (continuation_end, output::COL_REMAINING_INV, Felt::ZERO),
+    ] {
+        let mut bad = main.clone();
+        bad.values[row * NUM_MAIN_COLS + shake::OUTPUT_OFFSET + column] = value;
+        super::assert_local_rejects(ChunkNodeSpongeAir, &bad);
+    }
+    for row in [last_full_lane, partial_high_limb] {
+        let mut bad = main.clone();
+        bad.values[row * NUM_MAIN_COLS + shake::OUTPUT_OFFSET + output::COL_BYTES] += Felt::ONE;
+        super::assert_local_rejects(ChunkNodeSpongeAir, &bad);
+    }
+}
+
+#[test]
+fn shake256_trace_grows_when_output_needs_an_eighth_chunk() {
+    let input = [0xa5; 135];
+    // Both requests use one permutation. Five input chunks leave two slots for output.
+    for (output_len, expected_height) in [(64, 32), (65, 64)] {
+        let mut session = Session::new();
+        let claim = record_shake256(&mut session, &input, &shake256(&input, output_len));
+        let root = session.assert_and_fold([claim]);
+        assert_eq!(session.trace_heights().unwrap()[0], expected_height);
+        let traces = session.finish(root);
+        assert_eq!(traces.mains()[0].height(), expected_height);
+        traces.check();
+    }
+}
+
+#[test]
+fn shake256_binds_the_last_squeezed_byte_to_the_output_chunk() {
+    use crate::prover::{
+        hash::memory64::{CHUNK_ADDR_BASE, Memory64Msg},
+        logup::LookupMessage,
+        tests::bus_balance::session_stack_net,
+    };
+
+    let output = shake256(b"abc", 137);
+    let mut session = Session::new();
+    let claim = record_shake256(&mut session, b"abc", &output);
+    let root = session.assert_and_fold([claim]);
+    let traces = session.finish(root);
+    traces.check();
+
+    // One input chunk precedes five output chunks. Byte 136 starts the second squeeze
+    // block and occupies lane 1 of the last chunk. Its other seven bytes are padding.
+    let mains = traces.mains();
+    let mut main = mains[0].clone();
+    let row = chunk_node::CHUNK_ROWS[5];
+    let column = chunk_node::CHUNK_LATE_COLUMNS[chunk::COL_F_BEGIN + 2];
+    let limb = &mut main.values[row * NUM_MAIN_COLS + column];
+    let squeezed = Felt::from(output[136]);
+    let changed = Felt::from(output[136] ^ 1);
+    assert_eq!(*limb, squeezed);
+    *limb = changed;
+    super::check_local(ChunkNodeSpongeAir, &main);
+
+    let challenges = Challenges::new(
+        QuadFelt::from_u64(101),
+        QuadFelt::from_u64(103),
+        MAX_MESSAGE_WIDTH,
+        NUM_BUS_IDS,
+    );
+    let net = session_stack_net(&mains, &[(0, &main)], &challenges);
+    let address = Felt::from_u64(CHUNK_ADDR_BASE + 4 * 5 + 1);
+    for (lo, multiplicity) in [(squeezed, Felt::ONE), (changed, -Felt::ONE)] {
+        let message = Memory64Msg { addr: address, lo, hi: Felt::ZERO };
+        assert_eq!(net[&message.encode(&challenges)].0, multiplicity);
+    }
+}
+
+fn record_shake256(session: &mut Session, input: &[u8], output: &[u8]) -> Truthy {
+    let input_chunks = Node::chunks_from_bytes(input);
+    let output_chunks = Node::chunks_from_bytes(output);
+    let chunks = [input_chunks.payload().as_chunks(), output_chunks.payload().as_chunks()].concat();
+    session
+        .record_shake256(input.len() as u32, output.len() as u32, &chunks)
+        .unwrap()
+}
+
+#[test]
 fn layout_and_lookup_shape_match_design() {
     assert_eq!(chunk_node::NUM_AUX_COLS, 2);
     let composite_shape = <ChunkNodeSpongeAir as LookupAir<
         ProverLookupBuilder<'_, Felt, QuadFelt>,
     >>::column_shape(&ChunkNodeSpongeAir);
     assert_eq!(&composite_shape[..chunk_node::NUM_AUX_COLS], [3, 3]);
-    assert_eq!(NUM_MAIN_COLS, 47);
-    assert_eq!(NUM_AUX_COLS, 7);
-    assert_eq!(NUM_AUX_COLS, chunk_node::NUM_AUX_COLS + SPONGE_NUM_AUX_COLS);
+    assert_eq!(NUM_MAIN_COLS, 72);
+    assert_eq!(NUM_AUX_COLS, 12);
+    assert_eq!(
+        &composite_shape[chunk_node::NUM_AUX_COLS + SPONGE_NUM_AUX_COLS..],
+        [4, 1, 3, 3, 3]
+    );
     assert_eq!(<ChunkNodeSpongeAir as BaseAir<Felt>>::width(&ChunkNodeSpongeAir), NUM_MAIN_COLS);
     assert_eq!(
         ConstraintDegrees::from_air::<Felt, QuadFelt, _>(&ChunkNodeSpongeAir),
@@ -111,7 +260,7 @@ fn serialized_records_fit_the_sponge_height_at_allocation_boundaries() {
     let mut eidos = EidosRequires::new();
 
     // An empty session still needs one complete period for the periodic program.
-    let empty = generate_trace(chunk.clone(), node.clone(), sponge.clone());
+    let empty = generate_trace(chunk.clone(), node.clone(), sponge.clone(), &[]);
     assert_eq!(empty.height(), sponge::SPONGE_PERIOD);
     super::check_local(ChunkNodeSpongeAir, &empty);
 
@@ -127,7 +276,7 @@ fn serialized_records_fit_the_sponge_height_at_allocation_boundaries() {
         assert!(counts.0 as usize <= periods);
         assert!(counts.1 as usize <= 5 * periods);
         let natural_height = sponge_trace(sponge.clone(), 0).height();
-        let composite = generate_trace(chunk.clone(), node.clone(), sponge.clone());
+        let composite = generate_trace(chunk.clone(), node.clone(), sponge.clone(), &[]);
         assert_eq!(composite.height(), natural_height, "input length {len}");
         super::check_local(ChunkNodeSpongeAir, &composite);
     }
@@ -146,7 +295,7 @@ fn packed_lookup_columns_match_the_standalone_components() {
     let chunk_main = chunk_trace(chunk.clone(), 0);
     let node_main = node_trace(node.clone());
     let sponge_main = sponge_trace(sponge.clone(), 0);
-    let composite_main = generate_trace(chunk, node, sponge);
+    let composite_main = generate_trace(chunk, node, sponge, &[]);
     assert_eq!(composite_main.height(), sponge_main.height());
 
     let mut rng = StdRng::seed_from_u64(0x3524_c011);

@@ -11,9 +11,9 @@ use miden_air_definitions::precompiles::hash::keccak::node::{MAX_SPONGE_PERMS, S
 use miden_core::{
     Felt,
     deferred::{
-        DEFERRED_AND_FRAME, DataChunk, Digest, MAX_PRECOMPILE_ROOTS, PrecompileLimits,
-        PrecompileWitness, PreparationError, PreparedNode, PreparedWitness, TRUE_DIGEST,
-        fold_deferred_root,
+        DEFERRED_AND_FRAME, DataChunk, Digest, MAX_PRECOMPILE_ROOTS, PrecompileError,
+        PrecompileLimits, PrecompileWitness, PreparationError, PreparedNode, PreparedWitness,
+        TRUE_DIGEST, fold_deferred_root,
     },
     field::QuadFelt,
     program::domain::DeferredChunksDomain,
@@ -21,7 +21,8 @@ use miden_core::{
 use miden_crypto::hash::eidos::EidosDomain;
 use miden_precompiles::{
     CurveBinaryOp, CurveId, CurveOp, Keccak256Precompile, Sha256Precompile, Sha512Precompile,
-    UintBinaryOp, UintDomain, UintOp, UintPrecompile, chunks_to_bytes_exact, n_chunks,
+    UintBinaryOp, UintDomain, UintOp, UintPrecompile, chunks_to_bytes_exact,
+    fips202::shake256_frame_lengths, n_chunks,
 };
 use miden_stark::memory;
 
@@ -164,11 +165,11 @@ pub(crate) fn session_from_witnesses(
 
 pub(crate) fn prove(
     witnesses: Vec<PrecompileWitness>,
-    hash_fn: crate::prover::HashFunction,
+    hash_fn: miden_core::proof::HashFunction,
     verification_limits: &PrecompileLimits,
     expected_roots: Option<&[Digest]>,
     max_prover_memory_bytes: u64,
-) -> Result<crate::prover::PrecompileProof, PrecompileProvingError> {
+) -> Result<miden_core::proof::PrecompileProof, PrecompileProvingError> {
     let imported = {
         let _span = tracing::trace_span!(target: "miden::vm::trace", "build_session").entered();
         import_witnesses_with_roots(
@@ -199,7 +200,7 @@ pub(crate) fn prove(
         let _span = tracing::trace_span!(target: "miden::vm::trace", "build_trace").entered();
         imported.session.finish(imported.root)
     };
-    Ok(crate::prover::PrecompileProof {
+    Ok(miden_core::proof::PrecompileProof {
         proof: traces.prove_stark(hash_fn)?,
         roots: imported.roots,
     })
@@ -208,15 +209,19 @@ pub(crate) fn prove(
 /// Phase boundaries for measuring the Eidos precompile prover.
 #[cfg(feature = "testing")]
 pub mod testing {
-    use miden_core::utils::Matrix;
+    use miden_core::{
+        deferred::{PrecompileLimits, PrecompileWitness},
+        field::QuadFelt,
+        proof::{HashFunction, PrecompileProof},
+        utils::Matrix,
+    };
 
     use super::{
-        ChipletMultiAir, Felt, PrecompileLimits, QuadFelt, WitnessSession,
-        import_witnesses_with_roots, memory, precompile_pcs_params,
+        ChipletMultiAir, Felt, WitnessSession, import_witnesses_with_roots, memory,
+        precompile_pcs_params,
     };
     use crate::prover::{
-        DEFAULT_MAX_PRECOMPILE_PROVER_MEMORY_BYTES, HashFunction, PrecompileProof,
-        PrecompileProvingError, PrecompileWitness, session::SessionTraces,
+        DEFAULT_MAX_PRECOMPILE_PROVER_MEMORY_BYTES, PrecompileProvingError, session::SessionTraces,
     };
 
     /// Checked and lowered precompile work, before main-trace allocation.
@@ -512,6 +517,17 @@ impl WitnessImporter {
             let rhs = self.truth(rhs)?;
             return Ok(Imported::Truth(self.session.assert_and(lhs, rhs)));
         }
+        if let Some((input_len, output_len)) = shake256_frame_lengths(frame) {
+            let chunks = entry.payload().as_data().expect("prepared FIPS 202 assertion is data");
+            let claim =
+                self.session.record_shake256(input_len, output_len, chunks).map_err(|error| {
+                    self.invalid(match error {
+                        PrecompileError::AssertionFailed => "false SHAKE256 assertion",
+                        _ => "malformed SHAKE256 assertion",
+                    })
+                })?;
+            return Ok(Imported::Truth(claim));
+        }
         if let Some(n_bytes) = Keccak256Precompile::decode_assert_frame(frame)
             .expect("preparation validates hash frames")
         {
@@ -699,7 +715,7 @@ impl WitnessImporter {
                 },
             };
         }
-        unreachable!("preparation uses the built-in registry")
+        Err(self.invalid("deferred operation is not supported by the precompile STARK"))
     }
     fn msm_from_terms(
         &mut self,

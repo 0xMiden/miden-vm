@@ -28,17 +28,17 @@ const COMPLETE_PROOF_DISCRIMINANT: u8 = 1;
 
 /// The recursive VM verifier root declared by proofs from the current prover.
 pub const CURRENT_VM_VERIFIER_ROOT: Word = Word::new([
-    crate::Felt::new_unchecked(5900120884464777872),
-    crate::Felt::new_unchecked(2541881203675241014),
-    crate::Felt::new_unchecked(8613368653102697573),
-    crate::Felt::new_unchecked(4406122175655837102),
+    crate::Felt::new_unchecked(694486819926556029),
+    crate::Felt::new_unchecked(1084600322656000540),
+    crate::Felt::new_unchecked(4257210137981290165),
+    crate::Felt::new_unchecked(7955657254310135578),
 ]);
 /// The recursive precompile verifier root declared by proofs from the current prover.
 pub const CURRENT_PVM_VERIFIER_ROOT: Word = Word::new([
-    crate::Felt::new_unchecked(2200420583127853519),
-    crate::Felt::new_unchecked(8780259726502229642),
-    crate::Felt::new_unchecked(606124903188393159),
-    crate::Felt::new_unchecked(3005269590473730349),
+    crate::Felt::new_unchecked(2600161000121572607),
+    crate::Felt::new_unchecked(6359094038046046017),
+    crate::Felt::new_unchecked(227681947791924658),
+    crate::Felt::new_unchecked(5779601907533654674),
 ]);
 
 // HASH FUNCTION
@@ -1021,9 +1021,9 @@ mod proof_arbitrary {
 
     use super::{
         ExecutionProof, ExecutionProofCompatibility, HashFunction, PrecompileProof,
-        PrecompileStatus, PrecompileWitness, StarkProof, VmProof,
+        PrecompileStatus, StarkProof, VmProof,
     };
-    use crate::{Felt, Word};
+    use crate::{Felt, Word, deferred::PrecompileWitness};
 
     impl Arbitrary for StarkProof {
         type Parameters = ();

@@ -1,0 +1,18 @@
+    mem_load.REMAINDER_POLY_SIZE_PTR
+    dup eq.REMAINDER_HALF_COEFFICIENTS
+    if.true
+        drop exec.{{prefix}}_half
+    else
+        dup eq.REMAINDER_MAX_COEFFICIENTS
+        if.true
+            drop exec.{{prefix}}_max
+        else
+            dup eq.BLINDED_REMAINDER_HALF_COEFFICIENTS
+            if.true
+                drop exec.{{prefix}}_blinded_half
+            else
+                eq.BLINDED_REMAINDER_MAX_COEFFICIENTS assert.err="invalid FRI remainder length"
+                exec.{{prefix}}_blinded_max
+            end
+        end
+    end

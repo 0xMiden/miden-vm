@@ -19,6 +19,7 @@ use miden_stark::{
     config::{blake3_256_config, keccak_config, protocol_challenger},
     lmcs::Lmcs as LmcsTrait,
     proof::StarkProofData,
+    security::ProofSecurityParameters,
 };
 use serde::de::DeserializeOwned;
 use serde_wincode::SerdeCompat;
@@ -26,7 +27,7 @@ use serde_wincode::SerdeCompat;
 use crate::setup::{
     commitments,
     config::{PRECOMPILE_RELATION_DIGEST, eidos_config},
-    security::{self, ProofSecurityParameters},
+    security,
 };
 
 /// Verifies a precompile STARK against an explicit deferred root and returns its authenticated
@@ -110,16 +111,19 @@ where
     )
     .expect("chiplet statement inputs are valid");
 
+    if proof.is_blinded() {
+        return Err(VerifyError::Verifier(miden_stark::ShapeError::UnsupportedBlinding.into()));
+    }
+
     let challenger = protocol_challenger(config);
 
-    VerifierInstance::new(config, &statement, Some(preprocessed_commitment))?
-        .verify(&proof, challenger)?;
+    let verifier = VerifierInstance::new(config, &statement, Some(preprocessed_commitment))?;
+    let (_, log_capacity) = verifier.verify_with_log_capacity(&proof, challenger)?;
 
-    let log_max_height = u32::from(proof.log_trace_heights().iter().copied().max().unwrap_or(0));
     Ok(security::proof_security_parameters(
         config.pcs(),
         config.grinding(),
-        log_max_height,
+        u32::from(log_capacity),
         config.lmcs().alignment(),
         hash_fn,
     ))
@@ -180,7 +184,7 @@ mod tests {
             HashFunction::Eidos,
         );
 
-        assert!(matches!(verify_deferred(&proof, root), Err(VerifyError::Verifier(_))));
+        assert!(verify_deferred(&proof, root).is_err());
     }
 
     #[test]

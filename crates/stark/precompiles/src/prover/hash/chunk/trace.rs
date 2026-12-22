@@ -26,7 +26,7 @@ use core::ops::Range;
 
 use miden_core::{
     Felt,
-    deferred::{Node, deferred_chunks_frame},
+    deferred::{DataChunk, Node, deferred_chunks_frame},
     utils::RowMajorMatrix,
 };
 
@@ -131,6 +131,7 @@ impl ChunkRequires {
             .expect("chunks_from_bytes creates data payload")
             .to_vec();
         debug_assert!(!f_per_chunk.is_empty(), "chunks_from_bytes guarantees ≥1 chunk",);
+        let frame = deferred_chunks_frame(f_per_chunk.len() as u32);
         let block_words: Vec<([Felt; 4], [Felt; 4])> = f_per_chunk
             .iter()
             .map(|f| {
@@ -139,22 +140,31 @@ impl ChunkRequires {
                 (block_lo, block_hi)
             })
             .collect();
+        let eidos_out = eidos.require_absorption(frame, block_words.iter().copied());
+        let chunk_head = self.append(f_per_chunk, eidos_out.span);
+        ChunkOutput {
+            digest: eidos_out.digest,
+            chunk_head,
+            absorption_span: eidos_out.span,
+        }
+    }
+
+    /// Adds a tape segment for an existing frame and Eidos absorption.
+    pub(crate) fn append(
+        &mut self,
+        f_per_chunk: Vec<DataChunk>,
+        absorption_span: AbsorptionSpan,
+    ) -> ChunkSeqId {
         let n = f_per_chunk.len() as u32;
-        let eidos_out =
-            eidos.require_absorption(deferred_chunks_frame(n), block_words.iter().copied());
         let chunk_head = ChunkSeqId(self.next_chunk_seq);
         let chunk_seq_id_range = self.next_chunk_seq..self.next_chunk_seq + n;
         self.next_chunk_seq += n;
         self.records.push(ChunkRecord {
             f_per_chunk,
             chunk_seq_id_range,
-            absorption_span: eidos_out.span,
+            absorption_span,
         });
-        ChunkOutput {
-            digest: eidos_out.digest,
-            chunk_head,
-            absorption_span: eidos_out.span,
-        }
+        chunk_head
     }
 
     /// Total chunk rows laid so far.

@@ -28,7 +28,8 @@ pub struct ExecutionOptions {
     core_trace_fragment_size: usize,
     /// Maximum combined logical size, in bytes, of the advice stack, map, and Merkle store.
     max_advice_size_bytes: usize,
-    /// Maximum number of input bytes allowed for a single hash precompile invocation.
+    /// Maximum number of bytes charged for a single hash precompile invocation.
+    /// Fixed-output hashes count input bytes. SHAKE256 counts input plus requested output bytes.
     max_hash_len_bytes: usize,
     /// Maximum number of continuations allowed on the continuation stack at any point during
     /// execution.
@@ -82,7 +83,7 @@ impl ExecutionOptions {
     /// Default maximum combined logical size of the advice provider. Set to 16 MiB.
     pub const DEFAULT_MAX_ADVICE_SIZE_BYTES: usize = 16 * 1024 * 1024;
 
-    /// Default maximum number of input bytes for a single hash precompile invocation.
+    /// Default maximum number of bytes charged for a single hash precompile invocation.
     /// Set to 2^20 (1 MB).
     pub const DEFAULT_MAX_HASH_LEN_BYTES: usize = 1 << 20;
 
@@ -222,7 +223,8 @@ impl ExecutionOptions {
         self.max_advice_size_bytes
     }
 
-    /// Returns the maximum number of input bytes allowed for a single hash precompile invocation.
+    /// Returns the maximum number of bytes charged for a single hash precompile invocation.
+    /// Fixed-output hashes count input bytes. SHAKE256 counts input plus requested output bytes.
     #[inline]
     pub fn max_hash_len_bytes(&self) -> usize {
         self.max_hash_len_bytes
@@ -234,7 +236,8 @@ impl ExecutionOptions {
         self
     }
 
-    /// Sets the maximum number of input bytes allowed for a single hash precompile invocation.
+    /// Sets the maximum number of bytes charged for a single hash precompile invocation.
+    /// Fixed-output hashes count input bytes. SHAKE256 counts input plus requested output bytes.
     pub fn with_max_hash_len_bytes(mut self, size: usize) -> Self {
         self.max_hash_len_bytes = size;
         self

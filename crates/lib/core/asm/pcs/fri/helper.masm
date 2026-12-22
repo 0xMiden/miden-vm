@@ -1,4 +1,7 @@
+# Generated from src/templates/fri by make regenerate-constraints. Do not edit.
+
 use {
+    BLINDED_PTR,
     FRI_COM_PTR,
     FRI_QUERIES_ADDRESS_PTR,
     LDE_DOMAIN_INFO_PTR,
@@ -13,7 +16,11 @@ use {
 } from miden::core::stark::constants
 use miden::core::stark::types
 use miden::core::stark::random_coin
-use {LOG_FINAL_DEGREE, REMAINDER_MAX_COEFFICIENTS} from miden::core::pcs::fri::parameters
+use {
+    BLINDED_REMAINDER_MAX_COEFFICIENTS,
+    LOG_FINAL_DEGREE,
+    REMAINDER_MAX_COEFFICIENTS,
+} from miden::core::pcs::fri::parameters
 
 # CONSTANTS
 # =================================================================================================
@@ -22,13 +29,16 @@ use {LOG_FINAL_DEGREE, REMAINDER_MAX_COEFFICIENTS} from miden::core::pcs::fri::p
 const REMAINDER_MAX_BLOCKS = REMAINDER_MAX_COEFFICIENTS // 4
 pub const REMAINDER_HALF_COEFFICIENTS = REMAINDER_MAX_COEFFICIENTS // 2
 const REMAINDER_HALF_BLOCKS = REMAINDER_MAX_BLOCKS // 2
+pub const BLINDED_REMAINDER_HALF_COEFFICIENTS = BLINDED_REMAINDER_MAX_COEFFICIENTS // 2
+const BLINDED_REMAINDER_MAX_BLOCKS = BLINDED_REMAINDER_MAX_COEFFICIENTS // 4
+const BLINDED_REMAINDER_HALF_BLOCKS = BLINDED_REMAINDER_MAX_BLOCKS // 2
 const REMAINDER_HALF_LOG_DEGREE = LOG_FINAL_DEGREE - 1
 
 # HELPERS
 # =================================================================================================
 
-#! Loads and absorbs REMAINDER_MAX_COEFFICIENTS / 2 extension coefficients from advice.
-proc load_fri_remainder_poly_max_degree_plus_1_half(
+#! Loads and absorbs REMAINDER_HALF_COEFFICIENTS extension coefficients from advice.
+proc load_remainder_half(
     state: types::EidosState,
     dst: types::Address,
 ) -> (types::EidosState, types::Address)
@@ -38,19 +48,14 @@ proc load_fri_remainder_poly_max_degree_plus_1_half(
     end
 end
 
-#! Loads and absorbs REMAINDER_MAX_COEFFICIENTS extension coefficients from advice.
-proc load_fri_remainder_poly_max_degree_plus_1(
-    state: types::EidosState,
-    dst: types::Address,
-) -> (types::EidosState, types::Address)
-    repeat.REMAINDER_MAX_BLOCKS
-        adv_pipe
-        compress
-    end
-end
-
-#! Uses `evaluate_fri_remainder_poly_max_degree_plus_1`'s contract with N/2 extension
-#! coefficients, where N = REMAINDER_MAX_COEFFICIENTS. Advances the coefficient cursor by N felts.
+#! Processes N = REMAINDER_HALF_COEFFICIENTS extension coefficients using Horner's method.
+#!
+#! Coefficients are descending-degree (c0, c1) pairs at a word-aligned cursor. The point pointer
+#! must address an aligned [x0, x1, 0, 0] word. The supplied accumulator is updated; set it to zero
+#! to evaluate the polynomial.
+#!
+#! Input:  [scratch(8), preserved(4), coefficients, point_ptr, acc0, acc1, ...]
+#! Output: [coeffs(8), preserved(4), coefficients+2*N, point_ptr, acc0', acc1', ...]
 pub proc evaluate_fri_remainder_poly_max_degree_plus_1_half(
     scratch0: word,
     scratch1: word,
@@ -60,6 +65,17 @@ pub proc evaluate_fri_remainder_poly_max_degree_plus_1_half(
     repeat.REMAINDER_HALF_BLOCKS
         mem_stream
         horner_eval_ext
+    end
+end
+
+#! Loads and absorbs REMAINDER_MAX_COEFFICIENTS extension coefficients from advice.
+proc load_remainder_max(
+    state: types::EidosState,
+    dst: types::Address,
+) -> (types::EidosState, types::Address)
+    repeat.REMAINDER_MAX_BLOCKS
+        adv_pipe
+        compress
     end
 end
 
@@ -83,29 +99,85 @@ pub proc evaluate_fri_remainder_poly_max_degree_plus_1(
     end
 end
 
-#! Stores the fold count and remainder coefficient count derived from LOG_TRACE_LENGTH_PTR.
+#! Loads and absorbs BLINDED_REMAINDER_HALF_COEFFICIENTS extension coefficients from advice.
+proc load_remainder_blinded_half(
+    state: types::EidosState,
+    dst: types::Address,
+) -> (types::EidosState, types::Address)
+    repeat.BLINDED_REMAINDER_HALF_BLOCKS
+        adv_pipe
+        compress
+    end
+end
+
+#! Processes N = BLINDED_REMAINDER_HALF_COEFFICIENTS extension coefficients using Horner's method.
 #!
-#! The stored log trace height must be at least LOG_FINAL_DEGREE - 1. Fold-by-four reduces it
-#! by two per round, leaving a remainder of the configured maximum length or half that length.
+#! Coefficients are descending-degree (c0, c1) pairs at a word-aligned cursor. The point pointer
+#! must address an aligned [x0, x1, 0, 0] word. The supplied accumulator is updated; set it to zero
+#! to evaluate the polynomial.
 #!
-#! Input: [...]
-#! Output: [...]
+#! Input:  [scratch(8), preserved(4), coefficients, point_ptr, acc0, acc1, ...]
+#! Output: [coeffs(8), preserved(4), coefficients+2*N, point_ptr, acc0', acc1', ...]
+pub proc evaluate_blinded_remainder_half(
+    scratch0: word,
+    scratch1: word,
+    preserved: word,
+    horner: types::HornerState,
+) -> (word, word, word, types::HornerState)
+    repeat.BLINDED_REMAINDER_HALF_BLOCKS
+        mem_stream
+        horner_eval_ext
+    end
+end
+
+#! Loads and absorbs BLINDED_REMAINDER_MAX_COEFFICIENTS extension coefficients from advice.
+proc load_remainder_blinded_max(
+    state: types::EidosState,
+    dst: types::Address,
+) -> (types::EidosState, types::Address)
+    repeat.BLINDED_REMAINDER_MAX_BLOCKS
+        adv_pipe
+        compress
+    end
+end
+
+#! Processes N = BLINDED_REMAINDER_MAX_COEFFICIENTS extension coefficients using Horner's method.
+#!
+#! Coefficients are descending-degree (c0, c1) pairs at a word-aligned cursor. The point pointer
+#! must address an aligned [x0, x1, 0, 0] word. The supplied accumulator is updated; set it to zero
+#! to evaluate the polynomial.
+#!
+#! Input:  [scratch(8), preserved(4), coefficients, point_ptr, acc0, acc1, ...]
+#! Output: [coeffs(8), preserved(4), coefficients+2*N, point_ptr, acc0', acc1', ...]
+pub proc evaluate_blinded_remainder_max(
+    scratch0: word,
+    scratch1: word,
+    preserved: word,
+    horner: types::HornerState,
+) -> (word, word, word, types::HornerState)
+    repeat.BLINDED_REMAINDER_MAX_BLOCKS
+        mem_stream
+        horner_eval_ext
+    end
+end
+
+#! Both layouts use the same folds. The verified layout selects the coefficient allowance,
+#! then capacity parity determines whether the remainder has the full or half length.
+#! LOG_TRACE_LENGTH_PTR must hold at least LOG_FINAL_DEGREE - 1.
 pub proc generate_fri_parameters()
-    # Measured from the smaller endpoint, even distances reach the half-sized remainder;
-    # odd distances reach the maximum. This depends on the polynomial bound, not the LDE size.
+    push.REMAINDER_MAX_COEFFICIENTS.BLINDED_REMAINDER_MAX_COEFFICIENTS
+    mem_load.BLINDED_PTR cdrop
     mem_load.LOG_TRACE_LENGTH_PTR
     sub.REMAINDER_HALF_LOG_DEGREE
     dup is_odd
     if.true
-        sub.1
-        push.REMAINDER_MAX_COEFFICIENTS
+        sub.1 swap
     else
-        push.REMAINDER_HALF_COEFFICIENTS
+        swap u32shr.1
     end
     # => [remainder_coefficients, twice_num_fri_layers, ...]
     mem_store.REMAINDER_POLY_SIZE_PTR
     div.2 mem_store.NUM_FRI_LAYERS_PTR
-    # => [...]
 end
 
 #! Get FRI layer commitments and reseed with them in order to draw folding challenges.
@@ -182,8 +254,8 @@ end
 
 #! Loads the remainder coefficients from advice into memory and absorbs them into the transcript.
 #!
-#! Requires an empty transcript buffer and a stored remainder length of N or N/2, where
-#! N = REMAINDER_MAX_COEFFICIENTS. Coefficients arrive in descending degree order.
+#! Requires an empty transcript buffer and a remainder length derived from the verified layout
+#! and capacity. Coefficients arrive in descending degree order.
 #! `frie2f4::verify` checks their evaluations against folded queries.
 #!
 #! Inputs:  [...]
@@ -200,26 +272,27 @@ pub proc load_and_verify_remainder()
     mem_load.RANDOM_COIN_INPUT_LENGTH_PTR
     assertz.err="FRI remainder absorption requires an empty transcript buffer"
 
+    padw mem_loadw_le.RANDOM_COIN_CV_PTR
+    padw padw
+    # => [Y, Y, cv, remainder_poly_ptr, ...]
+
     mem_load.REMAINDER_POLY_SIZE_PTR
-    push.REMAINDER_HALF_COEFFICIENTS
-
-    eq
+    dup eq.REMAINDER_HALF_COEFFICIENTS
     if.true
-        # Half-sized remainder.
-        # Keep the transcript CV on stack while streaming the remainder coefficients.
-        padw mem_loadw_le.RANDOM_COIN_CV_PTR
-        padw padw
-        # => [Y, Y, cv, remainder_poly_ptr, ...]
-
-        exec.load_fri_remainder_poly_max_degree_plus_1_half
+        drop exec.load_remainder_half
     else
-        # Maximum-length remainder.
-        # Keep the transcript CV on stack while streaming the remainder coefficients.
-        padw mem_loadw_le.RANDOM_COIN_CV_PTR
-        padw padw
-        # => [Y, Y, cv, remainder_poly_ptr, ...]
-
-        exec.load_fri_remainder_poly_max_degree_plus_1
+        dup eq.REMAINDER_MAX_COEFFICIENTS
+        if.true
+            drop exec.load_remainder_max
+        else
+            dup eq.BLINDED_REMAINDER_HALF_COEFFICIENTS
+            if.true
+                drop exec.load_remainder_blinded_half
+            else
+                eq.BLINDED_REMAINDER_MAX_COEFFICIENTS assert.err="invalid FRI remainder length"
+                exec.load_remainder_blinded_max
+            end
+        end
     end
     # => [Y, Y, cv, remainder_end_ptr, ...]
 

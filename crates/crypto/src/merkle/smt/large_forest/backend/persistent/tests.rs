@@ -9,7 +9,6 @@ use alloc::vec::Vec;
 
 use assert_matches::assert_matches;
 use itertools::Itertools;
-use miden_field::Felt;
 use proptest::prelude::*;
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha20Rng;
@@ -17,7 +16,7 @@ use tempfile::{TempDir, tempdir};
 
 use super::{LEAVES_CF, PersistentBackend, Result};
 use crate::{
-    EMPTY_WORD, Word,
+    EMPTY_WORD, Felt, Word,
     merkle::smt::{
         Backend, BackendError, BackendReader, LargeSmtForest, LineageId, Smt, SmtForestUpdateBatch,
         SmtUpdateBatch, TreeEntry, TreeWithRoot, VersionId,
@@ -56,7 +55,7 @@ fn load_empty() -> Result<()> {
     let backend = PersistentBackend::load(config)?;
 
     // This means that it should have no lineages, and no trees.
-    assert!(backend.lineages.is_empty());
+    assert_eq!(backend.lineages.len(), 0);
     assert_eq!(backend.trees()?.count(), 0);
 
     Ok(())
@@ -916,7 +915,7 @@ fn update_forest() -> Result<()> {
 }
 
 #[test]
-fn forest_apply_noop_update_tree_does_not_panic() {
+fn forest_apply_noop_update_tree_keeps_metadata_shared() {
     let (_dir, backend) = default_backend().unwrap();
     let mut forest = LargeSmtForest::new(backend).unwrap();
     let mut rng = ChaCha20Rng::from_seed([0x99; 32]);
@@ -929,11 +928,15 @@ fn forest_apply_noop_update_tree_does_not_panic() {
     initial.add_insert(key, value);
     forest.add_lineage(lineage, 1, initial).unwrap();
 
+    let pinned = forest.reader().unwrap();
+    let metadata = core::ptr::from_ref(forest.get_backend().lineages.get(&lineage).unwrap());
     let mut noop = SmtUpdateBatch::default();
     noop.add_insert(key, value);
     let mutations = forest.compute_update_tree_mutations(lineage, 2, noop).unwrap();
     let roots = forest.apply_mutations(mutations).unwrap();
 
+    assert!(core::ptr::eq(metadata, forest.get_backend().lineages.get(&lineage).unwrap()));
+    assert_eq!(pinned.latest_version(lineage), Some(1));
     assert_eq!(roots.len(), 1);
     assert_eq!(roots[0].version(), 1);
 }
@@ -953,30 +956,57 @@ fn apply_mutations_rejects_stale_prepared_update() -> Result<()> {
 
     let mut initial = SmtUpdateBatch::default();
     initial.add_insert(key_1, value_1);
-    backend.add_lineage(lineage, 1, initial)?;
+    let original = backend.add_lineage(lineage, 1, initial)?;
 
     let mut stale_updates = SmtUpdateBatch::default();
     stale_updates.add_insert(key_2, value_2);
     let mut stale_batch = SmtForestUpdateBatch::empty();
     stale_batch.operations(lineage).add_operations(stale_updates.into_iter());
-    let (_visible, stale_prepared) = backend.compute_mutations(2, stale_batch)?;
+    let (_, mut wrong_root) = backend.compute_mutations(2, stale_batch.clone())?;
+    let (_, stale_version) = backend.compute_mutations(2, stale_batch)?;
+    wrong_root.entries[0].old_root = EMPTY_WORD;
 
-    let mut intervening_updates = SmtUpdateBatch::default();
-    intervening_updates.add_insert(key_3, value_3);
-    backend.update_tree(lineage, 2, intervening_updates)?;
-
-    assert!(
-        backend.apply_mutations(stale_prepared).is_err(),
-        "stale prepared mutations must not apply after the lineage root changes"
+    let pinned = backend.reader()?;
+    let check_contents = |backend: &PersistentBackend| -> Result<()> {
+        assert_eq!(backend.entry_count(lineage)?, 1);
+        assert_eq!(pinned.entry_count(lineage)?, 1);
+        assert_eq!(backend.get(lineage, key_1)?, Some(value_1));
+        assert_eq!(pinned.get(lineage, key_1)?, Some(value_1));
+        assert_eq!(backend.get(lineage, key_2)?, None);
+        assert_eq!(pinned.get(lineage, key_2)?, None);
+        assert_eq!(pinned.trees()?.collect::<Vec<_>>(), [original]);
+        Ok(())
+    };
+    assert_matches!(
+        backend.apply_mutations(wrong_root),
+        Err(BackendError::Merkle(crate::merkle::MerkleError::ConflictingRoots {
+            expected_root, actual_root
+        })) if expected_root == EMPTY_WORD && actual_root == original.root()
     );
+    assert_eq!(backend.trees()?.collect::<Vec<_>>(), [original]);
+    check_contents(&backend)?;
 
+    let mut add = SmtUpdateBatch::default();
+    add.add_insert(key_3, value_3);
+    backend.update_tree(lineage, 2, add)?;
+    let mut undo = SmtUpdateBatch::default();
+    undo.add_remove(key_3);
+    backend.update_tree(lineage, 3, undo)?;
+    let restored = TreeWithRoot::new(lineage, 3, original.root());
+    assert_eq!(backend.trees()?.collect::<Vec<_>>(), [restored]);
+    assert_matches!(
+        backend.apply_mutations(stale_version),
+        Err(BackendError::BadVersion { provided: 1, latest: 3 })
+    );
+    assert_eq!(backend.trees()?.collect::<Vec<_>>(), [restored]);
+    check_contents(&backend)?;
     Ok(())
 }
 
 #[test]
 fn reader_snapshot_isolation() -> Result<()> {
     // Writes committed to the backend after the reader is created must be invisible to the reader.
-    let (_dir, mut backend) = default_backend()?;
+    let (dir, mut backend) = default_backend()?;
     let mut rng = ChaCha20Rng::from_seed([0xc7; 32]);
     let version: VersionId = rng.random();
 
@@ -988,7 +1018,12 @@ fn reader_snapshot_isolation() -> Result<()> {
     ops.add_insert(k1, v1);
     backend.add_lineage(lineage_1, version, ops)?;
 
+    let initial = backend.trees()?.collect::<Vec<_>>();
     let reader = backend.reader()?;
+    let (_, empty) = backend.compute_mutations(version, SmtForestUpdateBatch::empty())?;
+    let metadata = core::ptr::from_ref(backend.lineages.get(&lineage_1).unwrap());
+    backend.apply_mutations(empty)?;
+    assert!(core::ptr::eq(metadata, backend.lineages.get(&lineage_1).unwrap()));
 
     // Now add lineage_2 after the reader was created.
     let lineage_2: LineageId = rng.random();
@@ -1017,6 +1052,22 @@ fn reader_snapshot_isolation() -> Result<()> {
     assert!(reader.get(lineage_1, k3)?.is_none());
     assert_eq!(reader.get(lineage_1, k1)?, Some(v1));
 
+    assert_eq!(reader.trees()?.collect::<Vec<_>>(), initial);
+    let next = backend.reader()?;
+    let current: crate::Map<_, _> = next.trees()?.map(|t| (t.lineage(), t)).collect();
+    assert_eq!(current.len(), 2);
+    assert_eq!(current[&lineage_1].version(), version + 1);
+    assert_eq!(current[&lineage_2].version(), version);
+    assert_eq!(current[&lineage_1].root(), next.open(lineage_1, k3)?.compute_root());
+    assert_eq!(current[&lineage_2].root(), next.open(lineage_2, k2)?.compute_root());
+    assert_eq!(next.entry_count(lineage_1)?, 2);
+    assert_eq!(next.entry_count(lineage_2)?, 1);
+
+    drop((next, reader, backend));
+    let reopened = PersistentBackend::load(Config::new(dir.path())?)?;
+    assert_eq!(current, reopened.trees()?.map(|t| (t.lineage(), t)).collect());
+    assert_eq!(reopened.entry_count(lineage_1)?, 2);
+    assert_eq!(reopened.entry_count(lineage_2)?, 1);
     Ok(())
 }
 

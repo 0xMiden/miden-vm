@@ -128,6 +128,7 @@ ed25519-dalek    = { features = ["alloc", "zeroize"], workspace = true }
 flume            = { workspace = true, optional = true }
 hkdf             = { workspace = true }
 k256             = { features = ["alloc", "ecdh", "ecdsa", "pkcs8"], workspace = true }
+ml-dsa           = { features = ["alloc", "rand_core", "zeroize"], workspace = true }
 num              = { features = ["alloc", "libm"], workspace = true }
 num-complex      = { features = ["libm"], workspace = true }
 once_cell        = { features = ["alloc", "critical-section"], workspace = true }
@@ -146,7 +147,6 @@ x25519-dalek     = { features = ["static_secrets"], workspace = true }
 # Upstream Plonky3 dependencies
 p3-blake3.workspace      = true
 p3-challenger.workspace  = true
-p3-field.workspace       = true
 p3-goldilocks.workspace  = true
 p3-keccak.workspace      = true
 p3-maybe-rayon.workspace = true

@@ -2,7 +2,6 @@ use alloc::{sync::Arc, vec::Vec};
 use core::mem::ManuallyDrop;
 use std::collections::HashMap;
 
-use miden_serde_utils::{Deserializable, Serializable};
 use rocksdb as db;
 
 use super::{
@@ -20,8 +19,10 @@ use crate::{
         smt::{
             BackendReader, InnerNode, LeafIndex, LineageId, SMT_DEPTH, SmtLeaf, SmtProof, Subtree,
             TreeEntry, TreeWithRoot, VersionId, full::concurrent::SUBTREE_DEPTH,
+            large_forest::lineage_map::LineageMap,
         },
     },
+    utils::{Deserializable, Serializable},
 };
 
 // PERSISTENT BACKEND SNAPSHOT INNER
@@ -46,7 +47,7 @@ pub(super) struct SnapshotInner {
     /// Keeps the database alive for at least as long as `snapshot`.
     db: Arc<db::DB>,
     /// Point-in-time view of the lineage metadata, shared with the backend via copy-on-write.
-    lineages: Arc<HashMap<LineageId, TreeMetadata>>,
+    lineages: LineageMap<TreeMetadata>,
 }
 
 impl Drop for SnapshotInner {
@@ -89,7 +90,7 @@ impl PersistentBackendReader {
     pub(super) fn new(
         db: Arc<db::DB>,
         snapshot: db::Snapshot<'static>,
-        lineages: Arc<HashMap<LineageId, TreeMetadata>>,
+        lineages: LineageMap<TreeMetadata>,
     ) -> Self {
         Self {
             inner: Arc::new(SnapshotInner {
@@ -244,7 +245,7 @@ fn compute_merkle_path(
 }
 
 pub(super) fn open_proof(
-    lineages: &HashMap<LineageId, TreeMetadata>,
+    lineages: &LineageMap<TreeMetadata>,
     lineage: LineageId,
     key: Word,
     load_leaf: impl Fn(LineageId, Word) -> Result<Option<SmtLeaf>>,

@@ -17,8 +17,8 @@ use super::super::trace_state::{
     MemoryReadsReplay, StackOverflowReplay, StackState, SystemState,
 };
 use crate::{
-    BreakReason, ContextId, ProcessorError, Stopper,
-    continuation_stack::{Continuation, ContinuationStack},
+    BreakReason, ContextId, Continuation, ProcessorError, Stopper,
+    continuation_stack::ContinuationStack,
     errors::OperationError,
     execution::{
         InternalBreakReason, ResolvedMastForest, execute_impl_noop_host, finish_emit_op_execution,
