@@ -1545,6 +1545,66 @@ fn update_forest() -> Result<()> {
 // ================================================================================================
 
 #[test]
+fn truncate_and_count_tracks_removed_roots() -> Result<()> {
+    let mut forest = Forest::new(ForestInMemoryBackend::new())?;
+    assert_eq!(forest.truncate_and_count(0), 0);
+    let mut latest = Vec::new();
+    let mut predecessors = Vec::new();
+    for (id, versions) in [(1, &[2, 5, 9, 14][..]), (2, &[1, 4, 8][..]), (3, &[3][..])] {
+        let lineage = LineageId::new([id; 32]);
+        let mut root = forest.add_lineage(lineage, versions[0], SmtUpdateBatch::default())?;
+        for &version in &versions[1..] {
+            let mut update = SmtUpdateBatch::default();
+            update.add_insert(EMPTY_WORD, Word::from([version as u32, 0, 0, 0]));
+            root = forest.update_tree(lineage, version, update)?;
+            if matches!(version, 4 | 5) {
+                predecessors.push((TreeId::new(lineage, 6), root.root()));
+            }
+        }
+        latest.push((lineage, root.root()));
+    }
+    for (cutoff, expected) in [(0, 0), (6, 2), (6, 0), (8, 1), (9, 1), (14, 1), (15, 0)] {
+        let before = forest.tree_count();
+        assert_eq!(forest.truncate_and_count(cutoff), expected);
+        assert_eq!(before - forest.tree_count(), expected);
+        if cutoff == 6 {
+            for &(tree, root) in &predecessors {
+                assert_eq!(forest.root_info(tree), RootInfo::HistoricalVersion(root));
+            }
+        }
+        for &(lineage, root) in &latest {
+            assert_eq!(forest.latest_root(lineage), Some(root));
+        }
+    }
+    let mut update = SmtUpdateBatch::default();
+    update.add_insert(EMPTY_WORD, Word::from([16u32, 0, 0, 0]));
+    forest.update_tree(latest[0].0, 16, update)?;
+    assert_eq!(forest.truncate_and_count(16), 1);
+    Ok(())
+}
+
+#[test]
+fn truncate_counts_only_explicitly_removed_versions() -> Result<()> {
+    let mut forest = Forest::with_config(
+        ForestInMemoryBackend::new(),
+        Config::default().with_max_history_versions(3),
+    )?;
+    let lineage = LineageId::new([1; 32]);
+    forest.add_lineage(lineage, 1, SmtUpdateBatch::default())?;
+    for (version, value) in [(2, 2u32), (3, 3), (4, 2), (5, 4)] {
+        let mut update = SmtUpdateBatch::default();
+        update.add_insert(EMPTY_WORD, Word::from([value, 0, 0, 0]));
+        forest.update_tree(lineage, version, update)?;
+    }
+    let tree = TreeId::new(lineage, 5);
+    let opening = forest.open(tree, EMPTY_WORD)?;
+    // Versions 2 and 4 share a root, and version 1 was already evicted.
+    assert_eq!(forest.truncate_and_count(5), 3);
+    assert_eq!(forest.open(tree, EMPTY_WORD)?, opening);
+    Ok(())
+}
+
+#[test]
 fn truncate_removes_emptied_lineages_from_non_empty_histories() {
     let mut rng = ChaCha20Rng::from_seed([0x76; 32]);
     let lineage: LineageId = rng.random();
@@ -1628,8 +1688,7 @@ fn truncate_retains_non_empty_lineages_in_non_empty_histories() {
         non_empty_histories: non_empty,
     };
 
-    // Truncate to version 7: removes versions older than 7, but version 8 should remain.
-    // Since version < latest_version (15), LineageData::truncate returns false.
+    // Version 5 serves the gap at 7, so both versions 5 and 8 survive.
     forest.truncate(7);
 
     // The history still has data, so the lineage must stay in non_empty_histories.
