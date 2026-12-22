@@ -184,10 +184,14 @@ fn masm_initial_chaining_words_match_rust() {
     );
     let merkle_cv = Eidos::merkle_node_init_chaining_word();
     assert_eq!(masm_base_word(EIDOS, "EIDOS_INIT_CV"), merkle_cv);
-    assert_eq!(masm_base_word(PRECOMPILES, "EIDOS_INIT_CV"), merkle_cv);
     assert_eq!(
-        masm_scalar(PRECOMPILES, "DEFERRED_CHUNKS_INIT_CV_0"),
-        Eidos::init_chaining_word(DEFERRED_CHUNKS, 8).as_elements()[0].as_canonical_u64(),
+        Word::new([
+            Felt::new_unchecked(masm_scalar(PRECOMPILES, "DEFERRED_CHUNKS_INIT_CV_0")),
+            Felt::new_unchecked(masm_scalar(PRECOMPILES, "EIDOS_INIT_CV_1_BASE")),
+            Felt::new_unchecked(masm_scalar(PRECOMPILES, "EIDOS_INIT_CV_2_BASE")),
+            Felt::new_unchecked(masm_scalar(PRECOMPILES, "EIDOS_INIT_CV_3_BASE")),
+        ]),
+        Eidos::init_chaining_word(DEFERRED_CHUNKS, 0),
     );
     assert_indexed_word(
         EIDOS,

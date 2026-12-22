@@ -52,19 +52,16 @@ proc init_leaf_chaining_word
     push.LEAF_INIT_CV_0
 end
 
-#! Copies a non-empty, even number of advice words to memory and verifies their SMT leaf hash.
+#! Copies the leaf preimage from advice to memory and verifies its SMT leaf hash.
 #!
-#! Input:  [num_words, write_ptr, COMMITMENT, ...]
+#! Input:  [num_entries, write_ptr, COMMITMENT, ...] with num_entries checked by the caller.
 #! Output: [write_ptr', ...]
 proc pipe_leaf_preimage_to_memory
-    dup is_odd assertz.err="SMT leaf preimage must contain complete key-value pairs"
+    dup exec.init_leaf_chaining_word
+    # => [CV, num_entries, write_ptr, COMMITMENT, ...]
 
-    # Each entry contains two words.
-    dup div.2 exec.init_leaf_chaining_word
-    # => [CV, num_words, write_ptr, COMMITMENT, ...]
-
-    # Replace num_words with the end pointer.
-    movup.4 mul.4 dup.5 add movdn.5
+    # Each key-value pair occupies eight elements.
+    movup.4 mul.8 dup.5 add movdn.5
     # => [CV, write_ptr, end_ptr, COMMITMENT, ...]
 
     padw padw
@@ -81,12 +78,12 @@ end
 #! Input:  [start_ptr, end_ptr, ...]
 #! Output: [DIGEST, ...]
 proc hash_leaf_from_memory
-    dup.1 dup.1 u32assert2 u32gte
-    assert.err="SMT leaf start pointer must not exceed its end pointer"
+    dup.1 dup.1 u32overflowing_sub
+    assertz.err="SMT leaf start pointer must not exceed its end pointer"
+    # => [end_ptr - start_ptr, start_ptr, end_ptr, ...]
 
-    dup.1 dup.1 sub
-    dup u32mod.8 assertz.err="SMT leaf preimage must contain complete key-value pairs"
-    u32div.8 exec.init_leaf_chaining_word
+    u32divmod.8 assertz.err="SMT leaf preimage must contain complete key-value pairs"
+    exec.init_leaf_chaining_word
     # => [CV, start_ptr, end_ptr, ...]
 
     push.0 movdn.6 padw padw
@@ -122,15 +119,6 @@ end
 #!   Operand stack: [V, R, ...]
 #!
 #! Fails if the tree with the specified root does not exist in the VM's advice provider.
-#!
-#! Cycles
-#!   Leaf empty: 67 cycles
-#!   Leaf single: 186 cycles
-#!   Leaf multiple, found at first key: 294 + 239 * pair_count
-#!   Leaf multiple, found at last key: 242 + 291 * pair_count
-#!   Leaf multiple, missing before first key: 224 + 291 * pair_count
-#!   Leaf multiple, missing after last key: 224 + 291 * pair_count
-#!   Leaf multiple, middle keys or insertion points: between the first-key and last-key costs
 pub proc get(key: Key, root: eidos::Digest) -> (word, eidos::Digest)
     # Prepare for `mtree_get`
     # (6 cycles)
@@ -164,15 +152,11 @@ pub proc get(key: Key, root: eidos::Digest) -> (word, eidos::Digest)
         adv.push_mapvaln adv_push
         # => [leaf_size, NV, K, R]
 
-        # Consistency check: assert this is actually a valid leaf.
-        # (18 cycles).
-        dup u32assert2 u32lte.MAX_LEAF_SIZE assert.err="invalid leaf: larger than maximum size of 8192"
-        dup u32mod.8 assertz.err="invalid leaf: size must be a multiple of 8"
-
-        # Leaf size will be a multiple of 8 (each kv-pair in a leaf is 8 elements)
-        # (3 cycles)
-        dup eq.8
-        # => [is_single_kv_pair, leaf_size, NV, K, R]
+        # Check the leaf size and alignment.
+        dup u32lte.MAX_LEAF_SIZE assert.err="invalid leaf: larger than maximum size of 8192"
+        u32divmod.8 assertz.err="invalid leaf: size must be a multiple of 8"
+        dup eq.1
+        # => [is_single_kv_pair, num_entries, NV, K, R]
 
         if.true
             # Single kv-pair case
@@ -200,10 +184,7 @@ pub proc get(key: Key, root: eidos::Digest) -> (word, eidos::Digest)
             padw movup.4 not cdropw
             # => [V or ZERO, R]
         else
-            # => [leaf_size, NV, K, R]
-
-            # (125 + 6 * leaf_size / 8 cycles if V is not empty)
-            # (122 + 6 * leaf_size / 8 cycles if V is empty)
+            # => [num_entries, NV, K, R]
             exec.get_multi_leaf_value
             # => [V, R]
         end
@@ -312,7 +293,7 @@ pub proc set(value: word, key: Key, root: eidos::Digest) -> (word, eidos::Digest
             # Multiple kv-pair case
 
             # Ensure that the leaf size does not exceed the maximum size of 1024 k-v pairs.
-            dup u32assert u32lte.MAX_LEAF_SIZE assert.err="invalid leaf: larger than maximum size of 8192"
+            dup u32lte.MAX_LEAF_SIZE assert.err="invalid leaf: larger than maximum size of 8192"
 
             # => [leaf_size, NV, V, K, R]
             exec.set_multi_leaf
@@ -360,50 +341,26 @@ end
 #! pair (provided on the advice stack).
 #!
 #! Inputs:
-#!   Operand stack: [leaf_size, NV, K, R]
-#!   Advice stack:  [V1, K2, V2, K2, ...]
+#!   Operand stack: [num_entries, NV, K, R]
+#!   Advice stack:  [K1, V1, K2, V2, ...]
 #!
 #! Outputs:
 #!   Operand stack: [V, R]
-#!
-#! Cycles:
-#!  Found at first key: 230 + 239 * pair_count
-#!  Found at last key: 178 + 291 * pair_count
-#!  Missing before first key: 160 + 291 * pair_count
-#!  Missing after last key: 160 + 291 * pair_count
-#!  Middle keys or insertion points: between the first-key and last-key costs.
 @locals(8192)
 proc get_multi_leaf_value(
-    leaf_size: u16,
+    num_entries: u16,
     node: eidos::Digest,
     key: Key,
     root: eidos::Digest,
 ) -> (word, eidos::Digest)
-    # First, we'll pipe all the pairs in the leaf from the advice stack.
-    # We'll need a pointer, the count of words to copy, and a "commitment" that it should hash to.
-    # The node value (its hash) is our commitment, and we can just divide `leaf_size` to get the
-    # word count.
-
-    # => [leaf_size, COM=NV, K, R]
-
-    # (2 cycles).
-    div.4
-    # => [num_words, COM, K, R]
-
-    # We can use our local memory for this. A leaf can have a maximum of 1024 entries, each being
-    # a pair of words, for a total max leaf size of 8192.
-    # (3 cycles)
+    # The leaf occupies at most 8192 elements. Use the node value as its commitment.
     locaddr.0 swap
-    # => [num_words, ptr, COM, K, R]
+    # => [num_entries, ptr, COM, K, R]
 
-    # Push the leaf domain separator.
-    # Cycles: 58 + 3 * num_words
     exec.pipe_leaf_preimage_to_memory
     # => [ptr_end, K, R]
 
-    locaddr.0
-    # arrange [K, start_ptr, end_ptr].
-    drop movdn.4 locaddr.0 movdn.4
+    movdn.4 locaddr.0 movdn.4
     # => [K, start_ptr, end_ptr, R]
 
     exec.find_valid_multi_leaf_key
@@ -959,18 +916,13 @@ proc set_multi_leaf(
     movupw.2 swapw
     # => [NV, K, V, leaf_size, R]
 
-    dup.12 div.4
-    # => [num_words, NV, K, V, leaf_size, R]
-
+    dup.12 u32divmod.8 assertz.err="SMT leaf preimage must contain complete key-value pairs"
     movdn.4
-    # => [NV, num_words, K, V, leaf_size, R]
+    # => [NV, num_entries, K, V, leaf_size, R]
 
-    # COM = NV
     dupw movup.8
-    # => [num_words, COM, NV, K, V, leaf_size, R]
-
     locaddr.0 swap
-    # => [num_words, ptr, COM; NV, K, V, leaf_size, R]
+    # => [num_entries, ptr, COM=NV, NV, K, V, leaf_size, R]
 
     exec.pipe_leaf_preimage_to_memory
     # => [end_ptr; NV, K, V, leaf_size, R]

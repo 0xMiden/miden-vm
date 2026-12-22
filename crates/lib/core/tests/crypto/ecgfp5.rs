@@ -1144,6 +1144,22 @@ fn sealing_rejects_bad_memory_before_requesting_advice() {
         ),
         (
             1000,
+            1 << 31,
+            2000,
+            0,
+            3000,
+            "authentication input exceeds its supported length",
+        ),
+        (
+            1000,
+            (1 << 31) - 1,
+            2000,
+            2,
+            3000,
+            "authentication input exceeds its supported length",
+        ),
+        (
+            1000,
             0,
             2000,
             1 << 28,

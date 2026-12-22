@@ -147,10 +147,8 @@ end
 #! Inputs:  [height, min_log_height, ...]
 #! Outputs: [height, ...]
 proc assert_shape_log(height: felt, min_log_height: u8) -> u8
-    u32assert.err="AIR log height must be u32"
-    dup u32lte.LOG_HEIGHT_MAX assert.err="AIR log height above maximum"
-    dup.1 dup.1 u32lte assert.err="AIR log height below relation minimum"
-    swap drop
+    dup u32lte.LOG_HEIGHT_MAX.err="AIR log height must be u32" assert.err="AIR log height above maximum"
+    dup movup.2 u32gte assert.err="AIR log height below relation minimum"
 end
 
 proc store_relation_digest()

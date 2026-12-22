@@ -67,7 +67,6 @@ end
 #! Invocation: exec
 pub proc verify_batch(claims_ptr: ptr<word>, num_claims: u32, claims_commitment: word)
     movdn.5
-    u32assert
     dup u32gte.2 assert.err="batch must contain at least two execution claims"
     dup u32lte.MAX_CLAIMS assert.err="batch exceeds the example's claim limit"
 

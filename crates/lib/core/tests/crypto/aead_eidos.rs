@@ -182,6 +182,7 @@ fn authenticated_operations_reject_invalid_ad_before_event() {
         (4001, 0, "AEAD pointer must be word-aligned"),
         (1 << 32, 0, "AEAD pointer must fit in a u32"),
         (4000, 1_u64 << 32, "AEAD associated-data length must fit in a u32"),
+        (4000, (1 << 32) - 16, "AEAD authentication input exceeds its supported length"),
         (4000, (1 << 28) - 21, "AEAD authentication input exceeds its supported length"),
         (frame, 1, "AEAD memory ranges must stay below the local frame"),
         ((1_u64 << 32) - 4, 8, "AEAD memory range exceeds the u32 address space"),

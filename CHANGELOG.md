@@ -22,7 +22,7 @@
 
 #### Fixes
 
-- [BREAKING] The Core AIR now enforces the same u32 arithmetic input bounds as the processor. The VM verifier root changed ([#4356](https://github.com/0xMiden/miden-vm/issues/4356)).
+- [BREAKING] The Core AIR now enforces the same u32 arithmetic input bounds as the processor. The VM and PVM verifier roots changed ([#4356](https://github.com/0xMiden/miden-vm/issues/4356)).
 - Fixed debugger `Event` ordering to compare by event ID, the same key `Eq` and `Hash` use. A named event and its unknown form no longer sort on opposite sides of a third event ([#4342](https://github.com/0xMiden/miden-vm/pull/4342)).
 - [BREAKING] At some trace heights, the last full FRI fold enforced a weaker degree bound than the trace required. Proving, verification, and proof parsing now reject those heights with `FoldingExceedsDegree`, replacing the constructor's `FinalDegreeUnreachable` check. Both deployed presets satisfy `PcsParams::supports_every_trace_height` ([#4278](https://github.com/0xMiden/miden-vm/pull/4278)).
 - Fixed `Forest::with_height` panicking with a misleading size message for heights its docs called valid. The bound now matches `Forest::MAX_LEAVES`: heights above 31 on 64-bit targets (30 on 32-bit) panic with a message naming the height bound ([#4262](https://github.com/0xMiden/miden-vm/pull/4262)).

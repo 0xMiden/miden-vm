@@ -342,7 +342,7 @@ pub proc verify()
     mem_load.FRI_QUERIES_ADDRESS_PTR
     # => [query_ptr, fri_layer_ptr, remainder_poly_ptr, g, ...]
 
-    dup dup.2 u32assert2 u32lt assert.err="fri query region must be non-empty"
+    dup dup.2 u32lt assert.err="fri query region must be non-empty"
 
     mem_load.REMAINDER_POLY_SIZE_PTR
     push.REMAINDER_HALF_COEFFICIENTS

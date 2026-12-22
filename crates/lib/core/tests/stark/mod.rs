@@ -282,10 +282,8 @@ fn verifier_rejects_a_non_identity_order_when_scatter_destinations_are_swapped()
             padw push.CLAIM_PTR add.KERNEL_COMMITMENT_OFFSET mem_loadw_le
             adv.push_mapvaln
             adv_push
-            u32assert.err=\"kernel witness length must fit in a u32\"
-            dup u32mod.FELTS_PER_KERNEL_DIGEST
+            u32divmod.FELTS_PER_KERNEL_DIGEST.err=\"kernel witness length must fit in a u32\"
             assertz.err=\"kernel witness length must be word-aligned\"
-            div.FELTS_PER_KERNEL_DIGEST
             dup u32lte.MAX_NUM_KERNEL_PROCEDURES
             assert.err=\"number of kernel procedures exceeds KernelDescriptor::MAX_NUM_PROCEDURES\"
             dup push.NUM_KERNEL_PROCEDURES_PTR mem_store

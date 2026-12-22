@@ -1,7 +1,6 @@
 use miden_utils_testing::{build_op_test, build_test};
 
-/// Range checks the result of 1 + 1. This results in 2 range checks, one for each 16-bit limb of
-/// the 32-bit result (2 and 0).
+/// Range checks both operands of 1 + 1, the sum and the carry.
 #[test]
 fn range_check_once() {
     let asm_op = "u32overflowing_add";
@@ -15,7 +14,7 @@ fn range_check_once() {
 #[test]
 fn range_check_multi() {
     let source =
-        "begin u32assert2 u32overflowing_add assertz u32assert2 u32overflowing_add assertz end";
+        r#"begin u32overflowing_add.err="invalid input" assertz u32overflowing_add assertz end"#;
     let stack = vec![5, 5, 5];
 
     build_test!(source, &stack).check_constraints();

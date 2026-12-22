@@ -107,10 +107,8 @@ pub proc load_air_context()
 end
 
 proc assert_shape_log(height: felt) -> u8
-    dup u32assert.err="AIR log height must be u32"
-    dup u32gte.LOG_HEIGHT_MIN assert.err="AIR log height below minimum"
+    dup u32gte.LOG_HEIGHT_MIN.err="AIR log height must be u32" assert.err="AIR log height below minimum"
     dup u32lte.LOG_HEIGHT_MAX assert.err="AIR log height above maximum"
-    drop
 end
 
 proc store_relation_digest()
@@ -139,10 +137,8 @@ proc materialize_kernel_witness()
     adv_push
     # => [num_kernel_felts, K, ...]   advice: [digest_0, .., digest_{n-1}]
 
-    u32assert.err="kernel witness length must fit in a u32"
-    dup u32mod.FELTS_PER_KERNEL_DIGEST
+    u32divmod.FELTS_PER_KERNEL_DIGEST.err="kernel witness length must fit in a u32"
     assertz.err="kernel witness length must be word-aligned"
-    div.FELTS_PER_KERNEL_DIGEST
     dup u32lte.MAX_NUM_KERNEL_PROCEDURES
     assert.err="number of kernel procedures exceeds KernelDescriptor::MAX_NUM_PROCEDURES"
     # => [num_kernel_procedures, K, ...]

@@ -230,7 +230,7 @@ proc check_fraction()
         end
         # => [D_i+C_i+offset, i, ...]. Check the next carry without storing it to memory.
         add.CARRY_SHIFT
-        adv_push u32assert dup u32shr.21 assertz.err="fraction carry range"
+        adv_push dup u32shr.21 assertz.err="fraction carry range"
         dup movdn.2 mul.RADIX assert_eq.err="fraction congruence"
         swap add.1
     end
@@ -247,11 +247,11 @@ end
 proc read_short_scalar(dst: ptr<felt>)
     repeat.2
         dup adv_pushw
-        repeat.4 dup u32assert u32shr.16 assertz.err="fraction limb" movdn.3 end
+        repeat.4 dup u32shr.16 assertz.err="fraction limb" movdn.3 end
         movup.4 mem_storew_le dropw add.4
     end
     repeat.2
-        adv_push u32assert dup u32shr.16 assertz.err="fraction limb"
+        adv_push dup u32shr.16 assertz.err="fraction limb"
         dup.1 mem_store add.1
     end
     drop

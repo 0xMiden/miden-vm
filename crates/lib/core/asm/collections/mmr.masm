@@ -14,10 +14,11 @@ const MMR_PEAKS_INIT_CV_3 = 6620516959492505600
 
 #! Constructs the `MMR_PEAKS` initial chaining word for `num_leaves`.
 #!
+#! Both pack and unpack check `num_leaves` with `u32popcnt` before constructing this word.
+#!
 #! Input:  [num_leaves, ...]
 #! Output: [CV, ...]
 proc init_peaks_chaining_word
-  u32assert.err="MMR leaf count must fit in a u32"
   push.MMR_PEAKS_INIT_CV_1_BASE add
   push.MMR_PEAKS_INIT_CV_3.MMR_PEAKS_INIT_CV_2
   movup.2
@@ -54,7 +55,7 @@ pub proc get(pos: u32, mmr_ptr: MmrPtr) -> word
   # stack: [num_leaves, pos, mmr_ptr, ...]
 
   # assert `pos < num_leaves`
-  dup.1 dup.1 u32assert2 u32lt assert.err="position is not an existing MMR leaf"
+  dup.1 dup.1 u32lt assert.err="position is not an existing MMR leaf"
   # stack: [num_leaves, pos, mmr_ptr, ...]
 
   # compute `num_leaves & pos`, this contains all peaks before `pos` (and maybe some after the owning peak) (3 cycles)
@@ -85,8 +86,8 @@ pub proc get(pos: u32, mmr_ptr: MmrPtr) -> word
   movup.2 dup.1 sub
   # stack: [relative_pos, peaks_before, depth, mmr_ptr, ...]
 
-  # compute `popcount(peaks_before)`, the count peaks before the target to be skipped when loading from mem (36 cycles)
-  swap u32assert u32popcnt
+  # Count the peaks to skip before the target when loading from memory.
+  swap u32popcnt
   # stack: [peak_count, relative_pos, depth, mmr_ptr, ...]
 
   # compute `mmr_ptr + 4*peak_count + 4` the target tree index (6 cycles)
@@ -124,10 +125,9 @@ end
 #!
 #! Input: [num_leaves, ...]
 #! Output: [num_peaks, ...]
-#! Cycles: 32
+#! Cycles: 36
 pub proc num_leaves_to_num_peaks(num_leaves: u32) -> u8
-  # count number of peaks (32 cycles)
-  u32popcnt
+  u32popcnt.err="MMR leaf count must fit in a u32"
   # => [count, ...]
 end
 
@@ -162,9 +162,6 @@ end
 #!    starting with the MMR forest (its total leaves count) followed by its peaks.
 #!    The address is expected to be word-aligned.
 #!
-#! Cycles: 215 + 9 * extra_peak_pair cycles
-#!    where `extra_peak_pair` is the number of peak pairs in addition to the
-#!    first 16 peaks, i.e. `round_up((num_of_peaks - 16) / 2)`
 pub proc unpack(hash: eidos::Digest, mmr_ptr: MmrPtr)
   # load the preimage and its size to the advice_stack (0 cycles)
   adv.push_mapvaln adv_push
@@ -174,37 +171,23 @@ pub proc unpack(hash: eidos::Digest, mmr_ptr: MmrPtr)
   # make sure the preimage is word-aligned
   dup u32mod.4 assertz.err="invalid MMR preimage: size must be word-aligned"
 
-  # compute the number of words in the stored MMR representation
-  div.4
-  # => [num_words, HASH, mmr_ptr, ...]
-  # advice_stack => [NUM_LEAVES, peaks*, ...]
-
-  # Load and store the header word. Only its first element carries the leaf count.
+  # The header contains the leaf count followed by three zeros.
   adv_pushw
-  # => [num_leaves, 0, 0, 0, num_words, HASH, mmr_ptr, ...]
-
   dup.1 assertz dup.2 assertz dup.3 assertz
-  u32assert
+  # => [num_leaves, 0, 0, 0, preimage_size, HASH, mmr_ptr, ...]
 
-  dup.9 mem_storew_le
-  movdn.3 drop drop drop
-  # => [num_leaves, num_words, HASH, mmr_ptr, ...]
-
-  # The stored representation contains one header word followed by the padded peaks.
-  dup
-  exec.num_leaves_to_num_peaks
-  exec.num_peaks_to_message_size
-  div.4
-  # => [expected_peak_words, num_leaves, num_words, HASH, mmr_ptr, ...]
-
-  dup.2 sub.1 assert_eq.err="invalid MMR preimage: size does not match leaf count"
-  # => [num_leaves, num_words, HASH, mmr_ptr, ...]
-
-  # Derive the peak range from the leaf count, retaining the MMR pointer for cleanup.
-  swap drop
+  # Popcount checks the leaf count before the header is written. Keep the padded peak size
+  # in elements for the end pointer and include the four header elements in the size check.
   dup exec.num_leaves_to_num_peaks exec.num_peaks_to_message_size
+  dup add.4 movup.6 assert_eq.err="invalid MMR preimage: size does not match leaf count"
+  # => [peaks_size, num_leaves, 0, 0, 0, HASH, mmr_ptr, ...]
+
+  movdn.4 dup.9 mem_storew_le
+  movdn.3 drop drop drop swap
+  # => [peaks_size, num_leaves, HASH, mmr_ptr, ...]
+
   dup.6 add.4
-  dup dup.2 add movup.2 drop swap
+  dup movup.2 add swap
   # => [peaks_start, peaks_end, num_leaves, HASH, mmr_ptr, ...]
 
   movup.2 exec.init_peaks_chaining_word
@@ -224,15 +207,12 @@ end
 #!
 #! Input: [mmr_ptr, ...]
 #! Output: [HASH, ...]
-#! Cycles: 198 + 6 * extra_peak_pair cycles
-#!    where `extra_peak_pair` is the number of peak pairs in addition to the
-#!    first 16 peaks, i.e. `round_up((num_of_peaks - 16) / 2)`
 pub proc pack(mmr_ptr: MmrPtr) -> eidos::Digest
   # load num_leaves (2 cycles)
   dup mem_load
   # => [num_leaves, mmr_ptr, ...]
 
-  # compute num_peaks (67 cycles)
+  # compute num_peaks
   dup exec.num_leaves_to_num_peaks
   # => [num_peaks, num_leaves, mmr_ptr, ...]
 
@@ -242,8 +222,7 @@ pub proc pack(mmr_ptr: MmrPtr) -> eidos::Digest
 
   # Compute the peak range, then retain a copy for the advice-map insertion.
   dup.2 add.4
-  dup dup.2 add movup.2 drop
-  swap
+  dup movup.2 add swap
   # => [peaks_start, peaks_end, num_leaves, mmr_ptr, ...]
 
   dup.1 movdn.4

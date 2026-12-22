@@ -80,7 +80,7 @@ end
 #! next_sum = limb_sum + limb. The borrow is a bit, and each fixed order limb is below u32::MAX,
 #! so order_limb + borrow fits in a u32.
 proc read_limb(order_limb: u32, borrow: i1, limb_sum: felt) -> (u16, u16, i1, felt)
-    adv_push u32assert2
+    adv_push
     # => [limb, order_limb, borrow, limb_sum, ...]
     dup movup.4 add movdn.3
     # => [limb, order_limb, borrow, next_sum, ...]

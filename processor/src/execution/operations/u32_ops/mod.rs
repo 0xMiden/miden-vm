@@ -342,7 +342,7 @@ pub(super) fn op_u32assert2<P: Processor, T: Tracer>(
 
         // No custom error code: report the specific out-of-range values so
         // the diagnostic layer can name them (matches historical behaviour and
-        // what u32assert / u32not / u32assertw expect when they internally
+        // what u32assert / u32assertw expect when they internally
         // lower to U32assert2(ZERO)).
         return Err(OperationError::NotU32Values { values: invalid_values });
     }

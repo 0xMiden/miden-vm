@@ -159,10 +159,6 @@ impl BasicBlockBuilder<'_> {
         let start = self.pending_asm_op.as_ref().expect("no pending instruction").op_start;
         for op in &mut self.ops[start..] {
             *op = match *op {
-                // u32not checks its operand before subtraction.
-                Operation::U32assert2(old) if old == miden_core::ZERO => {
-                    Operation::U32assert2(code)
-                },
                 Operation::U32add => Operation::U32addWithError(code),
                 Operation::U32add3 => Operation::U32add3WithError(code),
                 Operation::U32sub => Operation::U32subWithError(code),

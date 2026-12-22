@@ -110,12 +110,12 @@ _Note: Assertions can be parameterized with an error message (e.g., assert.err="
 | `u32and` <br /> `u32and.b`   | `[b, a, ...]` | `[c, ...]`   | 1 <br /> 2  | Bitwise AND. Fails if $\max(a,b) \geq 2^{32}$.                              |
 | `u32or` <br /> `u32or.b`     | `[b, a, ...]` | `[c, ...]`   | 6 <br /> 7  | Bitwise OR. Fails if $\max(a,b) \geq 2^{32}$.                               |
 | `u32xor` <br /> `u32xor.b`   | `[b, a, ...]` | `[c, ...]`   | 1 <br /> 2  | Bitwise XOR. Fails if $\max(a,b) \geq 2^{32}$.                              |
-| `u32not` <br /> `u32not.a`   | `[a, ...]`    | `[b, ...]`   | 5 <br /> 6  | Bitwise NOT. Fails if $a \geq 2^{32}$.                                      |
+| `u32not` <br /> `u32not.a`   | `[a, ...]`    | `[b, ...]`   | 4 <br /> 5  | Bitwise NOT. Fails if $a \geq 2^{32}$.                                      |
 | `u32shl` <br /> `u32shl.b`   | `[b, a, ...]` | `[c, ...]`   | 19 <br /> 4 | $c = (a \cdot 2^b) \bmod 2^{32}$. Undefined if $a \geq 2^{32}$ or $b > 31$. |
 | `u32shr` <br /> `u32shr.b`   | `[b, a, ...]` | `[c, ...]`   | 20 <br /> 5 | $c = \lfloor a / 2^b \rfloor$. Undefined if $a \geq 2^{32}$ or $b > 31$.    |
 | `u32rotl` <br /> `u32rotl.b` | `[b, a, ...]` | `[c, ...]`   | 18 <br /> 3 | Rotate left. Undefined if $a \geq 2^{32}$ or $b > 31$.                      |
 | `u32rotr` <br /> `u32rotr.b` | `[b, a, ...]` | `[c, ...]`   | 22 <br /> 3 | Rotate right. Undefined if $a \geq 2^{32}$ or $b > 31$.                     |
-| `u32popcnt`                  | `[a, ...]`    | `[b, ...]`   | 32          | Population count (Hamming weight). Undefined if $a \geq 2^{32}$.            |
+| `u32popcnt`                  | `[a, ...]`    | `[b, ...]`   | 36          | Population count (Hamming weight). Fails if $a \geq 2^{32}$.            |
 | `u32clz`                     | `[a, ...]`    | `[b, ...]`   | 48          | Count leading zeros. Undefined if $a \geq 2^{32}$.                          |
 | `u32ctz`                     | `[a, ...]`    | `[b, ...]`   | 34          | Count trailing zeros. Undefined if $a \geq 2^{32}$.                         |
 | `u32clo`                     | `[a, ...]`    | `[b, ...]`   | 40          | Count leading ones. Undefined if $a \geq 2^{32}$.                           |

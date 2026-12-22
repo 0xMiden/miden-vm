@@ -340,16 +340,9 @@ end
 #! Input: [bits, ...]
 #! Output: [value, ...]
 pub proc eidos_sample_bits(bits: u8) -> u32
-    dup
-    pow2
-    u32assert u32overflowing_sub.1 assertz
+    pow2 u32overflowing_sub.1 assertz
     exec.eidos_sample_felt
-    u32split
-    swap
-    drop
-    u32and
-    swap
-    drop
+    u32cast u32and
 end
 
 #! Return the next full Eidos output word.
@@ -643,16 +636,10 @@ pub proc reseed_with_folding_pow_and_ext(
 
         # Consume output[0] for the grinding check and output[1], output[2] for alpha, leaving
         # output[3] cached as the next transcript sample.
-        dup
-        pow2
-        u32assert u32overflowing_sub.1 assertz
+        pow2 u32overflowing_sub.1 assertz
         mem_load.RANDOM_COIN_OUTPUT_WORD_PTR
-        u32split
-        swap
-        drop
-        u32and
+        u32cast u32and
         assertz.err="per-round FRI folding grinding check failed"
-        drop
         mem_load.RANDOM_COIN_OUTPUT_C1_PTR
         mem_load.RANDOM_COIN_OUTPUT_C2_PTR
         swap
@@ -835,7 +822,7 @@ pub proc generate_list_indices()
     if.true
         push.0xffffffff
     else
-        dup.2 pow2 u32assert u32overflowing_sub.1 assertz
+        dup.2 pow2 u32overflowing_sub.1 assertz
     end
     movdn.3
     #=> [query_ptr, num_queries, depth, index_mask, ...]
@@ -843,7 +830,7 @@ pub proc generate_list_indices()
     dup.1 push.0 neq
     while.true
         exec.eidos_sample_felt
-        u32split swap drop
+        u32cast
         dup.4 u32and
         #=> [index, query_ptr, num_queries, depth, index_mask, ...]
 

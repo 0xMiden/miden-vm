@@ -6,7 +6,38 @@ use miden_assembly::ast::ConstantValue;
 use miden_core::{Felt, Word};
 use miden_core_lib::CoreLibrary;
 use miden_mast_package::PackageExport;
-use miden_processor::{ContextId, ExecutionOutput};
+use miden_processor::{
+    ContextId, ExecutionError, ExecutionOutput, ProcessorError, operation::OperationError,
+};
+
+#[derive(Clone, Copy, Debug)]
+pub enum InputError {
+    Assertion(&'static str),
+    NotU32(u64),
+}
+
+impl InputError {
+    #[track_caller]
+    pub fn check(self, error: ExecutionError) {
+        let ProcessorError::Operation(op) = error.kind() else {
+            panic!("expected {self:?}, got {error:?}");
+        };
+        match (self, op) {
+            (Self::NotU32(value), OperationError::NotU32Values { values }) => {
+                assert_eq!(values.as_slice(), &[Felt::new_unchecked(value)]);
+            },
+            (
+                Self::Assertion(message),
+                OperationError::FailedAssertion { err_code, err_msg }
+                | OperationError::U32AssertionFailed { err_code, err_msg, .. },
+            ) => {
+                assert_eq!(*err_code, miden_core::mast::error_code_from_msg(message), "{message}");
+                assert!(err_msg.is_none());
+            },
+            _ => panic!("expected {self:?}, got {error:?}"),
+        }
+    }
+}
 
 /// Returns the value of the public integer constant `name` exported by
 /// `miden::core::stark::constants` in the compiled core library.
