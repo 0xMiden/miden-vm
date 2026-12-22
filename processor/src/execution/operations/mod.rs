@@ -77,12 +77,22 @@ where
 
         // ----- u32 operations ---------------------------------------------------------------
         Operation::U32split => u32_ops::op_u32split(processor, tracer)?,
-        Operation::U32add => u32_ops::op_u32add(processor, tracer)?,
-        Operation::U32add3 => u32_ops::op_u32add3(processor, tracer)?,
-        Operation::U32sub => u32_ops::op_u32sub(processor, tracer)?,
-        Operation::U32mul => u32_ops::op_u32mul(processor, tracer)?,
-        Operation::U32madd => u32_ops::op_u32madd(processor, tracer)?,
-        Operation::U32div => u32_ops::op_u32div(processor, tracer)?,
+        Operation::U32add | Operation::U32addWithError(_) => u32_ops::op_u32add(processor, tracer)
+            .map_err(|err| u32_ops::with_operand_error(op, err))?,
+        Operation::U32add3 | Operation::U32add3WithError(_) => {
+            u32_ops::op_u32add3(processor, tracer)
+                .map_err(|err| u32_ops::with_operand_error(op, err))?
+        },
+        Operation::U32sub | Operation::U32subWithError(_) => u32_ops::op_u32sub(processor, tracer)
+            .map_err(|err| u32_ops::with_operand_error(op, err))?,
+        Operation::U32mul | Operation::U32mulWithError(_) => u32_ops::op_u32mul(processor, tracer)
+            .map_err(|err| u32_ops::with_operand_error(op, err))?,
+        Operation::U32madd | Operation::U32maddWithError(_) => {
+            u32_ops::op_u32madd(processor, tracer)
+                .map_err(|err| u32_ops::with_operand_error(op, err))?
+        },
+        Operation::U32div | Operation::U32divWithError(_) => u32_ops::op_u32div(processor, tracer)
+            .map_err(|err| u32_ops::with_operand_error(op, err))?,
         Operation::U32and => u32_ops::op_u32and(processor, tracer)?,
         Operation::U32xor => u32_ops::op_u32xor(processor, tracer)?,
         Operation::U32assert2(err_code) => u32_ops::op_u32assert2(processor, *err_code, tracer)?,

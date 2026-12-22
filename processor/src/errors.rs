@@ -301,7 +301,7 @@ pub enum OperationError {
         err_msg: Option<Arc<str>>,
     },
     #[error(
-        "u32 assertion failed: u32assert2 requires both stack values to be valid 32-bit unsigned integers; error {}; invalid values: {invalid_values:?}",
+        "u32 assertion failed with error {}, invalid values: {invalid_values:?}",
         match err_msg {
             Some(msg) => format!("message: {msg}"),
             None => format!("code: {err_code}"),

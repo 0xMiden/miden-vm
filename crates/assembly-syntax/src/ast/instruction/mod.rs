@@ -3,7 +3,7 @@ mod debug_var;
 mod inline_call;
 mod print;
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::ops::Range;
 
 pub use self::{
@@ -17,6 +17,7 @@ pub use self::{
 use crate::{
     Felt,
     ast::{InvocationTarget, immediate::*},
+    debuginfo::Span,
     parser::{PushValue, WordValue},
 };
 
@@ -91,6 +92,8 @@ pub enum Instruction {
     U32AssertWWithError(ErrorMsg),
     U32Split,
     U32Cast,
+    /// A checked u32 instruction with a diagnostic for out-of-range operands.
+    U32WithError(Box<Span<Instruction>>, ErrorMsg),
     U32WrappingAdd,
     U32WrappingAddImm(ImmU32),
     U32OverflowingAdd,
@@ -317,6 +320,56 @@ pub enum Instruction {
 }
 
 impl Instruction {
+    /// Can this instruction emit a checked arithmetic operation?
+    pub fn supports_u32_error(&self) -> bool {
+        matches!(
+            self,
+            Self::U32WrappingAdd
+                | Self::U32WrappingAddImm(_)
+                | Self::U32OverflowingAdd
+                | Self::U32OverflowingAddImm(_)
+                | Self::U32WideningAdd
+                | Self::U32WideningAddImm(_)
+                | Self::U32OverflowingAdd3
+                | Self::U32WideningAdd3
+                | Self::U32WrappingAdd3
+                | Self::U32WrappingSub
+                | Self::U32WrappingSubImm(_)
+                | Self::U32OverflowingSub
+                | Self::U32OverflowingSubImm(_)
+                | Self::U32WrappingMul
+                | Self::U32WrappingMulImm(_)
+                | Self::U32WideningMul
+                | Self::U32WideningMulImm(_)
+                | Self::U32WideningMadd
+                | Self::U32WrappingMadd
+                | Self::U32Div
+                | Self::U32DivImm(_)
+                | Self::U32Mod
+                | Self::U32ModImm(_)
+                | Self::U32DivMod
+                | Self::U32DivModImm(_)
+                | Self::U32Not
+                | Self::U32Shr
+                | Self::U32ShrImm(_)
+                | Self::U32Shl
+                | Self::U32ShlImm(_)
+                | Self::U32Rotr
+                | Self::U32RotrImm(_)
+                | Self::U32Rotl
+                | Self::U32RotlImm(_)
+                | Self::U32Popcnt
+                | Self::U32Clz
+                | Self::U32Clo
+                | Self::U32Lt
+                | Self::U32Lte
+                | Self::U32Gt
+                | Self::U32Gte
+                | Self::U32Min
+                | Self::U32Max
+        )
+    }
+
     /// Returns true if this instruction has a textual representation in Miden Assembly.
     ///
     /// Some instructions (like [`DebugVar`](Self::DebugVar)) are compiler-internal and have

@@ -113,15 +113,26 @@ fn operation_wire_roundtrip_covers_every_opcode() {
     }
 
     assert_eq!(units.len(), 78, "unit-variant count changed — extend this sweep");
-    assert_eq!(data_opcodes.len(), 4, "data-variant count changed — extend this sweep");
-    assert_eq!(unassigned, 174, "unassigned-opcode count changed");
+    assert_eq!(data_opcodes.len(), 10, "data-variant count changed — extend this sweep");
+    assert_eq!(unassigned, 168, "unassigned-opcode count changed");
 
-    // Data-carrying variants with a nonzero payload (all four write one
+    // Data-carrying variants with a nonzero payload (all write one
     // Felt): byte-exact roundtrip both ways.
     // The sweep collects them in byte order; pin the SET (each constant
     // present exactly once).
     let mut expected =
         alloc::vec![opcodes::ASSERT, opcodes::MPVERIFY, opcodes::U32ASSERT2, opcodes::PUSH,];
+    expected.extend(
+        [
+            opcodes::U32ADD,
+            opcodes::U32ADD3,
+            opcodes::U32SUB,
+            opcodes::U32MUL,
+            opcodes::U32MADD,
+            opcodes::U32DIV,
+        ]
+        .map(|opcode| opcode | 0x80),
+    );
     expected.sort_unstable();
     assert_eq!(data_opcodes, expected);
     for byte in data_opcodes {
@@ -135,6 +146,13 @@ fn operation_wire_roundtrip_covers_every_opcode() {
         bytes.extend_from_slice(&payload);
         let op = Operation::read_from_bytes(&bytes).expect("padded data opcode decodes");
         assert_eq!(op.to_bytes(), bytes, "data variant wire form");
+        assert_eq!(op.encoded_size(), bytes.len());
+        assert_eq!(op.op_code(), byte & 0x7f);
+        if byte & 0x80 != 0 {
+            let plain = Operation::read_from_bytes(&[op.op_code()]).unwrap();
+            assert_eq!(plain.to_bytes(), [op.op_code()]);
+            assert_eq!(plain.decrements_stack_size(), op.decrements_stack_size());
+        }
         assert_eq!(Operation::read_from_bytes(&op.to_bytes()).unwrap(), op);
 
         // Every proper prefix of the wire form must be rejected as

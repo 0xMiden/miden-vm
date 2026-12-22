@@ -1020,7 +1020,12 @@ fn serialize_basic_block_error_codes(op_batches: &[OpBatch]) -> Vec<u8> {
     let mut data = Vec::new();
 
     for (raw_op_idx, op) in op_batches.iter().flat_map(OpBatch::raw_ops).enumerate() {
-        if matches!(op, Operation::Assert(_) | Operation::U32assert2(_) | Operation::MpVerify(_)) {
+        if op.u32_error_code().is_some()
+            || matches!(
+                op,
+                Operation::Assert(_) | Operation::U32assert2(_) | Operation::MpVerify(_)
+            )
+        {
             data.extend_from_slice(&(raw_op_idx as u64).to_le_bytes());
             op.write_into(&mut data);
         }
@@ -3121,7 +3126,7 @@ mod tests {
                 Operation::Assert(code)
                 | Operation::U32assert2(code)
                 | Operation::MpVerify(code) => *code,
-                other => panic!("expected error-code-bearing operation, got {other:?}"),
+                other => other.u32_error_code().expect("expected error-code-bearing operation"),
             }
         }
 
@@ -3129,6 +3134,12 @@ mod tests {
             Operation::Assert as fn(Felt) -> Operation,
             Operation::U32assert2 as fn(Felt) -> Operation,
             Operation::MpVerify as fn(Felt) -> Operation,
+            Operation::U32addWithError as fn(Felt) -> Operation,
+            Operation::U32add3WithError as fn(Felt) -> Operation,
+            Operation::U32subWithError as fn(Felt) -> Operation,
+            Operation::U32mulWithError as fn(Felt) -> Operation,
+            Operation::U32maddWithError as fn(Felt) -> Operation,
+            Operation::U32divWithError as fn(Felt) -> Operation,
         ] {
             let mut builder = MastForestBuilder::new(&[]).unwrap();
             let first_code = Felt::from_u32(1);

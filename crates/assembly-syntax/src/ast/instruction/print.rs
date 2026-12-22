@@ -90,6 +90,13 @@ impl PrettyPrint for Instruction {
             ),
             Self::U32Split => const_text("u32split"),
             Self::U32Cast => const_text("u32cast"),
+            Self::U32WithError(inner, code) => {
+                let suffix = match code {
+                    Immediate::Constant(name) => text(format!(".err={name}")),
+                    Immediate::Value(value) => text(format!(".err={:?}", value.inner())),
+                };
+                flatten(inner.inner().render() + suffix)
+            },
             Self::U32WrappingAdd => const_text("u32wrapping_add"),
             Self::U32WrappingAddImm(value) => inst_with_imm("u32wrapping_add", value),
             Self::U32OverflowingAdd => const_text("u32overflowing_add"),

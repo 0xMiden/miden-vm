@@ -196,6 +196,79 @@ fn test_op_u32assert2_valid_inputs_succeed_with_nonzero_err_code() {
 // `.err="..."` lowers to the expected assertion error code.
 
 #[test]
+fn u32_operand_errors_survive_serialization_without_changing_program_hashes() {
+    use miden_core::{
+        program::Program,
+        serde::{Deserializable, Serializable},
+    };
+
+    const BAD: u64 = 1 << 32;
+    let assemble = |body: &str| {
+        Assembler::default()
+            .assemble_program(
+                "program",
+                format!(
+                    r#"const ERR = "bad operand"
+                const LIMIT = 256
+                begin {body} end"#
+                ),
+            )
+            .expect("program should assemble")
+    };
+    for (instruction, inputs, invalid) in [
+        ("u32wrapping_add", "4294967296.4294967297", &[BAD + 1, BAD][..]),
+        ("u32widening_add3", "4294967296.1.2", &[BAD]),
+        ("u32overflowing_sub.1", "4294967296", &[BAD]),
+        ("u32widening_mul.8", "4294967296", &[BAD]),
+        ("u32widening_madd", "4294967296.4294967297.4294967298", &[BAD + 2, BAD + 1, BAD]),
+        ("u32div", "4294967296.2", &[BAD]),
+        ("u32mod.2", "4294967296", &[BAD]),
+        ("u32divmod", "1.4294967296", &[BAD]),
+        ("u32lt.LIMIT", "4294967296", &[BAD]),
+        ("u32shr.3", "4294967296", &[BAD]),
+        ("u32not", "4294967296", &[BAD]),
+        ("u32popcnt", "4294967296", &[BAD]),
+    ] {
+        let body = format!("push.{inputs} {instruction}");
+        let plain = assemble(&body).unwrap_program();
+        let package = assemble(&format!("{body}.err=ERR"));
+        let debug_info = package.debug_info().unwrap().unwrap();
+        let annotated = package.unwrap_program();
+        assert_eq!(plain.hash(), annotated.hash(), "{instruction}");
+        let program = Program::read_from_bytes(&annotated.to_bytes()).unwrap();
+        let context = crate::PackageSourceDebugContext::new_optional(&debug_info, None);
+        for source in [None, Some(context)] {
+            let err = Processor::new(&program)
+                .with_source_context(source)
+                .execute()
+                .run_sync(&mut DefaultHost::default())
+                .unwrap_err();
+            let ProcessorError::Operation(OperationError::U32AssertionFailed {
+                err_code,
+                invalid_values,
+                err_msg,
+            }) = err.kind()
+            else {
+                panic!("{instruction}: {err:?}");
+            };
+            assert_eq!(*err_code, error_code_from_msg("bad operand"));
+            assert_eq!(err_msg.as_deref(), source.map(|_| "bad operand"));
+            assert_eq!(
+                invalid_values.iter().map(Felt::as_canonical_u64).collect::<Vec<_>>(),
+                invalid
+            );
+        }
+    }
+
+    let program = assemble(r#"push.1.0 u32div.err="bad operand""#).unwrap_program();
+    let err = Processor::new(&program)
+        .execute()
+        .run_sync(&mut DefaultHost::default())
+        .unwrap_err();
+    assert!(matches!(err.kind(), ProcessorError::Operation(OperationError::DivideByZero)));
+}
+
+#[test]
 fn test_op_u32assert2_assembled_err_msg_lookup() {
     let expected_message = "value exceeded u32 range";
 

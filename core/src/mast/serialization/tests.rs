@@ -101,6 +101,12 @@ fn confirm_operation_structure() {
         Operation::U32split => (),
         Operation::U32add => (),
         Operation::U32assert2(_) => (),
+        Operation::U32addWithError(_) => (),
+        Operation::U32add3WithError(_) => (),
+        Operation::U32subWithError(_) => (),
+        Operation::U32mulWithError(_) => (),
+        Operation::U32maddWithError(_) => (),
+        Operation::U32divWithError(_) => (),
         Operation::U32add3 => (),
         Operation::U32sub => (),
         Operation::U32mul => (),
@@ -192,6 +198,12 @@ fn sample_basic_block_operations_all_variants() -> Vec<Operation> {
         Operation::U32split,
         Operation::U32add,
         Operation::U32assert2(Felt::from_u32(222)),
+        Operation::U32addWithError(Felt::from_u32(222)),
+        Operation::U32add3WithError(Felt::from_u32(222)),
+        Operation::U32subWithError(Felt::from_u32(222)),
+        Operation::U32mulWithError(Felt::from_u32(222)),
+        Operation::U32maddWithError(Felt::from_u32(222)),
+        Operation::U32divWithError(Felt::from_u32(222)),
         Operation::U32add3,
         Operation::U32sub,
         Operation::U32mul,
@@ -279,6 +291,12 @@ fn assert_operation_encoded_size_matches_serialized_len(operation: Operation) {
         | Operation::U32split
         | Operation::U32add
         | Operation::U32assert2(_)
+        | Operation::U32addWithError(_)
+        | Operation::U32add3WithError(_)
+        | Operation::U32subWithError(_)
+        | Operation::U32mulWithError(_)
+        | Operation::U32maddWithError(_)
+        | Operation::U32divWithError(_)
         | Operation::U32add3
         | Operation::U32sub
         | Operation::U32mul

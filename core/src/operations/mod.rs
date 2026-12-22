@@ -128,6 +128,10 @@ pub mod opcodes {
 // OPERATIONS
 // ================================================================================================
 
+// The wire format uses bit 7 for optional u32 operand errors. Only the low seven bits
+// enter operation batches and procedure digests.
+const U32_ERROR_FLAG: u8 = 1 << Operation::OP_BITS;
+
 /// The set of native VM basic block operations executable which take exactly one cycle to execute.
 ///
 /// Specifically, the operations encoded here are only those which can be executed within basic
@@ -259,6 +263,8 @@ pub enum Operation {
     ///
     /// Fails if any operand is greater than or equal to 2^32.
     U32add = opcodes::U32ADD,
+    /// Like [Self::U32add], with an error code for out-of-range u32 operands.
+    U32addWithError(Felt) = opcodes::U32ADD | U32_ERROR_FLAG,
 
     /// Pops two elements off the stack and checks if each of them represents a 32-bit value.
     /// If both of them are, they are pushed back onto the stack, otherwise an error is returned.
@@ -272,6 +278,8 @@ pub enum Operation {
     ///
     /// Fails if any operand is greater than or equal to 2^32.
     U32add3 = opcodes::U32ADD3,
+    /// Like [Self::U32add3], with an error code for out-of-range u32 operands.
+    U32add3WithError(Felt) = opcodes::U32ADD3 | U32_ERROR_FLAG,
 
     /// Pops two elements off the stack and subtracts the first element from the second. Then,
     /// the result, together with a flag indicating whether subtraction underflowed is pushed
@@ -279,12 +287,16 @@ pub enum Operation {
     ///
     /// Fails if any operand is greater than or equal to 2^32.
     U32sub = opcodes::U32SUB,
+    /// Like [Self::U32sub], with an error code for out-of-range u32 operands.
+    U32subWithError(Felt) = opcodes::U32SUB | U32_ERROR_FLAG,
 
     /// Pops two elements off the stack, multiplies them, and splits the result into upper and
     /// lower 32-bit values. Then pushes these values back onto the stack.
     ///
     /// Fails if any operand is greater than or equal to 2^32.
     U32mul = opcodes::U32MUL,
+    /// Like [Self::U32mul], with an error code for out-of-range u32 operands.
+    U32mulWithError(Felt) = opcodes::U32MUL | U32_ERROR_FLAG,
 
     /// Pops two elements off the stack and multiplies them. Then pops the third element off the
     /// stack, and adds it to the result. Finally, splits the result into upper and lower 32-bit
@@ -292,12 +304,16 @@ pub enum Operation {
     ///
     /// Fails if any operand is greater than or equal to 2^32.
     U32madd = opcodes::U32MADD,
+    /// Like [Self::U32madd], with an error code for out-of-range u32 operands.
+    U32maddWithError(Felt) = opcodes::U32MADD | U32_ERROR_FLAG,
 
     /// Pops two elements off the stack and divides the second element by the first. Then pushes
     /// the integer result of the division, together with the remainder, onto the stack.
     ///
     /// Fails if any operand is greater than or equal to 2^32 or the divisor is zero.
     U32div = opcodes::U32DIV,
+    /// Like [Self::U32div], with an error code for out-of-range u32 operands.
+    U32divWithError(Felt) = opcodes::U32DIV | U32_ERROR_FLAG,
 
     /// Pops two elements off the stack, computes their binary AND, and pushes the result back
     /// onto the stack.
@@ -606,9 +622,25 @@ pub enum Operation {
 impl Operation {
     pub const OP_BITS: usize = 7;
 
-    /// Returns the opcode of this operation.
-    #[rustfmt::skip]
+    /// Returns the seven-bit VM opcode, independent of diagnostic metadata.
     pub fn op_code(&self) -> u8 {
+        self.encoded_opcode() & !U32_ERROR_FLAG
+    }
+
+    /// Returns the optional operand error attached to a checked u32 operation.
+    pub fn u32_error_code(&self) -> Option<Felt> {
+        match *self {
+            Self::U32addWithError(code)
+            | Self::U32add3WithError(code)
+            | Self::U32subWithError(code)
+            | Self::U32mulWithError(code)
+            | Self::U32maddWithError(code)
+            | Self::U32divWithError(code) => Some(code),
+            _ => None,
+        }
+    }
+
+    fn encoded_opcode(&self) -> u8 {
         // SAFETY: This is safe because we have given this enum a primitive representation with
         // #[repr(u8)], with the first field of the underlying union-of-structs the discriminant.
         //
@@ -672,7 +704,9 @@ impl Operation {
                 | Self::Or
                 | Self::Eq
                 | Self::U32add3
+                | Self::U32add3WithError(_)
                 | Self::U32madd
+                | Self::U32maddWithError(_)
                 | Self::U32and
                 | Self::U32xor
                 | Self::CSwap
@@ -726,11 +760,17 @@ impl fmt::Display for Operation {
             Self::U32assert2(err_code) => write!(f, "u32assert2({err_code})"),
             Self::U32split => write!(f, "u32split"),
             Self::U32add => write!(f, "u32add"),
+            Self::U32addWithError(code) => write!(f, "u32add({code})"),
             Self::U32add3 => write!(f, "u32add3"),
+            Self::U32add3WithError(code) => write!(f, "u32add3({code})"),
             Self::U32sub => write!(f, "u32sub"),
+            Self::U32subWithError(code) => write!(f, "u32sub({code})"),
             Self::U32mul => write!(f, "u32mul"),
+            Self::U32mulWithError(code) => write!(f, "u32mul({code})"),
             Self::U32madd => write!(f, "u32madd"),
+            Self::U32maddWithError(code) => write!(f, "u32madd({code})"),
             Self::U32div => write!(f, "u32div"),
+            Self::U32divWithError(code) => write!(f, "u32div({code})"),
 
             Self::U32and => write!(f, "u32and"),
             Self::U32xor => write!(f, "u32xor"),
@@ -826,9 +866,7 @@ mod operation_arbitrary {
         type Strategy = BoxedStrategy<Self>;
 
         fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-            // All 81 variants are any-valid on the wire: unit variants carry only the op code,
-            // and the four data-carrying variants (Assert, U32assert2, Push, MpVerify) take an
-            // arbitrary Felt. prop_oneof exercises every discriminant in both directions.
+            // Exercise every discriminant, including both encodings of checked u32 operations.
             prop_oneof![
                 any::<Felt>().prop_map(Self::Assert).boxed(),
                 any::<Felt>().prop_map(Self::U32assert2).boxed(),
@@ -853,11 +891,17 @@ mod operation_arbitrary {
                 Just(Self::Ext2Mul),
                 Just(Self::U32split),
                 Just(Self::U32add),
+                any::<Felt>().prop_map(Self::U32addWithError).boxed(),
                 Just(Self::U32add3),
+                any::<Felt>().prop_map(Self::U32add3WithError).boxed(),
                 Just(Self::U32sub),
+                any::<Felt>().prop_map(Self::U32subWithError).boxed(),
                 Just(Self::U32mul),
+                any::<Felt>().prop_map(Self::U32mulWithError).boxed(),
                 Just(Self::U32madd),
+                any::<Felt>().prop_map(Self::U32maddWithError).boxed(),
                 Just(Self::U32div),
+                any::<Felt>().prop_map(Self::U32divWithError).boxed(),
                 Just(Self::U32and),
                 Just(Self::U32xor),
                 Just(Self::Pad),
@@ -920,13 +964,19 @@ mod operation_arbitrary {
 
 impl Serializable for Operation {
     fn write_into<W: ByteWriter>(&self, target: &mut W) {
-        target.write_u8(self.op_code());
+        target.write_u8(self.encoded_opcode());
 
         // For operations that have extra data, encode it in `data`.
         match self {
             Operation::Assert(err_code)
             | Operation::MpVerify(err_code)
-            | Operation::U32assert2(err_code) => {
+            | Operation::U32assert2(err_code)
+            | Operation::U32addWithError(err_code)
+            | Operation::U32add3WithError(err_code)
+            | Operation::U32subWithError(err_code)
+            | Operation::U32mulWithError(err_code)
+            | Operation::U32maddWithError(err_code)
+            | Operation::U32divWithError(err_code) => {
                 err_code.write_into(target);
             },
             Operation::Push(value) => value.as_canonical_u64().write_into(target),
@@ -1023,7 +1073,13 @@ impl Operation {
         match self {
             Operation::Assert(err_code)
             | Operation::MpVerify(err_code)
-            | Operation::U32assert2(err_code) => {
+            | Operation::U32assert2(err_code)
+            | Operation::U32addWithError(err_code)
+            | Operation::U32add3WithError(err_code)
+            | Operation::U32subWithError(err_code)
+            | Operation::U32mulWithError(err_code)
+            | Operation::U32maddWithError(err_code)
+            | Operation::U32divWithError(err_code) => {
                 size += err_code.get_size_hint();
             },
             Operation::Push(value) => {
@@ -1115,6 +1171,23 @@ impl Operation {
 impl Deserializable for Operation {
     fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
         let op_code = source.read_u8()?;
+
+        if op_code & U32_ERROR_FLAG != 0 {
+            let build = match op_code & !U32_ERROR_FLAG {
+                opcodes::U32ADD => Self::U32addWithError,
+                opcodes::U32ADD3 => Self::U32add3WithError,
+                opcodes::U32SUB => Self::U32subWithError,
+                opcodes::U32MUL => Self::U32mulWithError,
+                opcodes::U32MADD => Self::U32maddWithError,
+                opcodes::U32DIV => Self::U32divWithError,
+                _ => {
+                    return Err(DeserializationError::InvalidValue(format!(
+                        "Invalid opcode '{op_code}'"
+                    )));
+                },
+            };
+            return Ok(build(Felt::read_from(source)?));
+        }
 
         let operation = match op_code {
             opcodes::NOOP => Self::Noop,

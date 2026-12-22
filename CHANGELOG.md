@@ -4,6 +4,7 @@
 
 #### Features
 
+- Added optional `.err` messages to checked u32 arithmetic instructions and comparisons. Annotated operations require a reader that supports the new encoding ([#4363](https://github.com/0xMiden/miden-vm/issues/4363)).
 - Added ML-DSA signing and verification for message words ([#4330](https://github.com/0xMiden/miden-vm/pull/4330)).
 - [BREAKING] Added SHAKE256 settlement to the precompile prover. The PVM verifier root changed ([#4335](https://github.com/0xMiden/miden-vm/pull/4335)).
 - Added `RocksDbStorage::recompute_counts` to repair stored leaf and entry counts ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
