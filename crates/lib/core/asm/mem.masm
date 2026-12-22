@@ -156,16 +156,15 @@ pub proc pipe_double_words_to_memory(
     end_ptr: ptr<word>,
 ) -> (eidos::State, ptr<word>)
   dup.13 dup.13
-  u32assert.err="write pointer must fit in a u32"
-  dup u32mod.4 assertz.err="write pointer must be word-aligned"
+  dup u32mod.4.err="write pointer must fit in a u32" assertz.err="write pointer must be word-aligned"
 
   dup.1 dup.1 neq
   if.true
     # Validate the last written address, allowing an exclusive end pointer of 2^32.
-    swap sub.1 u32assert2.err="copy range exceeds the u32 address space"
-    dup.1 dup.1 u32lte assert.err="write pointer must not exceed end pointer"
+    swap sub.1 swap u32overflowing_sub.err="copy range exceeds the u32 address space"
+    assertz.err="write pointer must not exceed end pointer"
     # The range length is one more than last_addr - write_ptr.
-    swap sub u32mod.8 eq.7 assert.err="copy range length must be a multiple of 8"
+    u32mod.8 eq.7 assert.err="copy range length must be a multiple of 8"
   else
     drop drop
   end

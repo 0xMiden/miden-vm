@@ -100,6 +100,20 @@ fn assert_eqw_with_code() -> TestResult {
 }
 
 #[test]
+fn invalid_u32_operand_error_suffixes() {
+    for instruction in [
+        r#"u32split.err="not checked""#,
+        r#"u32and.err="unsupported""#,
+        r#"u32lt.256.err=123"#,
+        r#"u32div.err="first".err="second""#,
+    ] {
+        let context = TestContext::default();
+        let source = source_file!(&context, format!("begin {instruction} end"));
+        assert!(context.assemble(source).is_err(), "{instruction}");
+    }
+}
+
+#[test]
 fn u32assert_with_code() -> TestResult {
     let context = TestContext::default();
     let err_msg = "Oh no";

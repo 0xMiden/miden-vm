@@ -73,10 +73,10 @@ proc is_not_prime_should_continue
     # check mod only if should continue loop
     dup
     if.true
-        # [remainder, continue loop?, is prime?, prime, j, candidate, i, n, primes..]
         dup.4
         dup.3
-        u32assert2 u32mod
+        u32mod
+        # [remainder, continue loop?, is prime?, prime, j, candidate, i, n, primes..]
 
         # if remainder is zero, then the number is divisible by prime; hence isn't prime
         # [continue loop?, is prime?, prime, j, candidate, i, n, primes..]

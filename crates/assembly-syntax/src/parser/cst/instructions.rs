@@ -1,4 +1,5 @@
 use alloc::{
+    boxed::Box,
     string::{String, ToString},
     sync::Arc,
     vec::Vec,
@@ -1207,6 +1208,41 @@ fn lower_extended_instruction(
     }
 
     let span = context.parse().span_for_node(instruction.syntax());
+    // Lower the ordinary spelling first, including immediate expansion. For example,
+    // u32lt.256 becomes a push and a comparison. Only the latter owns the error.
+    if let [base @ .., dot, err, eq, value] = tokens.as_slice()
+        && dot.kind() == SyntaxKind::Dot
+        && err.text() == "err"
+        && eq.kind() == SyntaxKind::Equal
+        && first.text().starts_with("u32")
+        && !first.text().starts_with("u32assert")
+    {
+        let Some(mut ops) = (match base {
+            [name] => {
+                lower_primitive_instruction(name.text()).map(|inst| vec![inst_op(span, inst)])
+            },
+            [name, dot, imm] if dot.kind() == SyntaxKind::Dot => {
+                let Some(spec) = COMPACT_SUFFIX_SPECS.iter().find(|s| s.prefix == [name.text()])
+                else {
+                    return Ok(None);
+                };
+                lower_compact_suffix_instruction(context, span, imm, spec.kind)?
+            },
+            _ => None,
+        }) else {
+            return Ok(None);
+        };
+        let Some(ast::Op::Inst(inst)) = ops.pop() else {
+            return Ok(None);
+        };
+        if !inst.supports_u32_error() {
+            return Ok(None);
+        }
+        let code = lower_error_msg(context, value)?;
+        ops.push(inst_op(span, Instruction::U32WithError(Box::new(inst), code)));
+        return Ok(Some(ops));
+    }
+
     let Some(spec) = EXTENDED_INSTRUCTION_SPECS.iter().find(|spec| spec.keyword == first.text())
     else {
         return Ok(None);

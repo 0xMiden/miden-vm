@@ -654,10 +654,12 @@ fn shift_panics_on_non_u32_amount() {
             );
             let mut operands = vec![n];
             operands.extend(U256::from_bit(0).to_le_limbs());
-            assert!(
-                build_test!(&source, &operands).execute().is_err(),
-                "{op} with non-u32 n={n} should panic"
-            );
+            let error = build_test!(&source, &operands).execute().unwrap_err();
+            let message = match op {
+                "rotl" | "rotr" => "rotation amount must be a u32",
+                _ => "shift amount must be a u32",
+            };
+            crate::helpers::InputError::Assertion(message).check(error);
         }
     }
 }

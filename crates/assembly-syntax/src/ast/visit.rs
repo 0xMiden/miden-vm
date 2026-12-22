@@ -432,6 +432,10 @@ where
     use Instruction::*;
     let span = inst.span();
     match &**inst {
+        U32WithError(inner, code) => {
+            visitor.visit_inst(inner)?;
+            visitor.visit_immediate_error_message(code)
+        },
         U32ShrImm(imm) | U32ShlImm(imm) | U32RotrImm(imm) | U32RotlImm(imm) => {
             visitor.visit_immediate_u8(imm)
         },
@@ -924,6 +928,10 @@ where
     use Instruction::*;
     let span = inst.span();
     match &mut **inst {
+        U32WithError(inner, code) => {
+            visitor.visit_mut_inst(inner)?;
+            visitor.visit_mut_immediate_error_message(code)
+        },
         U32ShrImm(imm) | U32ShlImm(imm) | U32RotrImm(imm) | U32RotlImm(imm) => {
             visitor.visit_mut_immediate_u8(imm)
         },

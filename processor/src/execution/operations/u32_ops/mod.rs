@@ -1,6 +1,6 @@
 use alloc::vec::Vec;
 
-use miden_core::{Felt, ZERO};
+use miden_core::{Felt, ZERO, operations::Operation};
 use paste::paste;
 
 use crate::{
@@ -20,6 +20,22 @@ const U32_MAX: u64 = u32::MAX as u64;
 
 // HELPER MACROS
 // ================================================================================================
+
+/// Attach the diagnostic only to a failed operand check. In particular, division by zero
+/// must retain its own error even when the division carries an operand error code.
+#[cold]
+pub(super) fn with_operand_error(op: &Operation, err: OperationError) -> OperationError {
+    match (op.u32_error_code(), err) {
+        (Some(err_code), OperationError::NotU32Values { values }) => {
+            OperationError::U32AssertionFailed {
+                err_code,
+                err_msg: None,
+                invalid_values: values,
+            }
+        },
+        (_, err) => err,
+    }
+}
 
 macro_rules! require_u32_operands {
     ($processor:expr, [$($idx:expr),*]) => {{
@@ -326,7 +342,7 @@ pub(super) fn op_u32assert2<P: Processor, T: Tracer>(
 
         // No custom error code: report the specific out-of-range values so
         // the diagnostic layer can name them (matches historical behaviour and
-        // what u32assert / u32not / u32assertw expect when they internally
+        // what u32assert / u32assertw expect when they internally
         // lower to U32assert2(ZERO)).
         return Err(OperationError::NotU32Values { values: invalid_values });
     }

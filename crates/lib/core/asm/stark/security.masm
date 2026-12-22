@@ -26,6 +26,7 @@ const MAX_COMPOSED_CONSTRAINTS = 8192
 const MAX_DEEP_TERMS = 8192
 const MIN_LOOKUP_COEFFICIENT = 257
 const MAX_LOOKUP_COEFFICIENT = 65536
+const MAX_LOOKUP_MESSAGE_WIDTH = MAX_LOOKUP_COEFFICIENT - 2
 const MAX_BOUNDARY_TERMS = 4096
 
 #! Computes the fixed-point lookup-boundary correction
@@ -193,8 +194,9 @@ pub proc compute_conjectured_security_level(descriptor: types::StackSecurityDesc
     # multiplication, so the product is at most 2^32 and remains below the field modulus. The
     # subsequent bound on A rejects values above 65536 and keeps the slack calculations in u32.
     # Both factors are consumed.
-    u32assert.err="max_message_width must be a u32" add.2
-    dup u32lte.MAX_LOOKUP_COEFFICIENT assert.err="lookup message width exceeds the estimator envelope"
+    dup u32lte.MAX_LOOKUP_MESSAGE_WIDTH.err="max_message_width must be a u32"
+    assert.err="lookup message width exceeds the estimator envelope"
+    add.2
     dup.2 u32lte.MAX_LOOKUP_COEFFICIENT assert.err="lookup fractions exceed the estimator envelope"
     dup.1 u32lte.MAX_BOUNDARY_TERMS assert.err="boundary terms exceed the estimator envelope"
     dup.3 dup u32gte.MIN_LOG_HEIGHT assert.err="log trace height below the estimator envelope"

@@ -3,6 +3,8 @@
 #! Concrete precompile support modules live here and in submodules. The helper procedures in this
 #! module are shared by generated and hand-written wrappers.
 
+use miden::core::crypto::hashes::eidos
+
 pub mod hashes
 pub mod fields
 pub mod curves
@@ -20,9 +22,7 @@ pub type Payload = struct { lo: word, hi: word }
 # registered Eidos CHUNKS domain tag, matching `miden_core::deferred`.
 # DEFERRED_CHUNKS_DOMAIN = 0x01000401
 
-# Eidos initial-CV bases. Kept local so this package remains independent of `miden-core`; they
-# match `miden::core::crypto::eidos`.
-const EIDOS_INIT_CV_0_BASE = 13503953893947604992
+# Eidos lane bases for the partially precomputed CHUNKS chaining word.
 const EIDOS_INIT_CV_1_BASE = 11912009168875159552
 const EIDOS_INIT_CV_2_BASE = 11170449401267093504
 const EIDOS_INIT_CV_3_BASE = 6620516959492505600
@@ -39,21 +39,6 @@ const DEFERRED_AND_INIT_CV = [13503953893964382977, 11912009168875159552, 111704
 const DEFERRED_CHUNKS_INIT_CV_1 = [13503953893964383233, 11912009168875159560, 11170449401267093504, 6620516959492505600]
 const DEFERRED_CHUNKS_INIT_CV_2 = [13503953893964383233, 11912009168875159568, 11170449401267093504, 6620516959492505600]
 const DEFERRED_CHUNKS_INIT_CV_3 = [13503953893964383233, 11912009168875159576, 11170449401267093504, 6620516959492505600]
-
-#! Constructs an Eidos chaining word from a domain tag and three domain-defined
-#! parameters.
-#! Input: [domain_tag, param0, param1, param2, ...]
-#! Output: [CV, ...]
-proc init_deferred_cv(frame: Frame) -> InitialChainingValue
-    u32assert2.err="Eidos init values must fit in u32"
-    movup.3 movup.3 u32assert2.err="Eidos init values must fit in u32"
-
-    push.EIDOS_INIT_CV_2_BASE add
-    swap push.EIDOS_INIT_CV_3_BASE add
-    movup.3 push.EIDOS_INIT_CV_1_BASE add
-    movup.3 push.EIDOS_INIT_CV_0_BASE add
-    movup.3 movdn.2
-end
 
 #! Returns whether two words are equal, consuming both words.
 #!
@@ -113,7 +98,7 @@ end
 #! Input:  [FRAME=[domain_tag, param0, param1, param2], PAYLOAD_LO, PAYLOAD_HI, ...]
 #! Output: [NODE_DIGEST, ...]
 pub proc register_expr(frame: Frame, payload: Payload) -> Digest
-    exec.init_deferred_cv
+    exec.eidos::init_chaining_word_with_params
     exec.register_fixed_expr
 end
 
@@ -167,7 +152,8 @@ end
 pub proc register_chunks_mem(ptr: ptr<Payload>, n_chunks: u32) -> Digest
     # Only the encoded length is dynamic. Validate that lane directly and build the partially
     # precomputed CV instead of routing fixed values through the generic initializer.
-    dup.1 mul.8 u32assert.err="Deferred CHUNKS length must fit in u32"
+    dup.1 u32widening_mul.8.err="Deferred CHUNKS length must fit in u32"
+    swap assertz.err="Deferred CHUNKS length must fit in u32"
     push.EIDOS_INIT_CV_1_BASE add
     push.EIDOS_INIT_CV_3_BASE push.EIDOS_INIT_CV_2_BASE movup.2
     push.DEFERRED_CHUNKS_INIT_CV_0

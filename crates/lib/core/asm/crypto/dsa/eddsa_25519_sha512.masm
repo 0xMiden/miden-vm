@@ -125,7 +125,9 @@ pub proc verify_bytes_with_root(
     # Locals 0 and 1 hold SCRATCH_PTR and MSG_LEN_BYTES; locals 2 and 3 are alignment padding.
     # Reject aliases with this or nested local frames before storing any arguments.
     # Retain the padded message length N (in felts) for the nonoverlap checks and copy.
-    dup.5 u32assert add.PACKED_CHUNK_ROUNDING u32div.PACKED_CHUNK_BYTES
+    dup.5 u32overflowing_add.PACKED_CHUNK_ROUNDING
+    assertz.err="Ed25519 padded message length must fit in u32"
+    u32div.PACKED_CHUNK_BYTES
     dup eq.0 add mul.PACKED_CHUNK_FELTS
     dup dup.6 add locaddr.0 swap u32gte
     assert.err="Ed25519 buffers must precede verifier locals"
@@ -133,8 +135,8 @@ pub proc verify_bytes_with_root(
     assert.err="Ed25519 buffers must precede verifier locals"
     # => [N, PK_COMM, MSG_PTR, MSG_LEN_BYTES, SCRATCH_PTR, ...]
 
-    dup.5 u32assert push.WORD_ALIGNMENT_MASK u32and assertz.err="unaligned message pointer"
-    dup.7 u32assert push.WORD_ALIGNMENT_MASK u32and assertz.err="unaligned scratch pointer"
+    dup.5 push.WORD_ALIGNMENT_MASK u32and assertz.err="unaligned message pointer"
+    dup.7 push.WORD_ALIGNMENT_MASK u32and assertz.err="unaligned scratch pointer"
     movup.7 loc_store.SCRATCH_PTR_LOCAL
     movup.6 loc_store.MSG_LEN_LOCAL
     # => [N, PK_COMM, MSG_PTR, ...]
@@ -264,7 +266,7 @@ proc load_compressed_point(
     # => [y4, y5, y6, encoded_y7, ptr, X_DIGEST, x0, SQRT, OFFSET, ...]
 
     # Check the sign against the same x witness, then remove it from y's highest limb.
-    movup.3 u32assert dup u32shr.POINT_SIGN_BIT
+    movup.3 dup u32shr.POINT_SIGN_BIT
     movup.10 push.1 u32and
     assert_eq.err="invalid compressed point parity"
     push.POINT_Y_HIGH_MASK u32and movdn.3

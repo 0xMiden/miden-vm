@@ -292,6 +292,23 @@ fn ed25519_rejects_noncanonical_y_encoding() {
 }
 
 #[test]
+fn ed25519_rejects_invalid_lengths_before_reading_the_message() {
+    use crate::helpers::InputError::{Assertion, NotU32};
+
+    for (len, expected) in [
+        ((1_u64 << 32) - 31, Assertion("Ed25519 padded message length must fit in u32")),
+        (1_u64 << 32, NotU32(1 << 32)),
+    ] {
+        let source = format!(
+            "begin push.2048 push.{len} push.1024 padw \
+             exec.::miden::core::crypto::dsa::eddsa_25519_sha512::verify_bytes end"
+        );
+        let error = run_program(&source, &[0; 32], &[0; 64]).expect_err("invalid message length");
+        expected.check(error);
+    }
+}
+
+#[test]
 fn ed25519_rejects_buffers_that_alias_verifier_local_frames() {
     let key = SigningKey::read_from_bytes(&[42; 32]).unwrap();
     let message = Word::new([1, 2, 3, 4].map(Felt::from_u32));

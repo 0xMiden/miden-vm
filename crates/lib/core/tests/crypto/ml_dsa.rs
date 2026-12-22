@@ -308,6 +308,28 @@ fn ml_dsa_rejects_changed_message_key_and_advice() {
 }
 
 #[test]
+fn ml_dsa_sampler_rejects_each_non_u32_input_limb() {
+    use crate::helpers::InputError::Assertion;
+
+    let source = "use {STREAM} from test::ml_dsa_core
+        begin
+            push.STREAM repeat.3 adv_push dup.1 mem_store add.1 end drop
+            push.217.3 exec.::test::ml_dsa_core::begin_challenge
+        end";
+    let wide = 1u64 << 32;
+    // The low sign limb enters field addition. The high sign and candidate limbs enter u32 ops.
+    for index in 0..3 {
+        let mut limbs = [0; 3];
+        limbs[index] = wide;
+        let test = build_test!(source, &[], &limbs).with_module(
+            "test::ml_dsa_core",
+            include_str!("../../asm/crypto/dsa/ml_dsa/common.masm"),
+        );
+        Assertion("ML-DSA value is not a u32").check(test.execute().unwrap_err());
+    }
+}
+
+#[test]
 fn ml_dsa_sampler_accepts_the_last_byte_of_its_second_block() {
     use miden_core::utils::bytes_to_packed_u32_elements;
     use miden_processor::ContextId;

@@ -39,6 +39,26 @@ u32assert.err=MY_CONSTANT
 ```
 The message is hashed and turned into a field element. If the error code is omitted, the default value of $0$ is assumed.
 
+### Operand errors
+
+Use `.err` after the instruction and any immediate to explain why an operand must fit in a u32.
+The message can be a string literal or a named string constant.
+
+```masm
+dup u32lt.256.err="shift amount must be a u32"
+assert.err="shift amount must be below 256"
+```
+
+Here, an input of `4294967296` fails the operand check and reports the offending value. An input
+of `256` passes that check and fails the assertion. Division by zero also keeps its own error.
+
+The suffix applies to operand checks performed by `U32ADD`, `U32ADD3`, `U32SUB`, `U32MUL`,
+`U32MADD` and `U32DIV` in the instruction's expansion. It adds no checks or cycles. An immediate
+shift by zero, for example, still compiles to a no-op. Each annotated operation stores an
+eight-byte error code alongside its opcode. The code survives removal of debug information,
+while the message text requires the corresponding debug information. The code does not affect
+the procedure digest. Unannotated operations retain their original encoding and diagnostics.
+
 ### Arithmetic operations
 
 | Instruction                                                                               | Stack_input    | Stack_output  | Notes                                                                                                                                                                                  |
@@ -66,12 +86,12 @@ The message is hashed and turned into a field element. If the error code is omit
 | u32and <br /> - *(1 cycle)* <br /> u32and.*b* <br /> - *(2 cycles)*                 | [b, a, ...]    | [c, ...]      | Computes $c$ as a bitwise `AND` of binary representations of $a$ and $b$. <br /> Fails if $max(a,b) \ge 2^{32}$                  |
 | u32or <br /> - *(6 cycles)* <br /> u32or.*b* <br /> - *(7 cycles)*                  | [b, a, ...]    | [c, ...]      | Computes $c$ as a bitwise `OR` of binary representations of $a$ and $b$. <br /> Fails if $max(a,b) \ge 2^{32}$                  |
 | u32xor <br /> - *(1 cycle)* <br /> u32xor.*b* <br /> - *(2 cycles)*                 | [b, a, ...]    | [c, ...]      | Computes $c$ as a bitwise `XOR` of binary representations of $a$ and $b$. <br /> Fails if $max(a,b) \ge 2^{32}$                  |
-| u32not <br /> - *(5 cycles)* <br /> u32not.*a* <br /> - *(6 cycles)*                | [a, ...]       | [b, ...]      | Computes $b$ as a bitwise `NOT` of binary representation of $a$. <br /> Fails if $a \ge 2^{32}$                                  |
+| u32not <br /> - *(4 cycles)* <br /> u32not.*a* <br /> - *(5 cycles)*                | [a, ...]       | [b, ...]      | Computes $b$ as a bitwise `NOT` of binary representation of $a$. <br /> Fails if $a \ge 2^{32}$                                  |
 | u32shl <br /> - *(19 cycles)* <br /> u32shl.*b* <br /> - *(4 cycles)*   | [b, a, ...]    | [c, ...]      | $c \leftarrow (a \cdot 2^b) \mod 2^{32}$ <br /> Undefined if $a \ge 2^{32}$ or $b > 31$                                          |
 | u32shr <br /> - *(20 cycles)* <br /> u32shr.*b* <br /> - *(5 cycles)*   | [b, a, ...]    | [c, ...]      | $c \leftarrow \lfloor a/2^b \rfloor$ <br /> Undefined if $a \ge 2^{32}$ or $b > 31$                                              |
 | u32rotl <br /> - *(18 cycles)* <br /> u32rotl.*b* <br /> - *(3 cycles)* | [b, a, ...]    | [c, ...]      | Computes $c$ by rotating a 32-bit representation of $a$ to the left by $b$ bits. <br /> Undefined if $a \ge 2^{32}$ or $b > 31$  |
 | u32rotr <br /> - *(22 cycles)* <br /> u32rotr.*b* <br /> - *(3 cycles)* | [b, a, ...]    | [c, ...]      | Computes $c$ by rotating a 32-bit representation of $a$ to the right by $b$ bits. <br /> Undefined if $a \ge 2^{32}$ or $b > 31$ |
-| u32popcnt <br /> - *(32 cycles)*                                              | [a, ...]       | [b, ...]      | Computes $b$ by counting the number of set bits in $a$ (hamming weight of $a$). <br /> Undefined if $a \ge 2^{32}$               |
+| u32popcnt <br /> - *(36 cycles)*                                              | [a, ...]       | [b, ...]      | Computes $b$ by counting the number of set bits in $a$ (hamming weight of $a$). <br /> Fails if $a \ge 2^{32}$               |
 | u32clz <br /> - *(48 cycles)*                                                     | [a, ...]    | [b, ...]      | Computes $b$ as a number of leading zeros of $a$. <br /> Undefined if $a \ge 2^{32}$               |
 | u32ctz <br /> - *(34 cycles)*                                                     | [a, ...]    | [b, ...]      | Computes $b$ as a number of trailing zeros of $a$. <br /> Undefined if $a \ge 2^{32}$               |
 | u32clo <br /> - *(40 cycles)*                                                     | [a, ...]    | [b, ...]      | Computes $b$ as a number of leading ones of $a$. <br /> Undefined if $a \ge 2^{32}$               |

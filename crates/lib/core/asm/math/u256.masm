@@ -1026,8 +1026,8 @@ end
 #! Panics if n is not in the range [0, 256).
 @locals(16)
 pub proc shl(n: u32, a: u256) -> u256
-    u32assert.err="shift amount must be a u32"
-    dup u32lt.256 assert.err="shift amount must be in the range [0, 256)"
+    dup u32lt.256.err="shift amount must be a u32"
+    assert.err="shift amount must be in the range [0, 256)"
 
     dup eq.0
     if.true
@@ -1146,8 +1146,8 @@ end
 #! Panics if n is not in the range [0, 256).
 @locals(16)
 pub proc shr(n: u32, a: u256) -> u256
-    u32assert.err="shift amount must be a u32"
-    dup u32lt.256 assert.err="shift amount must be in the range [0, 256)"
+    dup u32lt.256.err="shift amount must be a u32"
+    assert.err="shift amount must be in the range [0, 256)"
 
     dup eq.0
     if.true
@@ -1327,18 +1327,18 @@ pub proc rotl(n: u32, a: u256) -> u256
     # rotl(n, a) = (a << n) | (a >> (256 - n)). Stash shl's result in our own @locals(8)
     # frame (independent of shl/shr's @locals(16) inside) so we can call shr on a fresh
     # copy of (n, a) and OR limb-by-limb.
-    u32assert.err="rotation amount must be a u32"
     dup eq.0
     if.true
         drop
     else
-        dup                                                    # [n, n, a0..a7, ...]
-        dup.9 dup.9 dup.9 dup.9 dup.9 dup.9 dup.9 dup.9        # [a0..a7, n, n, a0..a7, ...]
-        movup.8                                                # [n, a0..a7, n, a0..a7, ...]
-        exec.shl                                               # [shl0..shl7, n, a0..a7, ...]
+        # Check the rotation amount before either shift and retain the complementary shift.
+        dup push.256 swap u32wrapping_sub.err="rotation amount must be a u32" swap
+        # => [n, 256-n, a0..a7, ...]
+        dup.9 dup.9 dup.9 dup.9 dup.9 dup.9 dup.9 dup.9        # [a0..a7, n, 256-n, a0..a7, ...]
+        movup.8                                                # [n, a0..a7, 256-n, a0..a7, ...]
+        exec.shl                                               # [shl0..shl7, 256-n, a0..a7, ...]
         loc_storew_le.0 dropw
         loc_storew_le.4 dropw
-        push.256 swap u32wrapping_sub                          # [256-n, a0..a7, ...]
         exec.shr                                               # [shr0..shr7, ...]
         loc_load.0 u32or
         swap loc_load.1 u32or swap
@@ -1360,18 +1360,18 @@ end
 @locals(8)
 pub proc rotr(n: u32, a: u256) -> u256
     # rotr(n, a) = (a >> n) | (a << (256 - n)). Mirrors rotl with shl/shr swapped.
-    u32assert.err="rotation amount must be a u32"
     dup eq.0
     if.true
         drop
     else
-        dup
+        # Check the rotation amount before either shift and retain the complementary shift.
+        dup push.256 swap u32wrapping_sub.err="rotation amount must be a u32" swap
+        # => [n, 256-n, a0..a7, ...]
         dup.9 dup.9 dup.9 dup.9 dup.9 dup.9 dup.9 dup.9
-        movup.8                                                # [n, a0..a7, n, a0..a7, ...]
-        exec.shr                                               # [shr0..shr7, n, a0..a7, ...]
+        movup.8                                                # [n, a0..a7, 256-n, a0..a7, ...]
+        exec.shr                                               # [shr0..shr7, 256-n, a0..a7, ...]
         loc_storew_le.0 dropw
         loc_storew_le.4 dropw
-        push.256 swap u32wrapping_sub                          # [256-n, a0..a7, ...]
         exec.shl                                               # [shl0..shl7, ...]
         loc_load.0 u32or
         swap loc_load.1 u32or swap
@@ -1409,14 +1409,11 @@ pub proc divmod(b: u256, a: u256) -> (remainder: u256, quotient: u256)
     # mem[8..15]  = r
     # mem[16..23] = a
     # mem[24..31] = b
-    padw adv_loadw u32assertw                          # [r4..r7, ...]
-    padw adv_loadw u32assertw                          # [r0..r3, r4..r7, ...]
-    padw adv_loadw u32assertw                          # [q4..q7, r0..r3, r4..r7, ...]
-    padw adv_loadw u32assertw                          # [q0..q3, q4..q7, r0..r3, r4..r7, b0..b7, a0..a7]
-    loc_storew_le.0 dropw                              # mem[0..3] = q0..q3
-    loc_storew_le.4 dropw                              # mem[4..7] = q4..q7
-    loc_storew_le.8 dropw                              # mem[8..11] = r0..r3
-    loc_storew_le.12 dropw                             # mem[12..15] = r4..r7
+    # Reuse one stack word. The multiplication and addition below check every q and r limb.
+    adv_pushw loc_storew_le.12                         # mem[12..15] = r4..r7
+    adv_loadw loc_storew_le.8                          # mem[8..11] = r0..r3
+    adv_loadw loc_storew_le.4                          # mem[4..7] = q4..q7
+    adv_loadw loc_storew_le.0 dropw                    # mem[0..3] = q0..q3
     loc_storew_le.24 dropw                             # mem[24..27] = b0..b3
     loc_storew_le.28 dropw                             # mem[28..31] = b4..b7
     loc_storew_le.16 dropw                             # mem[16..19] = a0..a3

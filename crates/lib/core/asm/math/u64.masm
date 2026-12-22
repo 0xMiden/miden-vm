@@ -334,10 +334,10 @@ end
 const U64_DIV_EVENT = event("miden::core::math::u64::u64_div")
 
 #! Performs division of two unsigned 64 bit integers discarding the remainder.
-#! The input values are assumed to be represented using 32 bit limbs, but this is not checked.
+#! The operands must be represented using 32-bit limbs.
 #! Stack transition looks as follows:
 #! [b_lo, b_hi, a_lo, a_hi, ...] -> [c_lo, c_hi, ...], where c = a // b
-#! This takes 56 cycles.
+#! This uses 64 VM operations before block padding.
 pub proc div(b: u64, a: u64) -> u64
     exec.divmod
     drop drop
@@ -346,10 +346,10 @@ end
 # ===== MODULO OPERATION ==========================================================================
 
 #! Performs modulo operation of two unsigned 64 bit integers.
-#! The input values are assumed to be represented using 32 bit limbs, but this is not checked.
+#! The operands must be represented using 32-bit limbs.
 #! Stack transition looks as follows:
 #! [b_lo, b_hi, a_lo, a_hi, ...] -> [c_lo, c_hi, ...], where c = a % b
-#! This takes 58 cycles.
+#! This uses 66 VM operations before block padding.
 pub proc mod(b: u64, a: u64) -> u64
     exec.divmod
     movup.2 drop
@@ -359,10 +359,10 @@ end
 # ===== DIVMOD OPERATION ==========================================================================
 
 #! Performs divmod operation of two unsigned 64 bit integers.
-#! The input values are assumed to be represented using 32 bit limbs, but this is not checked.
+#! The operands must be represented using 32-bit limbs.
 #! Stack transition looks as follows:
 #! [b_lo, b_hi, a_lo, a_hi, ...] -> [r_lo, r_hi, q_lo, q_hi, ...], where q = a / b, r = a % b.
-#! This takes 54 cycles.
+#! This uses 62 VM operations before block padding.
 pub proc divmod(b: u64, a: u64) -> (remainder: u64, quotient: u64)
     # Input stack: [b_lo, b_hi, a_lo, a_hi, ...]
     # We verify: a = q * b + r, where q is quotient, r is remainder
@@ -375,12 +375,11 @@ pub proc divmod(b: u64, a: u64) -> (remainder: u64, quotient: u64)
     adv_push adv_push
     # Pops from advice: first q_hi, then q_lo, pushes them
     # => [q_lo, q_hi, b_lo, b_hi, a_lo, a_hi, ...]
-    u32assert2
 
     #==========================================================================
     # MULTIPLICATION BLOCK: Compute prod = q * b (must fit in 64 bits)
     #==========================================================================
-    # Same as div procedure
+    # The widening products below check both limbs of q and b.
 
     dup.2
     # => [b_lo, q_lo, q_hi, b_lo, b_hi, a_lo, a_hi, ...]
@@ -399,8 +398,7 @@ pub proc divmod(b: u64, a: u64) -> (remainder: u64, quotient: u64)
     # outputs [lo, hi]: Stack: [p2_lo, p2_hi, p1_lo, q_lo, q_hi, b_lo, b_hi, a_lo, a_hi, ...]
     swap
     # => [p2_hi, p2_lo, p1_lo, q_lo, q_hi, b_lo, b_hi, a_lo, a_hi, ...]
-    eq.0
-    assert.err="comparison failed: divmod"
+    assertz.err="comparison failed: divmod"
     # => [p2_lo, p1_lo, q_lo, q_hi, b_lo, b_hi, a_lo, a_hi, ...]
 
     dup.4
@@ -411,8 +409,7 @@ pub proc divmod(b: u64, a: u64) -> (remainder: u64, quotient: u64)
     # outputs [lo, hi]: Stack: [p3_lo, p3_hi, p1_lo, q_lo, q_hi, b_lo, b_hi, a_lo, a_hi, ...]
     swap
     # => [p3_hi, p3_lo, p1_lo, q_lo, q_hi, b_lo, b_hi, a_lo, a_hi, ...]
-    eq.0
-    assert.err="comparison failed: divmod"
+    assertz.err="comparison failed: divmod"
     # => [p3_lo, p1_lo, q_lo, q_hi, b_lo, b_hi, a_lo, a_hi, ...]
     # prod_hi = p3_lo, prod_lo = p1_lo
 
@@ -421,8 +418,7 @@ pub proc divmod(b: u64, a: u64) -> (remainder: u64, quotient: u64)
     dup.4
     # => [q_hi, b_hi, p3_lo, p1_lo, q_lo, q_hi, b_lo, b_hi, a_lo, a_hi, ...]
     mul
-    eq.0
-    assert.err="comparison failed: divmod"
+    assertz.err="comparison failed: divmod"
     # => [prod_hi, prod_lo, q_lo, q_hi, b_lo, b_hi, a_lo, a_hi, ...]
 
     #==========================================================================
@@ -431,24 +427,13 @@ pub proc divmod(b: u64, a: u64) -> (remainder: u64, quotient: u64)
     adv_push adv_push
     # Pops from advice: first r_hi, then r_lo
     # => [r_lo, r_hi, prod_hi, prod_lo, q_lo, q_hi, b_lo, b_hi, a_lo, a_hi, ...]
-    u32assert2
 
-    movup.6
-    # => [b_lo, r_lo, r_hi, prod_hi, prod_lo, q_lo, q_hi, b_hi, a_lo, a_hi, ...]
-    movup.7
-    # => [b_hi, b_lo, r_lo, r_hi, prod_hi, prod_lo, q_lo, q_hi, a_lo, a_hi, ...]
-    swap
+    movup.7 movup.7
     # => [b_lo, b_hi, r_lo, r_hi, prod_hi, prod_lo, q_lo, q_hi, a_lo, a_hi, ...]
-    dup.3
-    # => [r_hi, b_lo, b_hi, r_lo, r_hi, prod_hi, prod_lo, q_lo, q_hi, a_lo, a_hi, ...]
-    dup.3
+    dup.3 dup.3
     # => [r_lo, r_hi, b_lo, b_hi, r_lo, r_hi, prod_hi, prod_lo, q_lo, q_hi, a_lo, a_hi, ...]
-    movup.3
-    # => [b_hi, r_lo, r_hi, b_lo, r_lo, r_hi, prod_hi, prod_lo, q_lo, q_hi, a_lo, a_hi, ...]
-    movup.3
-    # => [b_lo, b_hi, r_lo, r_hi, r_lo, r_hi, prod_hi, prod_lo, q_lo, q_hi, a_lo, a_hi, ...]
-    exec.lt
-    # Computes r < b, consumes both pairs
+    exec.gt
+    # The checked subtractions in b > r validate both remainder limbs.
     # => [1, r_lo, r_hi, prod_hi, prod_lo, q_lo, q_hi, a_lo, a_hi, ...]
     assert.err="comparison failed: divmod"
     # => [r_lo, r_hi, prod_hi, prod_lo, q_lo, q_hi, a_lo, a_hi, ...]
@@ -456,38 +441,11 @@ pub proc divmod(b: u64, a: u64) -> (remainder: u64, quotient: u64)
     #==========================================================================
     # VERIFICATION BLOCK: Check prod + r = a
     #==========================================================================
-    # We need: sum_lo = (prod_lo + r_lo) mod 2^32, sum_hi = prod_hi + r_hi + carry_lo
-    # And verify: sum_lo == a_lo, sum_hi == a_hi
-    # We also need to keep r_lo, r_hi on the stack for output
-
-    # Current stack: [r_lo, r_hi, prod_hi, prod_lo, q_lo, q_hi, a_lo, a_hi, ...]
-
-    # Duplicate r_lo for the add (we'll need it in output)
-    dup.0
-    # => [r_lo, r_lo, r_hi, prod_hi, prod_lo, q_lo, q_hi, a_lo, a_hi, ...]
-    movup.4
-    # => [prod_lo, r_lo, r_lo, r_hi, prod_hi, q_lo, q_hi, a_lo, a_hi, ...]
-    u32widening_add
-    # outputs [sum, carry]: computes prod_lo + r_lo
-    # => [sum_lo, carry_lo, r_lo, r_hi, prod_hi, q_lo, q_hi, a_lo, a_hi, ...]
-
-    # Now we need to compute: sum_hi = prod_hi + r_hi + carry_lo
-    # Duplicate r_hi for the add (we'll need it in output)
-    swap
+    # Keep r for the output. Add the low limbs, then add the carry to the high limbs.
+    dup movup.4 u32overflowing_add
     # => [carry_lo, sum_lo, r_lo, r_hi, prod_hi, q_lo, q_hi, a_lo, a_hi, ...]
-    dup.3
-    # => [r_hi, carry_lo, sum_lo, r_lo, r_hi, prod_hi, q_lo, q_hi, a_lo, a_hi, ...]
-    movup.5
-    # => [prod_hi, r_hi, carry_lo, sum_lo, r_lo, r_hi, q_lo, q_hi, a_lo, a_hi, ...]
-    movup.2
-    # => [carry_lo, prod_hi, r_hi, sum_lo, r_lo, r_hi, q_lo, q_hi, a_lo, a_hi, ...]
-    u32widening_add3
-    # outputs [sum, carry]: computes carry_lo + prod_hi + r_hi
-    # => [sum_hi, carry_hi, sum_lo, r_lo, r_hi, q_lo, q_hi, a_lo, a_hi, ...]
-    swap
-    # => [carry_hi, sum_hi, sum_lo, r_lo, r_hi, q_lo, q_hi, a_lo, a_hi, ...]
-    eq.0
-    assert.err="comparison failed: divmod"
+    dup.3 movup.5 u32overflowing_add3
+    assertz.err="comparison failed: divmod"
     # => [sum_hi, sum_lo, r_lo, r_hi, q_lo, q_hi, a_lo, a_hi, ...]
 
     # Verify sum_hi == a_hi
@@ -507,7 +465,7 @@ end
 # ===== BITWISE OPERATIONS ========================================================================
 
 #! Performs bitwise AND of two unsigned 64-bit integers.
-#! The input values are assumed to be represented using 32 bit limbs, but this is not checked.
+#! The operands must be represented using 32-bit limbs.
 #! Stack transition looks as follows:
 #! [b_lo, b_hi, a_lo, a_hi, ...] -> [c_lo, c_hi, ...], where c = a AND b.
 #! This takes 5 cycles.
@@ -546,10 +504,10 @@ pub proc xor(b: u64, a: u64) -> u64
 end
 
 #! Performs bitwise NOT of one unsigned 64 bit integer.
-#! The input value is assumed to be represented using 32 bit limbs, but this is not checked.
+#! Both limbs must fit in a u32.
 #! Stack transition looks as follows:
 #! [a_lo, a_hi, ...] -> [c_lo, c_hi, ...], where c = !a (i.e., 2^64 - 1 - a).
-#! This takes 4 cycles.
+#! This takes 10 cycles.
 pub proc not(a: u64) -> u64
     u32not          # [!a_lo, a_hi, ...]
     swap            # [a_hi, !a_lo, ...]

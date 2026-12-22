@@ -12,7 +12,9 @@ mod primitives
 
 pub use {Key, Nonce, Tag} from self::primitives
 
-const MAX_AUTHENTICATED_INPUT_FELTS = 268435456
+# Reserve six Felts for the nonce and the two lengths.
+const MAX_AUTHENTICATED_PAYLOAD_FELTS = 268435456 - 6
+const ERR_AUTH_INPUT_TOO_LONG = "AEAD authentication input exceeds its supported length"
 const DECRYPT_EVENT = event("miden::core::crypto::aead_eidos::decrypt")
 
 #! Encrypts a Felt message and returns its authentication tag.
@@ -169,17 +171,18 @@ end
 # bounding the unpadded stream also bounds its zero-padded length.
 # Input: [plaintext_len, ad_len, ...]. Output: [...].
 proc assert_message_lengths(plaintext_len: u32, ad_len: u32)
-    u32assert.err="AEAD plaintext length must fit in a u32"
-    swap u32assert.err="AEAD associated-data length must fit in a u32"
-    swap mul.2 add add.6 push.MAX_AUTHENTICATED_INPUT_FELTS lte
-    assert.err="AEAD authentication input exceeds its supported length"
+    # Check the lengths separately so each operand has its own diagnostic.
+    u32widening_mul.2.err="AEAD plaintext length must fit in a u32"
+    movup.2 u32widening_add.err="AEAD associated-data length must fit in a u32"
+    # => [payload_lo, addition_carry, product_hi, ...]. Both high bits must be zero.
+    movdn.2 add assertz.err=ERR_AUTH_INPUT_TOO_LONG
+    u32lte.MAX_AUTHENTICATED_PAYLOAD_FELTS assert.err=ERR_AUTH_INPUT_TOO_LONG
 end
 
 # Checks a word-aligned u32 pointer and, for a non-empty range, its inclusive last address.
 # Input: [ptr, len, local_start, ...]. Output: [...].
 proc assert_range(ptr: ptr<felt>, len: u32, local_start: ptr<felt>)
-    u32assert.err="AEAD pointer must fit in a u32"
-    dup u32mod.4 assertz.err="AEAD pointer must be word-aligned"
+    dup u32mod.4.err="AEAD pointer must fit in a u32" assertz.err="AEAD pointer must be word-aligned"
     dup.1 neq.0
     if.true
         swap sub.1 u32overflowing_add

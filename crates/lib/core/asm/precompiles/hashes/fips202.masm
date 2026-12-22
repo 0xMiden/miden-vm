@@ -22,8 +22,8 @@ const CHUNK_ROUND_UP = CHUNK_BYTES - 1
 #! statement that contributes to the final deferred root.
 @locals(4)
 pub proc shake256_with_root(ptr: ptr<u32>, input_len: u32, output_len: u32) -> precompiles::Digest
-    dup.1 u32assert drop
-    dup.2 u32assert drop
+    # Validate both lengths before the host event and before adding the rounding offset.
+    movdn.2 u32assert2 movup.2
     emit.SHAKE256_EVENT
     loc_store.0 loc_store.1 loc_store.2
 

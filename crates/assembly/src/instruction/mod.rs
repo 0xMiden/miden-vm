@@ -163,6 +163,18 @@ impl Assembler {
             Instruction::Ext2Inv => ext2_ops::ext2_inv(block_builder),
 
             // ----- u32 manipulation -------------------------------------------------------------
+            Instruction::U32WithError(inner, msg) => {
+                if !inner.supports_u32_error() {
+                    return Err(RelatedLabel::error(
+                        "instruction does not support a u32 operand error",
+                    )
+                    .with_labeled_span(span, "invalid .err suffix")
+                    .into());
+                }
+                self.compile_instruction_impl(inner, block_builder, proc_ctx, None)?;
+                let code = block_builder.register_error(msg.expect_string());
+                block_builder.set_u32_error(code);
+            },
             Instruction::U32Test => block_builder.push_ops([Dup0, U32split, Drop, Eqz]),
             Instruction::U32TestW => u32_ops::u32testw(block_builder),
             Instruction::U32Assert => block_builder.push_ops([Pad, U32assert2(ZERO), Drop]),

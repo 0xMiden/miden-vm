@@ -453,6 +453,7 @@ fn u32popcnt() {
     build_op_test!(asm_op, &[555]).expect_stack(&[5]);
     build_op_test!(asm_op, &[65536]).expect_stack(&[1]);
     build_op_test!(asm_op, &[4294967295]).expect_stack(&[32]);
+    test_input_out_of_bounds(asm_op);
 }
 
 #[test]

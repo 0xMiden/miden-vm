@@ -198,17 +198,16 @@ pub proc absorb_double_words_from_memory(
     end_addr: ptr<felt>,
 ) -> (State, ptr<felt>, ptr<felt>)
     dup.13 dup.13
-    u32assert.err="start address must fit in a u32"
-    dup u32mod.4 assertz.err="start address must be word-aligned"
+    dup u32mod.4.err="start address must fit in a u32" assertz.err="start address must be word-aligned"
     # => [start_addr, end_addr, STATE(12), start_addr, end_addr, ...]
 
     dup.1 dup.1 neq
     if.true
         # Check the last accessed address to allow an exclusive end address of 2^32.
-        swap sub.1 u32assert2.err="hash range exceeds the u32 address space"
-        dup.1 dup.1 u32lte assert.err="start address must not exceed end address"
+        swap sub.1 swap u32overflowing_sub.err="hash range exceeds the u32 address space"
+        assertz.err="start address must not exceed end address"
         # The range length is one more than last_addr - start_addr.
-        swap sub u32mod.8 eq.7 assert.err="range length must be a multiple of 8"
+        u32mod.8 eq.7 assert.err="range length must be a multiple of 8"
     else
         drop drop
     end
@@ -230,7 +229,7 @@ end
 #!
 #! Invocation: exec
 pub proc hash_words_in_domain(domain: u32, start_addr: ptr<felt>, end_addr: ptr<felt>) -> Digest
-    dup.2 dup.2 u32assert2 u32gte assert
+    dup.2 dup.2 u32gte assert
     # => [domain, start_addr, end_addr, ...]
 
     dup.2 u32mod.4 assertz.err="end address must be word-aligned"
@@ -274,10 +273,8 @@ proc prepare_hasher_state_in_domain(
     dup
     # => [num_elements, num_elements, domain, ptr, ...]
 
-    u32assert.err="num_elements must fit in a u32"
-
     # Get the number of double words.
-    u32divmod.8
+    u32divmod.8.err="num_elements must fit in a u32"
     swap
     # => [num_elements/8, num_elements%8, num_elements, domain, ptr, ...]
 
@@ -315,9 +312,7 @@ proc prepare_padded_hasher_state(
     dup
     # => [num_elements, num_elements, ptr, padded_len]
 
-    u32assert.err="num_elements must fit in a u32"
-
-    u32divmod.8
+    u32divmod.8.err="num_elements must fit in a u32"
     swap
     # => [num_elements/8, num_elements%8, num_elements, ptr, padded_len]
 
@@ -367,8 +362,7 @@ pub proc prepare_hasher_state(
 
     if.true
         # Bind the length of the zero-padded stream.
-        dup.1 u32assert.err="num_elements must fit in a u32"
-        u32overflowing_add.7
+        dup.1 u32overflowing_add.7.err="num_elements must fit in a u32"
         assertz.err="padded input length exceeds a u32"
         u32div.8 mul.8 movdn.2
         # => [ptr, num_elements, padded_len]
@@ -409,13 +403,11 @@ pub proc hash_elements_with_state(
     end_pairs_addr: ptr<felt>,
     remainder: u8,
 ) -> Digest
-    dup.14 u32assert.err="remainder must fit in a u32"
-    u32lt.8 assert.err="remainder must be less than 8"
+    dup.14 u32lt.8.err="remainder must fit in a u32" assert.err="remainder must be less than 8"
 
     dup.14 neq.0
     if.true
-        dup.13 u32assert.err="hash tail address must fit in a u32"
-        u32overflowing_add.7 assertz.err="hash tail exceeds the u32 address space"
+        dup.13 u32overflowing_add.7.err="hash tail address must fit in a u32" assertz.err="hash tail exceeds the u32 address space"
         drop
     end
 

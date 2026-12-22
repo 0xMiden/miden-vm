@@ -62,7 +62,6 @@ pub proc mod_12289(value: u64) -> Coefficient
     # Advice stack: [qhi, qlo, r, ...], where q = qhi * 2^32 + qlo is the quotient.
 
     adv_push adv_push
-    u32assert2
     # => [qlo, qhi, a_lo, a_hi, ...]
 
     push.M
@@ -79,9 +78,7 @@ pub proc mod_12289(value: u64) -> Coefficient
     # => [res_hi, res_lo, a_lo, a_hi, ...], the two limbs of M * q
 
     adv_push
-    # Advice values are untrusted. U32SUB/U32ADD only constrain their output limbs in the AIR,
-    # so we must validate the remainder before feeding it into u32 arithmetic.
-    dup u32assert2
+    dup
     push.M
     u32overflowing_sub
     # => [borrow, diff, r, res_hi, res_lo, a_lo, a_hi, ...]
@@ -256,23 +253,12 @@ pub proc load_h_s2_and_product(ptr: ptr<felt>, public_key: eidos::Digest)
     repeat.64
         adv_pipe
 
-        # check that all coefficients are less than Falcon prime
-        # Assert borrow != 0 (r < M), then drop diff
+        # Each checked subtraction must borrow, so each coefficient is a u32 below M.
         dupw.1
-        u32assert2
-        push.M u32overflowing_sub assert.err="comparison failed: modulus" drop
-        push.M u32overflowing_sub assert.err="comparison failed: modulus" drop
-        u32assert2
-        push.M u32overflowing_sub assert.err="comparison failed: modulus" drop
-        push.M u32overflowing_sub assert.err="comparison failed: modulus" drop
+        repeat.4 push.M u32overflowing_sub assert.err="comparison failed: modulus" drop end
 
         dupw
-        u32assert2
-        push.M u32overflowing_sub assert.err="comparison failed: modulus" drop
-        push.M u32overflowing_sub assert.err="comparison failed: modulus" drop
-        u32assert2
-        push.M u32overflowing_sub assert.err="comparison failed: modulus" drop
-        push.M u32overflowing_sub assert.err="comparison failed: modulus" drop
+        repeat.4 push.M u32overflowing_sub assert.err="comparison failed: modulus" drop end
 
         horner_eval_base
 
@@ -305,23 +291,12 @@ pub proc load_h_s2_and_product(ptr: ptr<felt>, public_key: eidos::Digest)
     repeat.64
         adv_pipe
 
-        # check that all coefficients are less than Falcon prime
-        # Assert borrow != 0 (r < M), then drop diff
+        # Each checked subtraction must borrow, so each coefficient is a u32 below M.
         dupw.1
-        u32assert2
-        push.M u32overflowing_sub assert.err="comparison failed: modulus" drop
-        push.M u32overflowing_sub assert.err="comparison failed: modulus" drop
-        u32assert2
-        push.M u32overflowing_sub assert.err="comparison failed: modulus" drop
-        push.M u32overflowing_sub assert.err="comparison failed: modulus" drop
+        repeat.4 push.M u32overflowing_sub assert.err="comparison failed: modulus" drop end
 
         dupw
-        u32assert2
-        push.M u32overflowing_sub assert.err="comparison failed: modulus" drop
-        push.M u32overflowing_sub assert.err="comparison failed: modulus" drop
-        u32assert2
-        push.M u32overflowing_sub assert.err="comparison failed: modulus" drop
-        push.M u32overflowing_sub assert.err="comparison failed: modulus" drop
+        repeat.4 push.M u32overflowing_sub assert.err="comparison failed: modulus" drop end
 
         horner_eval_base
         exec.eidos::compress
@@ -626,7 +601,7 @@ pub proc verify(public_key: eidos::Digest, message: word)
     #=> [norm_sq(s1) + norm_sq(s2), ...]
 
     push.SQUARE_NORM_BOUND
-    u32assert2 u32lt assert.err="comparison failed: norm bound"
+    u32lt assert.err="comparison failed: norm bound"
     #=> [...]
 end
 

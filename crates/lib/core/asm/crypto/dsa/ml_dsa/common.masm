@@ -322,7 +322,7 @@ end
 pub proc begin_challenge(limbs: u32, first: u32) -> i1
     add.STREAM push.STREAM_CANDIDATES
     # => [limb_ptr, limb_end, first, ...]
-    mem_load.SIGNS_HI u32assert.err=ERR_NOT_U32 u32mod.LIMB_TOP_BIT mul.LIMB_RADIX
+    mem_load.SIGNS_HI u32mod.LIMB_TOP_BIT.err=ERR_NOT_U32 mul.LIMB_RADIX
     mem_load.SIGNS u32assert.err=ERR_NOT_U32 add
     # => [signs, limb_ptr, limb_end, first, ...]
     movup.3
@@ -339,8 +339,8 @@ end
 #! Output: [more, ...]
 proc sample_window(i: u32, signs: felt, limb_ptr: ptr<u32>, limb_end: ptr<u32>) -> i1
     do
-        dup.2 mem_load u32assert.err=ERR_NOT_U32
-        u32divmod.BYTE_RADIX swap u32divmod.BYTE_RADIX swap u32divmod.BYTE_RADIX
+        dup.2 mem_load
+        u32divmod.BYTE_RADIX.err=ERR_NOT_U32 swap u32divmod.BYTE_RADIX swap u32divmod.BYTE_RADIX
         # => [b2, b3, b1, b0, i, signs, limb_ptr, limb_end, ...]
         movdn.5 movdn.5 movdn.3 movdn.2
         # => [i, signs, b0, b1, b2, b3, limb_ptr, limb_end, ...]

@@ -35,7 +35,9 @@ const ECGFP5_ENVELOPE = 0x00001301
 # Envelope header: [R(5), tag(2), plaintext_len].
 const ENVELOPE_HEADER_LEN = 8
 const ENVELOPE_PLAINTEXT_LEN_OFFSET = ENVELOPE_HEADER_LEN - 1
-const MAX_AUTHENTICATED_INPUT_FELTS = 268435456
+# Reserve six Felts for the nonce and the two lengths.
+const MAX_AUTHENTICATED_PAYLOAD_FELTS = 268435456 - 6
+const ERR_AUTH_INPUT_TOO_LONG = "EcGFp5-Eidos authentication input exceeds its supported length"
 
 # seal locals; offsets 0..24 hold the extraction input:
 # loc[ 0.. 8] = [S(5), 0, 0, 0]
@@ -202,10 +204,12 @@ proc seal_inner(
 )
     # Keep the strategy below the arguments until all public ranges have been checked.
     movdn.9
-    dup.5 u32assert.err="EcGFp5-Eidos plaintext length must fit in a u32"
-    dup.8 u32assert.err="EcGFp5-Eidos context length must fit in a u32"
-    swap mul.2 add add.6 push.MAX_AUTHENTICATED_INPUT_FELTS lte
-    assert.err="EcGFp5-Eidos authentication input exceeds its supported length"
+    # Check the lengths separately so each operand has its own diagnostic.
+    dup.7 dup.6 u32widening_mul.2.err="EcGFp5-Eidos plaintext length must fit in a u32"
+    movup.2 u32widening_add.err="EcGFp5-Eidos context length must fit in a u32"
+    # => [payload_lo, addition_carry, product_hi, ...]. Both high bits must be zero.
+    movdn.2 add assertz.err=ERR_AUTH_INPUT_TOO_LONG
+    u32lte.MAX_AUTHENTICATED_PAYLOAD_FELTS assert.err=ERR_AUTH_INPUT_TOO_LONG
 
     locaddr.0 dup.6 dup.6 exec.assert_range
     locaddr.0 dup.8 dup.8 exec.assert_range
@@ -286,8 +290,7 @@ end
 # Input:  [ptr, len, local_start, ...]
 # Output: [...]
 proc assert_range
-    u32assert.err="EcGFp5-Eidos pointer must fit in a u32"
-    dup u32mod.4 assertz.err="EcGFp5-Eidos pointer must be word-aligned"
+    dup u32mod.4.err="EcGFp5-Eidos pointer must fit in a u32" assertz.err="EcGFp5-Eidos pointer must be word-aligned"
     dup.1 neq.0
     if.true
         swap sub.1 u32overflowing_add

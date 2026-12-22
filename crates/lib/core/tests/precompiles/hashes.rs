@@ -17,7 +17,6 @@ use miden_processor::{
     DefaultHost, ExecutionError, Processor, ProcessorError,
     advice::{AdviceMutation, AdviceStack},
     event::EventHandler,
-    operation::OperationError,
 };
 
 use super::helpers::{
@@ -51,22 +50,16 @@ fn deferred_dynamic_chunks_digest_matches_host() {
 }
 
 #[test]
-fn deferred_dynamic_chunks_rejects_encoded_length_overflow() {
-    let num_chunks = u32::MAX / 8 + 1;
-    let source = format!(
-        "begin push.{num_chunks} push.{IN_PTR} exec.::miden::core::precompiles::register_chunks_mem end"
-    );
+fn deferred_dynamic_chunks_rejects_invalid_lengths() {
+    use crate::helpers::InputError::Assertion;
 
-    let error = run_precompile_program(&source).expect_err("encoded length overflow must trap");
-    let expected_error_code =
-        miden_core::mast::error_code_from_msg("Deferred CHUNKS length must fit in u32");
-    assert!(
-        matches!(
-            error.kind(),
-            ProcessorError::Operation(OperationError::U32AssertionFailed { err_code, .. }) if *err_code == expected_error_code
-        ),
-        "encoded length overflow reached the wrong guard: {error:?}",
-    );
+    for num_chunks in [1_u64 << 29, 1_u64 << 32] {
+        let source = format!(
+            "begin push.{num_chunks} push.{IN_PTR} exec.::miden::core::precompiles::register_chunks_mem end"
+        );
+        let error = run_precompile_program(&source).expect_err("invalid CHUNKS length must trap");
+        Assertion("Deferred CHUNKS length must fit in u32").check(error);
+    }
 }
 
 fn assert_deferred_chunks_digest_matches_host(num_chunks: usize) {

@@ -311,11 +311,9 @@ fn module_alias() -> TestResult {
         pub proc checked_add
             swap
             movup.3
-            u32assert2
             u32widening_add
             movup.3
             movup.3
-            u32assert2
             u32widening_add3
             eq.0
             assert
@@ -376,11 +374,9 @@ fn module_alias_unused_import() -> TestResult {
         pub proc checked_add
             swap
             movup.3
-            u32assert2
             u32widening_add
             movup.3
             movup.3
-            u32assert2
             u32widening_add3
             eq.0
             assert

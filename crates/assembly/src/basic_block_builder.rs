@@ -154,6 +154,22 @@ impl BasicBlockBuilder<'_> {
 
 /// Operations
 impl BasicBlockBuilder<'_> {
+    /// Attach an operand diagnostic to the checked operations emitted by this instruction.
+    pub(super) fn set_u32_error(&mut self, code: Felt) {
+        let start = self.pending_asm_op.as_ref().expect("no pending instruction").op_start;
+        for op in &mut self.ops[start..] {
+            *op = match *op {
+                Operation::U32add => Operation::U32addWithError(code),
+                Operation::U32add3 => Operation::U32add3WithError(code),
+                Operation::U32sub => Operation::U32subWithError(code),
+                Operation::U32mul => Operation::U32mulWithError(code),
+                Operation::U32madd => Operation::U32maddWithError(code),
+                Operation::U32div => Operation::U32divWithError(code),
+                _ => continue,
+            };
+        }
+    }
+
     /// Adds the specified operation to the list of basic block operations.
     pub fn push_op(&mut self, op: Operation) {
         if !self.active_inline_calls.is_empty() {

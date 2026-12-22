@@ -226,14 +226,13 @@ pub fn u32divmod(
 /// The reason this method works is because 2^32 -1 provides a bit mask of ones, which after
 /// subtracting the element, flips the bits of the original value to perform a bitwise NOT.
 ///
-/// This takes 5 VM cycles.
+/// This takes 4 VM cycles.
 pub fn u32not(span_builder: &mut BasicBlockBuilder) {
     #[rustfmt::skip]
     let ops = [
         // Perform the operation: compute MAX - value
         // U32sub computes second - top (a - b for [b, a]), so we need [value, MAX, ...]
         Push(Felt::from_u32(u32::MAX)),
-        U32assert2(ZERO),
         Swap,
         U32sub,
 
@@ -355,7 +354,7 @@ pub fn u32rotr(
 
 /// Translates u32popcnt assembly instructions to VM operations.
 ///
-/// This operation takes 32 cycles.
+/// This operation takes 36 cycles.
 pub fn u32popcnt(span_builder: &mut BasicBlockBuilder) {
     #[rustfmt::skip]
     let ops = [
