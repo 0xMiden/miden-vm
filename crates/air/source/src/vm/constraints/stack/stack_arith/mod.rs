@@ -39,10 +39,12 @@ pub fn enforce_main<AB>(
 
     // Decoder helper columns: hasher_state[2..8] are user-op helpers.
     // - h0 is used as an inverse witness (EQ/EQZ) or exp_val (EXPACC).
-    // - h0..h3 hold the standard u32 limb witnesses.
+    // - h0..h3 hold four limbs for U32SPLIT/U32ASSERT2 or the high limbs of s0, s1, s0', s1' for
+    //   arithmetic. The lookup argument derives the corresponding low limbs from the stack.
     // - h4 is an inverse witness for U32SPLIT/U32MUL/U32MADD and the low limb of divisor -
     //   remainder - 1 for U32DIV.
-    // - h5 is the high limb of divisor - remainder - 1 for U32DIV and is otherwise unused here.
+    // - h5 holds the high limb of the third operand for U32ADD3/U32MADD or of the remainder
+    //   difference for U32DIV.
     let [uop_h0, uop_h1, uop_h2, uop_h3, uop_h4, uop_h5] = local.decoder.user_op_helpers();
     let uop_h0: AB::Expr = uop_h0.into();
     let uop_h1: AB::Expr = uop_h1.into();
@@ -178,68 +180,51 @@ pub fn enforce_main<AB>(
     // -------------------------------------------------------------------------
     // U32 ops
     // -------------------------------------------------------------------------
-    // U32 limbs: v_lo = h1*2^16 + h0, v_hi = h3*2^16 + h2.
-    let u32_v_lo = uop_h1 * TWO_POW_16 + uop_h0;
-    let u32_v_hi = uop_h3.clone() * TWO_POW_16 + uop_h2.clone();
-    let u32_remainder_diff = uop_h5 * TWO_POW_16 + uop_h4.clone();
-    let u32_v48 = uop_h2 * TWO_POW_32 + u32_v_lo.clone();
-    let u32_v64 = uop_h3.clone() * TWO_POW_48 + u32_v48.clone();
-
-    // Element validity check for u32split/u32mul/u32madd.
-    // u32_v_hi_comp * u32_v_lo is intrinsic (symmetry test: setting either factor to 0 hides a
-    // case).
-    let u32_split_mul_madd = is_u32split.clone() + is_u32mul.clone() + is_u32madd.clone();
-    let u32_v_hi_comp =
-        AB::Expr::ONE - uop_h4 * (AB::Expr::from(TWO_POW_32_MINUS_1) - u32_v_hi.clone());
-    builder.when(u32_split_mul_madd).assert_zero(u32_v_hi_comp * u32_v_lo.clone());
-
-    // U32 ops with two outputs: s0' = v_lo, s1' = v_hi.
-    let u32_two_outputs = is_u32split.clone()
-        + is_u32add.clone()
-        + is_u32add3.clone()
-        + is_u32mul.clone()
-        + is_u32madd.clone();
+    // U32SPLIT and U32ASSERT2 supply both 16-bit limbs of each word directly.
+    let word0 = uop_h1 * TWO_POW_16 + uop_h0;
+    let word1 = uop_h3.clone() * TWO_POW_16 + uop_h2;
     {
-        let builder = &mut builder.when(u32_two_outputs);
-        builder.assert_eq(s0_next.clone(), u32_v_lo.clone());
-        builder.assert_eq(s1_next.clone(), u32_v_hi.clone());
+        let builder = &mut builder.when(is_u32split.clone());
+        builder.assert_eq(s0_next.clone(), word0.clone());
+        builder.assert_eq(s1_next.clone(), word1.clone());
+    }
+    {
+        let builder = &mut builder.when(is_u32assert2);
+        builder.assert_eq(s0_next.clone(), word1);
+        builder.assert_eq(s1_next.clone(), word0);
     }
 
-    builder.when(is_u32split).assert_eq(s0.clone(), u32_v64.clone());
-    builder
-        .when(is_u32add.clone())
-        .assert_eq(s0.clone() + s1.clone(), u32_v48.clone());
-    builder
-        .when(is_u32add3.clone())
-        .assert_eq(s0.clone() + s1.clone() + s2.clone(), u32_v48);
-    builder.when(is_u32add + is_u32add3).assert_zero(uop_h3);
+    // With two range-checked output words, the only non-canonical encodings have high word
+    // 2^32 - 1 and nonzero low word. In that case the inverse witness cannot satisfy this check.
+    let split_or_product = is_u32split.clone() + is_u32mul.clone() + is_u32madd.clone();
+    let high_is_max =
+        AB::Expr::ONE - uop_h4.clone() * (AB::Expr::from(TWO_POW_32_MINUS_1) - s1_next.clone());
+    builder.when(split_or_product).assert_zero(high_is_max * s0_next.clone());
 
-    // U32SUB: s1 = s0 + s1' - s0' * 2^32, s0' is boolean (borrow), s1' = v_lo.
+    let result = s0_next.clone() + s1_next.clone() * TWO_POW_32;
+    builder.when(is_u32split).assert_eq(s0.clone(), result.clone());
+    builder.when(is_u32mul).assert_eq(s0.clone() * s1.clone(), result.clone());
+    builder
+        .when(is_u32madd)
+        .assert_eq(s0.clone() * s1.clone() + s2.clone(), result.clone());
+
+    // Zeroing the high limb of the carry bounds the recombined sum below 2^48.
+    builder.when(is_u32add.clone() + is_u32add3.clone()).assert_zero(uop_h3);
+    builder.when(is_u32add).assert_eq(s0.clone() + s1.clone(), result.clone());
+    builder.when(is_u32add3).assert_eq(s0.clone() + s1.clone() + s2, result);
+
+    // U32SUB returns [borrow, difference].
     {
         let builder = &mut builder.when(is_u32sub);
         builder.assert_eq(s1.clone(), s0.clone() + s1_next.clone() - s0_next.clone() * TWO_POW_32);
         builder.assert_bool(s0_next.clone());
-        builder.assert_eq(s1_next.clone(), u32_v_lo.clone());
     }
 
-    builder.when(is_u32mul).assert_eq(s0.clone() * s1.clone(), u32_v64.clone());
-    builder.when(is_u32madd).assert_eq(s0.clone() * s1.clone() + s2, u32_v64);
-
-    // U32DIV: s1 = s0 * s1' + s0', with direct range checks on both outputs and a range-checked
-    // difference enforcing s0' < s0.
+    // U32DIV returns [remainder, quotient]. A u32 difference proves remainder < divisor.
     {
-        let divisor_minus_remainder = s0.clone() - s0_next.clone();
+        let remainder_diff = uop_h5 * TWO_POW_16 + uop_h4;
         let builder = &mut builder.when(is_u32div);
-        builder.assert_eq(s1, s0 * s1_next.clone() + s0_next.clone());
-        builder.assert_eq(s1_next.clone(), u32_v_lo.clone());
-        builder.assert_eq(s0_next.clone(), u32_v_hi.clone());
-        builder.assert_eq(divisor_minus_remainder, u32_remainder_diff + F_1);
-    }
-
-    // U32ASSERT2: verifies both stack elements are valid u32 values.
-    {
-        let builder = &mut builder.when(is_u32assert2);
-        builder.assert_eq(s0_next, u32_v_hi);
-        builder.assert_eq(s1_next, u32_v_lo);
+        builder.assert_eq(s1, s0.clone() * s1_next + s0_next.clone());
+        builder.assert_eq(s0 - s0_next, remainder_diff + F_1);
     }
 }

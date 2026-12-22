@@ -148,13 +148,17 @@ fn test_all_hash_functions_prove_verify() {
 }
 
 #[test]
-fn test_u32div_prove_verify() {
-    // Together, these divisions exercise both quotient limbs, both limbs of the remainder and its
-    // bound, and replay of more than one U32DIV range-check batch.
+fn test_u32_arithmetic_prove_verify() {
+    // Both limbs of the division outputs and remainder bound, then all arithmetic batches.
+    // The first ADD3 and MADD run at minimum depth, the second pair pop from overflow.
     let source = "
         begin
             push.3866705 push.524299 u32divmod drop drop
             push.196612 push.3 u32divmod drop drop
+            u32widening_add3 u32widening_madd
+            push.4294967295 dup dup u32widening_add3 drop drop
+            push.4294967295 dup dup u32widening_madd drop drop
+            push.4294967295 dup u32widening_mul u32widening_add u32overflowing_sub drop drop
         end
     ";
     assert_prove_verify(source, HashFunction::Eidos, "Eidos", false, true);
