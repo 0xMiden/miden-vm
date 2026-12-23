@@ -35,6 +35,7 @@ std = [
     "miden-core/std",
     "miden-crypto/std",
     "miden-air/std",
+    "miden-stark/std",
     "miden-precompiles?/std",
     "miden-utils-sync?/std",
     "thiserror/std",

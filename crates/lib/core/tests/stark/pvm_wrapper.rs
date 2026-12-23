@@ -29,9 +29,12 @@ fn pvm_word(prefix: &str) -> [u64; 4] {
     core::array::from_fn(|index| pvm_const(&format!("{prefix}_{index}")))
 }
 
+/// Stores a log blowup as `utils::load_proof_parameters` does, then loads the PVM AIR context.
 fn source() -> &'static str {
-    "use miden::core::sys::pvm
+    "use {LOG_BLOWUP_FACTOR_PTR, LOG_BLOWUP_MIN} from miden::core::stark::constants
+     use miden::core::sys::pvm
      begin
+         push.LOG_BLOWUP_MIN mem_store.LOG_BLOWUP_FACTOR_PTR
          exec.pvm::load_air_context
      end"
 }
@@ -85,11 +88,11 @@ fn pvm_wrapper_enforces_every_air_height_boundary() {
         .expect("every AIR must accept its derived minimum height");
 
     for (air, minimum) in MIN_LOG_HEIGHTS.into_iter().enumerate() {
-        if minimum > 0 {
+        if air != BYTE_PAIR_LUT_AIR_INDEX && minimum > 0 {
             let mut heights = MIN_LOG_HEIGHTS;
             heights[air] = minimum - 1;
             let test = build_test!(source(), &[], &heights);
-            expect_assert_error_message!(test);
+            expect_assert_error_code_from_msg!(test, "AIR log height below relation minimum");
         }
     }
 
@@ -101,22 +104,26 @@ fn pvm_wrapper_enforces_every_air_height_boundary() {
         .expect("every AIR must accept the maximum supported log height");
 
     for air in 0..MIN_LOG_HEIGHTS.len() {
-        let mut heights = MIN_LOG_HEIGHTS;
-        heights[air] = LOG_HEIGHT_MAX + 1;
-        let test = build_test!(source(), &[], &heights);
-        expect_assert_error_message!(test);
+        if air != BYTE_PAIR_LUT_AIR_INDEX {
+            let mut heights = MIN_LOG_HEIGHTS;
+            heights[air] = LOG_HEIGHT_MAX + 1;
+            let test = build_test!(source(), &[], &heights);
+            expect_assert_error_code_from_msg!(test, "AIR log height above maximum");
+        }
     }
 }
 
-/// BytePairLut commits its traces at one fixed height; the wrapper must reject any other
-/// value, or its fixed-depth setup openings would diverge from the native verifier.
 #[test]
 fn pvm_wrapper_rejects_non_fixed_byte_pair_height() {
-    let mut heights = MIN_LOG_HEIGHTS;
-    heights[BYTE_PAIR_LUT_AIR_INDEX] += 1;
-
-    let test = build_test!(source(), &[], &heights);
-    expect_assert_error_message!(test);
+    for log_height in [PVM_LOG_HEIGHT_MIN - 1, PVM_LOG_HEIGHT_MIN + 1] {
+        let mut heights = MIN_LOG_HEIGHTS;
+        heights[BYTE_PAIR_LUT_AIR_INDEX] = log_height;
+        let test = build_test!(source(), &[], &heights);
+        expect_assert_error_code_from_msg!(
+            test,
+            "AIR log height must equal the relation's fixed height"
+        );
+    }
 }
 
 #[test]

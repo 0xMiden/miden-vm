@@ -105,7 +105,8 @@ fn source(preprocessed_root: Word, main_root: Word, aux_root: Word, quotient_roo
     format!(
         r#"
         use {{
-            DOMAIN_OFFSET_PTR, LDE_DOMAIN_INFO_PTR, TMP2_PTR
+            DOMAIN_OFFSET_PTR, LDE_DOMAIN_INFO_PTR, PREPROCESSED_INDEX_MASK_PTR,
+            PREPROCESSED_TREE_DEPTH_PTR, TMP2_PTR
         }} from miden::core::stark::constants
         use miden::core::sys::pvm::deep_queries
 
@@ -126,6 +127,8 @@ fn source(preprocessed_root: Word, main_root: Word, aux_root: Word, quotient_roo
             mem_storew_le.LDE_DOMAIN_INFO_PTR
             dropw
             push.1 mem_store.DOMAIN_OFFSET_PTR
+            push.{mask} mem_store.PREPROCESSED_INDEX_MASK_PTR
+            push.{PREPROCESSED_DEPTH} mem_store.PREPROCESSED_TREE_DEPTH_PTR
 
             # Commitment roots for all four groups.
             {preprocessed_root}
@@ -157,6 +160,7 @@ fn source(preprocessed_root: Word, main_root: Word, aux_root: Word, quotient_roo
         row_after = result_row_ptr + row_width,
         domain_generator = DOMAIN_GENERATOR,
         lde_size = 1u32 << FULL_DEPTH,
+        mask = (1u32 << PREPROCESSED_DEPTH) - 1,
         preprocessed_root = masm_push_word(&preprocessed_root),
         preprocessed_com_ptr = preprocessed_com_ptr,
         main_root = masm_push_word(&main_root),

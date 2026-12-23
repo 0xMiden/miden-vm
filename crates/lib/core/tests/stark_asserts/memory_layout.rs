@@ -74,7 +74,8 @@ const GENERIC_REGIONS: &[(&str, i64, u64)] = &[
     ("PREPROCESSED_TRACE_COM_PTR", 0, 4),
     ("RANDOM_COIN_COUNTER_PTR", 0, 1),
     ("DEEP_MASK_SCALE_PTR", 0, 2),
-    ("LOG_TRACE_LENGTH_PTR", 0, 2),
+    ("LOG_TRACE_LENGTH_PTR", 0, 1),
+    ("LOG_BLOWUP_FACTOR_PTR", 0, 1),
     ("PROOF_STARK_PARAMS_PTR", 0, 1),
     ("PROOF_FRI_GRINDING_PTR", 0, 1),
     ("FOLDING_POW_BITS_PTR", 0, 2),
@@ -90,7 +91,8 @@ const GENERIC_REGIONS: &[(&str, i64, u64)] = &[
     ("NUM_QUERIES_PTR", 0, 1),
     ("PROOF_ORDER_POSITIONS_PTR", 0, 16),
     ("PROOF_ORDER_IDS_PTR", 0, 16),
-    ("OOD_SCATTER_TABLE_PTR", 0, 324),
+    ("BLOWUP_CONSTANTS_PTR", 0, 4),
+    ("OOD_SCATTER_TABLE_PTR", 0, 320),
     ("AUX_RAND_ELEM_PTR", 0, 8),
     // One word per accepted query grows backward; FRI layers and the remainder grow forward.
     (
@@ -102,7 +104,7 @@ const GENERIC_REGIONS: &[(&str, i64, u64)] = &[
 
 // `(alias, container, offset)`: these declarations name the felt at a fixed offset of a word
 // allocation rather than distinct storage. The proof-parameter offsets follow the output order of
-// `proof_parameters::decode`, whose two words `utils::validate_inputs` stores.
+// `proof_parameters::decode`, whose first two words `utils::load_proof_parameters` stores.
 const GENERIC_ALIASES: &[(&str, &str, u64)] = &[
     ("LDE_DOMAIN_SIZE_PTR", "LDE_DOMAIN_INFO_PTR", 0),
     ("LOG_LDE_DOMAIN_SIZE_PTR", "LDE_DOMAIN_INFO_PTR", 1),

@@ -38,8 +38,5 @@ miden-vm-stark.workspace = true
 # External dependencies
 thiserror.workspace = true
 
-[dev-dependencies]
-miden-air.workspace = true
-
 [lints]
 workspace = true

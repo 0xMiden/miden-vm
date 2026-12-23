@@ -1,6 +1,6 @@
 //! Behavioral oracles for the PVM statement and shape transcript hook.
 
-use miden_air::precompiles::{ChipletAir, ChipletMultiAir};
+use miden_air::precompiles::{ChipletAir, ChipletMultiAir, protocol::PVM_PREPROCESSED_COMMITMENT};
 use miden_core::{Felt, Word, field::QuadFelt};
 use miden_stark::{
     TraceShape,
@@ -51,13 +51,16 @@ fn stage_statement_and_shape() -> String {
     )
 }
 
-fn transcript_source() -> String {
+/// Returns the source and its advice stack, which holds the two proof-parameter felts.
+fn transcript_source(params: PcsParams, grinding: &GrindingSchedule) -> (String, [u64; 2]) {
     let setup = stage_statement_and_shape();
     let main = masm_push_word(&Word::new(MAIN_COMMITMENT.map(Felt::new_unchecked)));
     let relation = masm_push_word(&Word::new(pvm_word("RELATION_DIGEST").map(Felt::new_unchecked)));
     let preprocessed =
-        masm_push_word(&Word::new(pvm_word("PREPROCESSED_COMMITMENT").map(Felt::new_unchecked)));
-    format!(
+        masm_push_word(&Word::new(PVM_PREPROCESSED_COMMITMENT.map(Felt::new_unchecked)));
+    let parameters = packed_proof_parameters(&params, grinding).unwrap();
+    let log_height = HEIGHTS.iter().max().unwrap();
+    let source = format!(
         r#"
         use {{
             LOG_TRACE_LENGTH_PTR, PREPROCESSED_TRACE_COM_PTR, RELATION_DIGEST_PTR
@@ -76,8 +79,7 @@ fn transcript_source() -> String {
             mem_storew_le.PREPROCESSED_TRACE_COM_PTR dropw
 
             exec.utils::load_proof_parameters
-            exec.utils::validate_inputs
-            push.{max_height} mem_store.LOG_TRACE_LENGTH_PTR
+            push.{log_height} mem_store.LOG_TRACE_LENGTH_PTR
             exec.random_coin::init_seed
 
             exec.public_inputs::process_public_inputs
@@ -88,8 +90,8 @@ fn transcript_source() -> String {
             swap drop
         end
         "#,
-        max_height = HEIGHTS.iter().max().unwrap(),
-    )
+    );
+    (source, parameters.map(|felt| felt.as_canonical_u64()))
 }
 
 #[rstest::rstest]
@@ -98,20 +100,17 @@ fn transcript_source() -> String {
 fn pvm_public_input_hook_matches_the_rust_challenger(#[case] folding: FoldingGrinding) {
     let params = PcsParams::new(3, 2, 7, 27).unwrap();
     let grinding = GrindingSchedule::from_pcs(PcsGrinding::new(12, folding, 17).unwrap());
-    let header = packed_proof_parameters(&params, &grinding)
-        .expect("valid PVM parameters")
-        .map(|felt| felt.as_canonical_u64());
-    let (output, _) = build_test!(&transcript_source(), &[], &header)
+    let (source, advice) = transcript_source(params, &grinding);
+    let (output, _) = build_test!(&source, &[], &advice)
         .execute_for_output()
         .expect("PVM public-input hook must execute");
 
     let relation_digest = pvm_word("RELATION_DIGEST");
-    let preprocessed_commitment = pvm_word("PREPROCESSED_COMMITMENT");
     let public_inputs_ptr = pvm_layout_const("PUBLIC_INPUTS_PTR");
     let preprocessed_com_ptr = stark_constant("PREPROCESSED_TRACE_COM_PTR");
     let config = eidos_config(params, grinding, relation_digest.map(Felt::new_unchecked));
     let mut challenger = protocol_challenger(&config);
-    challenger.observe_slice(&preprocessed_commitment.map(Felt::new_unchecked));
+    challenger.observe_slice(&PVM_PREPROCESSED_COMMITMENT.map(Felt::new_unchecked));
     let statement = Statement::<Felt, QuadFelt, _>::new(
         ChipletMultiAir::new(),
         vec![(ChipletAir::TRANSCRIPT_EVAL_INDEX, ROOT.map(Felt::new_unchecked).to_vec())],
@@ -156,7 +155,7 @@ fn pvm_public_input_hook_matches_the_rust_challenger(#[case] folding: FoldingGri
             "public root extension coordinate {i} was not zeroed"
         );
     }
-    for (i, expected) in preprocessed_commitment.into_iter().enumerate() {
+    for (i, expected) in PVM_PREPROCESSED_COMMITMENT.into_iter().enumerate() {
         assert_eq!(
             read_memory_felt(&output, preprocessed_com_ptr + i as u32),
             Felt::new_unchecked(expected),

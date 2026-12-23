@@ -5,8 +5,9 @@ use miden_stark::grinding::FoldingGrinding;
 use miden_vm_stark::security::ProofSecurityParameters;
 
 use crate::support::security::{
-    ESTIMATOR_LOG_HEIGHT_MIN, LOG_HEIGHT_MAX, MVM_LOG_HEIGHT_MIN, NUM_QUERIES_MAX, POW_BITS_MAX,
-    PVM_LOG_HEIGHT_MIN, ProofParameters,
+    ESTIMATOR_LOG_HEIGHT_MIN, LOG_BLOWUPS, LOG_HEIGHT_MAX, LOG_LDE_SIZE_MAX,
+    MAX_COMPOSED_CONSTRAINTS, MAX_CONSTRAINT_DEGREE, MAX_DEEP_TERMS, MVM_LOG_HEIGHT_MIN,
+    NUM_QUERIES_MAX, POW_BITS_MAX, PVM_LOG_HEIGHT_MIN, ProofParameters, log_height_max,
 };
 
 /// Check the MVM lookup formula at every height the estimator accepts and every kernel size.
@@ -173,6 +174,7 @@ pub(super) fn estimator_grid(
 
 #[derive(Copy, Clone)]
 struct SecurityDescriptor {
+    log_blowup: u64,
     auxiliary_pow_bits: u64,
     composition_pow_bits: u64,
     ood_pow_bits: u64,
@@ -192,6 +194,7 @@ struct SecurityDescriptor {
 impl SecurityDescriptor {
     fn proof_parameters(&self) -> ProofParameters {
         ProofParameters {
+            log_blowup: self.log_blowup as u32,
             num_queries: self.num_queries as u32,
             query_pow_bits: self.query_pow_bits as u32,
             deep_pow_bits: self.deep_pow_bits as u32,
@@ -230,6 +233,7 @@ fn vm_security_descriptor(
     num_kernel_procedures: u32,
 ) -> [u64; 12] {
     SecurityDescriptor {
+        log_blowup: u64::from(miden_air::vm::config::pcs_params().log_blowup()),
         num_queries: u64::from(num_queries),
         query_pow_bits: u64::from(query_pow_bits),
         auxiliary_pow_bits: 0,
@@ -345,10 +349,31 @@ pub(super) fn assert_estimates_match_native(
     );
 }
 
-#[test]
-fn blinded_layout_accounts_for_rate_and_deep_mask() {
-    for log_max_height in [16, 17, 28] {
+#[rstest::rstest]
+fn blinded_layout_accounts_for_rate_and_deep_mask(#[values(3, 4, 5, 6)] log_blowup: u64) {
+    // A single query without grinding exposes the full Q16 rate, including bits lost to rounding
+    // the final estimate down to a whole number of bits.
+    let mut parameters = native_parameters(&SecurityDescriptor {
+        log_blowup,
+        num_queries: 1,
+        query_pow_bits: 0,
+        ..minimal_synthetic_shape()
+    });
+    parameters.protocol_params.mode = miden_air::vm::config::zk_pcs_params().mode();
+    let report = parameters.conjectured_security_report();
+    let query = report
+        .terms()
+        .iter()
+        .find(|term| term.label == p3_security::budget::report::QUERY_LABEL)
+        .unwrap();
+    assert_eq!(
+        query.bits,
+        estimator_constant(&format!("BLINDED_BITS_PER_QUERY_{log_blowup}_FP"))
+    );
+
+    for log_max_height in [16, 17, log_height_max(log_blowup).min(28)] {
         let base = SecurityDescriptor {
+            log_blowup,
             log_max_height,
             ..minimal_synthetic_shape()
         };
@@ -393,6 +418,7 @@ fn blinded_layout_accounts_for_rate_and_deep_mask() {
 #[test]
 fn common_security_estimator_wires_each_computed_round() {
     let baseline = SecurityDescriptor {
+        log_blowup: 3,
         num_queries: 150,
         query_pow_bits: 31,
         auxiliary_pow_bits: 0,
@@ -469,9 +495,8 @@ fn common_security_estimator_wires_each_computed_round() {
             },
             125,
         ),
-        // At height 10 a uniform 31-bit schedule leaves every round at least 125 bits, while
-        // the explicit [31, 0] schedule's second fold folds a layer of height 8:
-        // 120 - 8 + 0 = 112.
+        // At log height 10 uniform 31-bit grinding leaves every round at 125 bits or more.
+        // With [31, 0], the second fold has log height 8 and contributes 123 - 3 - 8 = 112 bits.
         (
             "later low-difficulty fold",
             SecurityDescriptor {
@@ -547,35 +572,96 @@ fn common_security_estimator_wires_each_computed_round() {
     }
 }
 
-/// DEEP must determine the returned minimum on both sides of a power-of-two boundary and at
-/// the term-count ceiling. Lookup is 117 - height bits on this shape, strictly above every probe;
-/// query and the omitted rounds are also higher. Grinding must add to the DEEP result.
+/// Check DEEP rounding and grinding on both sides of each power of two and at the term-count
+/// limit. Every other round scores higher, so the returned minimum isolates the DEEP term.
 #[test]
 fn deep_round_matches_native_at_rounding_boundaries() {
-    // At height 6 with no grinding, the exact 126-bit support gives
-    // 123 - ceil(log2(n)) - 6.
-    for (num_deep_terms, unground_level) in
-        [(255, 109), (256, 109), (257, 108), (8191, 104), (8192, 104)]
-    {
-        for log_max_height in [6, 29] {
-            for deep_pow_bits in [0, 1] {
-                let descriptor = SecurityDescriptor {
-                    num_deep_terms,
-                    log_max_height,
-                    deep_pow_bits,
-                    ..minimal_synthetic_shape()
-                };
-                let expected = unground_level - (log_max_height - 6) + deep_pow_bits;
-                let actual = run_estimator(CONJECTURED, &descriptor.into_stack())
-                    .expect("DEEP probe must execute");
-                assert_eq!(
-                    actual, expected,
-                    "DEEP mismatch at n={num_deep_terms}, height={log_max_height}, grinding={deep_pow_bits}"
-                );
-                assert_eq!(native_level(&descriptor), expected, "native DEEP expectation drifted");
+    // At height 6 and log blowup 3 with no grinding, the exact 126-bit support gives
+    // 126 - 3 - ceil(log2(n)) - 6. Each further unit of log blowup costs one bit.
+    for log_blowup in LOG_BLOWUPS {
+        for (num_deep_terms, unground_level) in
+            [(255, 109), (256, 109), (257, 108), (8191, 104), (8192, 104)]
+        {
+            for log_max_height in [6, LOG_LDE_SIZE_MAX - log_blowup] {
+                // On this shape, lookup scores 117 - h bits. One bit of auxiliary grinding
+                // raises it to 118 - h and selects the full estimator. DEEP scores at most 116 - h.
+                for (deep_pow_bits, auxiliary_pow_bits) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                    let descriptor = SecurityDescriptor {
+                        log_blowup,
+                        num_deep_terms,
+                        log_max_height,
+                        deep_pow_bits,
+                        auxiliary_pow_bits,
+                        ..minimal_synthetic_shape()
+                    };
+                    let expected =
+                        unground_level - (log_blowup - 3) - (log_max_height - 6) + deep_pow_bits;
+                    let actual = run_estimator(CONJECTURED, &descriptor.into_stack())
+                        .expect("DEEP probe must execute");
+                    assert_eq!(
+                        actual, expected,
+                        "DEEP mismatch at log blowup {log_blowup}, n={num_deep_terms}, \
+                         height={log_max_height}, DEEP={deep_pow_bits}, auxiliary={auxiliary_pow_bits}"
+                    );
+                    assert_eq!(
+                        native_level(&descriptor),
+                        expected,
+                        "native DEEP expectation drifted"
+                    );
+                }
             }
         }
     }
+}
+
+/// The fold round follows the proof's log blowup. With every other round lifted above it, the
+/// single fold of a height-8 trace earns `123 - log_blowup - 8` bits on both the uniform and the
+/// explicit path, and both estimates must equal the native one.
+#[test]
+fn fold_rounds_follow_the_log_blowup() {
+    for log_blowup in LOG_BLOWUPS {
+        let lifted = SecurityDescriptor {
+            log_blowup,
+            auxiliary_pow_bits: 31,
+            composition_pow_bits: 31,
+            ood_pow_bits: 31,
+            ..minimal_synthetic_shape()
+        };
+        let fold = 123 - log_blowup - 8;
+        for (round, descriptor, expected) in [
+            (
+                "uniform fold",
+                SecurityDescriptor {
+                    log_max_height: 8,
+                    folds: FoldingGrinding::uniform(0),
+                    ..lifted
+                },
+                fold,
+            ),
+            (
+                "explicit fold",
+                SecurityDescriptor {
+                    log_max_height: 8,
+                    folds: FoldingGrinding::per_round(&[0]).unwrap(),
+                    ..lifted
+                },
+                fold,
+            ),
+        ] {
+            let actual = run_estimator(CONJECTURED, &descriptor.into_stack())
+                .unwrap_or_else(|err| panic!("{round} probe failed: {err}"));
+            assert_eq!(actual, expected, "{round} at log blowup {log_blowup}");
+            assert_eq!(native_level(&descriptor), expected, "native {round} expectation drifted");
+        }
+    }
+}
+
+fn estimator_constant(name: &str) -> u64 {
+    let prefix = format!("const {name} = ");
+    include_str!("../../asm/stark/security.masm")
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(&prefix)?.parse().ok())
+        .unwrap_or_else(|| panic!("missing estimator constant {name}"))
 }
 
 /// The OOD round must agree with the native estimator at every accepted constraint degree. The
@@ -584,10 +670,7 @@ fn deep_round_matches_native_at_rounding_boundaries() {
 /// lift their rounds above the OOD round, and OOD grinding must add to it.
 #[test]
 fn ood_round_matches_native_at_every_accepted_degree() {
-    let max_degree: u64 = include_str!("../../asm/stark/security.masm")
-        .lines()
-        .find_map(|line| line.trim().strip_prefix("const MAX_CONSTRAINT_DEGREE = ")?.parse().ok())
-        .expect("the estimator declares its constraint-degree bound");
+    let max_degree = estimator_constant("MAX_CONSTRAINT_DEGREE");
     for max_constraint_degree in 0..=max_degree {
         let k = 2 + u64::from(max_constraint_degree >= 3) + u64::from(max_constraint_degree >= 6);
         for (log_max_height, ood_pow_bits) in [(6, 0), (29, 0), (29, 5)] {
@@ -621,6 +704,7 @@ fn ood_round_matches_native_at_every_accepted_degree() {
 #[test]
 fn slack_bound_never_overstates_and_loses_at_most_one_bit() {
     let case = |h, width, frac, boundary| SecurityDescriptor {
+        log_blowup: 3,
         num_queries: 150,
         query_pow_bits: 31,
         auxiliary_pow_bits: 0,
@@ -721,14 +805,15 @@ impl Rejection {
 /// descriptors through `conjectured_with_all_rounds`.
 ///
 /// `proof_parameters::decode` owns the rules of the two proof-parameter felts, and the
-/// `validate_inputs` tests check each rule with its message, so one case here shows that both
-/// estimators apply them. `security_proven` checks at every height that an explicit schedule
+/// `load_proof_parameters` tests check each rule with its message, so one case here shows that
+/// both estimators apply them. `security_proven` checks at every height that an explicit schedule
 /// must cover the proof's folds.
 #[test]
 fn estimators_reject_descriptors_outside_the_envelope() {
     use Rejection::{Assertion, NotU32};
 
     let baseline = SecurityDescriptor {
+        log_blowup: 3,
         num_queries: 27,
         query_pow_bits: 17,
         auxiliary_pow_bits: 0,
@@ -773,7 +858,7 @@ fn estimators_reject_descriptors_outside_the_envelope() {
         ),
         (
             "constraint degree".to_string(),
-            outside(baseline, |d| d.max_constraint_degree = 10),
+            outside(baseline, |d| d.max_constraint_degree = u64::from(MAX_CONSTRAINT_DEGREE) + 1),
             Assertion("max_constraint_degree exceeds the estimator envelope"),
         ),
         (
@@ -783,7 +868,9 @@ fn estimators_reject_descriptors_outside_the_envelope() {
         ),
         (
             "composed constraints ceiling".to_string(),
-            outside(baseline, |d| d.num_composed_constraints = 8193),
+            outside(baseline, |d| {
+                d.num_composed_constraints = u64::from(MAX_COMPOSED_CONSTRAINTS) + 1
+            }),
             Assertion("num_composed_constraints exceeds the estimator envelope"),
         ),
         (
@@ -793,10 +880,27 @@ fn estimators_reject_descriptors_outside_the_envelope() {
         ),
         (
             "DEEP terms ceiling".to_string(),
-            outside(baseline, |d| d.num_deep_terms = 8193),
+            outside(baseline, |d| d.num_deep_terms = u64::from(MAX_DEEP_TERMS) + 1),
             Assertion("num_deep_terms exceeds the estimator envelope"),
         ),
     ];
+    // The estimators grade every log blowup that the shared decoder admits, and no other.
+    for log_blowup in [LOG_BLOWUPS.start() - 1, LOG_BLOWUPS.end() + 1] {
+        cases.push((
+            format!("log blowup {log_blowup}"),
+            SecurityDescriptor { log_blowup, ..baseline }.into_stack(),
+            Assertion("unsupported recursive verification blowup"),
+        ));
+    }
+    // Above log blowup 3, the LDE bound caps the height below the common height bound.
+    for log_blowup in LOG_BLOWUPS.skip(1) {
+        let log_max_height = LOG_LDE_SIZE_MAX - log_blowup + 1;
+        cases.push((
+            format!("log height {log_max_height} at log blowup {log_blowup}"),
+            SecurityDescriptor { log_blowup, log_max_height, ..baseline }.into_stack(),
+            Assertion("log LDE height exceeds the estimator envelope"),
+        ));
+    }
     for layout in [1, 3, 2 + (1 << 32)] {
         cases.push((
             format!("layout tag {layout}"),
@@ -932,44 +1036,42 @@ fn common_security_estimator_preserves_the_caller_stack() {
 /// Q16 lookup-boundary correction, mirroring `lookup_boundary_correction` in the estimator.
 /// Used to place synthetic descriptors provably inside the envelope before executing them.
 fn correction_fp(boundary: u64, frac: u64, h: u64) -> u64 {
-    use miden_air::vm::security as vm;
     if boundary == 0 {
         return 0;
     }
-    (boundary * vm::LOG2_E).div_ceil(frac).div_ceil(1 << h)
+    (boundary * miden_stark::security::LOG2_E).div_ceil(frac).div_ceil(1 << h)
 }
 
 /// Checks requirements shared by the MVM and PVM descriptors.
 ///
 /// The verifier-specific drift tests check each AIR shape against the estimator's bounds. This
-/// test checks that both relations use the same PCS constants, that the largest intermediate
-/// values fit in u32, and that the lookup subtraction remains valid for both deployed shapes.
+/// test checks that the largest intermediate values fit in u32 and that the lookup subtraction
+/// remains valid for both deployed shapes.
 #[test]
 fn recursive_verifier_ranges_fit_security_estimator_envelope() {
     use miden_air::vm::security as vm;
     use miden_air_definitions::{
-        precompiles::primitives::byte_pair_lut::TRACE_HEIGHT,
+        precompiles::primitives::byte_pair_lut::LOG_TRACE_HEIGHT,
         vm::trace::and8_lookup::LOG_AND8_LOOKUP_TRACE_HEIGHT,
     };
     use miden_precompiles_stark::setup::security as pvm;
+    use miden_stark::security::{
+        EIDOS_CHALLENGE_SAMPLE_BITS, FIXED_POINT_FRACTIONAL_BITS, LOG2_E, bits_per_query,
+    };
 
     assert_eq!(MVM_LOG_HEIGHT_MIN, u64::from(LOG_AND8_LOOKUP_TRACE_HEIGHT));
-    assert_eq!(PVM_LOG_HEIGHT_MIN, TRACE_HEIGHT.ilog2() as u64);
-    assert_eq!(vm::FIXED_POINT_FRACTIONAL_BITS, pvm::testing::FIXED_POINT_FRACTIONAL_BITS);
-    assert_eq!(vm::FIXED_POINT_ONE, pvm::testing::FIXED_POINT_ONE);
-    assert_eq!(vm::BITS_PER_QUERY, pvm::testing::BITS_PER_QUERY);
-    assert_eq!(vm::SECURITY_CAP, pvm::testing::SECURITY_CAP);
-    assert_eq!(vm::FOLDING_BASE, pvm::testing::FOLDING_BASE);
-    assert_eq!(vm::LOG2_E, pvm::testing::LOG2_E);
+    assert_eq!(PVM_LOG_HEIGHT_MIN, u64::from(LOG_TRACE_HEIGHT));
+    let max_bits_per_query = bits_per_query(*LOG_BLOWUPS.end() as u32);
 
     // u32 extremes of the estimator's arithmetic over its asserted envelope: the query product at
-    // 150 queries, the correction numerator at 4,096 boundary terms, and the two slack products
-    // at the largest gap a 65,536-bounded coefficient allows (g < 32,768, t1 < LOG2_E / 2).
+    // 150 queries and the largest log blowup, the correction numerator at 4,096 boundary terms,
+    // and the two slack products at the largest gap a 65,536-bounded coefficient allows
+    // (g < 32,768, t1 < LOG2_E / 2).
     let u32_max = u64::from(u32::MAX);
-    assert!(NUM_QUERIES_MAX * vm::BITS_PER_QUERY <= u32_max);
-    assert!(4_096 * vm::LOG2_E <= u32_max);
-    assert!(vm::LOG2_E * 32_767 <= u32_max);
-    assert!((vm::LOG2_E / 2) * 32_767 <= u32_max);
+    assert!(NUM_QUERIES_MAX * max_bits_per_query <= u32_max);
+    assert!(4_096 * LOG2_E <= u32_max);
+    assert!(LOG2_E * 32_767 <= u32_max);
+    assert!((LOG2_E / 2) * 32_767 <= u32_max);
 
     // A deliberately conservative check combines the maximum accepted height with the largest
     // correction, which occurs at the minimum accepted height. No reachable proof can have both
@@ -993,9 +1095,8 @@ fn recursive_verifier_ranges_fit_security_estimator_envelope() {
     ] {
         let coefficient = (width + 2) * frac;
         let q = u64::from(64 - (coefficient - 1).leading_zeros());
-        let r_w = correction_fp(boundary, frac, h_min) >> 16;
-        let field_whole_bits =
-            miden_stark::security::EIDOS_CHALLENGE_SAMPLE_BITS >> vm::FIXED_POINT_FRACTIONAL_BITS;
+        let r_w = correction_fp(boundary, frac, h_min) >> FIXED_POINT_FRACTIONAL_BITS;
+        let field_whole_bits = EIDOS_CHALLENGE_SAMPLE_BITS >> FIXED_POINT_FRACTIONAL_BITS;
         let base = field_whole_bits - q - LOG_HEIGHT_MAX - r_w;
         assert!(base >= 1, "{name} lookup base leaves less than one bit for the correction");
     }
@@ -1073,6 +1174,7 @@ fn security_estimator_root_matches_procref() {
 /// range as the estimator permits.
 fn minimal_synthetic_shape() -> SecurityDescriptor {
     SecurityDescriptor {
+        log_blowup: 3,
         num_queries: NUM_QUERIES_MAX,
         query_pow_bits: POW_BITS_MAX,
         auxiliary_pow_bits: 0,
@@ -1090,27 +1192,28 @@ fn minimal_synthetic_shape() -> SecurityDescriptor {
     }
 }
 
-/// Every query count the estimator accepts against every grinding value, covering the complete
-/// 151 x 32 domain on the minimal shape. The query term binds wherever it lies below the 111-bit
-/// lookup ceiling; above it the lookup term bounds both implementations identically, so minimum
-/// parity is checked at every cell.
+/// Compare all 151 query counts and 32 grinding difficulties at each log blowup. The lookup
+/// term caps both estimates at 111 bits on this shape.
 #[test]
 fn synthetic_query_grid_matches_native_exhaustively() {
-    let cell = |num_queries, query_pow_bits| {
-        native_parameters(&SecurityDescriptor {
-            num_queries,
-            query_pow_bits,
-            ..minimal_synthetic_shape()
-        })
-    };
-    let grid = estimator_grid(CONJECTURED, NUM_QUERIES_MAX + 1, POW_BITS_MAX + 1, &cell);
-    for (parameters, level) in grid {
-        assert_eq!(
-            level,
-            u64::from(parameters.conjectured_security_level()),
-            "synthetic mismatch: {:?}",
-            parameters.protocol_params
-        );
+    for log_blowup in LOG_BLOWUPS {
+        let cell = |num_queries, query_pow_bits| {
+            native_parameters(&SecurityDescriptor {
+                log_blowup,
+                num_queries,
+                query_pow_bits,
+                ..minimal_synthetic_shape()
+            })
+        };
+        let grid = estimator_grid(CONJECTURED, NUM_QUERIES_MAX + 1, POW_BITS_MAX + 1, &cell);
+        for (parameters, level) in grid {
+            assert_eq!(
+                level,
+                u64::from(parameters.conjectured_security_level()),
+                "synthetic mismatch: {:?}",
+                parameters.protocol_params
+            );
+        }
     }
 }
 
@@ -1154,19 +1257,19 @@ fn proven_security_estimator_cycles_and_caller_state() {
     // These uniform schedules take the UDR or M-endpoint shortcut. The budgets include the
     // clock reads. The proven matrix covers the full search and explicit fold schedules.
     for (layout, queries, query_pow, deep_pow, folding_pow, height, proven_budget) in [
-        (0, 27, 17, 12, 4, 20, 1_725),
-        (0, 150, 31, 0, 0, 29, 1_375),
-        (0, 27, 17, 12, 4, 6, 1_825),
-        (0, 150, 31, 31, 31, 29, 1_375),
-        (2, 29, 17, 12, 4, 16, 1_750),
-        (2, 29, 17, 12, 4, 6, 1_875),
-        (2, 150, 31, 0, 0, 28, 1_375),
+        (0, 27, 17, 12, 4, 20, 1_850),
+        (0, 150, 31, 0, 0, 29, 1_500),
+        (0, 27, 17, 12, 4, 6, 1_950),
+        (0, 150, 31, 31, 31, 29, 1_500),
+        (2, 29, 17, 12, 4, 16, 1_875),
+        (2, 29, 17, 12, 4, 6, 2_000),
+        (2, 150, 31, 0, 0, 28, 1_500),
     ] {
         let mut inputs =
             vm_security_descriptor(queries, query_pow, deep_pow, folding_pow, height, 255).to_vec();
         inputs[9] = layout;
         inputs.extend(caller_values);
-        for (estimator, budget) in [(CONJECTURED, 625), (PROVEN, proven_budget)] {
+        for (estimator, budget) in [(CONJECTURED, 675), (PROVEN, proven_budget)] {
             let source = format!(
                 "
                 use miden::core::stark::security
@@ -1221,7 +1324,7 @@ fn proven_estimator_protocol_assumptions_match_both_verifiers() {
         miden_core::proof::HashFunction::Eidos,
     );
     for parameters in [vm, pvm] {
-        assert_eq!(parameters.protocol_params.log_blowup, 3);
+        assert!(LOG_BLOWUPS.contains(&u64::from(parameters.protocol_params.log_blowup)));
         assert_eq!(parameters.protocol_params.log_folding_arity, 2);
         assert_eq!(parameters.protocol_params.log_final_degree, 7);
         assert_eq!(parameters.num_ood_points, 2);
