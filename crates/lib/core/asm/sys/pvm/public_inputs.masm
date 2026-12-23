@@ -1,6 +1,5 @@
 use {
     LOG_AIR_TRACE_LENGTHS_PTR,
-    RANDOM_COIN_INPUT_LENGTH_PTR,
     RANDOM_COIN_OUTPUT_LENGTH_PTR,
 } from miden::core::stark::constants
 use miden::core::stark::types
@@ -17,9 +16,6 @@ const NUM_PUBLIC_VALUES = 4
 const MAX_AUX_INPUTS = 0
 const NUM_AUX_INPUTS = 0
 const NUM_CHIPLETS = 12
-
-# The 20-felt statement-and-shape stream leaves four values in the eight-felt Eidos buffer.
-const BUFFERED_SHAPE_VALUE_COUNT = 4
 
 #! Stores the deferred root as the PVM's four base-field public values.
 #!
@@ -45,20 +41,19 @@ end
 #!    `max_aux_inputs` and `aux_inputs.len()`;
 #! 2. instance shape `[12, h0, ..., h11]` in `ChipletAir::all()` order.
 #!
-#! `random_coin::init_seed` absorbs the protocol parameters and trusted preprocessed commitment,
-#! leaving an empty input buffer. This 20-felt stream performs two Eidos compressions and leaves
-#! four felts buffered. The generic verifier appends the main commitment and flushes before
-#! sampling, matching the Rust challenger.
+#! `random_coin::init_seed` has already absorbed the relation digest, the proof parameters, and
+#! the trusted preprocessed commitment into the transcript. This procedure absorbs the 7
+#! statement felts and the 13 shape felts listed above directly after them, 20 felts in total.
+#! The generic verifier then absorbs the main commitment and, when auxiliary grinding is
+#! enabled, the grinding witness, before it samples the first challenge.
 #!
-#! Precondition: random-coin input_len is zero after protocol parameters and the trusted setup.
-#! Postcondition: random-coin input_len is four; output_len is zero.
+#! The challenger absorbs eight felts at a time and buffers the rest. With `n` felts buffered on
+#! entry, `(n + 20) mod 8` stay buffered on return, and output_len is zero. `n` is zero for a
+#! uniform fold schedule; an explicit schedule adds one felt per entry.
 #!
 #! Inputs:  [...]
 #! Outputs: [...]
 pub proc process_public_inputs()
-    mem_load.RANDOM_COIN_INPUT_LENGTH_PTR
-    assertz.err="PVM process_public_inputs: input buffer is not empty"
-
     # Observe consecutive words of the statement-and-shape stream through the streaming API.
     mem_load.PUBLIC_INPUT_2_C0_PTR
     mem_load.PUBLIC_INPUT_1_C0_PTR
@@ -80,8 +75,6 @@ pub proc process_public_inputs()
     end
     drop
 
-    mem_load.RANDOM_COIN_INPUT_LENGTH_PTR
-    push.BUFFERED_SHAPE_VALUE_COUNT assert_eq.err="PVM process_public_inputs: transcript framing drifted"
     mem_load.RANDOM_COIN_OUTPUT_LENGTH_PTR
     assertz.err="PVM process_public_inputs: observed input exposed stale output"
 end

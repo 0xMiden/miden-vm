@@ -8,7 +8,7 @@ use miden_stark::{
     config::protocol_challenger,
     grinding::{FoldingGrinding, GrindingSchedule, PcsGrinding},
     pcs::PcsParams,
-    recursive::advice::security_parameter_words,
+    recursive::advice::packed_proof_parameters,
 };
 use miden_vm_stark::setup::config::eidos_config;
 use p3_challenger::{CanObserve, FieldChallenger};
@@ -31,15 +31,6 @@ fn pvm_masm_const(name: &str) -> u64 {
 
 fn pvm_word(prefix: &str) -> [u64; 4] {
     core::array::from_fn(|index| pvm_masm_const(&format!("{prefix}_{index}")))
-}
-
-fn precompile_pcs_params() -> PcsParams {
-    PcsParams::new(3, 2, 7, 27).expect("valid PVM PCS parameters")
-}
-
-fn precompile_grinding() -> GrindingSchedule {
-    let pcs = PcsGrinding::new(12, FoldingGrinding::uniform(4), 17).expect("valid PVM grinding");
-    GrindingSchedule::from_pcs(pcs)
 }
 
 fn stage_statement_and_shape() -> String {
@@ -84,14 +75,15 @@ fn transcript_source() -> String {
             {preprocessed}
             mem_storew_le.PREPROCESSED_TRACE_COM_PTR dropw
 
-            exec.utils::load_security_params
+            exec.utils::load_proof_parameters
+            exec.utils::validate_inputs
             push.{max_height} mem_store.LOG_TRACE_LENGTH_PTR
             exec.random_coin::init_seed
 
             exec.public_inputs::process_public_inputs
 
             {main}
-            exec.random_coin::observe_word_and_flush_buffer
+            exec.random_coin::observe_word
             exec.random_coin::sample_felt
             swap drop
         end
@@ -100,10 +92,13 @@ fn transcript_source() -> String {
     )
 }
 
-#[test]
-fn pvm_public_input_hook_matches_the_rust_challenger() {
-    let params = precompile_pcs_params();
-    let header = security_parameter_words(&params, &precompile_grinding())
+#[rstest::rstest]
+#[case::uniform(FoldingGrinding::uniform(4))]
+#[case::partially_filled_block(FoldingGrinding::per_round(&[4, 0, 6, 2, 0]).unwrap())]
+fn pvm_public_input_hook_matches_the_rust_challenger(#[case] folding: FoldingGrinding) {
+    let params = PcsParams::new(3, 2, 7, 27).unwrap();
+    let grinding = GrindingSchedule::from_pcs(PcsGrinding::new(12, folding, 17).unwrap());
+    let header = packed_proof_parameters(&params, &grinding)
         .expect("valid PVM parameters")
         .map(|felt| felt.as_canonical_u64());
     let (output, _) = build_test!(&transcript_source(), &[], &header)
@@ -114,8 +109,7 @@ fn pvm_public_input_hook_matches_the_rust_challenger() {
     let preprocessed_commitment = pvm_word("PREPROCESSED_COMMITMENT");
     let public_inputs_ptr = pvm_layout_const("PUBLIC_INPUTS_PTR");
     let preprocessed_com_ptr = stark_constant("PREPROCESSED_TRACE_COM_PTR");
-    let config =
-        eidos_config(params, precompile_grinding(), relation_digest.map(Felt::new_unchecked));
+    let config = eidos_config(params, grinding, relation_digest.map(Felt::new_unchecked));
     let mut challenger = protocol_challenger(&config);
     challenger.observe_slice(&preprocessed_commitment.map(Felt::new_unchecked));
     let statement = Statement::<Felt, QuadFelt, _>::new(
@@ -169,19 +163,4 @@ fn pvm_public_input_hook_matches_the_rust_challenger() {
             "stored preprocessed commitment limb {i} mismatch"
         );
     }
-}
-
-#[test]
-fn pvm_public_input_hook_rejects_a_nonempty_input_buffer() {
-    let source = r#"
-        use {RANDOM_COIN_INPUT_LENGTH_PTR} from miden::core::stark::constants
-        use miden::core::sys::pvm::public_inputs
-
-        begin
-            push.1 mem_store.RANDOM_COIN_INPUT_LENGTH_PTR
-            exec.public_inputs::process_public_inputs
-        end
-    "#;
-    let test = build_test!(source, &[]);
-    expect_assert_error_message!(test);
 }

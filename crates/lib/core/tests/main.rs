@@ -252,7 +252,7 @@ fn verifier_signatures_match_operand_stack_layout() {
     let core_lib = CoreLibrary::default();
     let package = core_lib.package();
     for (path, inputs, outputs) in [
-        ("::miden::core::stark::verifier::verify", 20, 4),
+        ("::miden::core::stark::verifier::verify", 20, 2),
         ("::miden::core::stark::security::compute_conjectured_security_level", 12, 1),
         ("::miden::core::stark::security::compute_proven_security_level", 12, 1),
         ("::miden::core::sys::vm::verify_proof", 4, 16),
@@ -276,8 +276,8 @@ fn verifier_signatures_match_operand_stack_layout() {
 
     // Total arity alone would miss padding moved to the end of a record.
     for (name, expected) in [
-        ("StackProofParameters", &[0, 4, 8, 12][..]),
-        ("StackSecurityDescriptor", &[0, 4, 8, 12, 16, 20, 24, 28, 29, 32][..]),
+        ("StackProofParameters", &[0, 4][..]),
+        ("StackSecurityDescriptor", &[0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40][..]),
     ] {
         let path = format!("::miden::core::stark::types::{name}");
         let Some(PackageExport::Type(export)) = package.manifest.get_export(path.as_str()) else {

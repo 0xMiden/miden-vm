@@ -68,8 +68,9 @@ end
 #! supplies the signed external contribution from the sampled challenges and statement.
 #!
 #! Requires the relation's boundary inputs, validated canonical heights, and a map from canonical
-#! AIR ids to proof positions at PROOF_ORDER_POSITIONS_PTR. The challenger input buffer must be
-#! empty. Leaves 4 input felts buffered and no cached challenger output.
+#! AIR ids to proof positions at PROOF_ORDER_POSITIONS_PTR. The challenger input buffer may hold
+#! pending felts, which the first sample absorbs. Leaves 4 input felts buffered and no cached
+#! challenger output.
 #!
 #! Input:  [...]
 #! Output: [...]

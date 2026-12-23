@@ -254,6 +254,7 @@ where
         alpha,
         beta,
         points: [z, z_next],
+        ..
     } = header;
 
     let air_inputs = statement.air_inputs();

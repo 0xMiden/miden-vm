@@ -28,10 +28,8 @@ fn and8_preprocessed_commitment() -> [Felt; WORD_SIZE] {
     commitment.map(Felt::new_unchecked)
 }
 
-/// Step-I transcript parity: the MASM Fiat-Shamir schedule (relation digest + PCS params via
-/// `init_seed`, preprocessed commitment, `[CLAIM_HASH | D]`, AIR count and original log heights,
-/// main-trace commitment) squeezes the same word as the Rust Eidos challenger fed the identical
-/// observation stream.
+/// Compare the first challenge word after the main commitment with the native challenger.
+/// Both layouts bind the original AIR heights, even when blinding changes the proof order.
 #[rstest]
 #[case::ordinary([10, 11, 12], false)]
 #[case::blinded_and8_tallest([10, 11, 12], true)]
@@ -74,7 +72,8 @@ fn public_input_transcript_matches_rust_challenger(
         {COPY_ADVICE_TO_MEM}
 
         begin
-            exec.utils::load_security_params
+            exec.utils::load_proof_parameters
+            exec.utils::validate_inputs
             exec.vm::load_proof_layout
             exec.vm::load_air_context
 
@@ -90,7 +89,7 @@ fn public_input_transcript_matches_rust_challenger(
             # The main commitment crosses a block boundary only in the ordinary layout.
             padw adv_loadw
             mem_storew_le.MAIN_TRACE_COM_PTR
-            exec.random_coin::observe_word_and_flush_buffer
+            exec.random_coin::observe_word
             repeat.4 exec.random_coin::sample_felt end
             reversew
             push.{SQUEEZED_WORD_PTR} mem_storew_le
@@ -150,7 +149,8 @@ fn eidos_init_seed_matches_rust_challenger() {
         use miden::core::stark::utils
 
         begin
-            exec.utils::load_security_params
+            exec.utils::load_proof_parameters
+            exec.utils::validate_inputs
             exec.vm::load_proof_layout
             exec.vm::load_air_context
             exec.random_coin::init_seed
@@ -274,7 +274,8 @@ fn boundary_inputs_and_outer_logup_boundary(#[case] num_kernel_procedures: usize
 
         begin
             # Initial stack: [num_kernel_procedures].
-            exec.utils::load_security_params
+            exec.utils::load_proof_parameters
+            exec.utils::validate_inputs
             exec.vm::load_proof_layout
 
             # Copy kernel digests (4·num_kernel_procedures felts) from advice into the witness

@@ -37,7 +37,9 @@ pub struct VerifierData {
 impl VerifierData {
     /// Operand stack for `vm::verify_proof`: `[CLAIM_COMMITMENT]`.
     pub fn initial_stack(&self) -> [u64; 4] {
-        self.claim_commitment.into_elements().map(|felt| felt.as_canonical_u64())
+        self.claim_commitment
+            .into_elements()
+            .map(|felt| felt.as_canonical_u64())
     }
 
     /// The proof stream consumed by a direct verifier invocation.
@@ -56,7 +58,23 @@ pub fn generate_advice_inputs(
     proof: &ExecutionProof,
     claim: &ExecutionClaim,
 ) -> Result<VerifierData, RecursiveVerifierInputsError> {
-    let mut data = generate_request_inputs(verifier_root, proof, claim)?;
+    let inputs = RecursiveVerifierInputs::for_request(verifier_root, proof, claim)?;
+    Ok(direct_verifier_data(verifier_root, inputs, claim))
+}
+
+/// Builds [`VerifierData`] for a direct verifier call from a request package that the caller
+/// built, for example for a proof made with another grinding schedule.
+///
+/// `inputs` must be the package built for `verifier_root` and `claim`. The proof stream is looked
+/// up under the request key of `verifier_root` and the package's claim commitment, and this
+/// function panics if the package holds no stream under that key. The claim advice is taken from
+/// `claim` as given, so a different claim would be paired with the package's commitment.
+pub fn direct_verifier_data(
+    verifier_root: Word,
+    inputs: RecursiveVerifierInputs,
+    claim: &ExecutionClaim,
+) -> VerifierData {
+    let mut data = verifier_data(inputs, claim);
     let request_key = proof_request_key(verifier_root, data.claim_commitment);
     let request_index = data
         .advice_map
@@ -65,7 +83,7 @@ pub fn generate_advice_inputs(
         .expect("production request package contains the proof stream");
     let (_, proof_stream) = data.advice_map.remove(request_index);
     data.proof_stream = proof_stream.iter().map(Felt::as_canonical_u64).collect();
-    Ok(data)
+    data
 }
 
 /// Builds [`VerifierData`] with the proof registered under the verifier and claim commitments.
@@ -84,13 +102,20 @@ fn verifier_data(inputs: RecursiveVerifierInputs, claim: &ExecutionClaim) -> Ver
 
     // The consumer's claim: the canonical 40-felt encoding. In a real protocol consumer these
     // fields are derived/held; here the test supplies the proof's own claim.
-    let claim_advice: Vec<u64> = claim.to_elements().iter().map(Felt::as_canonical_u64).collect();
+    let claim_advice: Vec<u64> = claim
+        .to_elements()
+        .iter()
+        .map(Felt::as_canonical_u64)
+        .collect();
 
     VerifierData {
         claim_advice,
         proof_stream: proof_stream.iter().map(Felt::as_canonical_u64).collect(),
         store,
-        advice_map: advice_map.into_iter().map(|(key, value)| (key, value.to_vec())).collect(),
+        advice_map: advice_map
+            .into_iter()
+            .map(|(key, value)| (key, value.to_vec()))
+            .collect(),
         claim_commitment,
     }
 }

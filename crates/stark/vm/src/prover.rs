@@ -12,6 +12,7 @@ use miden_stark::{
     Preprocessed, ProverError, StarkConfig,
     air::{ProverStatement, Statement},
     config::{blake3_256_config, keccak_config, protocol_challenger},
+    grinding::GrindingSchedule,
     lmcs::Lmcs,
     proof::StarkProofData,
 };
@@ -41,7 +42,7 @@ pub fn prove(
     hash_fn: HashFunction,
     hash_lde_blocks: bool,
 ) -> Result<VmProof, ProvingError> {
-    prove_vm(trace, hash_fn, hash_lde_blocks, None)
+    prove_vm(trace, hash_fn, hash_lde_blocks, config::grinding(), None)
 }
 
 /// Proves a completed VM trace using fresh private randomness for masks and leaf salts.
@@ -60,7 +61,18 @@ pub fn prove_zk(
     hash_lde_blocks: bool,
     rng: &mut dyn CryptoRng,
 ) -> Result<VmProof, ProvingError> {
-    prove_vm(trace, hash_fn, hash_lde_blocks, Some(rng))
+    prove_vm(trace, hash_fn, hash_lde_blocks, config::grinding(), Some(rng))
+}
+
+/// Proves a completed VM trace with Eidos commitments and a custom grinding schedule.
+/// Pass an RNG to use the blinded layout.
+#[cfg(feature = "testing")]
+pub fn prove_with_grinding(
+    trace: VmTrace,
+    grinding: GrindingSchedule,
+    rng: Option<&mut dyn CryptoRng>,
+) -> Result<VmProof, ProvingError> {
+    prove_vm(trace, HashFunction::Eidos, false, grinding, rng)
 }
 
 #[instrument(target = "miden::vm::prove", level = "trace", skip_all)]
@@ -68,6 +80,7 @@ fn prove_vm(
     trace: VmTrace,
     hash_fn: HashFunction,
     hash_lde_blocks: bool,
+    grinding: GrindingSchedule,
     rng: Option<&mut dyn CryptoRng>,
 ) -> Result<VmProof, ProvingError> {
     let trace_len_summary = trace.trace_len_summary();
@@ -106,17 +119,17 @@ fn prove_vm(
 
     let proof_bytes = match hash_fn {
         HashFunction::Blake3_256 => {
-            let mut config = blake3_256_config(params, config::grinding(), config::RELATION_DIGEST);
+            let mut config = blake3_256_config(params, grinding, config::RELATION_DIGEST);
             config.hash_lde_blocks = hash_lde_blocks;
             prove_stark(&config, witness, rng)
         },
         HashFunction::Keccak => {
-            let mut config = keccak_config(params, config::grinding(), config::RELATION_DIGEST);
+            let mut config = keccak_config(params, grinding, config::RELATION_DIGEST);
             config.hash_lde_blocks = hash_lde_blocks;
             prove_stark(&config, witness, rng)
         },
         HashFunction::Eidos => {
-            let mut config = eidos_config(params, config::grinding(), config::RELATION_DIGEST);
+            let mut config = eidos_config(params, grinding, config::RELATION_DIGEST);
             config.hash_lde_blocks = hash_lde_blocks;
             prove_stark(&config, witness, rng)
         },

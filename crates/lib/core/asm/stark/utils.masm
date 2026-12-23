@@ -1,43 +1,28 @@
 use {
-    AUXILIARY_POW_BITS_PTR,
-    BLINDED_PARAMS_PTR,
-    FRI_FOLD_ARITY,
+    FOLD_SCHEDULE_PTR,
     HOOK_COMPUTE_DEEP_COMPOSITION_POLYNOMIAL_QUERIES_PTR,
     HOOK_EXECUTE_CONSTRAINT_EVALUATION_CHECK_PTR,
     HOOK_OBSERVE_AUX_TRACE_PTR,
     HOOK_PROCESS_PUBLIC_INPUTS_PTR,
     HOOK_PROCESS_ROW_OOD_EVALUATIONS_PTR,
-    LOG_BLOWUP_FACTOR,
-    LOG_BLOWUP_PTR,
-    LOG_FINAL_DEGREE,
-    NUM_QUERIES_MAX,
-    PROOF_PARAMETERS_PTR,
+    NUM_QUERIES_MIN,
+    OOD_POW_BITS_PTR,
+    PROOF_FRI_GRINDING_PTR,
+    PROOF_STARK_PARAMS_PTR,
     ROOT_UNITY,
 } from miden::core::stark::constants
+use miden::core::stark::proof_parameters
 use miden::core::stark::types
 
-# Accepted transcript-bound security-parameter envelope for the recursive verifier. These bounds
-# also define the domain over which its returned descriptor may be passed to the common estimator.
-const NUM_QUERIES_MIN = 7
-const POW_BITS_MAX = 31
-
-#! Stores the proof parameters in transcript order for uniform FRI grinding.
-#! The VM wrapper writes the extra coefficient count and salt width after validating the layout tag.
+#! Loads the proof's two packed proof-parameter felts from advice into the generic verifier
+#! context. The generic verifier validates and decodes them with `validate_inputs`.
 #!
-#! Advice order: [num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits].
+#! Advice order: [stark_params, fri_grinding].
 #! Inputs:  [...]
 #! Outputs: [...]
-pub proc load_security_params()
-    # The verifier fixes the geometry and the explicit-schedule flag.
-    push.0.FRI_FOLD_ARITY.LOG_FINAL_DEGREE.LOG_BLOWUP_FACTOR
-    mem_storew_le.LOG_BLOWUP_PTR
-    adv_loadw mem_storew_le.PROOF_PARAMETERS_PTR dropw
-
-    # Uniform FRI has no per-round schedule. Auxiliary, composition and OOD grinding
-    # are fixed to zero. The VM fills the first two suffix cells for blinded proofs.
-    padw
-    mem_storew_le.AUXILIARY_POW_BITS_PTR
-    mem_storew_le.BLINDED_PARAMS_PTR dropw
+pub proc load_proof_parameters()
+    adv_push mem_store.PROOF_STARK_PARAMS_PTR
+    adv_push mem_store.PROOF_FRI_GRINDING_PTR
 end
 
 #! Compute the LDE domain generator from the log2 of its size.
@@ -76,25 +61,28 @@ pub proc compute_lde_shift(log_domain_size: u8) -> felt
     # => [domain_shift, ..]
 end
 
-#! Validates generic security parameters for the recursive verifier.
+#! Validates the proof parameters for the recursive verifier and stores their decoded values.
 #!
-#! The instance-specific wrapper validates shape and stores these parameters before calling the
-#! generic verifier.
+#! `proof_parameters::decode` checks the encoding of the two proof-parameter felts that the
+#! instance-specific wrapper loaded with `load_proof_parameters`. Verification also requires at
+#! least `NUM_QUERIES_MIN` queries.
+#!
+#! Stores the eight felts that `decode` returns as two words at `FOLD_SCHEDULE_PTR` and
+#! `OOD_POW_BITS_PTR`. They give the query count, the fold schedule and its tag, and the
+#! difficulty before each other challenge.
 #!
 #! Input: [...]
 #! Output: [...]
 pub proc validate_inputs()
-    # The query upper bound is a soft restriction imposed by the current verifier memory layout.
-    padw mem_loadw_le.PROOF_PARAMETERS_PTR u32assertw
-    dup u32lte.NUM_QUERIES_MAX assert.err="num_queries must be at most 150"
-    u32gte.NUM_QUERIES_MIN assert.err="num_queries must be at least 7"
+    mem_load.PROOF_FRI_GRINDING_PTR mem_load.PROOF_STARK_PARAMS_PTR
+    exec.proof_parameters::decode
+    # => [fold_slots, query_pow, deep_pow, tag, ood_pow, composition_pow, auxiliary_pow,
+    #     num_queries, ...]
+    dup.7 u32gte.NUM_QUERIES_MIN assert.err="query count below verifier minimum"
 
-    # PoW bit counts must fit in the verifier's u32 bit masking.
-    u32lte.POW_BITS_MAX assert.err="query_pow_bits must be less than 32"
-
-    u32lte.POW_BITS_MAX assert.err="deep_pow_bits must be less than 32"
-
-    u32lte.POW_BITS_MAX assert.err="folding_pow_bits must be less than 32"
+    # Both output words are stored as they are; see the constants for their layout.
+    mem_storew_le.FOLD_SCHEDULE_PTR dropw
+    mem_storew_le.OOD_POW_BITS_PTR dropw
 end
 
 #! Executes the constraints evaluation check.

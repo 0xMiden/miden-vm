@@ -100,8 +100,6 @@ mod tests {
         concat!(env!("CARGO_MANIFEST_DIR"), "/../../lib/core/asm/sys/pvm/parameters.masm");
     const SECURITY_ESTIMATOR_PATH: &str =
         concat!(env!("CARGO_MANIFEST_DIR"), "/../../lib/core/asm/stark/security.masm");
-    const GENERIC_UTILS_PATH: &str =
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../lib/core/asm/stark/utils.masm");
 
     /// Deterministic extension-field inputs.
     fn pseudo_random_inputs(len: usize) -> Vec<QuadFelt> {
@@ -612,7 +610,7 @@ mod tests {
             );
         }
 
-        // The estimator omits four native security terms only while the PVM shape satisfies these
+        // The estimator's closed-form rounds hold only while the PVM shape satisfies these
         // bounds. `pvm_canonical_ace_shape_matches_current_air` checks the stored shape against the
         // chiplet AIRs; the checks below fail if that shape leaves the estimator envelope.
         let air_shape = miden_air::precompiles::protocol::PROTOCOL.air_shape;
@@ -659,18 +657,8 @@ mod tests {
                 >= masm_const(SECURITY_ESTIMATOR_PATH, "MIN_LOG_HEIGHT"),
             "the PVM height floor fell below the estimator envelope"
         );
-        assert_eq!(
-            masm_const(GENERIC_UTILS_PATH, "POW_BITS_MAX"),
-            masm_const(SECURITY_ESTIMATOR_PATH, "MAX_POW_BITS"),
-            "the grinding bound drifted from the estimator envelope"
-        );
 
         for (name, path, expected) in [
-            (
-                "LOOKUP_POW_BITS",
-                PVM_WRAPPER_PATH,
-                u64::from(pvm_security::testing::LOOKUP_POW_BITS),
-            ),
             (
                 "MAX_MESSAGE_WIDTH",
                 PVM_PARAMETERS_PATH,
