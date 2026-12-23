@@ -41,10 +41,8 @@ Random coin procedures for the STARK verifier.<br /><br />Field samples are belo
 | generate_list_indices | Draw the configured number of indices in [0, lde_size), preserving their order and repeats.<br />Store the four-felt records starting at the address held in `FRI_QUERIES_ADDRESS_PTR`.<br />The list is stored as `(index, depth, index, 0)` where `index` is the sampled domain-order<br />index and `depth` is `log(lde_domain_size)`, which is needed when computing the DEEP queries.<br /><br />Input: [...]<br />Output: [...]<br /> |
 | check_query_pow_and_generate_list_indices | Check query PoW and generate the configured query index list.<br /><br />Input: [...]<br />Output: [...]<br /> |
 | check_auxiliary_pow | Check the auxiliary proof-of-work.<br /><br />Called after observing the main-trace commitment, before sampling the auxiliary (LogUp)<br />challenges.<br /><br />Input: [...]<br />Output: [...]<br /> |
-| check_composition_pow | Check the constraint-composition proof-of-work.<br /><br />Called after observing the auxiliary commitment and values, before sampling the<br />constraint-composition challenges.<br /><br />Input: [...]<br />Output: [...]<br /> |
-| check_composition_pow_and_generate_constraint_composition_coefficients | Check the constraint-composition PoW and then sample the constraint-composition challenges.<br /> |
-| check_ood_pow | Check the OOD proof-of-work.<br /><br />Called after observing the quotient commitment, before sampling the OOD point.<br /><br />Input: [...]<br />Output: [...]<br /> |
-| check_ood_pow_and_generate_z_zN | Check the OOD PoW and then sample the OOD point.<br /> |
+| check_composition_pow_and_generate_constraint_composition_coefficients | After observing the auxiliary commitment and values, check the composition PoW and sample<br />the constraint-composition challenges.<br /> |
+| check_ood_pow_and_generate_z_zN | After observing the quotient commitment, check the OOD PoW and sample the OOD point.<br /> |
 | check_deep_pow | Check the DEEP proof-of-work.<br /><br />Called before sampling DEEP composition polynomial challenges.<br /><br />Input: [...]<br />Output: [...]<br /> |
 | check_deep_pow_and_generate_deep_composition_random_coefficients | Check DEEP PoW and then sample the DEEP composition challenges.<br /> |
 | check_query_pow | Check the query proof-of-work.<br /><br />Called after loading the FRI remainder, before sampling query indices.<br /><br />Input: [...]<br />Output: [...]<br /> |

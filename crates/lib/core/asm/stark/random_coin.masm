@@ -1077,38 +1077,18 @@ pub proc check_auxiliary_pow()
     exec.check_pow
 end
 
-#! Check the constraint-composition proof-of-work.
-#!
-#! Called after observing the auxiliary commitment and values, before sampling the
-#! constraint-composition challenges.
-#!
-#! Input: [...]
-#! Output: [...]
-pub proc check_composition_pow()
+#! After observing the auxiliary commitment and values, check the composition PoW and sample
+#! the constraint-composition challenges.
+pub proc check_composition_pow_and_generate_constraint_composition_coefficients()
     mem_load.COMPOSITION_POW_BITS_PTR
     exec.check_pow
-end
-
-#! Check the constraint-composition PoW and then sample the constraint-composition challenges.
-pub proc check_composition_pow_and_generate_constraint_composition_coefficients()
-    exec.check_composition_pow
     exec.generate_constraint_composition_coefficients
 end
 
-#! Check the OOD proof-of-work.
-#!
-#! Called after observing the quotient commitment, before sampling the OOD point.
-#!
-#! Input: [...]
-#! Output: [...]
-pub proc check_ood_pow()
+#! After observing the quotient commitment, check the OOD PoW and sample the OOD point.
+pub proc check_ood_pow_and_generate_z_zN()
     mem_load.OOD_POW_BITS_PTR
     exec.check_pow
-end
-
-#! Check the OOD PoW and then sample the OOD point.
-pub proc check_ood_pow_and_generate_z_zN()
-    exec.check_ood_pow
     exec.generate_z_zN
 end
 

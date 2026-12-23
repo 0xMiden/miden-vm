@@ -89,7 +89,8 @@ impl PvmRecursiveVerifierInputs {
     ///
     /// # Errors
     ///
-    /// Returns an error if the proof cannot be converted into verifier advice.
+    /// Returns an error if the explicit FRI schedule exceeds 11 entries or if the proof
+    /// cannot be converted into verifier advice.
     #[cfg(feature = "testing")]
     pub fn for_request_with_grinding(
         verifier_root: Word,
@@ -135,10 +136,7 @@ impl PvmRecursiveVerifierInputs {
     fn package(verifier_root: Word, claim: DeferredClaim, advice: AdviceInputs) -> Self {
         let claim_commitment = claim.commitment();
         let advice = package_for_request(verifier_root, claim_commitment, advice);
-        Self {
-            advice,
-            claim_commitment,
-        }
+        Self { advice, claim_commitment }
     }
 }
 
@@ -166,16 +164,19 @@ pub enum PvmRecursiveVerifierInputsError {
     /// The parsed proof does not have the fixed twelve-chiplet shape expected by the wrapper.
     #[error("invalid proof shape: {0}")]
     InvalidProofShape(&'static str),
+    /// The supplied FRI schedule exceeds the recursive verifier's encoding capacity.
+    #[error(transparent)]
+    InvalidGrindingSchedule(AdviceError),
 }
 
 impl From<AdviceError> for PvmRecursiveVerifierInputsError {
     fn from(error: AdviceError) -> Self {
-        let message = match error {
+        match error {
+            AdviceError::UnsupportedGrinding { .. } => Self::InvalidGrindingSchedule(error),
             // Preserve the PVM adapter's existing public error description.
-            AdviceError::InvalidMerklePaths => "invalid Merkle paths",
-            error => error.message(),
-        };
-        Self::InvalidProofShape(message)
+            AdviceError::InvalidMerklePaths => Self::InvalidProofShape("invalid Merkle paths"),
+            _ => Self::InvalidProofShape(error.message()),
+        }
     }
 }
 
@@ -216,10 +217,7 @@ fn build_verifier_advice(
     let public_root = claim.root();
     let statement = Statement::new(
         ChipletMultiAir::new(),
-        vec![(
-            ChipletAir::TRANSCRIPT_EVAL_INDEX,
-            public_root.as_elements().to_vec(),
-        )],
+        vec![(ChipletAir::TRANSCRIPT_EVAL_INDEX, public_root.as_elements().to_vec())],
         Vec::new(),
     )
     .map_err(|_| PvmRecursiveVerifierInputsError::InvalidProofShape("invalid PVM statement"))?;
@@ -302,10 +300,7 @@ mod tests {
         let serialized = || SerializedStarkProof::new(Vec::new(), HashFunction::Eidos);
         for roots in [Vec::new(), vec![Word::default(); MAX_PRECOMPILE_ROOTS + 1]] {
             let root_count = roots.len();
-            let proof = PrecompileProof {
-                proof: serialized(),
-                roots,
-            };
+            let proof = PrecompileProof { proof: serialized(), roots };
             assert!(matches!(
                 PvmRecursiveVerifierInputs::for_request(Word::default(), &proof),
                 Err(PvmRecursiveVerifierInputsError::UnsupportedRootCount { roots })
@@ -348,8 +343,7 @@ mod tests {
     /// Pins the complete packaged advice for the current PVM proof fixture.
     #[test]
     fn packaged_advice_matches_current_fixture() {
-        use miden_core::serde::Serializable;
-        use miden_crypto::hash::blake::Blake3_256;
+        use miden_core::{crypto::hash::Blake3_256, serde::Serializable};
 
         let root: [Felt; 4] = include_str!("../../tests/fixtures/pvm_eidos_v1_0.root")
             .split_ascii_whitespace()

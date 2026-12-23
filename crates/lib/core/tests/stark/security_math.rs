@@ -57,11 +57,7 @@ fn lookup_slack_bound_is_conservative_at_every_transition() {
             bounded_slack <= exact_slack,
             "slack bound exceeds the exact slack at {a}: {bounded_slack} > {exact_slack}"
         );
-        assert_eq!(
-            exact_slack == 0,
-            g == 0,
-            "zero slack must coincide with a power of two at {a}"
-        );
+        assert_eq!(exact_slack == 0, g == 0, "zero slack must coincide with a power of two at {a}");
 
         let remainders = [
             0,
@@ -130,10 +126,7 @@ fn lookup_slack_bound_is_conservative_at_every_transition() {
         let correction = (4_096 * metadata::LOG2_E).div_ceil(1 << log_height);
         let base = field_whole_bits - 16 - log_height - (correction >> fixed::FRACTIONAL_BITS);
         minimum_base = minimum_base.min(base);
-        assert!(
-            base >= 1,
-            "lookup base falls below one at height {log_height}"
-        );
+        assert!(base >= 1, "lookup base falls below one at height {log_height}");
     }
     assert_eq!(minimum_base, 12);
 }
@@ -150,12 +143,7 @@ fn lookup_slack_bound_is_conservative_at_every_transition() {
 #[test]
 fn ood_and_composition_whole_bit_formulas_match_native_rounding() {
     let whole_bits = |report: &SecurityReport, label| {
-        report
-            .terms()
-            .iter()
-            .find(|term| term.label == label)
-            .unwrap()
-            .bits
+        report.terms().iter().find(|term| term.label == label).unwrap().bits
             >> metadata::FIXED_POINT_FRACTIONAL_BITS
     };
     let base = miden_stark::security::protocol_params(&config::pcs_params(), &config::grinding());
@@ -163,12 +151,8 @@ fn ood_and_composition_whole_bit_formulas_match_native_rounding() {
         let chunks = degree.saturating_sub(1).max(1).next_power_of_two();
         let k = u64::from(32 - (degree.max(1).max(chunks) + 1).leading_zeros());
         // The MASM estimator evaluates k in this closed form.
-        assert_eq!(
-            k,
-            2 + u64::from(degree >= 3) + u64::from(degree >= 6),
-            "degree {degree}"
-        );
-        for composed in [1, 2, 3, 4, 5, 4096, 4097, 8191, 8192] {
+        assert_eq!(k, 2 + u64::from(degree >= 3) + u64::from(degree >= 6), "degree {degree}");
+        for composed in (1..=8192u32).filter(|&n| (n - 1..=n + 1).any(u32::is_power_of_two)) {
             let air_shape = AirShape {
                 num_composed_constraints: composed,
                 max_constraint_degree: degree,
@@ -227,12 +211,7 @@ fn deep_whole_bit_formula_matches_native_fixed_point_rounding() {
 #[test]
 fn deep_and_fri_grinding_only_raise_their_rounds() {
     let term_bits = |report: &SecurityReport, label| {
-        report
-            .terms()
-            .iter()
-            .find(|term| term.label == label)
-            .unwrap()
-            .bits
+        report.terms().iter().find(|term| term.label == label).unwrap().bits
     };
     let base = miden_stark::security::protocol_params(&config::pcs_params(), &config::grinding());
     let zero = security::testing::security_report(

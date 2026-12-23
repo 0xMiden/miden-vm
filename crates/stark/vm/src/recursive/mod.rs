@@ -99,7 +99,8 @@ impl RecursiveVerifierInputs {
     ///
     /// # Errors
     ///
-    /// Returns an error if the proof cannot be converted into verifier advice.
+    /// Returns an error if the explicit FRI schedule exceeds 11 entries or if the proof
+    /// cannot be converted into verifier advice.
     #[cfg(feature = "testing")]
     pub fn for_request_with_grinding(
         verifier_root: Word,
@@ -142,9 +143,7 @@ fn build_verifier_inputs(
     let vm = proof.vm();
     let stark = &vm.proof;
     if stark.hash_fn() != HashFunction::Eidos {
-        return Err(RecursiveVerifierInputsError::UnsupportedHashFunction(
-            stark.hash_fn(),
-        ));
+        return Err(RecursiveVerifierInputsError::UnsupportedHashFunction(stark.hash_fn()));
     }
     let pub_inputs = PublicInputs::new(
         claim.to_program_info(),
@@ -179,6 +178,9 @@ pub enum RecursiveVerifierInputsError {
     ProofTooLarge { size: usize, max: usize },
     #[error("invalid proof shape: {0}")]
     InvalidProofShape(&'static str),
+    /// The supplied FRI schedule exceeds the recursive verifier's encoding capacity.
+    #[error(transparent)]
+    InvalidGrindingSchedule(AdviceError),
     #[error("statement assembly error: {0}")]
     StatementAssembly(String),
     #[error("preprocessed-trace validation failed: {0}")]
@@ -191,7 +193,10 @@ pub enum RecursiveVerifierInputsError {
 
 impl From<AdviceError> for RecursiveVerifierInputsError {
     fn from(error: AdviceError) -> Self {
-        Self::InvalidProofShape(error.message())
+        match error {
+            AdviceError::UnsupportedGrinding { .. } => Self::InvalidGrindingSchedule(error),
+            _ => Self::InvalidProofShape(error.message()),
+        }
     }
 }
 
@@ -227,13 +232,7 @@ fn build_from_proof_bytes(
 
     let (stark, _digest) = StarkProof::from_data(&verifier_instance, &proof, challenger)?;
 
-    build_advice(
-        &config,
-        &stark,
-        proof.layout(),
-        pub_inputs,
-        claim_commitment,
-    )
+    build_advice(&config, &stark, proof.layout(), pub_inputs, claim_commitment)
 }
 
 /// Deserializes a wincode-encoded Eidos STARK proof, enforcing the total byte limit,
@@ -303,10 +302,7 @@ fn build_advice(
         .with_map(advice_map)
         .with_merkle_store(store);
 
-    Ok(RecursiveVerifierInputs {
-        advice,
-        claim_commitment,
-    })
+    Ok(RecursiveVerifierInputs { advice, claim_commitment })
 }
 
 // MERKLE DATA
@@ -380,11 +376,8 @@ mod tests {
 
     #[test]
     fn eidos_preprocessed_commitment_matches_recursive_verifier_constant() {
-        let config = eidos_config(
-            config::pcs_params(),
-            config::grinding(),
-            config::RELATION_DIGEST,
-        );
+        let config =
+            eidos_config(config::pcs_params(), config::grinding(), config::RELATION_DIGEST);
         let commitment: [u64; 4] = Preprocessed::build(&MidenMultiAir::new(), &config)
             .expect("And8 declares a preprocessed table")
             .commitment()
@@ -448,28 +441,15 @@ mod tests {
             .with_stack(proof_stream.clone().into())
             .with_map([query_entry.clone()])
             .with_merkle_store(store.clone());
-        let inputs = RecursiveVerifierInputs {
-            advice,
-            claim_commitment,
-        };
+        let inputs = RecursiveVerifierInputs { advice, claim_commitment };
 
         let package = inputs.into_request_package(verifier_root);
 
-        assert!(
-            package.advice().stack().is_empty(),
-            "the proof must leave the advice stack"
-        );
+        assert!(package.advice().stack().is_empty(), "the proof must leave the advice stack");
         assert_eq!(package.claim_commitment(), claim_commitment);
         assert_eq!(package.advice().store(), &store);
-        assert_eq!(
-            package.advice().map().len(),
-            2,
-            "existing entries stay, proof entry added"
-        );
-        assert_eq!(
-            package.advice().map().get(&query_entry.0).unwrap().as_ref(),
-            query_entry.1
-        );
+        assert_eq!(package.advice().map().len(), 2, "existing entries stay, proof entry added");
+        assert_eq!(package.advice().map().get(&query_entry.0).unwrap().as_ref(), query_entry.1);
         assert_eq!(
             package
                 .advice()
@@ -484,8 +464,10 @@ mod tests {
     /// Pins the complete packaged advice from a fixed, independently verified VM proof.
     #[test]
     fn packaged_advice_matches_current_fixture() {
-        use miden_core::serde::{Deserializable, Serializable};
-        use miden_crypto::hash::blake::Blake3_256;
+        use miden_core::{
+            crypto::hash::Blake3_256,
+            serde::{Deserializable, Serializable},
+        };
 
         let vm = VmProof::read_from_bytes(include_bytes!("../../tests/fixtures/vm_eidos_v1_0.bin"))
             .expect("valid VM proof fixture encoding");

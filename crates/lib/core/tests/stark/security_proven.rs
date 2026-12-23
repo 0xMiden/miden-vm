@@ -7,7 +7,7 @@ use miden_vm_stark::security;
 
 use super::security::{CONJECTURED, PROVEN, descriptor, estimator_grid};
 use crate::support::security::{
-    LOG_HEIGHT_MAX, MVM_LOG_HEIGHT_MIN, NUM_QUERIES_MAX, POW_BITS_MAX, PVM_LOG_HEIGHT_MIN,
+    ESTIMATOR_LOG_HEIGHT_MIN, LOG_HEIGHT_MAX, NUM_QUERIES_MAX, POW_BITS_MAX, PVM_LOG_HEIGHT_MIN,
     ProofParameters,
 };
 
@@ -41,7 +41,7 @@ fn blinded_parameters(height: u32) -> security::ProofSecurityParameters {
 fn deployed_preset_selects_the_complete_list_decoding_bound() {
     let parameters = vm_parameters(20);
     assert_eq!(parameters.proven_security_level(), 57);
-    assert_eq!(run_estimators(&[parameters]), [57]);
+    assert_eq!(run_estimator(PROVEN, &[parameters]), [57]);
 }
 
 fn pvm_parameters(height: u32) -> security::ProofSecurityParameters {
@@ -54,40 +54,56 @@ fn pvm_parameters(height: u32) -> security::ProofSecurityParameters {
     )
 }
 
-/// Batch calls into one execution so the matrix checks arithmetic and search boundaries without
-/// recompiling a separate VM program at every cell. Every descriptor comes from a native builder.
-fn run_estimators(parameters: &[security::ProofSecurityParameters]) -> Vec<u64> {
-    run_estimators_with(PROVEN, parameters, 3_000)
+fn run_both_estimators(parameters: &[security::ProofSecurityParameters]) -> (Vec<u64>, Vec<u64>) {
+    (run_estimator(CONJECTURED, parameters), run_estimator(PROVEN, parameters))
 }
 
-/// Runs `estimator` on every descriptor and checks that the slowest call stays below `budget`
-/// cycles.
-fn run_estimators_with(
-    estimator: &str,
-    parameters: &[security::ProofSecurityParameters],
-    budget: u64,
-) -> Vec<u64> {
-    // Limit each program to stay within the assembler's block size. Collect every cycle count
-    // before checking the budget so a regression reports the worst case, not the first one.
+/// Batch descriptors to avoid assembling a program for every cell. Check each encoding's peak
+/// separately so the fold loop cannot hide a regression in the uniform case.
+fn run_estimator(estimator: &str, parameters: &[security::ProofSecurityParameters]) -> Vec<u64> {
+    assert!(!parameters.is_empty(), "the matrix must contain cases");
+    // Limit each program to stay within the assembler's block size.
     let results: Vec<_> = parameters
         .chunks(256)
         .flat_map(|chunk| run_estimator_batch(estimator, chunk))
         .collect();
-    let (index, &(_, peak)) = results
-        .iter()
-        .enumerate()
-        .max_by_key(|(_, (_, cycles))| cycles)
-        .expect("the matrix must contain cases");
-    println!(
-        "{estimator} peak: {peak} cycles for {:?}",
-        parameters[index]
-    );
-    assert!(
-        peak < budget,
-        "estimation took {peak} cycles: {:?}",
-        parameters[index]
-    );
+
+    let mut peaks = std::collections::BTreeMap::new();
+    for (case, &(_, cycles)) in parameters.iter().zip(&results) {
+        let budget = cycle_budget(estimator, &case.protocol_params);
+        let peak = peaks.entry(budget).or_insert((cycles, case));
+        if cycles > peak.0 {
+            *peak = (cycles, case);
+        }
+    }
+    for (budget, (cycles, case)) in peaks {
+        println!("{estimator} peak: {cycles} cycles for {case:?}");
+        assert!(
+            cycles < budget,
+            "{estimator} took {cycles} cycles, expected fewer than {budget}: {case:?}"
+        );
+    }
     results.into_iter().map(|(level, _)| level).collect()
+}
+
+fn cycle_budget(estimator: &str, params: &security::ProtocolParams) -> u64 {
+    let explicit = params.folding_grinding.per_round_bits().is_some();
+    match (estimator, explicit) {
+        (CONJECTURED, false) => 875,
+        (PROVEN, false) => {
+            if params.lookup_pow_bits == 0
+                && params.composition_pow_bits == 0
+                && params.ood_pow_bits == 0
+            {
+                2_600
+            } else {
+                2_800
+            }
+        },
+        (CONJECTURED, true) => 1_325,
+        (PROVEN, true) => 4_000,
+        _ => unreachable!("unknown security estimator"),
+    }
 }
 
 fn run_estimator_batch(
@@ -112,7 +128,7 @@ fn run_estimator_batch(
     source.push_str("end");
     let (output, _) = build_test!(source.as_str(), &[])
         .execute_for_output()
-        .expect("proven estimator matrix execution failed");
+        .expect("security estimator matrix execution failed");
     (0..parameters.len())
         .map(|index| {
             let read = |address| {
@@ -139,10 +155,7 @@ pub(super) fn assert_matches_native(
     context: &str,
 ) {
     let native = u64::from(parameters.conjectured_security_level());
-    assert_eq!(
-        conjectured, native,
-        "conjectured mismatch, {context}: {parameters:?}"
-    );
+    assert_eq!(conjectured, native, "conjectured mismatch, {context}: {parameters:?}");
     let native = u64::from(parameters.proven_security_level());
     assert!(
         proven <= native && native - proven <= 1,
@@ -182,10 +195,7 @@ fn exhaustive_level(parameters: &security::ProofSecurityParameters) -> u64 {
     // Each active fold's layer log height and difficulty.
     let folds: Vec<(f64, i64)> = (0..super::grinding::num_folds(config::pcs_params(), h as usize))
         .map(|fold| {
-            let bits = protocol
-                .folding_grinding
-                .bits(fold)
-                .expect("the schedule covers its folds");
+            let bits = protocol.folding_grinding.bits(fold).expect("the schedule covers its folds");
             (f64::from(h) - 2.0 * fold as f64, bits as i64 * ONE)
         })
         .collect();
@@ -279,14 +289,9 @@ fn deployed_shapes_are_conservative_and_track_exhaustive_search() {
         pvm_parameters(29),
     ] {
         for queries in 0..=150 {
-            for (query_pow, deep_pow, folding_pow) in [
-                (0, 0, 0),
-                (31, 0, 0),
-                (0, 31, 0),
-                (0, 0, 31),
-                (31, 31, 31),
-                (17, 12, 4),
-            ] {
+            for (query_pow, deep_pow, folding_pow) in
+                [(0, 0, 0), (31, 0, 0), (0, 31, 0), (0, 0, 31), (31, 31, 31), (17, 12, 4)]
+            {
                 let mut parameters = base;
                 parameters.protocol_params.num_queries = queries;
                 parameters.protocol_params.query_pow_bits = query_pow;
@@ -297,17 +302,11 @@ fn deployed_shapes_are_conservative_and_track_exhaustive_search() {
             }
         }
     }
-    for (parameters, actual) in cases.iter().zip(run_estimators(&cases)) {
+    for (parameters, actual) in cases.iter().zip(run_estimator(PROVEN, &cases)) {
         let native = u64::from(parameters.proven_security_level());
         let exhaustive = exhaustive_level(parameters);
-        assert!(
-            actual <= native,
-            "overstated native {native}: actual {actual}, {parameters:?}"
-        );
-        assert!(
-            native - actual <= 1,
-            "lost native {native}: actual {actual}, {parameters:?}"
-        );
+        assert!(actual <= native, "overstated native {native}: actual {actual}, {parameters:?}");
+        assert!(native - actual <= 1, "lost native {native}: actual {actual}, {parameters:?}");
         assert!(
             actual <= exhaustive,
             "overstated exhaustive {exhaustive}: {actual}, {parameters:?}"
@@ -352,16 +351,10 @@ fn deep_term_count_boundaries_remain_conservative() {
             cases.push(parameters);
         }
     }
-    for (parameters, actual) in cases.iter().zip(run_estimators(&cases)) {
-        assert!(
-            actual <= u64::from(parameters.proven_security_level()),
-            "{parameters:?}"
-        );
+    for (parameters, actual) in cases.iter().zip(run_estimator(PROVEN, &cases)) {
+        assert!(actual <= u64::from(parameters.proven_security_level()), "{parameters:?}");
         let exhaustive = exhaustive_level(parameters);
-        assert!(
-            actual <= exhaustive && exhaustive - actual <= 1,
-            "{parameters:?}"
-        );
+        assert!(actual <= exhaustive && exhaustive - actual <= 1, "{parameters:?}");
     }
 }
 
@@ -381,16 +374,10 @@ fn list_scaled_lookup_stays_in_range_at_the_envelope_corner() {
             parameters
         })
         .collect();
-    for (parameters, actual) in cases.iter().zip(run_estimators(&cases)) {
-        assert!(
-            actual <= u64::from(parameters.proven_security_level()),
-            "{parameters:?}"
-        );
+    for (parameters, actual) in cases.iter().zip(run_estimator(PROVEN, &cases)) {
+        assert!(actual <= u64::from(parameters.proven_security_level()), "{parameters:?}");
         let exhaustive = exhaustive_level(parameters);
-        assert!(
-            actual <= exhaustive && exhaustive - actual <= 1,
-            "{parameters:?}"
-        );
+        assert!(actual <= exhaustive && exhaustive - actual <= 1, "{parameters:?}");
     }
 }
 
@@ -421,11 +408,7 @@ fn grinding_schedules_match_native_estimates() {
     ] {
         let folds = [FoldingGrinding::uniform(0), FoldingGrinding::uniform(31)]
             .into_iter()
-            .chain(
-                schedules
-                    .iter()
-                    .map(|entries| FoldingGrinding::per_round(entries).unwrap()),
-            );
+            .chain(schedules.iter().map(|entries| FoldingGrinding::per_round(entries).unwrap()));
         for folding_grinding in folds {
             // With less composition than OOD grinding and the lookup round at its cap, the
             // composition round binds.
@@ -459,9 +442,7 @@ fn grinding_schedules_match_native_estimates() {
         }
     }
 
-    // Each estimator grades every active fold of an explicit schedule, up to eleven of them.
-    let conjectured = run_estimators_with(CONJECTURED, &cases, 1_500);
-    let proven = run_estimators_with(PROVEN, &cases, 4_500);
+    let (conjectured, proven) = run_both_estimators(&cases);
     for ((parameters, conjectured), proven) in cases.iter().zip(conjectured).zip(proven) {
         assert_matches_native(parameters, conjectured, proven, "schedule case");
     }
@@ -471,38 +452,22 @@ fn grinding_schedules_match_native_estimates() {
     // below every round of the uniform 31-bit schedule.
     let mut later_low = vm_parameters(10);
     let protocol = &mut later_low.protocol_params;
-    (
-        protocol.lookup_pow_bits,
-        protocol.composition_pow_bits,
-        protocol.ood_pow_bits,
-    ) = (31, 31, 31);
-    (
-        protocol.num_queries,
-        protocol.query_pow_bits,
-        protocol.deep_pow_bits,
-    ) = (150, 31, 31);
+    (protocol.lookup_pow_bits, protocol.composition_pow_bits, protocol.ood_pow_bits) = (31, 31, 31);
+    (protocol.num_queries, protocol.query_pow_bits, protocol.deep_pow_bits) = (150, 31, 31);
     let mut uniform = later_low;
     later_low.protocol_params.folding_grinding = FoldingGrinding::per_round(&[31, 0]).unwrap();
     uniform.protocol_params.folding_grinding = FoldingGrinding::uniform(31);
     let pair = [later_low, uniform];
-    let conjectured = run_estimators_with(CONJECTURED, &pair, 1_500);
-    let proven = run_estimators_with(PROVEN, &pair, 4_500);
-    assert_eq!(
-        [conjectured[0], proven[0]],
-        [112, 112],
-        "later low-difficulty fold"
-    );
+    let (conjectured, proven) = run_both_estimators(&pair);
+    assert_eq!([conjectured[0], proven[0]], [112, 112], "later low-difficulty fold");
     assert_eq!(u64::from(later_low.proven_security_level()), 112);
-    assert!(
-        conjectured[1] > 112 && proven[1] > 112,
-        "uniform: {conjectured:?}, {proven:?}"
-    );
+    assert!(conjectured[1] > 112 && proven[1] > 112, "uniform: {conjectured:?}, {proven:?}");
 }
 
 // LINE SWEEPS
 // ================================================================================================
 
-/// A deployed relation: its native security parameters at a height, and its accepted heights.
+/// Native parameters and the log heights to exercise for each relation's AIR shape.
 struct Relation {
     name: &'static str,
     parameters: fn(u32) -> security::ProofSecurityParameters,
@@ -513,7 +478,8 @@ const RELATIONS: [Relation; 2] = [
     Relation {
         name: "MVM",
         parameters: vm_parameters,
-        heights: MVM_LOG_HEIGHT_MIN..=LOG_HEIGHT_MAX,
+        // Use the MVM shape for synthetic heights below the fixed And8 table as well.
+        heights: ESTIMATOR_LOG_HEIGHT_MIN..=LOG_HEIGHT_MAX,
     },
     Relation {
         name: "PVM",
@@ -563,7 +529,7 @@ impl Swept {
                     .to_vec();
                 entries[index] = value as u8;
                 protocol.folding_grinding = FoldingGrinding::per_round(&entries).unwrap();
-            }
+            },
         }
     }
 }
@@ -592,8 +558,8 @@ fn base_points() -> [Option<ProofParameters>; 3] {
     ]
 }
 
-/// Moves one proof parameter at a time through its whole range, at every accepted height of a
-/// deployed relation, starting from one base point.
+/// Moves one proof parameter at a time through its whole range at each test height, starting
+/// from one base point.
 ///
 /// A line crosses every boundary along its axis: the values at which the swept round starts or
 /// stops binding, reaches a cap, or changes the list-decoding optimum. At every cell the
@@ -645,10 +611,8 @@ fn line_sweeps_match_native_estimates(
         let conjectured = estimator_grid(CONJECTURED, heights, swept.values(), &cell);
         let proven = estimator_grid(PROVEN, heights, swept.values(), &cell);
         let values = swept.values() as usize;
-        for (line, (conjectured, proven)) in conjectured
-            .chunks(values)
-            .zip(proven.chunks(values))
-            .enumerate()
+        for (line, (conjectured, proven)) in
+            conjectured.chunks(values).zip(proven.chunks(values)).enumerate()
         {
             let height = first_height + line as u64;
             let folds = super::grinding::num_folds(config::pcs_params(), height as usize);
@@ -665,12 +629,7 @@ fn line_sweeps_match_native_estimates(
                     )
                 };
                 if unused_entry && value > 0 {
-                    assert_eq!(
-                        (conjectured, proven),
-                        previous,
-                        "unused entry: {}",
-                        context()
-                    );
+                    assert_eq!((conjectured, proven), previous, "unused entry: {}", context());
                     continue;
                 }
                 assert_matches_native(parameters, conjectured, proven, &context());
@@ -690,9 +649,8 @@ fn line_sweeps_match_native_estimates(
 
 /// An explicit schedule must list every fold of its proof, and may list more.
 ///
-/// At every accepted height of both relations, a schedule with exactly as many entries as the
-/// proof has folds, and one with one entry more, must be graded as natively. A schedule with one
-/// entry fewer must be rejected by both estimators.
+/// Compare both estimators with native at the exact fold count and, when space permits, with
+/// one extra entry. Both must reject a schedule one entry short.
 #[test]
 fn explicit_schedules_are_graded_at_the_fold_count_and_rejected_below_it() {
     // Distinct difficulties, so that dropping or misplacing an entry changes the level.
@@ -720,8 +678,7 @@ fn explicit_schedules_are_graded_at_the_fold_count_and_rejected_below_it() {
         }
     }
 
-    let conjectured = run_estimators_with(CONJECTURED, &accepted, 1_500);
-    let proven = run_estimators_with(PROVEN, &accepted, 4_500);
+    let (conjectured, proven) = run_both_estimators(&accepted);
     for ((parameters, conjectured), proven) in accepted.iter().zip(conjectured).zip(proven) {
         assert_matches_native(parameters, conjectured, proven, "covering schedule");
     }
@@ -738,9 +695,9 @@ fn explicit_schedules_are_graded_at_the_fold_count_and_rejected_below_it() {
 /// The proven estimator computes the composition round only where it can bind: with less
 /// composition than OOD grinding, or with more than eight composed constraints per trace row.
 ///
-/// This checks that rule over its whole domain. Every pair of the two difficulties is graded at
-/// every accepted height of both relations, and again with the constraint count just below, at,
-/// and just above eight per row. The other rounds are at their maximum, so the composition or the
+/// Sweep both difficulties at each test height for each AIR shape. Repeat the sweep on synthetic
+/// descriptors with constraint counts just below, at and just above eight per row.
+/// The other rounds are at their maximum, so the composition or the
 /// OOD round binds wherever it can. The conjectured estimate must equal native, and the proven
 /// estimate must stay within one bit below the exhaustive reference.
 #[test]
@@ -758,7 +715,7 @@ fn composition_round_is_graded_wherever_it_can_bind() {
             shapes.push(at_corner((relation.parameters)(height as u32)));
         }
     }
-    for height in MVM_LOG_HEIGHT_MIN as u32..=10 {
+    for height in ESTIMATOR_LOG_HEIGHT_MIN as u32..=10 {
         let eight_per_row = 8 << height;
         for composed in [eight_per_row - 1, eight_per_row, eight_per_row + 1] {
             if composed <= MAX_COMPOSED_CONSTRAINTS {
@@ -809,22 +766,16 @@ fn proven_estimate_is_capped_at_the_conjectured_level() {
     let corner = base_points()[1].expect("the uniform corner");
     let mut parameters = vm_parameters(LOG_HEIGHT_MAX as u32);
     parameters.air_shape.num_deep_terms = Some(1);
-    ProofParameters {
-        deep_pow_bits: 0,
-        ..corner
-    }
-    .apply(&mut parameters.protocol_params);
+    ProofParameters { deep_pow_bits: 0, ..corner }.apply(&mut parameters.protocol_params);
 
     let conjectured = u64::from(parameters.conjectured_security_level());
     assert!(
         u64::from(parameters.proven_security_level()) > conjectured,
         "the native proven level must exceed the conjectured one for the cap to bind"
     );
-    assert_eq!(
-        run_estimators_with(CONJECTURED, &[parameters], 1_500),
-        [conjectured]
-    );
-    assert_eq!(run_estimators(&[parameters]), [conjectured]);
+    let (actual, proven) = run_both_estimators(&[parameters]);
+    assert_eq!(actual, [conjectured]);
+    assert_eq!(proven, [conjectured]);
 }
 
 /// Seeded descriptors over AIR shapes that neither deployed relation has: every accepted
@@ -880,9 +831,8 @@ fn synthetic_shapes_stay_conservative() {
             let schedule = if rng.random_bool(0.5) {
                 FoldingGrinding::uniform(bits(&mut rng) as u8)
             } else {
-                let entries: Vec<u8> = (0..rng.random_range(folds..=11))
-                    .map(|_| bits(&mut rng) as u8)
-                    .collect();
+                let entries: Vec<u8> =
+                    (0..rng.random_range(folds..=11)).map(|_| bits(&mut rng) as u8).collect();
                 FoldingGrinding::per_round(&entries).unwrap()
             };
             ProofParameters {
@@ -899,8 +849,7 @@ fn synthetic_shapes_stay_conservative() {
         })
         .collect();
 
-    let conjectured = run_estimators_with(CONJECTURED, &cases, 1_500);
-    let proven = run_estimators_with(PROVEN, &cases, 4_500);
+    let (conjectured, proven) = run_both_estimators(&cases);
     for ((parameters, conjectured), proven) in cases.iter().zip(conjectured).zip(proven) {
         let native = u64::from(parameters.conjectured_security_level());
         assert!(
@@ -908,10 +857,7 @@ fn synthetic_shapes_stay_conservative() {
             "conjectured {conjectured}, native {native}: {parameters:?}"
         );
         let native = u64::from(parameters.proven_security_level());
-        assert!(
-            proven <= native,
-            "overstated native {native}: {proven}, {parameters:?}"
-        );
+        assert!(proven <= native, "overstated native {native}: {proven}, {parameters:?}");
         let exhaustive = exhaustive_level(parameters);
         assert!(
             proven <= exhaustive,

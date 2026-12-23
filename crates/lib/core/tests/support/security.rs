@@ -12,10 +12,13 @@ pub(crate) const NUM_QUERIES_MIN: u64 = 7;
 pub(crate) const NUM_QUERIES_MAX: u64 = 150;
 pub(crate) const POW_BITS_MAX: u64 = 31;
 
-// Every MVM AIR has this lower bound, so it is also the smallest possible maximum height.
-pub(crate) const MVM_LOG_HEIGHT_MIN: u64 = 6;
-// The fixed BytePairLut AIR makes this the smallest possible PVM maximum height.
+// Lower bound on each of the three MVM AIR log heights supplied through advice.
+pub(crate) const MVM_AIR_LOG_HEIGHT_MIN: u64 = 6;
+// The maximum in each proof descriptor includes the fixed And8 (MVM) or BytePairLut (PVM) AIR.
+pub(crate) const MVM_LOG_HEIGHT_MIN: u64 = 16;
 pub(crate) const PVM_LOG_HEIGHT_MIN: u64 = 16;
+// The common estimators also accept synthetic descriptors with log heights 6 through 15.
+pub(crate) const ESTIMATOR_LOG_HEIGHT_MIN: u64 = 6;
 // Common inclusive upper bound for every AIR and for the descriptor's maximum height.
 pub(crate) const LOG_HEIGHT_MAX: u64 = 29;
 
@@ -64,15 +67,9 @@ impl ProofParameters {
         let (tag, slots) = match self.folds.per_round_bits() {
             Some(entries) => (
                 entries.len() as u64 + 1,
-                entries
-                    .iter()
-                    .rev()
-                    .fold(0, |acc, &bits| (acc << 5) | u64::from(bits)),
+                entries.iter().rev().fold(0, |acc, &bits| (acc << 5) | u64::from(bits)),
             ),
-            None => (
-                0,
-                self.folds.uniform_bits().expect("a uniform schedule") as u64,
-            ),
+            None => (0, self.folds.uniform_bits().expect("a uniform schedule") as u64),
         };
         let stark_params = 3
             | (u64::from(self.num_queries) << 8)

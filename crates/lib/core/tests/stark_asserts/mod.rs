@@ -7,7 +7,8 @@ use rstest::rstest;
 use crate::{
     helpers::{read_memory_felt, stark_constant},
     support::security::{
-        LOG_HEIGHT_MAX, MVM_LOG_HEIGHT_MIN, NUM_QUERIES_MAX, NUM_QUERIES_MIN, POW_BITS_MAX,
+        LOG_HEIGHT_MAX, MVM_AIR_LOG_HEIGHT_MIN, MVM_LOG_HEIGHT_MIN, NUM_QUERIES_MAX,
+        NUM_QUERIES_MIN, POW_BITS_MAX,
     },
 };
 
@@ -31,11 +32,7 @@ fn execute_load_air_context(
     let (output, _) = build_test!(
         LOAD_AIR_CONTEXT,
         &[],
-        &[
-            core_log_height,
-            chiplets_log_height,
-            eidos_compression_log_height
-        ],
+        &[core_log_height, chiplets_log_height, eidos_compression_log_height],
     )
     .execute_for_output()
     .expect("load_air_context should execute");
@@ -45,11 +42,11 @@ fn execute_load_air_context(
 
 #[rstest]
 #[case::core_upper([LOG_HEIGHT_MAX + 1, 10, 10])]
-#[case::core_lower([MVM_LOG_HEIGHT_MIN - 1, 10, 10])]
+#[case::core_lower([MVM_AIR_LOG_HEIGHT_MIN - 1, 10, 10])]
 #[case::chiplets_upper([10, LOG_HEIGHT_MAX + 1, 10])]
-#[case::chiplets_lower([10, MVM_LOG_HEIGHT_MIN - 1, 10])]
+#[case::chiplets_lower([10, MVM_AIR_LOG_HEIGHT_MIN - 1, 10])]
 #[case::eidos_compression_upper([10, 10, LOG_HEIGHT_MAX + 1])]
-#[case::eidos_compression_lower([10, 10, MVM_LOG_HEIGHT_MIN - 1])]
+#[case::eidos_compression_lower([10, 10, MVM_AIR_LOG_HEIGHT_MIN - 1])]
 fn load_air_context_rejects_out_of_range_height(#[case] heights: [u64; 3]) {
     let test = build_test!(LOAD_AIR_CONTEXT, &[], &heights);
     expect_assert_error_message!(test);
@@ -57,18 +54,19 @@ fn load_air_context_rejects_out_of_range_height(#[case] heights: [u64; 3]) {
 
 #[test]
 fn load_air_context_accepts_trace_length_boundaries() {
-    execute_load_air_context(MVM_LOG_HEIGHT_MIN, MVM_LOG_HEIGHT_MIN, MVM_LOG_HEIGHT_MIN);
-    execute_load_air_context(LOG_HEIGHT_MAX, LOG_HEIGHT_MAX, LOG_HEIGHT_MAX);
+    for (height, expected_max) in
+        [(MVM_AIR_LOG_HEIGHT_MIN, MVM_LOG_HEIGHT_MIN), (LOG_HEIGHT_MAX, LOG_HEIGHT_MAX)]
+    {
+        let output = execute_load_air_context(height, height, height);
+        assert_eq!(read_memory(&output, stark_constant("LOG_TRACE_LENGTH_PTR")), expected_max);
+    }
 }
 
 #[test]
 fn load_air_context_rejects_a_non_u32_trace_length() {
     let non_u32 = u64::from(u32::MAX) + 1;
     let test = build_test!(LOAD_AIR_CONTEXT, &[], &[non_u32, 10, 10]);
-    assert!(
-        test.execute().is_err(),
-        "a non-u32 AIR height must be rejected"
-    );
+    assert!(test.execute().is_err(), "a non-u32 AIR height must be rejected");
 }
 
 #[test]
@@ -76,16 +74,9 @@ fn load_air_context_stores_shape_and_max_height() {
     let output = execute_load_air_context(8, 10, 9);
     let heights_ptr = stark_constant("LOG_AIR_TRACE_LENGTHS_PTR");
     for (offset, expected) in [8, 10, 9, 16].into_iter().enumerate() {
-        assert_eq!(
-            read_memory(&output, heights_ptr + offset as u32),
-            expected,
-            "AIR {offset}"
-        );
+        assert_eq!(read_memory(&output, heights_ptr + offset as u32), expected, "AIR {offset}");
     }
-    assert_eq!(
-        read_memory(&output, stark_constant("LOG_TRACE_LENGTH_PTR")),
-        16
-    );
+    assert_eq!(read_memory(&output, stark_constant("LOG_TRACE_LENGTH_PTR")), 16);
 }
 
 /// Runs `utils::validate_inputs` on the two proof-parameter felts given as advice.
@@ -109,21 +100,9 @@ fn validate_inputs_rejects_noncanonical_or_unsupported_parameters() {
     let base = 3 | (27 << 8);
     let above = POW_BITS_MAX + 1;
     for (stark_params, fri_grinding, reason) in [
-        (
-            4 | (27 << 8),
-            0,
-            "unsupported recursive verification blowup",
-        ),
-        (
-            3 | ((NUM_QUERIES_MIN - 1) << 8),
-            0,
-            "query count below verifier minimum",
-        ),
-        (
-            3 | ((NUM_QUERIES_MAX + 1) << 8),
-            0,
-            "query count exceeds verifier limit",
-        ),
+        (4 | (27 << 8), 0, "unsupported recursive verification blowup"),
+        (3 | ((NUM_QUERIES_MIN - 1) << 8), 0, "query count below verifier minimum"),
+        (3 | ((NUM_QUERIES_MAX + 1) << 8), 0, "query count exceeds verifier limit"),
         (base | (above << 24), 0, "invalid auxiliary difficulty"),
         (base | (above << 32), 0, "invalid composition difficulty"),
         (base | (above << 40), 0, "invalid OOD difficulty"),
@@ -131,11 +110,7 @@ fn validate_inputs_rejects_noncanonical_or_unsupported_parameters() {
         (base | (13 << 56), 0, "invalid FRI schedule tag"),
         (base, 1 << 60, "reserved fri_grinding bits must be zero"),
         (base, 1 << 5, "unused FRI fold slots must be zero"),
-        (
-            base | (2 << 56),
-            1 << 5,
-            "unused FRI fold slots must be zero",
-        ),
+        (base | (2 << 56), 1 << 5, "unused FRI fold slots must be zero"),
     ] {
         let test = build_test!(VALIDATE_INPUTS, &[], &[stark_params, fri_grinding]);
         expect_assert_error_code_from_msg!(test, reason);
@@ -224,20 +199,14 @@ fn relation_height_initialization_writes_the_generic_array_in_order() {
         .expect("height initialization should execute");
     let heights_ptr = stark_constant("LOG_AIR_TRACE_LENGTHS_PTR");
     for (offset, expected) in [11, 22, 33, 16].into_iter().enumerate() {
-        assert_eq!(
-            read_memory(&output, heights_ptr + offset as u32),
-            expected,
-            "AIR {offset}"
-        );
+        assert_eq!(read_memory(&output, heights_ptr + offset as u32), expected, "AIR {offset}");
     }
 }
 
 /// Loading advice into the AIR context must preserve the caller's operand stack.
 #[test]
 fn vm_wrapper_preserves_the_caller_stack() {
-    const SENTINELS: [u64; 8] = [
-        16_201, 16_202, 16_203, 16_204, 16_205, 16_206, 16_207, 16_208,
-    ];
+    const SENTINELS: [u64; 8] = [16_201, 16_202, 16_203, 16_204, 16_205, 16_206, 16_207, 16_208];
     let (control, _) = build_test!("begin push.0 drop end", &SENTINELS)
         .execute_for_output()
         .expect("control program must run");

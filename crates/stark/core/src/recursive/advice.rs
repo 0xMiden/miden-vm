@@ -28,7 +28,11 @@ use crate::{
 #[error("{}", self.message())]
 pub enum AdviceError {
     UnsupportedParameters,
-    UnsupportedGrinding,
+    #[error("FRI grinding schedule has {provided} entries, but the recursive limit is {max}")]
+    UnsupportedGrinding {
+        provided: usize,
+        max: usize,
+    },
     InvalidOodMatrix,
     MissingOpening,
     MissingMerklePath,
@@ -39,13 +43,13 @@ pub enum AdviceError {
 }
 
 impl AdviceError {
-    /// Returns the malformed component's description for relation-specific error adapters.
+    /// Returns a static description. Use `Display` to include the schedule length and limit.
     pub fn message(self) -> &'static str {
         match self {
             Self::UnsupportedParameters => {
                 "PCS geometry, proof mode or query count is unsupported by the MASM verifier"
-            }
-            Self::UnsupportedGrinding => "grinding settings are unsupported by the MASM verifier",
+            },
+            Self::UnsupportedGrinding { .. } => "FRI grinding schedule exceeds the recursive limit",
             Self::InvalidOodMatrix => "OOD matrix must hold exactly one or two rows",
             Self::MissingOpening => "missing opening for query index",
             Self::MissingMerklePath => "missing Merkle path for query index",
@@ -100,18 +104,18 @@ pub fn packed_proof_parameters(
     let (tag, folds) = match pcs.folding().per_round_bits() {
         Some(entries) => {
             if entries.len() > FOLD_SLOTS {
-                return Err(AdviceError::UnsupportedGrinding);
+                return Err(AdviceError::UnsupportedGrinding {
+                    provided: entries.len(),
+                    max: FOLD_SLOTS,
+                });
             }
             let folds = entries
                 .iter()
                 .rev()
                 .fold(0u64, |acc, &bits| (acc << SLOT_BITS) | u64::from(bits));
             (entries.len() as u8 + 1, folds)
-        }
-        None => (
-            0,
-            pcs.folding().uniform_bits().expect("uniform schedule") as u64,
-        ),
+        },
+        None => (0, pcs.folding().uniform_bits().expect("uniform schedule") as u64),
     };
     let [queries_lo, queries_hi] = (params.num_queries() as u16).to_le_bytes();
     let stark_params = u64::from_le_bytes([
@@ -126,10 +130,7 @@ pub fn packed_proof_parameters(
     ]);
     let fri_grinding = folds | ((pcs.query() as u64) << (FOLD_SLOTS * SLOT_BITS));
     // The tag is at most 12 and the query difficulty occupies bits 55..60. Both fit in 60 bits.
-    Ok([
-        Felt::new_unchecked(stark_params),
-        Felt::new_unchecked(fri_grinding),
-    ])
+    Ok([Felt::new_unchecked(stark_params), Felt::new_unchecked(fri_grinding)])
 }
 
 fn validate_recursive_geometry(params: PcsParams) -> Result<(), AdviceError> {
@@ -137,10 +138,7 @@ fn validate_recursive_geometry(params: PcsParams) -> Result<(), AdviceError> {
         && params.log_folding_arity() == RECURSIVE_LOG_FOLDING_ARITY
         && params.log_final_degree() == RECURSIVE_LOG_FINAL_DEGREE
         && RECURSIVE_QUERIES.contains(&params.num_queries());
-    if let ProofMode::Blinded {
-        extra_final_coefficients,
-        salt_width,
-    } = params.mode()
+    if let ProofMode::Blinded { extra_final_coefficients, salt_width } = params.mode()
         && (extra_final_coefficients.get() != 16 || salt_width != 4)
     {
         return Err(AdviceError::UnsupportedParameters);
@@ -186,9 +184,7 @@ where
         advice_stack.extend_from_slice(&commitment_felts(round.commitment));
         advice_stack.push(round.pow_witness);
     }
-    advice_stack.extend_from_slice(&QuadFelt::flatten_to_base(
-        pcs.fri_proof.final_poly.to_vec(),
-    ));
+    advice_stack.extend_from_slice(&QuadFelt::flatten_to_base(pcs.fri_proof.final_poly.to_vec()));
     advice_stack.push(pcs.query_pow_witness);
     Ok(())
 }
@@ -226,9 +222,7 @@ pub fn package_for_request(
 /// Encodes commitment limbs as canonical advice field elements.
 fn commitment_felts<C: Copy + Into<[u64; 4]>>(commitment: C) -> [Felt; 4] {
     // Eidos LMCS commitments are canonical, but this generic adapter accepts raw u64 limbs.
-    commitment
-        .into()
-        .map(|limb| Felt::new_unchecked(limb % Felt::ORDER))
+    commitment.into().map(|limb| Felt::new_unchecked(limb % Felt::ORDER))
 }
 
 fn challenge_felts(challenges: &[QuadFelt]) -> Vec<Felt> {
@@ -271,12 +265,8 @@ where
     let mut paths = Vec::new();
     let mut advice_entries = Vec::new();
     for index in batch_proof.indices() {
-        let rows = batch_proof
-            .opening(index)
-            .ok_or(AdviceError::MissingOpening)?;
-        let siblings = batch_proof
-            .path(index)
-            .ok_or(AdviceError::MissingMerklePath)?;
+        let rows = batch_proof.opening(index).ok_or(AdviceError::MissingOpening)?;
+        let siblings = batch_proof.path(index).ok_or(AdviceError::MissingMerklePath)?;
         let salt = batch_proof.salt(index).ok_or(AdviceError::MissingSalt)?;
         if !matches!(salt.len(), 0 | 4) {
             return Err(AdviceError::InvalidSaltWidth);
@@ -284,16 +274,10 @@ where
         // The opening already includes the padded mask row when present. MASM supplies
         // the zero padding for the separate salt block, so only its raw word travels here.
         let leaf_data = [rows.as_slice(), salt].concat();
-        let leaf_hash = *batch_proof
-            .leaf_hash(index)
-            .ok_or(AdviceError::MissingLeafHash)?;
+        let leaf_hash = *batch_proof.leaf_hash(index).ok_or(AdviceError::MissingLeafHash)?;
         let leaf_word = Word::new(commitment_felts(leaf_hash));
-        let merkle_path = MerklePath::new(
-            siblings
-                .into_iter()
-                .map(|c| Word::new(commitment_felts(c)))
-                .collect(),
-        );
+        let merkle_path =
+            MerklePath::new(siblings.into_iter().map(|c| Word::new(commitment_felts(c))).collect());
         paths.push((index as u64, leaf_word, merkle_path));
         advice_entries.push((leaf_word, leaf_data));
     }
@@ -303,7 +287,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
+    use alloc::{string::ToString, vec};
 
     use p3_matrix::dense::RowMajorMatrix;
 
@@ -337,27 +321,22 @@ mod tests {
                 .map(|felts| felts.map(|felt| felt.as_canonical_u64()))
         };
         // Bytes from the lowest: log blowup, the query count, four difficulties, and the tag.
-        assert_eq!(
-            pack(FoldingGrinding::uniform(5)),
-            Ok([0x0004_0302_0100_9603, (31 << 55) | 5])
-        );
+        assert_eq!(pack(FoldingGrinding::uniform(5)), Ok([0x0004_0302_0100_9603, (31 << 55) | 5]));
         // The first and last fold slots exercise both ends of an explicit schedule.
         let bits = [17, 0, 0, 0, 0, 0, 0, 0, 0, 0, 29];
         assert_eq!(
             pack(FoldingGrinding::per_round(&bits).unwrap()),
             Ok([0x0c04_0302_0100_9603, (31 << 55) | (29 << 50) | 17])
         );
+        let error = pack(FoldingGrinding::per_round(&[0; 12]).unwrap()).unwrap_err();
+        assert_eq!(error, AdviceError::UnsupportedGrinding { provided: 12, max: 11 });
         assert_eq!(
-            pack(FoldingGrinding::per_round(&[0; 12]).unwrap()),
-            Err(AdviceError::UnsupportedGrinding)
+            error.to_string(),
+            "FRI grinding schedule has 12 entries, but the recursive limit is 11"
         );
-        for (log_blowup, log_arity, log_final_degree, queries) in [
-            (4, 2, 7, 19),
-            (3, 3, 7, 19),
-            (3, 2, 6, 19),
-            (3, 2, 7, 6),
-            (3, 2, 7, 151),
-        ] {
+        for (log_blowup, log_arity, log_final_degree, queries) in
+            [(4, 2, 7, 19), (3, 3, 7, 19), (3, 2, 6, 19), (3, 2, 7, 6), (3, 2, 7, 151)]
+        {
             let params = PcsParams::new(log_blowup, log_arity, log_final_degree, queries).unwrap();
             assert_eq!(
                 packed_proof_parameters(&params, &schedule(FoldingGrinding::uniform(5))),
@@ -373,16 +352,9 @@ mod tests {
             packed_proof_parameters(&params, &grinding)
         );
         // Matching the remainder length alone does not identify the transcript.
-        for mode in [
-            blinded_mode(15, 4),
-            blinded_mode(16, 0),
-            blinded_mode(16, 2),
-        ] {
+        for mode in [blinded_mode(15, 4), blinded_mode(16, 0), blinded_mode(16, 2)] {
             let unsupported = params.with_mode(mode).unwrap();
-            assert_eq!(
-                unsupported.coefficient_bound(16),
-                blinded.coefficient_bound(16)
-            );
+            assert_eq!(unsupported.coefficient_bound(16), blinded.coefficient_bound(16));
             assert_eq!(
                 packed_proof_parameters(&unsupported, &grinding),
                 Err(AdviceError::UnsupportedParameters)
@@ -407,11 +379,7 @@ mod tests {
                 Err(AdviceError::InvalidOodMatrix),
                 "width-two OOD matrix with {num_values} values must be rejected",
             );
-            assert_eq!(
-                output,
-                [sentinel],
-                "malformed OOD rows must not append partial advice"
-            );
+            assert_eq!(output, [sentinel], "malformed OOD rows must not append partial advice");
         }
     }
 
