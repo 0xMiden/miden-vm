@@ -191,8 +191,8 @@ fn multi_air_ace_circuit_has_aligned_trace_regions_and_per_air_slots() {
                 / EXT_DEGREE
         })
         .sum::<usize>();
-    let expected_aux_boundary =
-        AIRS.iter().map(LiftedAir::<Felt, QuadFelt>::num_aux_values).sum::<usize>();
+    assert!(AIRS.iter().all(|air| LiftedAir::<Felt, QuadFelt>::num_aux_values(air) == 0));
+    let expected_aux_boundary = 2; // Public correction and common first-row weight.
 
     assert_eq!(layout.counts.preprocessed_width, expected_preprocessed_width);
     assert_eq!(
@@ -337,9 +337,28 @@ fn canonical_circuit_matches_every_vm_proof_order() {
     let canonical_layout = canonical.layout();
 
     // Nonzero quotient openings exercise the shared quotient binding.
-    let base: Vec<QuadFelt> = fill_inputs(canonical_layout);
-
+    let mut base: Vec<QuadFelt> = fill_inputs(canonical_layout);
     let beta = QuadFelt::from_u64(97);
+    let z = QuadFelt::new([Felt::from_u32(19), Felt::ONE]);
+    let zn = z.exp_u64(1 << 16);
+    base[canonical_layout.index(InputKey::ZPowN).unwrap()] = zn;
+    let scale = beta.exp_u64(MIDEN_AIR_COUNT as u64) * (zn - QuadFelt::ONE) / (z - QuadFelt::ONE);
+    base[canonical_layout.index(InputKey::AuxBusBoundary(1)).unwrap()] = scale;
+
+    // Reconstruct the public correction and the first two coordinates of each aligned
+    // auxiliary row independently of the compiler's trace offsets and basis expansion.
+    let mut sum = base[canonical_layout.index(InputKey::AuxBusBoundary(0)).unwrap()];
+    let mut cursor = canonical_layout
+        .index(InputKey::AuxCoord { offset: 0, index: 0, coord: 0 })
+        .unwrap();
+    for air in AIRS {
+        sum += base[cursor] + QuadFelt::new([Felt::ZERO, Felt::ONE]) * base[cursor + 1];
+        cursor += (LiftedAir::<Felt, QuadFelt>::aux_width(&air) * EXT_DEGREE).next_multiple_of(8);
+    }
+    let boundary_quotient = sum / (z - QuadFelt::ONE);
+    let weighted = AIRS.iter().fold(boundary_quotient, |q, _| q * beta);
+    let joint = (zn - QuadFelt::ONE) * weighted;
+    assert_ne!(joint, QuadFelt::ZERO);
     let mut canonical_roots: Vec<QuadFelt> = Vec::new();
     for tag in 0..miden_ace::factorial(MIDEN_AIR_COUNT) as u32 {
         let order = miden_ace::order_from_tag(tag, MIDEN_AIR_COUNT).expect("VM permutation tag");
@@ -360,7 +379,11 @@ fn canonical_circuit_matches_every_vm_proof_order() {
             beta,
             8,
         );
-        assert_eq!(canonical_root, direct, "direct symbolic evaluation for order {order:?}");
+        assert_eq!(
+            canonical_root,
+            direct + joint,
+            "direct symbolic evaluation for order {order:?}"
+        );
         canonical_roots.push(canonical_root);
     }
 

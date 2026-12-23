@@ -48,8 +48,8 @@ use {
 # scale `bus + 1` is the matching `BUS_ID_*_PLUS_ONE` constant, `γ = β^MAX_MESSAGE_WIDTH`, and
 # `msg(w) = Σ_{j<4} w_j·β^j` (the empty message of the init term gives `msg = 0`). It is
 # computed in step II (`observe_aux_trace`) from the FS-sampled `α, β`, over the kernel digests,
-# program digest and deferred root materialized in step I; `observe_aux_trace` then asserts
-# `c_total + sum_i(n_i * sigma_prime_i) == 0` against the normalized per-AIR LogUp sums.
+# program digest and deferred root materialized in step I. The ACE circuit includes this
+# correction in the joint first-row constraint for the auxiliary accumulators.
 # Requests (multiplicity +1) are added and the single response (−1) is subtracted, so `c_total`
 # is accumulated as `requests − response`.
 #
@@ -280,7 +280,7 @@ end
 #! Derives the bus separator, then folds the request/response terms over the verifier-owned kernel
 #! digests at `KERNEL_WITNESS_PTR` (count at `NUM_KERNEL_PROCEDURES_PTR`), plus the program digest
 #! and deferred root in the boundary-inputs block. Mirrors the module banner's `c_total` definition
-#! and `MidenMultiAir::eval_external`.
+#! and `MidenMultiAir::first_row_balance`.
 #! Preserves caller stack elements and transcript state; fails on a zero message denominator.
 #!
 #! Input:  [...]

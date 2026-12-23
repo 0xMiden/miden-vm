@@ -478,8 +478,8 @@ With the verifier challenges, the message denominator is
 
 The row contributes $\sum_{i=0}^2 e_i/d_i$. Thus, positive $e_i$ values provide a node's
 declared fan-out and negative values consume it. The shared
-[LogUp construction](../lookups/logup.md) supplies the denominator clearing, cyclic recurrence,
-and global closure.
+[LogUp construction](../lookups/logup.md) clears the denominators and includes these terms in
+the Chiplets suffix sum.
 
 ### ACE initialization and memory reads {#chiplet-and-virtual-table-bus}
 

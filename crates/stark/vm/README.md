@@ -55,43 +55,92 @@ and quotient mask and returns the verified layout alongside the log height in th
 eighth felt of the security descriptor. Both recursive estimators use the layout to
 account for the larger FRI remainder and the extra DEEP batching challenge.
 
+### Joint LogUp balance
+
+Each AIR contributes a signed lookup total. The verifier needs their sum plus the public
+boundary correction `c` to vanish. Both proof layouts check this equation in the quotient.
+
+For a block of height `n`, write `t(j)` for row `j`'s contribution at regular lookup challenges.
+The first auxiliary column stores the inclusive suffix sum `B`. Its last value is `t(n-1)`.
+On each earlier row, `B(j) - B(j+1) = t(j)`. Summing over the block cancels the interior
+values, leaving the subtotal in `B(0)`. This puts every subtotal at the same point, even
+when the heights differ.
+
+Let `L` be the largest encoded height and `m_i` the encoded height of AIR `i`. Each lifting map
+`X -> X^(L/m_i)` fixes the first row at `X = 1`. Masks vanish there. Consequently, the joint
+balance is the remainder when the prover divides
+
+```text
+c + sum_i B_i(X^(L/m_i))
+```
+
+by `X - 1`, where `B_i` denotes the committed accumulator polynomial. The four local quotients
+use powers of `beta` from zero through three, leaving `beta^4` for the joint quotient.
+The verifier checks the aggregate after multiplying by `z^L - 1`. The joint contribution is
+
+```text
+beta^4 * (z^L - 1) / (z - 1) * (c + sum_i B_i(z^(L/m_i))).
+```
+
+All four evaluations come from the existing auxiliary openings. The verifier never receives
+the individual subtotals at `X = 1`.
+
+The extraction argument starts from decoded trace polynomials satisfying the individual
+constraints. To see how the joint term fits the usual composition check, fix the trace
+polynomials and lookup challenges before sampling the two folding challenges. Reduce
+the aggregate numerator modulo `X^L - 1`, treating `alpha` and `beta` as indeterminates.
+The local constraints have distinct pairs of exponents, and only the joint term has
+`beta` exponent four. Thus an identity in both challenges forces every remainder to
+vanish. In particular, cancelling the common factor `(X^L - 1)/(X - 1)` gives the
+first-row equation. The protocol samples the challenges and checks at one OOD point,
+so extraction relies on the usual batching, opening and OOD soundness guarantees.
+
 ### Restricting the lifted relation to original blocks
 
 Ordinary and blinded proofs share the [liftability assumption](../core/README.md#liftable-air-assumption).
-For the VM, we justify it by restricting a lifted assignment to original-height blocks.
-Let `L` be the largest trace height after any repetition for blinding. An AIR
-at original height `n` uses selectors at `X^(L/n)` and rotates by the global
-`L`-row generator. Public tables, periodic columns and first/last row constraints
-repeat with period `n`. Every block uses the same public inputs and auxiliary
-scalar claims. An interior transition is unchanged when a block is extracted.
-At its final row the successor changes from the next block's first row to the
-same block's first row.
+Extract the **first** original-height block of each table. This preserves the joint balance
+because the blocks contain the cells checked together at `X = 1`. The argument does not require
+different blocks of a short table to have equal subtotals.
 
-- Core ends in HALT with the operation-batch flags inactive. Chiplets ends in
-  padding with its controller marker zero and starts with a controller start row.
-  These boundary constraints eliminate the main successor dependencies at the
-  wrap. And8 reads the current row of the fixed table.
-- Every block starts the cyclic LogUp accumulator at zero. Changing to the
-  block's own first row therefore preserves the last recurrence and its claimed
-  normalized sum. The external reduction multiplies each claim by that AIR's
-  original height, so it applies to the selected blocks with the same claims.
-- EidosCompression has whole compression cycles in each block. The footer cycle
-  advance is transition-gated, and the fingerprint register reads a zero
-  successor at every cycle start. The remaining successor read is the missing
-  rotation result in the last narrow lookup pair. Both slots of that pair have
-  zero multiplicity on the final footer. Its entire column constraint there is
-  `d0 * d1 * aux = 0`. Since the main commitment precedes the lookup challenges,
-  each denominator on the lifted terminal edge is affine and monic in lookup
-  alpha for fixed lookup beta and trace. Except for a zero denominator on that
-  edge, the constraint forces `aux = 0`. Then the constraint holds after replacing
-  the successor, including if the new denominator vanishes. Across the lifted
-  Eidos trace the exceptional event is bounded by two possible alpha roots per
-  block boundary under the challenger sampling bound. This is a lookup soundness
-  event.
+For an original height `n`, the AIR uses selectors at `X^(L/n)` and rotates by the common
+`L`-row generator. Public tables, periodic columns and boundary selectors repeat with period
+`n`, so interior constraints are unchanged. On the final row the successor becomes the first
+row of the extracted block. The following facts justify that substitution.
 
-The [AIR dependency test](../../air/generated/tests/block_extraction.rs)
-specializes the terminal constraints using the boundary conditions above and
-identifies the Eidos lookup pair that needs this cancellation.
+- Core forces HALT on the last row. Its Boolean opcode bits and prefix checks select
+  opcode 124. HALT is a control-flow operation outside SPAN and RESPAN, so `in_span`
+  and both batch fields vanish.
+- Chiplets sets all five selectors to one on the last row. The controller is inactive
+  there and its `s0` is one, forcing `merkle_or_padding` to zero. On the first row the
+  controller is active with `s0 = 1`. Its other two selector bits either both vanish
+  (hash) or force a Merkle start. Both starts give the same terminal equations.
+- And8 uses only the current row outside the accumulator recurrence.
+- A suffix accumulator closes locally on the last row. If its implicit group has packed
+  fraction `V/U` and the other fractions sum to `S`, the general last-row check is
+  `U * (B - S) = V`. Core and Eidos choose groups that are inactive on that row and check
+  `V = 0` and `B = S` separately. This keeps the selector-weighted equations within the
+  degree bounds and still accounts for the other groups.
+- Eidos blocks contain whole compression cycles. The cycle advance is transition-gated
+  and the fingerprint register resets to zero on each header. The final narrow lookup
+  pair includes a rotation reconstructed from the successor. Both multiplicities vanish
+  on the footer, so its numerator vanishes there. Making this pair implicit removes its
+  denominator from the last-row equation. The substitution therefore requires no division.
+
+The [AIR dependency test](../../air/generated/tests/block_extraction.rs) checks the
+terminal equations with independently chosen successors under these boundary conditions.
+
+To recover the centered form of the same lookup equations, let `s = B(0)/n` and set
+`A(j) = B(0) - B(j) - j*s` on the retained block. The native height is nonzero in
+the field. Then `A(0) = 0` and `A(j+1) - A(j) + s = B(j) - B(j+1)` on interior rows.
+At wraparound, `A(0) - A(n-1) + s = B(n-1)` because `n*s = B(0)`. These equalities
+also hold after multiplication by the packed denominator. The means are private to
+the extracted witness.
+
+Chiplets and Eidos also move the implicit fraction from group zero to a group `k`.
+To recover the group-zero packing, let `t` be the centered step above, `f_0` the fraction
+stored in slot `k`, and `R` the sum of the other explicit fractions. Store `t - f_0 - R`
+in slot `k`. This is the residual already checked for group `k`, and the group-zero
+residual becomes `f_0`. Both cleared equations therefore hold without division.
 
 ### Encoder sizing
 
@@ -187,18 +236,15 @@ and rounds conservatively to whole bits. At height `2^16` the blinded preset giv
 
 ### Transcript hiding under the accepted Eidos model
 
-The hiding claim is relative to the public proof shape and the normalized
-LogUp sum disclosed for each AIR. The simulator receives these sums for the
-sampled lookup challenges. They can reveal information about the witness.
-Fiat–Shamir derives the challenges after the blinded main trace commitment
-and auxiliary grinding, so fresh masks and salts can change the challenges
-even for the same trace.
+The public statement and proof shape remain visible. At an evaluation point `x` outside
+the trace domain, the joint quotient uses the public correction and the masked accumulator
+values at the same projected points as the local constraints. Its divisor `x - 1` is
+nonzero. Hence the joint term adds no witness evaluations to the simulation below.
 
-An observable proving failure can also leak information. If the challenges
-make an active lookup denominator zero (a LogUp pole), the prover panics
-while constructing the auxiliary trace. Which messages are active and what
-they encode can depend on the witness. The transcript hiding argument does
-not cover this failure channel.
+An observable proving failure can leak information. If the challenges make an active
+lookup denominator zero (a LogUp pole), the prover panics while constructing the auxiliary
+trace. Which messages are active and what they encode can depend on the witness. The
+transcript hiding argument does not cover this failure channel.
 
 For 29 queries, forming quotient values requires masked witness rows at each
 query and its successor and at `z, zω, zω²`. That is at most 58 base points and

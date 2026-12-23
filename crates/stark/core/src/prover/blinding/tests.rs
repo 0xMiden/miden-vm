@@ -36,6 +36,7 @@ fn repeated_trace_and_scratch_match_polynomial_evaluation() {
             &[air],
             vec![RowMajorMatrix::new(trace.clone(), 2)],
             Some(&mut blinding),
+            |_| {},
         )
         .unwrap();
         let tree = result.committed.tree();

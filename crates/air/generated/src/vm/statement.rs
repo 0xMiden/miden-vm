@@ -6,7 +6,7 @@ use miden_air_definitions::vm as source;
 use miden_core::{Felt, field::ExtensionField};
 use miden_stark::{
     TraceShape,
-    air::{MultiAir, ReductionError},
+    air::{FirstRowCorrection, MultiAir, ReductionError},
 };
 use p3_challenger::CanObserve;
 
@@ -45,14 +45,21 @@ impl<EF: ExtensionField<Felt>> MultiAir<Felt, EF> for MidenMultiAir {
     ) {
         source::statement::observe(challenger, air_inputs, aux_inputs)
     }
+    fn first_row_balance(&self) -> Option<FirstRowCorrection<Felt, EF>> {
+        source::statement::first_row_balance()
+    }
+
     fn eval_external(
         &self,
-        challenges: &[EF],
-        air_inputs: &[Vec<Felt>],
-        aux_inputs: &[Felt],
+        _challenges: &[EF],
+        _air_inputs: &[Vec<Felt>],
+        _aux_inputs: &[Felt],
         aux_values: &[&[EF]],
-        shape: &TraceShape,
+        _shape: &TraceShape,
     ) -> Result<Vec<EF>, ReductionError> {
-        source::statement::eval_external(challenges, air_inputs, aux_inputs, aux_values, shape)
+        if aux_values.len() != AIRS.len() || aux_values.iter().any(|v| !v.is_empty()) {
+            return Err("expected no VM auxiliary reports".into());
+        }
+        Ok(Vec::new())
     }
 }

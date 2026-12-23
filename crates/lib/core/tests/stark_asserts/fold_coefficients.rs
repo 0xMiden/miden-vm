@@ -1,11 +1,11 @@
 use miden_core::{
     Felt,
-    field::{PrimeCharacteristicRing, QuadFelt},
+    field::{BasedVectorSpace, PrimeCharacteristicRing, QuadFelt},
 };
 use miden_processor::ExecutionOutput;
 
 use super::read_memory;
-use crate::helpers::read_memory_felt;
+use crate::helpers::{masm_store_felts, read_memory_felt, stark_constant};
 
 /// Base offset, in felts from the relation's stark-vars base, of AIR 0's selector triple.
 const FIRST_SELECTOR_OFFSET: u32 = 20;
@@ -18,41 +18,14 @@ const FOLD_SENTINEL: u64 = 0xdead_beef;
 const FOLD_STACK_SENTINELS: [u64; 4] = [8_001, 8_002, 8_003, 8_004];
 const FOLD_STACK_SENTINEL_PTR: u32 = 1_100;
 
-/// Exposes the generated evaluator's private staging procedure in a test module.
-/// Its body is unchanged, and its address constant comes from the production relation.
-fn production_fold_staging_module(relation: &str, evaluator_source: &str) -> String {
-    const HEADER: &str = "proc stage_air_fold_coefficients";
-    let constants_module = evaluator_source
-        .split("use {")
-        .find_map(|import| {
-            let (names, module) = import.split_once("} from ")?;
-            names
-                .split(',')
-                .any(|name| name.trim() == "AUXILIARY_ACE_INPUTS_PTR")
-                .then(|| module.lines().next().expect("import has a module").trim())
-        })
-        .expect("the evaluator imports AUXILIARY_ACE_INPUTS_PTR");
-    let start = evaluator_source
-        .find(HEADER)
-        .unwrap_or_else(|| panic!("{relation}: the evaluator declares no fold staging"));
-    let body = &evaluator_source[start + HEADER.len()..];
-    let end = body.find("\nend").expect("the fold staging procedure ends") + "\nend".len();
-    format!(
-        "use {{
-            CONSTRAINT_COMPOSITION_COEFS_PTR, PROOF_ORDER_IDS_PTR
-        }} from miden::core::stark::constants\n\
-         use {{AUXILIARY_ACE_INPUTS_PTR}} from {constants_module}\n\n\
-         pub {HEADER}{}\n",
-        &body[..end]
-    )
-}
-
 /// One relation's fold-coefficient staging under test.
 struct FoldRelation {
     /// Layout, evaluator, and proof-order modules below `miden::core::sys`.
     relation: &'static str,
     num_airs: usize,
     stark_vars_ptr: u32,
+    /// Only the VM folds a joint first-row constraint into the quotient.
+    first_row_weight_ptr: Option<u32>,
     /// The checked-in generated evaluator, whose private staging procedure is under test.
     evaluator: &'static str,
 }
@@ -63,6 +36,7 @@ impl FoldRelation {
             relation: "vm",
             num_airs: miden_air::vm::MIDEN_AIR_COUNT,
             stark_vars_ptr: crate::stark::vm_layout_const("AUXILIARY_ACE_INPUTS_PTR"),
+            first_row_weight_ptr: Some(crate::stark::vm_layout_const("AUX_BUS_BOUNDARY_PTR") + 2),
             evaluator: include_str!("../../asm/sys/vm/constraints_eval.masm"),
         }
     }
@@ -72,6 +46,7 @@ impl FoldRelation {
             relation: "pvm",
             num_airs: miden_air::precompiles::NUM_CHIPLETS,
             stark_vars_ptr: crate::stark::pvm_layout_const("AUXILIARY_ACE_INPUTS_PTR"),
+            first_row_weight_ptr: None,
             evaluator: include_str!("../../asm/sys/pvm/constraints_eval.masm"),
         }
     }
@@ -80,10 +55,13 @@ impl FoldRelation {
     fn test(&self, heights: &[u64], beta: (u64, u64)) -> miden_utils_testing::Test {
         let source = self.source(heights, beta);
         let mut test = build_test!(source.as_str(), &[]);
-        test.add_module(
-            "test::fold",
-            production_fold_staging_module(self.relation, self.evaluator),
+        // Expose staging in the generated module so it uses the relation's imports and constants.
+        let evaluator = self.evaluator.replacen(
+            "proc stage_air_fold_coefficients",
+            "pub proc stage_air_fold_coefficients",
+            1,
         );
+        test.add_module("test::fold", evaluator);
         test
     }
 
@@ -117,6 +95,18 @@ impl FoldRelation {
         let start = self.block_start();
         for addr in [start - 1, start + 2 * num_airs as u32] {
             source += &format!("    push.{FOLD_SENTINEL} push.{addr} mem_store\n");
+        }
+        if let Some(weight_ptr) = self.first_row_weight_ptr {
+            // The first-row weight depends on the transcript word [z^N, z].
+            let z = quad_felt(3, 1);
+            let z_n = z.exp_power_of_2(*heights.iter().max().unwrap() as usize);
+            let point =
+                [z_n.as_basis_coefficients_slice(), z.as_basis_coefficients_slice()].concat();
+            source += &masm_store_felts(&point, stark_constant("OOD_POINT_PTR"));
+            // Unwritten memory reads as zero. Require both limbs to be overwritten at beta = 0.
+            source.push('\n');
+            source += &masm_store_felts(&[Felt::ONE; 2], weight_ptr);
+            source.push('\n');
         }
         let stack = FOLD_STACK_SENTINELS;
         if num_airs == 4 {
@@ -222,6 +212,13 @@ fn assert_fold_staging_case(relation: &FoldRelation, heights: &[u64], beta_value
             "{}: AIR {k} of {heights:?} sits at proof position {position}",
             relation.relation
         );
+    }
+
+    if let Some(weight_ptr) = relation.first_row_weight_ptr
+        && beta == QuadFelt::ZERO
+    {
+        // The joint constraint has weight proportional to beta^NUM_AIRS.
+        assert_eq!(read_quad(&output, weight_ptr), QuadFelt::ZERO);
     }
 
     for addr in [staged - 1, staged + 2 * relation.num_airs as u32] {

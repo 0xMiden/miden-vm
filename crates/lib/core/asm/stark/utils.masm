@@ -22,7 +22,7 @@ const NUM_QUERIES_MIN = 7
 const POW_BITS_MAX = 31
 
 #! Stores the proof parameters in transcript order for uniform FRI grinding.
-#! The VM wrapper writes the extra coefficient count and salt width after validating the layout tag.
+#! For blinded proofs, the caller must then set the extra coefficient count and salt width.
 #!
 #! Advice order: [num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits].
 #! Inputs:  [...]
@@ -34,7 +34,7 @@ pub proc load_security_params()
     adv_loadw mem_storew_le.PROOF_PARAMETERS_PTR dropw
 
     # Uniform FRI has no per-round schedule. Auxiliary, composition and OOD grinding
-    # are fixed to zero. The VM fills the first two suffix cells for blinded proofs.
+    # are fixed to zero. Initialize the blinding parameters to zero as well.
     padw
     mem_storew_le.AUXILIARY_POW_BITS_PTR
     mem_storew_le.BLINDED_PARAMS_PTR dropw
@@ -107,8 +107,8 @@ pub proc execute_constraint_evaluation_check()
     push.HOOK_EXECUTE_CONSTRAINT_EVALUATION_CHECK_PTR dynexec
 end
 
-#! Observes the auxiliary trace: draws aux randomness, reseeds with the aux trace commitment,
-#! and absorbs aux trace boundary values into the transcript.
+#! Draws the auxiliary challenges and absorbs the auxiliary commitment and any
+#! public auxiliary values required by the relation.
 #!
 #! For AIRs without an auxiliary trace, the implementation should be a no-op.
 #!

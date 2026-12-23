@@ -14,7 +14,8 @@ pub struct MasmConstraintsEvalConfig<'a> {
     /// Command responsible for regenerating the artifact, shown in its header.
     pub generated_by: &'a str,
     /// Module exporting this relation's `PUBLIC_INPUTS_PTR`, `AUXILIARY_ACE_INPUTS_PTR`,
-    /// and `ACE_CIRCUIT_STREAM_PTR`.
+    /// and `ACE_CIRCUIT_STREAM_PTR`. For a first-row balance, `AUX_BUS_BOUNDARY_PTR` addresses
+    /// two consecutive extension elements, the public correction and its fold weight.
     pub layout_module: &'a str,
     /// Number of READ variables in the encoded ACE circuit.
     pub num_inputs: usize,
@@ -33,6 +34,8 @@ pub struct MasmConstraintsEvalConfig<'a> {
     pub quotient_inputs: QuotientRecompositionInputs<Felt>,
     /// Eidos digest of the circuit-stream the relation accepts.
     pub circuit_digest: Word,
+    /// Stage the weight for the joint first-row constraint in the second boundary slot.
+    pub first_row_balance: bool,
 }
 
 /// Renders the fold-coefficient staging procedure of a relation's evaluator. It is private to the
@@ -81,8 +84,19 @@ fn render_fold_coefficient_staging(config: &MasmConstraintsEvalConfig<'_>) -> St
          push.0.1\n    \
          # => [c0, c1, beta0, beta1, coefficient_ptr, id_by_pos_ptr]\n    # Each step copies its coefficient and destination before storing c0 then c1.\n\
          {steps}\n    \
-         drop drop drop drop drop drop\n\
+         {finish}\n\
          end\n",
+        finish = if config.first_row_balance {
+            r#"ext2mul movup.2 drop movup.2 drop
+    # => [beta^NUM_AIRS(2), ...]
+    padw mem_loadw_le.OOD_POINT_PTR
+    # => [z^N(2), z(2), beta^NUM_AIRS(2), ...]
+    sub.1 movup.3 movup.3 sub.1 ext2inv ext2mul ext2mul
+    # => [beta^NUM_AIRS * (z^N - 1) / (z - 1) (2), ...]
+    mem_store.FIRST_ROW_WEIGHT_PTR mem_store.FIRST_ROW_WEIGHT_HI_PTR"#
+        } else {
+            "drop drop drop drop drop drop"
+        },
         offset = config.fold_coefficient_offset,
         steps = steps.join("\n"),
     )
@@ -110,6 +124,18 @@ pub fn render_masm_constraints_eval(
     let stream_init_cv = Eidos::init_chaining_word(GENERIC_FELT_SEQUENCE, stream_felts);
     let circuit_digest = config.circuit_digest;
     let quotient = config.quotient_inputs;
+    let (ood_import, boundary_import, weight_layout) = if config.first_row_balance {
+        (
+            "    OOD_POINT_PTR,\n",
+            "    AUX_BUS_BOUNDARY_PTR,\n",
+            "# The public correction occupies the first extension slot. The second holds\n\
+             # beta^NUM_AIRS * (z^N - 1) / (z - 1), the weight of the joint constraint.\n\
+             const FIRST_ROW_WEIGHT_PTR = AUX_BUS_BOUNDARY_PTR + 2\n\
+             const FIRST_ROW_WEIGHT_HI_PTR = FIRST_ROW_WEIGHT_PTR + 1\n\n",
+        )
+    } else {
+        ("", "", "")
+    };
 
     Ok(format!(
         concat!(
@@ -118,17 +144,17 @@ pub fn render_masm_constraints_eval(
             "use {{\n",
             "    CONSTRAINT_COMPOSITION_COEFS_PTR,\n",
             "    LOG_AIR_TRACE_LENGTHS_PTR,\n",
-            "    PROOF_ORDER_IDS_PTR,\n",
+            "{ood_import}    PROOF_ORDER_IDS_PTR,\n",
             "}} from miden::core::stark::constants\n",
             "use miden::core::stark::constraints_eval_inputs\n",
             "use {{\n",
             "    ACE_CIRCUIT_STREAM_PTR,\n",
             "    AUXILIARY_ACE_INPUTS_PTR,\n",
-            "    PUBLIC_INPUTS_PTR,\n",
+            "{boundary_import}    PUBLIC_INPUTS_PTR,\n",
             "}} from {layout_module}\n\n",
             "# CONSTANTS\n",
             "# =================================================================================================\n\n",
-            "# Number of READ variables (inputs + constants) for the constraint evaluation circuit.\n",
+            "{weight_layout}# Number of READ variables (inputs + constants) for the constraint evaluation circuit.\n",
             "const NUM_INPUTS_CIRCUIT = {num_inputs}\n\n",
             "# Number of evaluation gates in the constraint evaluation circuit\n",
             "const NUM_EVAL_GATES_CIRCUIT = {num_eval_gates}\n\n",
@@ -211,6 +237,9 @@ pub fn render_masm_constraints_eval(
             "end\n",
             "\n{fold_coefficient_proc}",
         ),
+        ood_import = ood_import,
+        boundary_import = boundary_import,
+        weight_layout = weight_layout,
         generated_by = config.generated_by,
         layout_module = config.layout_module,
         num_inputs = config.num_inputs,
@@ -243,6 +272,7 @@ mod tests {
     fn config() -> MasmConstraintsEvalConfig<'static> {
         MasmConstraintsEvalConfig {
             generated_by: "test",
+            first_row_balance: false,
             layout_module: "miden::core::sys::test::layout",
             num_inputs: 16,
             num_eval_gates: 8,

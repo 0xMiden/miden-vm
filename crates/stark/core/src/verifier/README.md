@@ -21,9 +21,9 @@ let verifier = VerifierInstance::new(config, &statement, preprocessed_commitment
 verifier.verify(&proof, challenger)
 ```
 
-The `statement` carries its `MultiAir` (the AIRs and the cross-AIR assertions
-from `eval_external`) plus the statement-owned `air_inputs` and (if any)
-`aux_inputs`. Prover and verifier must use the same statement. Both rely on the
+The `statement` carries the AIRs, their public inputs and any shared `aux_inputs`.
+Its `MultiAir` defines external assertions and an optional first-row balance.
+Prover and verifier must use the same statement. Both rely on the
 [liftability assumption](../../README.md#liftable-air-assumption), including for
 a single AIR when blinding requires repetition. AIR authors must justify this property
 for their constraints and public auxiliary claims.
@@ -53,7 +53,7 @@ bundle extra data in the same transcript, you must manage boundaries yourself.
 7. Check the grinding witness, sample a nonzero OOD point `z` outside the trace and LDE domains, and derive `z_next`.
 8. Verify PCS openings at `[z, z_next]` for the optional preprocessed tree, main, aux, and quotient. The DEEP mask in a blinded proof opens only at queries.
 9. For each trace instance j, set `y_j = z^{r_j}` and evaluate folded constraints at `y_j`.
-10. Accumulate across traces with `beta`.
+10. Accumulate across traces with `beta` and add the optional first-row contribution.
 11. Call `statement.eval_external(...)` once with the global view (challenges, all aux values and the validated `TraceShape` in instance order) and check each returned EF value is zero.
 12. Reconstruct `Q(z)` from the opened quotient chunks.
 13. Check quotient identity: `accumulated == Q(z) * (z^N - 1)`.
@@ -207,6 +207,19 @@ $$
 Because lifting is composition by $X^{r_j}$, "evaluate then lift" matches
 "lift then evaluate": $N_j^*(z) = N_j(z^{r_j})$. The verifier's accumulation
 matches the prover's accumulation at the max point $z$.
+
+When the relation declares a first-row balance with correction $c$, the verifier also adds
+
+$$
+\beta^a \frac{z^N-1}{z-1}\left(c+\sum_j B_j(z^{r_j})\right)
+$$
+
+to the accumulator for $a$ AIRs. Here $B_j$ is the first auxiliary column
+of AIR $j$. Each value comes from its existing local opening. The factor
+$z^N-1$ puts this quotient over the same common denominator as the local
+terms. In blinded mode use the common encoded height and the lifting ratios
+for the encoded tables. The denominator $z-1$ is nonzero because $1$ belongs
+to the trace subgroup excluded by the OOD sampler.
 
 ### Quotient reconstruction at $z$
 

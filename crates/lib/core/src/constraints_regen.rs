@@ -9,9 +9,8 @@ use std::{fmt::Write as _, fs, io, println};
 use miden_ace::{
     EXT_DEGREE, InputKey, InputLayout, RecursiveAceCircuit,
     compiler::{
-        CapturedAir, CompiledRelation, LayoutKind, MasmAuxTraceConfig, MasmConstraintsEvalConfig,
-        MasmMemoryExtents, MasmMemoryLayout, OodScatterPlan, RelationGeometry,
-        render_masm_aux_trace, render_masm_constraints_eval, render_masm_deep_queries,
+        LayoutKind, MasmConstraintsEvalConfig, MasmMemoryExtents, MasmMemoryLayout, OodScatterPlan,
+        RelationGeometry, render_masm_constraints_eval, render_masm_deep_queries,
         render_masm_ext2_power, render_proof_order_maps,
     },
 };
@@ -19,7 +18,7 @@ use miden_air::vm::{
     MIDEN_AIR_COUNT,
     config::{self, PROTOCOL_ID},
 };
-use miden_air_definitions::vm::AIRS;
+use miden_air_definitions::{compiler::vm::CapturedVmRelation, vm::AIRS};
 use miden_core::{
     Felt, WORD_SIZE, Word,
     crypto::hash::Eidos,
@@ -43,7 +42,6 @@ const VM_WRAPPER_PATH: &str = "asm/sys/vm/mod.masm";
 const VM_LAYOUT_PATH: &str = "asm/sys/vm/layout.masm";
 const STARK_CONSTANTS_PATH: &str = "asm/stark/constants.masm";
 const VM_OOD_FRAMES_PATH: &str = "asm/sys/vm/ood_frames.masm";
-const VM_AUX_TRACE_PATH: &str = "asm/sys/vm/aux_trace.masm";
 const VM_DEEP_QUERIES_PATH: &str = "asm/sys/vm/deep_queries.masm";
 const VM_PARAMETERS_PATH: &str = "asm/sys/vm/parameters.masm";
 const FRI_HELPER_PATH: &str = "asm/pcs/fri/helper.masm";
@@ -113,13 +111,10 @@ fn compute_artifacts() -> io::Result<ComputedArtifacts> {
         miden_air::precompiles::policy::precompile_pcs_params(),
         fri_capacity,
     )?;
-    let captured = AIRS
-        .iter()
-        .map(CapturedAir::new)
-        .collect::<Result<Vec<_>, _>>()
+    let captured = CapturedVmRelation::new()
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
-    let airs: Vec<_> = captured.iter().collect();
-    let relation = CompiledRelation::from_captured(&airs, LMCS_ALIGNMENT)
+    let relation = captured
+        .compile()
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
     // The circuit topology is fixed across proof orders; MASM applies proof-order-specific ingest
     // scatter and fold-coefficient staging.
@@ -151,21 +146,9 @@ fn compute_artifacts() -> io::Result<ComputedArtifacts> {
     let relation_digest = compute_relation_digest(&circuit_digest);
     let vm_geometry =
         VmGeometry::from_compiled(relation.geometry(), input_layout, circuit.stream_len)?;
-    let constraints_eval = render_constraints_eval_file(
-        &circuit,
-        quotient_inputs,
-        &vm_geometry,
-        max_periodic_cycle_len_log(relation.geometry())?,
-    )?;
+    let constraints_eval =
+        render_constraints_eval_file(&circuit, quotient_inputs, &vm_geometry, relation.geometry())?;
     let vm_ood_frames = render_vm_ood_frames(&vm_geometry)?;
-    let vm_aux_trace = render_masm_aux_trace(&MasmAuxTraceConfig {
-        generated_by: "make regenerate-constraints",
-        boundary_module: "miden::core::sys::vm::parameters",
-        correction_module: "miden::core::sys::vm::public_inputs",
-        correction_procedure: "compute_outer_logup_correction",
-        num_airs: MIDEN_AIR_COUNT,
-    })
-    .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
 
     // The setup commitment is a trusted verifier input pinned in `miden_air::vm::config`, whose
     // tests rebuild it from the authored setup trace.
@@ -183,7 +166,6 @@ fn compute_artifacts() -> io::Result<ComputedArtifacts> {
         relation_digest,
         constraints_eval,
         vm_ood_frames,
-        vm_aux_trace,
         vm_deep_queries: render_masm_deep_queries(
             "make regenerate-constraints",
             "miden::core::sys::vm::parameters",
@@ -709,15 +691,6 @@ fn render_vm_parameters(
         })?;
         writeln!(output, "pub const {name} = {value}").unwrap();
     }
-    output.push_str("\n# Words of the normalized boundary array, two extension values per word.\n");
-    for word in 1..MIDEN_AIR_COUNT * EXT_DEGREE / WORD_SIZE {
-        writeln!(
-            output,
-            "pub const AUX_BOUNDARY_WORD_{word}_PTR = AUX_BUS_BOUNDARY_PTR + {}",
-            word * WORD_SIZE
-        )
-        .unwrap();
-    }
     writeln!(
         output,
         "\n#! Computes gamma = beta^{max_message_width}, using the VM's maximum LogUp message width.\n\
@@ -797,7 +770,6 @@ fn format_sum(parts: &[usize]) -> String {
 fn write_artifacts(artifact: &ComputedArtifacts) -> io::Result<()> {
     write_file(CONSTRAINTS_EVAL_PATH, &artifact.constraints_eval)?;
     write_file(VM_OOD_FRAMES_PATH, &artifact.vm_ood_frames)?;
-    write_file(VM_AUX_TRACE_PATH, &artifact.vm_aux_trace)?;
     write_file(VM_DEEP_QUERIES_PATH, &artifact.vm_deep_queries)?;
     write_file(VM_PARAMETERS_PATH, &artifact.vm_parameters)?;
     write_file(FRI_PARAMETERS_PATH, &artifact.fri_parameters)?;
@@ -808,7 +780,7 @@ fn write_artifacts(artifact: &ComputedArtifacts) -> io::Result<()> {
         artifact.num_inputs, artifact.num_eval_gates, artifact.stream_blocks
     );
     println!(
-        "wrote VM recursive-verifier parameters, LogUp stage, DEEP queries, OOD frames and shared FRI verifier"
+        "wrote VM recursive-verifier parameters, DEEP queries, OOD frames and shared FRI verifier"
     );
     Ok(())
 }
@@ -821,17 +793,18 @@ fn render_constraints_eval_file(
     circuit: &RecursiveAceCircuit,
     quotient_inputs: QuotientRecompositionInputs<Felt>,
     geometry: &VmGeometry,
-    max_cycle_len_log: u32,
+    relation: &RelationGeometry,
 ) -> io::Result<String> {
     render_masm_constraints_eval(&MasmConstraintsEvalConfig {
+        first_row_balance: relation.first_row_balance,
         generated_by: "cargo run -p miden-core-lib --features constraints-tools --bin \
                            regenerate-constraints -- --write",
         layout_module: "miden::core::sys::vm::parameters",
         num_inputs: circuit.num_inputs,
         num_eval_gates: circuit.num_eval_gates,
         stream_len: circuit.stream_len,
-        max_cycle_len_log,
-        num_airs: MIDEN_AIR_COUNT,
+        max_cycle_len_log: max_periodic_cycle_len_log(relation)?,
+        num_airs: relation.airs.len(),
         // The VM's canonical READ layout reserves one fold-coefficient slot per AIR, so its
         // evaluator stages them from the proof-order maps; that block is what makes the circuit
         // order-invariant.
@@ -933,7 +906,6 @@ pub fn vm_geometry_matches_air() -> Result<(), String> {
 
 fn vm_geometry_matches_artifact(artifact: &ComputedArtifacts) -> Result<(), String> {
     for (path, expected) in [
-        (VM_AUX_TRACE_PATH, artifact.vm_aux_trace.as_str()),
         (VM_DEEP_QUERIES_PATH, artifact.vm_deep_queries.as_str()),
         (VM_OOD_FRAMES_PATH, artifact.vm_ood_frames.as_str()),
         (VM_PARAMETERS_PATH, artifact.vm_parameters.as_str()),
@@ -1144,7 +1116,6 @@ struct ComputedArtifacts {
     relation_digest: [Felt; 4],
     constraints_eval: String,
     vm_ood_frames: String,
-    vm_aux_trace: String,
     vm_deep_queries: String,
     vm_parameters: String,
     /// Shared FRI constants derived from the matching native VM and PVM presets.

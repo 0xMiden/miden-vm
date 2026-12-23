@@ -293,8 +293,12 @@ impl ConstraintCounts {
     }
 }
 
-/// Boxed error returned by [`MultiAir::eval_external`].
+/// Error evaluating a statement-level constraint.
 pub type ReductionError = Box<dyn core::error::Error + Send + Sync>;
+
+/// Public contribution to the sum of first auxiliary cells, evaluated from the
+/// lookup challenges and the statement's auxiliary inputs.
+pub type FirstRowCorrection<F, EF> = fn(&[EF], &[F]) -> Result<EF, ReductionError>;
 
 // ============================================================================
 // MultiAir trait
@@ -331,17 +335,23 @@ where
     /// The AIRs in instance order — the single source of that ordering.
     fn airs(&self) -> &[Self::Air];
 
-    /// Upper bound on the extra statement inputs accepted by
-    /// [`Self::eval_external`].
-    ///
-    /// These inputs are public/verifier-visible, but are separate from each AIR's
-    /// `air_inputs` and are unrelated to aux trace columns. They are
-    /// available only to the statement-level cross-AIR assertions. Validated by
-    /// [`Statement::new`](crate::air::Statement::new) before any cryptographic work.
-    /// Default `0`; implementations that consume `aux_inputs` must override so
-    /// the budget matches the schema their `eval_external` decodes.
+    /// Upper bound on the public statement inputs shared by the AIRs, separate from
+    /// each AIR's public inputs. [`Statement::new`](crate::air::Statement::new) checks
+    /// this bound before either statement-level constraint is evaluated.
     fn max_aux_inputs(&self) -> usize {
         0
+    }
+
+    /// Declare a joint constraint on auxiliary column zero of every AIR.
+    ///
+    /// Each AIR contributes its first cell once, irrespective of its height. The sum of
+    /// those cells and the public correction must vanish.
+    /// [`Statement::new`](crate::air::Statement::new) records the correction function before
+    /// the prover and verifier draw challenges. The relation must bind this choice and the
+    /// correction rule in its protocol identity. If the correction consumes shared inputs,
+    /// override [`Self::max_aux_inputs`] and [`Self::eval_external`] as well.
+    fn first_row_balance(&self) -> Option<FirstRowCorrection<F, EF>> {
+        None
     }
 
     /// Evaluate statement-level cross-AIR assertions.
@@ -397,8 +407,8 @@ where
     /// # Soundness gap (TODO)
     ///
     /// The default binds inputs but does NOT canonically bind the `MultiAir`
-    /// itself — neither its AIR collection nor `eval_external` logic — into
-    /// Fiat-Shamir. Until the symbolic-graph binding lands (tracked in
+    /// itself, including its AIRs, external assertions and first-row balance,
+    /// into Fiat-Shamir. Until the symbolic-graph binding lands (tracked in
     /// <https://github.com/0xMiden/crypto/issues/970>), callers MUST observe the
     /// `MultiAir`'s AIR configurations into the challenger before calling the
     /// prover or verifier.

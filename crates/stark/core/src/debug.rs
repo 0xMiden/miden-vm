@@ -130,6 +130,15 @@ pub fn check_constraints<F, EF, MA, Ch>(
         aux_values_per_air.push(aux_values);
     }
 
+    // On the native traces the joint numerator at X = 1 is a direct row sum.
+    if let Some(correction) = statement
+        .first_row_correction(&challenges)
+        .expect("first-row correction failed during check_constraints")
+    {
+        let balance = aux_traces.iter().fold(correction, |sum, trace| sum + trace.values[0]);
+        assert_eq!(balance, EF::ZERO, "joint first-row balance is non-zero");
+    }
+
     // Mirror the verifier's external-assertion check: the cross-AIR
     // interactions must hold for these aux values and public inputs. Each
     // assertion is a concrete value, so a zero-check is exact.
