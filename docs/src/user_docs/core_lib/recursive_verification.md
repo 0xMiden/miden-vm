@@ -20,6 +20,8 @@ and `D` is its deferred root. Each occupies one word.
 
 Both verifiers consume Eidos proof data from the advice stack. The VM verifier accepts
 blinded proofs only when `D = TRUE_DIGEST`. The PVM verifier accepts ordinary proofs only.
+Both accept log blowups `b` from 3 through 6 (blowup factors 8 through 64). The maximum
+trace height is `2^(32 - b)` rows, with a further limit of `2^28` rows for blinded VM proofs.
 
 `D = TRUE_DIGEST` (`[0, 0, 0, 0]`) means the execution left no deferred work,
 so no PVM proof is needed.
@@ -59,11 +61,11 @@ openings in the blinded query rates and the higher degree of the out-of-domain i
 Check the returned bit count against your required minimum security target for each proof.
 The proven estimator selects the stronger complete
 unique- or list-decoding bound, rounded conservatively to whole bits. It retains the hash and
-Fiat-Shamir assumptions, including Eidos pseudorandomness. Because the descriptor omits the
-quotient-chunk count, the MASM estimate conservatively uses the verifier's maximum of eight
-chunks and constraint degree nine. Its arithmetic bounds can also make it slightly lower than
-the native proven estimate. Estimation is optional and does not change either verifier's
-root. Hosts can identify the proven estimator with
+Fiat-Shamir assumptions, including Eidos pseudorandomness. For its out-of-domain bound, the
+proven estimator allows up to eight quotient chunks and constraint degree nine at every
+supported blowup. These bounds cover both relations and, together with conservative rounding,
+can give a lower level than the native proven estimate. Estimation is optional. Each estimator
+has its own root, which lets hosts identify the proven estimator with
 `miden_core_lib::proven_security_estimator_root()`.
 Remember that the weakest proof limits the security of the whole.
 

@@ -7,7 +7,9 @@ pub use miden_air_definitions::precompiles::ace::PvmRecursiveAceCircuit;
 use miden_core::{Felt, Word};
 pub use miden_stark::security::{AirShape, LookupShape};
 
-/// Pinned relation identity and setup commitments for the supported proof configurations.
+/// Pinned identity and preprocessed commitments for the native precompile proof configurations.
+///
+/// For Eidos proofs at other blowups, see [`eidos_preprocessed_commitment`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RelationPins {
     /// `Eidos(PROTOCOL_ID || ace_circuit_digest)`, binding the relation's circuit into the
@@ -15,13 +17,11 @@ pub struct RelationPins {
     pub relation_digest: [u64; 4],
     /// Eidos digest of the relation's order-invariant ACE instruction stream.
     pub ace_circuit_digest: [u64; 4],
-    /// Commitment to the relation's preprocessed (setup) trace tree under the Eidos config. A
-    /// trusted verifier input, not proof data: an in-VM verifier cannot rebuild the bundle, so it
-    /// observes this pinned value into the transcript.
+    /// Preprocessed commitment to the `BytePairLut` table at the native Eidos preset.
     pub preprocessed_commitment: [u64; 4],
-    /// Setup commitment for native proofs using Blake3.
+    /// Preprocessed commitment for native proofs using Blake3.
     pub blake3_preprocessed_commitment: [u8; 32],
-    /// Setup commitment for native proofs using Keccak.
+    /// Preprocessed commitment for native proofs using Keccak.
     pub keccak_preprocessed_commitment: [u64; 4],
 }
 
@@ -64,18 +64,46 @@ pub const PVM_RELATION_DIGEST: [u64; 4] = PINS.relation_digest;
 /// ACE circuit digest of the precompile relation.
 pub const PVM_ACE_CIRCUIT_DIGEST: [u64; 4] = PINS.ace_circuit_digest;
 
-/// Setup commitment of the precompile relation under the Eidos config.
+/// Preprocessed commitment for native precompile proofs using Eidos.
 pub const PVM_PREPROCESSED_COMMITMENT: [u64; 4] = PINS.preprocessed_commitment;
 
-/// Setup commitment for native precompile proofs using Blake3.
+/// Preprocessed commitment for native precompile proofs using Blake3.
 pub const PVM_BLAKE3_PREPROCESSED_COMMITMENT: [u8; 32] = PINS.blake3_preprocessed_commitment;
 
-/// Setup commitment for native precompile proofs using Keccak.
+/// Preprocessed commitment for native precompile proofs using Keccak.
 pub const PVM_KECCAK_PREPROCESSED_COMMITMENT: [u64; 4] = PINS.keccak_preprocessed_commitment;
 
 /// Pinned identity of the precompile relation.
 pub fn pins() -> &'static RelationPins {
     &PINS
+}
+
+/// Returns the Eidos preprocessed commitment at `log_blowup`, or `None` if no commitment is pinned.
+///
+/// At the native preset's log blowup, this is [`PVM_PREPROCESSED_COMMITMENT`].
+pub const fn eidos_preprocessed_commitment(log_blowup: u8) -> Option<[u64; 4]> {
+    match log_blowup {
+        super::policy::LOG_BLOWUP => Some(PVM_PREPROCESSED_COMMITMENT),
+        4 => Some([
+            6996842398023604449,
+            3401346607419917221,
+            1128004831333890330,
+            5760773401096804541,
+        ]),
+        5 => Some([
+            4084399661674622862,
+            784734303695419545,
+            3568696037564673938,
+            6246578179339031967,
+        ]),
+        6 => Some([
+            4161201693518767835,
+            5056958084067190998,
+            1588163960628185276,
+            4120447645970032748,
+        ]),
+        _ => None,
+    }
 }
 
 /// Geometry of the precompile relation, compiled from the chiplet AIRs.

@@ -98,8 +98,7 @@ pub const ACE_CIRCUIT_DIGEST: [Felt; 4] = [
     Felt::new_unchecked(1248343258323250262),
 ];
 
-// Fixed And8 commitments for the three VM proof configurations, each built from the canonical VM
-// setup under its configuration and [`RELATION_DIGEST`].
+// Preprocessed commitments to the And8 table at the native VM preset.
 pub const BLAKE3_PREPROCESSED_COMMITMENT: [u8; 32] = [
     237, 165, 181, 150, 170, 183, 11, 117, 116, 34, 106, 27, 89, 68, 113, 212, 124, 97, 90, 201,
     199, 30, 220, 145, 185, 5, 104, 155, 67, 55, 138, 126,
@@ -116,6 +115,34 @@ pub const KECCAK_PREPROCESSED_COMMITMENT: [u64; 4] = [
     1662605580119539545,
     8308041584975270064,
 ];
+
+/// Returns the Eidos preprocessed commitment at `log_blowup`, or `None` if no commitment is pinned.
+///
+/// At the native preset's log blowup, this is [`EIDOS_PREPROCESSED_COMMITMENT`].
+pub const fn eidos_preprocessed_commitment(log_blowup: u8) -> Option<[u64; 4]> {
+    match log_blowup {
+        LOG_BLOWUP => Some(EIDOS_PREPROCESSED_COMMITMENT),
+        4 => Some([
+            6996842398023604449,
+            3401346607419917221,
+            1128004831333890330,
+            5760773401096804541,
+        ]),
+        5 => Some([
+            4084399661674622862,
+            784734303695419545,
+            3568696037564673938,
+            6246578179339031967,
+        ]),
+        6 => Some([
+            4161201693518767835,
+            5056958084067190998,
+            1588163960628185276,
+            4120447645970032748,
+        ]),
+        _ => None,
+    }
+}
 
 #[cfg(test)]
 mod tests {

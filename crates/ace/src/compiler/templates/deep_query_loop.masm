@@ -2,9 +2,9 @@
     while.true
         exec.load_{{blinded}}query_row
         # => [scratch(4), row_evaluations(4), index, query_ptr, query_end_ptr,
-        #     fixed_terms(4), queries_start, ...]
+        #     fixed_terms(4), queries_start, mask, depth, ...]
 
         exec.deep_queries::compute_{{blinded}}deep_query
         # => [has_more_queries, scratch(4), query_ptr+4, query_end_ptr,
-        #     fixed_terms(4), queries_start, ...]
+        #     fixed_terms(4), queries_start, mask, depth, ...]
     end

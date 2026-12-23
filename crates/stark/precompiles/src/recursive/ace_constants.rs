@@ -27,9 +27,7 @@ pub(crate) const PVM_PROTOCOL_ID: u64 = miden_air::precompiles::policy::PROTOCOL
 
 pub use miden_air::precompiles::protocol::PVM_RELATION_DIGEST;
 #[cfg(any(test, feature = "constants-tools"))]
-pub use miden_air::precompiles::protocol::{
-    PVM_ACE_CIRCUIT_DIGEST, PVM_CIRCUIT_SHAPE, PVM_PREPROCESSED_COMMITMENT,
-};
+pub use miden_air::precompiles::protocol::{PVM_ACE_CIRCUIT_DIGEST, PVM_CIRCUIT_SHAPE};
 
 /// Computes the relation digest binding an ACE circuit commitment into the Fiat-Shamir transcript.
 #[cfg(any(test, feature = "constants-tools"))]

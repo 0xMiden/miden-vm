@@ -36,7 +36,10 @@ pub use self::{
     circuit::{AceCircuit, emit_circuit},
     dag::{AceDag, DagBuilder, DagSnapshot, NodeId, NodeKind},
     deep_queries::render_masm_deep_queries,
-    masm::{MasmConstraintsEvalConfig, render_masm_constraints_eval},
+    masm::{
+        MasmBlowupConstantsTable, MasmConstraintsEvalConfig, render_masm_blowup_constants,
+        render_masm_constraints_eval,
+    },
     masm_memory::{MasmMemoryExtents, MasmMemoryLayout},
     ood_scatter::OodScatterPlan,
     order_maps::render_proof_order_maps,
