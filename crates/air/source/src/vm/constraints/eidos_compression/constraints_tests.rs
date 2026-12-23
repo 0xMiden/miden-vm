@@ -34,7 +34,6 @@ struct ConstraintEvalBuilder {
     main: RowMajorMatrix<Felt>,
     aux: RowMajorMatrix<QuadFelt>,
     randomness: Vec<QuadFelt>,
-    permutation_values: Vec<QuadFelt>,
     periodic_values: Vec<Felt>,
     evaluations: Vec<Felt>,
     extension_evaluations: Vec<QuadFelt>,
@@ -189,19 +188,15 @@ fn inactive_footer_aux_pins_close_zero_denominator_rows() {
     LookupAir::eval(&air, &mut lookup_builder);
     lookup_builder.finish();
 
-    // Column zero emits its anchor and recurrence; every later column emits one constraint.
-    assert_eq!(builder.extension_evaluations.len(), NUM_LOGUP_COLS + 1);
-    assert_eq!(builder.extension_evaluations[FOOTER_INPUT_COLUMN + 1], QuadFelt::ZERO);
-    assert_eq!(builder.extension_evaluations[FOOTER_OUTPUT_COLUMN + 1], QuadFelt::ZERO);
+    assert!(!builder.extension_evaluations.is_empty());
+    assert!(builder.extension_evaluations.iter().all(|&value| value == QuadFelt::ZERO));
+    builder.extension_evaluations.clear();
 
     let selectors = EidosCompressionSelectors::<Felt>::new(builder.periodic_values(), 0);
     enforce_inactive_footer_input_aux(&mut builder, &selectors);
     enforce_inactive_footer_output_aux(&mut builder, &row, &selectors);
 
-    assert_eq!(
-        &builder.extension_evaluations[NUM_LOGUP_COLS + 1..],
-        &[QuadFelt::ONE, QuadFelt::ONE]
-    );
+    assert_eq!(builder.extension_evaluations, [QuadFelt::ONE, QuadFelt::ONE]);
 }
 
 impl ConstraintEvalBuilder {
@@ -220,7 +215,6 @@ impl ConstraintEvalBuilder {
             main: RowMajorMatrix::new(main, NUM_COLS),
             aux: RowMajorMatrix::new(vec![QuadFelt::ZERO; 2 * AUX_COLS], AUX_COLS),
             randomness: vec![QuadFelt::ZERO; 2],
-            permutation_values: vec![QuadFelt::ZERO],
             periodic_values,
             evaluations: Vec::new(),
             extension_evaluations: Vec::new(),
@@ -313,7 +307,7 @@ impl PermutationAirBuilder for ConstraintEvalBuilder {
     }
 
     fn permutation_values(&self) -> &[Self::PermutationVar] {
-        &self.permutation_values
+        &[]
     }
 }
 

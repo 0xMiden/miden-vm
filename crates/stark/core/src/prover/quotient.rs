@@ -19,7 +19,7 @@ use p3_maybe_rayon::prelude::*;
 use super::{
     ProofShape, ProverError,
     blinding::{Blinding, salt_matrix},
-    commit::{Committed, TraceCommitment},
+    commit::{Committed, TraceCoefficients, TraceCommitment},
     constraints::{ConstraintEvaluator, Rows},
     lde::coefficient_lde,
 };
@@ -31,8 +31,9 @@ use crate::{
     preprocessed::Preprocessed,
 };
 
-/// Compute Σ beta^(a-1-j) Q_j(X^(L/m_j)) in commitment order. Working in
-/// coefficients makes the lift a strided addition even when native degrees differ.
+/// Fold the optional joint first-row quotient followed by each local quotient in
+/// commitment order. Coefficient form makes each lift a strided addition even when
+/// native degrees differ.
 /// The native and sparse evaluations of each AIR share its constraint layout and
 /// decomposed powers of `alpha`. Each grid needs its own selectors and vanishing inverses.
 #[allow(clippy::too_many_arguments)]
@@ -45,6 +46,7 @@ pub(super) fn compute<F, EF, MA, SC>(
     preprocessed: Option<&Preprocessed<F, SC::Lmcs>>,
     challenges: &[EF],
     aux_values: &[Vec<EF>],
+    balance: Option<FirstRow<EF>>,
     alpha: EF,
     beta: EF,
 ) -> Result<Vec<EF>, ProverError>
@@ -59,7 +61,13 @@ where
     let grid = shape.reconstruction.size();
     let overflow = shape.degree_bound - grid;
     let padded = if overflow == 0 { 0 } else { overflow.next_power_of_two() };
-    let mut aggregate = EF::zero_vec(grid + padded);
+    let mut aggregate = match balance {
+        Some(sum) => sum.into_quotient(beta.exp_u64(shape.airs.len() as u64))?,
+        None => Vec::new(),
+    };
+    if aggregate.len() < grid + padded {
+        aggregate.resize(grid + padded, EF::ZERO);
+    }
     for position in shape.commitment_order.positions(statement.preprocessed_order()) {
         let j = position.private;
         let air = &statement.airs()[position.air];
@@ -169,6 +177,46 @@ where
     }
     aggregate.truncate(shape.degree_bound);
     Ok(aggregate)
+}
+
+/// Numerator of the joint first-row constraint in the common variable.
+pub(super) struct FirstRow<EF> {
+    coefficients: Vec<EF>,
+}
+
+impl<EF: p3_field::Field> FirstRow<EF> {
+    pub(super) fn new(correction: EF, height: usize, blinded: bool) -> Self {
+        // A trace mask has at most one additional block of coefficients.
+        let mut coefficients = EF::zero_vec(if blinded { 2 * height } else { height });
+        coefficients[0] = correction;
+        Self { coefficients }
+    }
+
+    /// Each AIR contributes the first extension-field column of its auxiliary trace.
+    pub(super) fn add_trace<F: TwoAdicField>(&mut self, trace: TraceCoefficients<'_, F>)
+    where
+        EF: ExtensionField<F>,
+    {
+        for (k, row) in trace.lifted_rows() {
+            self.coefficients[k] += EF::from_basis_coefficients_slice(&row[..EF::DIMENSION])
+                .expect("first auxiliary column");
+        }
+    }
+
+    /// Divide once by X - 1. Only the sum must vanish at 1, and its remainder
+    /// must be checked independently of the folding weight.
+    fn into_quotient(mut self, weight: EF) -> Result<Vec<EF>, ProverError> {
+        let mut remainder = EF::ZERO;
+        for c in self.coefficients.iter_mut().rev() {
+            let next = remainder + *c;
+            *c = remainder * weight;
+            remainder = next;
+        }
+        if !remainder.is_zero() {
+            return Err(ProverError::FirstRowBalanceFailed);
+        }
+        Ok(self.coefficients)
+    }
 }
 
 /// The native interpolant is R = Q mod (X^N - G), G = g^N. At the k extra
@@ -366,6 +414,27 @@ mod tests {
 
     fn evaluate(coeffs: &[QuadFelt], z: QuadFelt) -> QuadFelt {
         coeffs.iter().rev().fold(QuadFelt::ZERO, |acc, &c| acc * z + c)
+    }
+
+    #[test]
+    fn first_row_quotient_binds_the_combined_constant() {
+        let mut numerator = polynomial(11);
+        let at_one = evaluate(&numerator, QuadFelt::ONE);
+        numerator[0] -= at_one;
+        let z = QuadFelt::new([Felt::from_u32(13), Felt::ONE]);
+        let weight = QuadFelt::from_u32(5);
+        let expected = weight * evaluate(&numerator, z);
+        let quotient = super::FirstRow { coefficients: numerator.clone() }
+            .into_quotient(weight)
+            .unwrap();
+        assert_eq!(evaluate(&quotient, z) * (z - QuadFelt::ONE), expected);
+
+        // A nonzero remainder must be rejected before weighting, even at zero weight.
+        numerator[0] += QuadFelt::ONE;
+        assert!(matches!(
+            super::FirstRow { coefficients: numerator }.into_quotient(QuadFelt::ZERO),
+            Err(super::ProverError::FirstRowBalanceFailed)
+        ));
     }
 
     #[test]

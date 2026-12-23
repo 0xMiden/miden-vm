@@ -206,7 +206,7 @@ pub enum VerifierError {
 /// 3. Receive commitments and sample challenges in the same order as the prover.
 /// 4. Evaluate each AIR in commitment order and accumulate its folded constraints with β.
 /// 5. Evaluate [`Statement::eval_external`] with auxiliary values in instance order.
-/// 6. Check the quotient identity `acc == Q(z) * Z_{H_max}(z)`.
+/// 6. Include the optional first-row balance and check `acc == Q(z) * Z_{H_max}(z)`.
 ///
 /// At common height `L`, a private polynomial of encoded height `m` opens at
 /// `z^(L/m)`. Selectors and fixed columns use the original height `n` and
@@ -288,6 +288,8 @@ where
     // and public inputs, and `position.setup` indexes the fixed preprocessed tree.
     debug_assert_eq!(opened[main_g].len(), statement.airs().len());
     debug_assert_eq!(opened[aux_g].len(), statement.airs().len());
+    let mut balance =
+        statement.first_row_correction(&randomness).map_err(VerifierError::Reduction)?;
     let mut accumulated = EF::ZERO;
     // Borrow each auxiliary group in instance order for the external assertions.
     let mut aux_views: Vec<&[EF]> = alloc::vec![&[]; all_aux_values.len()];
@@ -308,6 +310,9 @@ where
             .expect("aux row width should match: PCS verify_aligned validates this upstream");
         let aux_next = row_to_packed_ext::<F, EF>(&aux_mat.row_slice(1).expect("aux row 1"))
             .expect("aux row width should match: PCS verify_aligned validates this upstream");
+        if let Some(sum) = balance.as_mut() {
+            *sum += aux_local[0];
+        }
         let aux_window = RowWindow::from_two_rows(&aux_local, &aux_next);
 
         // Project to the original rows for selectors at yⱼ = z^(L/nⱼ).
@@ -383,6 +388,9 @@ where
 
     // The common row domain has lift ratio one.
     let vanishing = row_domain.trace_subgroup().vanishing_at(z);
+    if let Some(sum) = balance {
+        accumulated += beta.exp_u64(shape.airs.len() as u64) * sum * (vanishing / (z - F::ONE));
+    }
     if accumulated != quotient_z * vanishing {
         return Err(VerifierError::ConstraintMismatch);
     }

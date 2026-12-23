@@ -153,10 +153,10 @@ const RELATION_REGIONS: &[(&str, &str, i64, RegionExtent)] = &[
     ("vm/layout.masm", "BOUNDARY_INPUTS_PTR", 0, Fixed(8)),
     ("vm/layout.masm", "KERNEL_WITNESS_PTR", 0, Fixed(1020)),
     ("vm/parameters.masm", "PUBLIC_INPUTS_PTR", 0, Fixed(VM_PUBLIC_INPUT_FELTS)),
-    ("vm/parameters.masm", "AUX_BUS_BOUNDARY_PTR", 0, Fixed(8)),
-    // 10 shared STARK slots + 3 selectors per AIR + 4 fold coefficients + 2 padding slots,
-    // each occupying two base felts: (10 + 3 * 4 + 4 + 2) * 2 = 56.
-    ("vm/parameters.masm", "AUXILIARY_ACE_INPUTS_PTR", 0, Fixed(56)),
+    // The public LogUp correction and the first-row weight each occupy two felts.
+    ("vm/parameters.masm", "AUX_BUS_BOUNDARY_PTR", 0, Fixed(4)),
+    // 10 shared STARK slots, 3 selectors per AIR and 4 fold coefficients, each two felts.
+    ("vm/parameters.masm", "AUXILIARY_ACE_INPUTS_PTR", 0, Fixed(52)),
     (
         "vm/parameters.masm",
         "ACE_CIRCUIT_STREAM_PTR",

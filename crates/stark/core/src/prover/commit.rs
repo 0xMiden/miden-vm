@@ -8,13 +8,14 @@
 
 use alloc::vec::Vec;
 
-use p3_dft::TwoAdicSubgroupDft;
+use p3_dft::{Layout, TwoAdicSubgroupDft};
 use p3_field::{ExtensionField, TwoAdicField};
 use p3_matrix::{
     Dimensions, Matrix,
     bitrev::{BitReversedMatrixView, BitReversibleMatrix},
     dense::{RowMajorMatrix, RowMajorMatrixView},
 };
+use p3_util::{log2_strict_usize, reverse_bits_len};
 use tracing::trace_span;
 
 use super::{
@@ -125,6 +126,37 @@ pub(super) struct TraceCommitment<F: TwoAdicField, L: Lmcs<F = F>> {
     pub tails: Vec<Vec<F>>,
 }
 
+/// Borrow a trace's coefficients before the LDE reuses the transform buffer.
+/// Each row holds one degree across all base-field columns. The mask tail, if present,
+/// follows the transform output in natural degree order.
+pub(super) struct TraceCoefficients<'a, F> {
+    low: RowMajorMatrixView<'a, F>,
+    high: &'a [F],
+    layout: Layout,
+    lift: usize,
+}
+
+impl<'a, F> TraceCoefficients<'a, F> {
+    /// Express degrees in the common variable. Only the low part can be bit-reversed.
+    pub(super) fn lifted_rows(self) -> impl Iterator<Item = (usize, &'a [F])> {
+        let width = self.low.width;
+        let height = self.low.values.len() / width;
+        let log_height = log2_strict_usize(height);
+        self.low
+            .values
+            .chunks_exact(width)
+            .chain(self.high.chunks_exact(width))
+            .enumerate()
+            .map(move |(i, row)| {
+                let k = match self.layout {
+                    Layout::BitReversed if i < height => reverse_bits_len(i, log_height),
+                    _ => i,
+                };
+                (k * self.lift, row)
+            })
+    }
+}
+
 /// Commit multiple trace matrices with lifting: LDE → LMCS tree.
 ///
 /// Traces must be sorted by native height in ascending order. Each trace is lifted to
@@ -152,6 +184,8 @@ pub(super) struct TraceCommitment<F: TwoAdicField, L: Lmcs<F = F>> {
 ///   height `domains[i].domain.trace_height() >> domains[i].log_repeat`.
 /// - `blinding`: Private randomness for masks and leaf salts. Blinded proofs can repeat the input
 ///   before masking.
+/// - `inspect`: Borrows each trace's coefficients, including any mask, once in commitment order.
+///   The view is valid only until the transform resumes.
 ///
 /// # Panics
 /// - If `domains` and `traces` have different lengths
@@ -161,6 +195,7 @@ pub(super) fn commit_traces<F, EF, SC>(
     domains: &[AirDomain<F>],
     mut traces: Vec<RowMajorMatrix<F>>,
     mut blinding: Option<&mut Blinding<'_, F>>,
+    mut inspect: impl FnMut(TraceCoefficients<'_, F>),
 ) -> Result<TraceCommitment<F, SC::Lmcs>, ProverError>
 where
     F: TwoAdicField,
@@ -168,7 +203,12 @@ where
     SC: StarkConfig<F, EF>,
 {
     assert_eq!(domains.len(), traces.len());
-    let height = domains.last().expect("at least one trace required").domain.lde_height();
+    let largest = domains.last().expect("at least one trace required").domain;
+    let height = largest.lde_height();
+    let mut visit = |low: RowMajorMatrixView<'_, F>, high: &[F], layout| {
+        let lift = largest.trace_height() / low.height();
+        inspect(TraceCoefficients { low, high, layout, lift });
+    };
     let mut scratch = Vec::new();
     let mut tails = Vec::new();
 
@@ -209,9 +249,11 @@ where
             }
             scratch
                 .push(air.needs_scratch().then(|| scratch_evals(&low, &high, domain, air.samples)));
+            visit(low.as_view(), &high, Layout::Natural);
             ldes.push(coefficient_lde(low, &high, domain));
             tails.push(high);
         } else {
+            visit(low.as_view(), &[], Layout::Natural);
             ldes.push(coefficient_lde(low, &[], domain));
         }
     }
@@ -221,7 +263,9 @@ where
         config.lmcs().build_aligned_tree_with_blocks(ldes, dimensions, |consumer| {
             let domain = domains[idx].domain;
             let Some(consumer) = consumer else {
-                return coefficient_lde(config.dft().idft_batch(trace), &[], domain);
+                let low = config.dft().idft_batch(trace);
+                visit(low.as_view(), &[], Layout::Natural);
+                return coefficient_lde(low, &[], domain);
             };
             config
                 .dft()
@@ -229,7 +273,7 @@ where
                     trace,
                     domain.log_blowup().into(),
                     domain.lde_shift(),
-                    |_, _| {},
+                    |low, order| visit(low.as_view(), &[], order),
                     consumer,
                 )
                 .bit_reverse_rows()
@@ -261,6 +305,29 @@ mod tests {
 
     use super::*;
     use crate::testing::configs::goldilocks_poseidon2::Felt;
+
+    #[test]
+    fn lifted_degrees_respect_the_transform_layout_and_natural_mask_tail() {
+        let low = RowMajorMatrix::new((0u64..8).map(Felt::from_u64).collect(), 2);
+        let high = [8, 9, 10, 11].map(Felt::from_u64);
+        for (layout, degrees) in [
+            (Layout::Natural, [0, 2, 4, 6, 8, 10]),
+            (Layout::BitReversed, [0, 4, 2, 6, 8, 10]),
+        ] {
+            let trace = TraceCoefficients {
+                low: low.as_view(),
+                high: &high,
+                layout,
+                lift: 2,
+            };
+            let rows = trace.lifted_rows().collect::<Vec<_>>();
+            assert_eq!(rows.len(), degrees.len());
+            for (i, (degree, row)) in rows.into_iter().enumerate() {
+                assert_eq!(degree, degrees[i]);
+                assert_eq!(row, [2 * i, 2 * i + 1].map(Felt::from_usize));
+            }
+        }
+    }
 
     #[test]
     fn split_rows_truncates_correctly() {

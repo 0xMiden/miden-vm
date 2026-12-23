@@ -18,7 +18,8 @@ mod util;
 
 pub use builder::LiftedAirBuilder;
 pub use contracts::{
-    ConstraintCounts, ConstraintDegrees, EvalInputs, LiftedAir, MultiAir, ReductionError,
+    ConstraintCounts, ConstraintDegrees, EvalInputs, FirstRowCorrection, LiftedAir, MultiAir,
+    ReductionError,
 };
 pub use encoding::StatementEncoding;
 // Re-export upstream p3-air types so downstream crates never need to depend on p3-air

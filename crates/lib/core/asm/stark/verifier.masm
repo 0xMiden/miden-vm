@@ -92,10 +92,6 @@ pub proc verify(hooks: types::VerifierHooks) -> types::StackProofParameters
     #       II) Observe auxiliary trace
     #==============================================================================================
 
-    # The AIR-specific implementation handles: drawing aux randomness, reseeding with the
-    # aux trace commitment, absorbing aux trace boundary values into the transcript, and
-    # asserting any AIR-specific boundary identities over the absorbed values.
-    # For AIRs without an auxiliary trace, the implementation is a no-op.
     exec.utils::observe_aux_trace
     # => [...]
 

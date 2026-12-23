@@ -102,25 +102,9 @@ $$
 \frac{m}{d_{\mathrm{range}}(v)}.
 $$
 
-These interactions do not use a dedicated $b_{\mathrm{range}}$ accumulator. They are packed with
-other lookup interactions in the Core and Chiplets AIRs. For AIR $i$, let $\sigma_i$ be the sum of
-all its lookup contributions and $n_i$ its trace length. The AIR commits the normalized sum
-
-$$
-\sigma'_i = \frac{\sigma_i}{n_i}.
-$$
-
-The verifier enforces the cross-AIR identity
-
-$$
-\sum_i n_i \sigma'_i + c_{\mathrm{boundary}} = 0,
-$$
-
-where $c_{\mathrm{boundary}}$ contains the explicit boundary messages required by other buses. The
-`RangeCheck` bus has no boundary messages, so its table responses must cancel its requests.
-Internally, the first lookup accumulator is anchored at zero and follows a normalized cyclic
-recurrence, including the last-to-first edge; there is no separate requirement that a terminal
-$b_{\mathrm{range}}$ value be zero.
+Each participating AIR packs range checks with its other lookup interactions in the same
+[LogUp accumulator](./lookups/logup.md#native-vm-execution-proof). The `RangeCheck` bus has
+no boundary messages, so the table responses must cancel the requests across all four AIRs.
 
 ## Cost and topology
 

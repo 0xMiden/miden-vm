@@ -118,7 +118,8 @@ The steps below describe the ordinary path and the shared round order.
    SIMD-packed arithmetic and divide by its trace vanishing polynomial.
    Produces Q_j per trace.
 6. **Accumulate quotients** — Interpolate each quotient on its native grid and add
-   its weighted coefficients at the lifted indices.
+   its weighted coefficients at the lifted indices. If the statement checks a joint
+   first-row balance, fold its quotient with the next power of `beta`.
 7. **Commit quotient** — Compute the residues of Q on the D reconstruction cosets,
    evaluate the resulting chunks on the LDE domain and commit via LMCS.
 8. **Sample OOD point z** — Grind, then rejection-sample a nonzero point outside H
@@ -138,7 +139,8 @@ The steps below describe the ordinary path and the shared round order.
 4. **Verify PCS openings** — At `[z, z_next]` where `z_next = z * omega_H`.
 5. **Evaluate constraints at OOD** — For each AIR at the lifted OOD point
    `y_j = z^{r_j}`: compute selectors, evaluate periodic polynomials,
-   fold constraints with alpha, accumulate with beta.
+   fold constraints with alpha, accumulate with beta. For a joint first-row balance,
+   also use the local auxiliary openings and the public correction at this point.
 6. **Evaluate external assertions** — Call `Statement::eval_external`
    once over the global view (challenges, aux values, log heights); each
    returned EF value must equal zero.
@@ -196,11 +198,20 @@ the same weight `alpha^(k - i)` to each constraint `C_i`.
 
 For AIR `j` in commitment order, divide the folded numerator by its trace
 vanishing polynomial on the native quotient coset. Interpolating there gives
-the coefficients of `Q_j`. With `k` AIRs, native height `n_j` and batch height
-`N`, the combined polynomial is
+the coefficients of `Q_j`. For `k` AIRs with encoded heights `n_j` and common
+height `N`, the local quotients contribute
 
 ```
-Q(X) = sum_j beta^(k - 1 - j) * Q_j(X^(N/n_j))
+Q_local(X) = sum_j beta^(k - 1 - j) * Q_j(X^(N/n_j))
+```
+
+The aggregate is `Q_local` unless the statement declares a first-row balance.
+In that case, let `c` be its public correction and `A_j` the first auxiliary column
+of AIR `j`. All lifting maps fix 1, so the joint balance makes the numerator of
+the additional term vanish there.
+
+```
+Q(X) = Q_local(X) + beta^k * (c + sum_j A_j(X^(N/n_j))) / (X - 1)
 ```
 
 Coefficient `i` of `Q_j` contributes directly to index `i * (N/n_j)` of the

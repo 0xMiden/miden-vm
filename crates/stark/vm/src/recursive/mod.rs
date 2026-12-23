@@ -12,7 +12,7 @@
 //!   security params (nq, query_pow, deep_pow, folding_pow) -> layout tag ->
 //!   authenticated precompile root -> Miden AIR heights ->
 //!   main commit -> aux commit ->
-//!   aux finals -> quotient commit -> deep alpha -> OOD evals ->
+//!   quotient commit -> deep alpha -> OOD evals ->
 //!   DEEP PoW witness -> FRI rounds -> FRI remainder -> query PoW witness
 //!
 //! [`RecursiveVerifierInputs::for_request`] stores this stream in the advice map under the verifier
@@ -231,9 +231,11 @@ fn build_advice(
     pub_inputs: &PublicInputs,
     claim_commitment: Word,
 ) -> Result<RecursiveVerifierInputs, RecursiveVerifierInputsError> {
-    if stark.all_aux_values.len() != MIDEN_AIR_COUNT {
+    if stark.all_aux_values.len() != MIDEN_AIR_COUNT
+        || stark.all_aux_values.iter().any(|v| !v.is_empty())
+    {
         return Err(RecursiveVerifierInputsError::InvalidProofShape(
-            "unexpected number of aux-final groups",
+            "expected one empty auxiliary report group per VM AIR",
         ));
     }
 
@@ -476,8 +478,8 @@ mod tests {
         assert_eq!(
             digest,
             [
-                244, 126, 99, 111, 21, 32, 161, 160, 245, 179, 60, 106, 73, 65, 50, 239, 64, 181,
-                54, 105, 247, 187, 94, 75, 225, 169, 150, 146, 76, 96, 29, 55
+                70, 150, 44, 73, 14, 146, 31, 102, 57, 126, 252, 161, 177, 101, 143, 112, 108, 131,
+                66, 195, 6, 13, 109, 239, 142, 246, 152, 120, 135, 59, 171, 59
             ],
         );
     }

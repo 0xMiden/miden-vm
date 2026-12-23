@@ -8,7 +8,7 @@ use miden_core::{
 #[cfg(feature = "std")]
 use miden_stark::lookup::debug::{ValidateLayout, ValidateLookupAir};
 use miden_stark::lookup::{
-    Challenges, LookupFractions, LookupMessage, accumulate, accumulate_slow, build_lookup_fractions,
+    Challenges, LookupFractions, LookupMessage, build_logup_aux_trace, build_lookup_fractions,
 };
 
 use super::{
@@ -30,13 +30,14 @@ use super::{
     trace::{TraceMode, generate_felt_trace_block_with_cycle_id},
 };
 use crate::vm::{
+    MidenAir,
     constraints::{
         and8_lookup::eidos::{self as eidos_lookup, BytePairRelation, Rotation},
         lookup::messages::{
             AeadEidosCompressionInputMsg, HasherCompressionLinkMsg, byte_pair_relation_bus,
         },
     },
-    logup::BusId,
+    logup::{BusId, MIDEN_MAX_MESSAGE_WIDTH},
 };
 
 fn test_block() -> [u32; 16] {
@@ -98,8 +99,13 @@ fn felt_matrix_from_rows(rows: &[EidosCompressionRow]) -> RowMajorMatrix<Felt> {
     RowMajorMatrix::new(values, NUM_COLS)
 }
 
+fn raw_challenges() -> [QuadFelt; 2] {
+    [QuadFelt::from_u32(7), QuadFelt::from_u32(11)]
+}
+
 fn lookup_challenges() -> Challenges<QuadFelt> {
-    Challenges::new(QuadFelt::from_u32(7), QuadFelt::from_u32(11), 16, BusId::COUNT)
+    let [alpha, beta] = raw_challenges();
+    Challenges::new(alpha, beta, MIDEN_MAX_MESSAGE_WIDTH, BusId::COUNT)
 }
 
 fn lookup_fractions(trace: &RowMajorMatrix<Felt>) -> LookupFractions<Felt, QuadFelt> {
@@ -112,8 +118,12 @@ fn lookup_fractions(trace: &RowMajorMatrix<Felt>) -> LookupFractions<Felt, QuadF
     )
 }
 
+fn sum_fractions(fractions: &[(Felt, QuadFelt)]) -> QuadFelt {
+    fractions.iter().map(|&(m, d)| d.inverse() * m).sum()
+}
+
 fn lookup_sigma(trace: &RowMajorMatrix<Felt>) -> QuadFelt {
-    accumulate_slow(&lookup_fractions(trace)).1
+    sum_fractions(lookup_fractions(trace).fractions())
 }
 
 fn fractions_at(
@@ -597,31 +607,31 @@ fn aead_output_batch_binds_both_pairs_on_every_footer() {
 }
 
 #[test]
-fn honest_aux_accumulation_matches_reference_and_inactive_columns_are_zero() {
+fn suffix_and_explicit_columns_match_the_emitted_fractions() {
     for (mode, is_aead) in [(TraceMode::Compression, false), (TraceMode::AeadXof { clk: 19 }, true)]
     {
-        let fractions = lookup_fractions(&felt_trace_matrix(mode));
-        let (fast_aux, fast_sum) = accumulate(&fractions);
-        let (slow_aux, slow_sum) = accumulate_slow(&fractions);
-        for (col, slow_column) in slow_aux.iter().enumerate() {
-            for (row, &expected) in slow_column.iter().enumerate() {
-                assert_eq!(fast_aux.values[row * NUM_LOGUP_COLS + col], expected);
-            }
-        }
-        assert_eq!(fast_sum, slow_sum);
+        let main = felt_trace_matrix(mode);
+        let fractions = lookup_fractions(&main);
+        let (aux, reports) =
+            build_logup_aux_trace(&MidenAir::EidosCompression, &main, &raw_challenges());
+        assert!(reports.is_empty());
+        assert_eq!(aux.values.len(), BLOCK_PERIOD * NUM_LOGUP_COLS);
 
-        for row in 0..BLOCK_PERIOD {
+        let mut suffix = QuadFelt::ZERO;
+        for (row, actual) in aux.values.as_chunks::<NUM_LOGUP_COLS>().0.iter().enumerate().rev() {
+            let mut expected: [QuadFelt; NUM_LOGUP_COLS] =
+                core::array::from_fn(|group| sum_fractions(fractions_at(&fractions, row, group)));
+            suffix += expected.iter().copied().sum::<QuadFelt>();
+            // The last narrow group is implicit, so its column stores group zero.
+            expected[NARROW_BATCH_COLUMNS - 1] = expected[0];
+            expected[0] = suffix;
+            assert_eq!(actual, &expected, "row {row}");
+
             if row != BLOCK_PERIOD - 1 {
-                assert_eq!(
-                    fast_aux.values[row * NUM_LOGUP_COLS + FOOTER_INPUT_COLUMN],
-                    QuadFelt::ZERO
-                );
+                assert_eq!(actual[FOOTER_INPUT_COLUMN], QuadFelt::ZERO);
             }
-            if !(is_aead && row >= FOOTER_START) {
-                assert_eq!(
-                    fast_aux.values[row * NUM_LOGUP_COLS + FOOTER_OUTPUT_COLUMN],
-                    QuadFelt::ZERO
-                );
+            if !is_aead || row < FOOTER_START {
+                assert_eq!(actual[FOOTER_OUTPUT_COLUMN], QuadFelt::ZERO);
             }
         }
     }

@@ -1,7 +1,4 @@
-use alloc::{
-    format,
-    string::{String, ToString},
-};
+use alloc::{format, string::String};
 use core::borrow::BorrowMut;
 
 use miden_air_definitions::vm::{
@@ -15,8 +12,9 @@ use miden_core::{
     proof::{ExecutionProof, HashFunction, PrecompileStatus, VmProof},
     utils::{Matrix, RowMajorMatrix},
 };
+use miden_stark::ProverError;
 use miden_verifier::{VerificationError, VerificationOutcome, Verifier};
-use miden_vm_stark::prover::prove;
+use miden_vm_stark::prover::{ProvingError, prove};
 
 pub(crate) fn materialize_vm_trace(witness: miden_processor::ExecutionWitness) -> VmTrace {
     let (vm, precompile) = witness.into_parts();
@@ -106,8 +104,8 @@ impl ReproTrace {
         self.verify(proof, outputs)
     }
 
-    /// Proves and verifies caller-supplied AIR matrices while permitting lookup construction to
-    /// reject an unbalanced adversarial trace. Other proving failures remain test failures.
+    /// Runs the prover and verifier on the supplied AIR matrices. The joint first-row check may
+    /// reject an unbalanced trace. Any other prover error fails the test.
     pub(crate) fn prove_and_verify_parts_allowing_lookup_rejection(
         &self,
         core: RowMajorMatrix<Felt>,
@@ -118,21 +116,17 @@ impl ReproTrace {
     ) -> Result<VerificationOutcome, String> {
         let proof = match self.prove(core, chiplets, eidos_compression, and8, outputs) {
             Ok(proof) => proof,
-            Err(error) => {
-                assert!(
-                    error.contains("external assertion 0 is non-zero"),
-                    "unexpected prover failure: {error}"
-                );
+            Err(error @ ProvingError::Prover(ProverError::FirstRowBalanceFailed)) => {
                 return Err(format!("prover rejected an unbalanced lookup: {error}"));
             },
+            Err(error) => panic!("unexpected prover failure: {error}"),
         };
 
         self.verify(proof, outputs)
             .map_err(|error| format!("verifier rejected: {error}"))
     }
 
-    /// Runs the full proof pipeline while allowing the lookup construction itself to reject an
-    /// unbalanced adversarial trace. Other proving failures remain test failures.
+    /// Applies the same lookup check to a replacement core trace with the other AIRs unchanged.
     pub(crate) fn prove_and_verify_allowing_lookup_rejection(
         &self,
         core: RowMajorMatrix<Felt>,
@@ -153,7 +147,7 @@ impl ReproTrace {
         eidos_compression: RowMajorMatrix<Felt>,
         and8: RowMajorMatrix<Felt>,
         outputs: StackOutputs,
-    ) -> Result<VmProof, String> {
+    ) -> Result<VmProof, ProvingError> {
         let main = MainTrace::from_parts(
             core.values,
             chiplets.values,
@@ -174,7 +168,7 @@ impl ReproTrace {
                 main.byte_pair_lookup_height(),
             ],
         )
-        .map_err(|err| err.to_string())?;
+        .expect("the rebuilt trace must have consistent padded heights");
         let trace = VmTrace::new_from_parts(
             self.program_info.clone(),
             self.init_stack,
@@ -183,7 +177,7 @@ impl ReproTrace {
             main,
             summary,
         );
-        prove(trace, HashFunction::Eidos, false).map_err(|error| format!("{error}"))
+        prove(trace, HashFunction::Eidos, false)
     }
 
     fn verify(

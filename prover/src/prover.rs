@@ -136,8 +136,8 @@ impl Prover {
     /// Blinds the VM trace using the configured hash and caller-supplied private randomness.
     ///
     /// Supply a cryptographically secure RNG with fresh, secret randomness for every proof.
-    /// Never reset it to a previously used state. Public inputs, trace heights and per-AIR
-    /// LogUp sums remain visible, so blinding alone does not guarantee zero knowledge.
+    /// Never reset it to a previously used state. Public inputs and trace heights remain
+    /// visible. The proof checks the joint LogUp balance without sending per-AIR sums.
     /// As in [`Self::prove`], any deferred precompile witness is included in the clear and
     /// remains an outstanding obligation.
     ///

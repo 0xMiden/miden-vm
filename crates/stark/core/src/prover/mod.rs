@@ -169,7 +169,7 @@ where
 ///
 /// Every AIR must satisfy the [liftability assumption](LiftedAir#liftability)
 /// and the [masked degree bound](LiftedAir#masked-degree-bound).
-/// The relation's public auxiliary claims, including lookup sums, remain visible.
+/// Any values the AIR reports separately from the auxiliary trace remain public.
 pub fn prove_zk<F, EF, MA, SC>(
     config: &SC,
     witness: ProverStatement<F, EF, MA>,
@@ -249,7 +249,7 @@ where
         .map(|&i| traces[i as usize].clone())
         .collect();
     let mut main = trace_span!(target: "miden::vm::prove", "commit to main traces")
-        .in_scope(|| commit_traces(config, &shape.airs, ordered, blinding.as_mut()))?;
+        .in_scope(|| commit_traces(config, &shape.airs, ordered, blinding.as_mut(), |_| {}))?;
     channel.send_commitment(main.committed.root());
 
     // 2. Sample randomness, build aux traces, and commit them
@@ -330,8 +330,20 @@ where
         })
         .collect();
 
-    let mut aux = trace_span!(target: "miden::vm::prove", "commit to aux traces")
-        .in_scope(|| commit_traces(config, &shape.airs, aux_traces, blinding.as_mut()))?;
+    let mut balance = statement
+        .first_row_correction(&randomness)
+        .map_err(ProverError::Reduction)?
+        .map(|c| {
+            quotient::FirstRow::new(c, shape.reconstruction.trace_height(), blinding.is_some())
+        });
+    let mut aux =
+        trace_span!(target: "miden::vm::prove", "commit to aux traces").in_scope(|| {
+            commit_traces(config, &shape.airs, aux_traces, blinding.as_mut(), |coefficients| {
+                if let Some(sum) = &mut balance {
+                    sum.add_trace(coefficients);
+                }
+            })
+        })?;
     channel.send_commitment(aux.committed.root());
     // Observe aux values into the transcript (binds to Fiat-Shamir state).
     // When no AIR has aux values, each entry is empty so nothing is sent.
@@ -363,6 +375,7 @@ where
                 preprocessed,
                 &randomness,
                 &all_aux_values,
+                balance,
                 alpha,
                 beta,
             )
@@ -453,6 +466,8 @@ pub enum ProverError {
     Domain(#[from] DomainError),
     #[error("external assertion evaluation failed: {0}")]
     Reduction(ReductionError),
+    #[error("joint first-row balance is non-zero")]
+    FirstRowBalanceFailed,
     #[error("external assertion {assertion} is non-zero")]
     ExternalAssertionFailed {
         /// Index into the assertions vector returned by

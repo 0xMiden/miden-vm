@@ -69,8 +69,8 @@ pub fn grinding() -> GrindingSchedule {
     GrindingSchedule::from_pcs(pcs)
 }
 
-/// Version of the VM external multi-AIR statement semantics.
-pub const PROTOCOL_ID: u64 = 1;
+/// Bump this ID when VM statement semantics change outside the ACE circuit.
+pub const PROTOCOL_ID: u64 = 5;
 
 /// Default commitment alignment, in base-field elements.
 pub const SPONGE_RATE: usize = miden_crypto::hash::eidos::BLOCK_LEN;
@@ -82,10 +82,10 @@ pub const DIGEST_WIDTH: usize = 4;
 /// Compile-time constant binding the Fiat-Shamir transcript to the Miden VM AIR. The generated
 /// `sys::vm` wrapper embeds it, and the pinned VM verifier root covers that module.
 pub const RELATION_DIGEST: RelationDigest = [
-    Felt::new_unchecked(3944049037450585107),
-    Felt::new_unchecked(6509283310715731584),
-    Felt::new_unchecked(3272207253404545641),
-    Felt::new_unchecked(8914097185422519457),
+    Felt::new_unchecked(9036836604377955358),
+    Felt::new_unchecked(5764918752424971300),
+    Felt::new_unchecked(2103027204383025915),
+    Felt::new_unchecked(156690969907258630),
 ];
 
 /// Eidos digest of the order-invariant recursive-verifier ACE circuit's instruction stream.
@@ -93,10 +93,10 @@ pub const RELATION_DIGEST: RelationDigest = [
 /// One circuit serves every proof order, so this digest names the accepted circuit outright: it
 /// is the advice-map key the stream is served under and the value the MASM loader pins it to.
 pub const ACE_CIRCUIT_DIGEST: [Felt; 4] = [
-    Felt::new_unchecked(4465317984193022749),
-    Felt::new_unchecked(8705460443111136286),
-    Felt::new_unchecked(750153222074786383),
-    Felt::new_unchecked(1248343258323250262),
+    Felt::new_unchecked(8423081326318330513),
+    Felt::new_unchecked(2790053984456984610),
+    Felt::new_unchecked(4106155999561826390),
+    Felt::new_unchecked(966656826453814769),
 ];
 
 // Fixed And8 commitments for the three VM proof configurations, each built from the canonical VM

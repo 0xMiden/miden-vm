@@ -35,8 +35,7 @@ pub(super) fn assert_proof_stream_read_sections(
 ) {
     const MAIN_OFFSET: usize = FIRST_LOG_HEIGHT + ADVICE_SUPPLIED_HEIGHTS;
     const AUX_COMMIT_OFFSET: usize = MAIN_OFFSET + WORD_SIZE;
-    const AUX_VALUES_OFFSET: usize = AUX_COMMIT_OFFSET + WORD_SIZE;
-    const QUOTIENT_COMMIT_OFFSET: usize = AUX_VALUES_OFFSET + 2 * MIDEN_AIR_COUNT;
+    const QUOTIENT_COMMIT_OFFSET: usize = AUX_COMMIT_OFFSET + WORD_SIZE;
     // The two coordinates of the DEEP column challenge precede the OOD rows.
     const OOD_OFFSET: usize = QUOTIENT_COMMIT_OFFSET + WORD_SIZE + 2;
     let ood_evaluations_ptr = stark_constant("OOD_EVALUATIONS_PTR");
@@ -71,22 +70,8 @@ pub(super) fn assert_proof_stream_read_sections(
             );
         }
     }
-    // The proof submits both the boundary values and the trace segments in the height-sorted
-    // proof order, and the verifier scatters them to the canonical addresses the ACE circuit
-    // reads. Both oracles below are computed from the wire stream through that permutation, so
-    // a scatter that dropped, duplicated, or mis-targeted a segment fails here.
+    // Trace openings arrive in proof order and occupy canonical slots in ACE.
     let order = proof_order(&staged_log_heights(read));
-
-    for (position, &air) in order.iter().enumerate() {
-        for coordinate in 0..2 {
-            assert_eq!(
-                read(aux_bus_boundary_ptr + (2 * air + coordinate) as u32),
-                Felt::new_unchecked(proof_stream[AUX_VALUES_OFFSET + 2 * position + coordinate]),
-                "aux-boundary value from proof position {position} is not at AIR {air}"
-            );
-        }
-    }
-
     let geometry = RowGeometry::vm();
     assert_eq!(
         ood_felts,
@@ -275,6 +260,23 @@ fn sanity_check_ace_inputs(read: &impl Fn(u32) -> Felt, inputs: &[QuadFelt], lay
     let z_k = (5..max_log).fold(z, |value, _| value * value);
     assert_eq!(get(InputKey::ZPowN), z_pow_n);
     assert_eq!(get(InputKey::ZK), z_k);
+
+    // The two inputs after the OOD frame come entirely from verifier state.
+    let beta = read_quad(stark_constant("CONSTRAINT_COMPOSITION_COEFS_PTR") + 2);
+    let weight =
+        beta.exp_u64(MIDEN_AIR_COUNT as u64) * (z_pow_n - QuadFelt::ONE) / (z - QuadFelt::ONE);
+    assert_eq!(get(InputKey::AuxBusBoundary(1)), weight);
+    let count = read(vm_layout_const("NUM_KERNEL_PROCEDURES_PTR")).as_canonical_u64() as u32;
+    let boundary = vm_layout_const("BOUNDARY_INPUTS_PTR");
+    let kernel = vm_layout_const("KERNEL_WITNESS_PTR");
+    let aux: Vec<_> =
+        (boundary..boundary + 8).chain(kernel..kernel + 4 * count).map(read).collect();
+    let correction = miden_air_definitions::vm::statement::logup_boundary(
+        &[get(InputKey::AuxRandAlpha), get(InputKey::AuxRandBeta)],
+        &aux,
+    )
+    .unwrap();
+    assert_eq!(get(InputKey::AuxBusBoundary(0)), correction);
 
     // OOD frame should have at least some non-zero values
     assert!(

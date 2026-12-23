@@ -47,9 +47,6 @@ pub const fn byte_pair_count_index(relation: BytePairRelation, lhs: u8, rhs: u8)
 pub const LOG_AND8_LOOKUP_TRACE_HEIGHT: u8 = (2 * BITS_PER_BYTE) as u8;
 
 /// Physical trace height for the byte-pair lookup AIR.
-///
-/// This AIR uses the centered cyclic LogUp accumulator, so the last row may carry the real
-/// `(255, 255)` byte-pair entry instead of an idle padding row.
 pub const AND8_LOOKUP_TRACE_HEIGHT: usize = 1 << LOG_AND8_LOOKUP_TRACE_HEIGHT;
 
 /// Dynamic byte-pair table columns.

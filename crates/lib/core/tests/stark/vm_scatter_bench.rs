@@ -10,7 +10,7 @@ use miden_core::{
 };
 use miden_stark::air::{BaseAir, LiftedAir};
 
-use super::vm_sigma_scatter::{heights_for_order, permutations};
+use super::{heights_for_order, permutations};
 use crate::helpers::{read_memory_felt, stark_constant};
 
 /// Per-AIR trace regions are padded to this width before concatenation into a commitment group.

@@ -4,20 +4,21 @@ mod multi_air;
 mod recursive;
 
 pub use miden_ace::compiler::{CapturedAir, CompiledRelation, LayoutKind};
+use miden_core::field::QuadFelt;
 use miden_stark::security::{AirShape, LookupShape};
 
 pub use self::{
-    multi_air::build_canonical_multi_air_ace_circuit,
+    multi_air::{CapturedVmRelation, build_canonical_multi_air_ace_circuit},
     recursive::{build_recursive_verifier_ace_circuit, recursive_verifier_ace_config},
 };
 use crate::{
     shared::geometry::NUM_OOD_POINTS,
-    vm::{AIRS, logup::MIDEN_MAX_MESSAGE_WIDTH},
+    vm::{AIRS, logup::MIDEN_MAX_MESSAGE_WIDTH, statement},
 };
 
 /// Derive the security shape for tooling and differential validation.
 pub fn derive_air_shape() -> AirShape {
-    crate::shared::geometry::derive_air_shape(
+    let mut shape = crate::shared::geometry::derive_air_shape(
         &AIRS,
         LookupShape {
             fractions_per_row: AIRS
@@ -27,7 +28,10 @@ pub fn derive_air_shape() -> AirShape {
             max_message_width: MIDEN_MAX_MESSAGE_WIDTH as u32,
         },
         miden_crypto::hash::eidos::BLOCK_LEN,
-    )
+    );
+    shape.num_composed_constraints +=
+        u32::from(statement::first_row_balance::<QuadFelt>().is_some());
+    shape
 }
 
 /// Security shape from the same captured relation used for evaluators and ACE generation.

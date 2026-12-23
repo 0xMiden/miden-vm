@@ -38,7 +38,6 @@ mod security_proven;
 mod verifier_stack;
 mod vm_public_inputs;
 mod vm_scatter_bench;
-mod vm_sigma_scatter;
 
 use verifier_stack::{CALLER_WORD, VERIFIER_RETURN, VerifierStack};
 
@@ -769,7 +768,12 @@ fn each_security_parameter_is_transcript_bound() {
         // the changed transcript/verification schedule must invalidate the proof.
         data.proof_stream[param] -= 1;
         let test = verifier_test(data);
-        expect_assert_error_message!(test);
+        // ACE checks the transcript-dependent composition before any PoW check.
+        miden_utils_testing::expect_exec_error_matches!(
+            test,
+            miden_processor::ProcessorError::Ace(miden_processor::AceError(message))
+                if message == "circuit does not evaluate to zero"
+        );
     }
 }
 
@@ -956,6 +960,37 @@ fn max_kernel_source() -> String {
 
 /// The verifier-fixed And8Lookup log trace height (the full byte-pair table).
 const AND8_LOOKUP_LOG_HEIGHT: u8 = 16;
+
+/// Log heights that place canonical AIR `order[p]` at proof position `p`.
+/// Anchor And8 at its setup height and place the variable-height AIRs around it.
+fn heights_for_order(order: &[usize]) -> Vec<u64> {
+    let and8_position = order
+        .iter()
+        .position(|&air| air == MidenAir::AND8_LOOKUP.instance_index())
+        .expect("the VM proof order includes And8");
+    let min_height = u64::from(AND8_LOOKUP_LOG_HEIGHT) - and8_position as u64;
+    let mut heights = vec![0u64; order.len()];
+    for (position, &air) in order.iter().enumerate() {
+        heights[air] = min_height + position as u64;
+    }
+    heights
+}
+
+/// Every permutation of `0..n`, in lexicographic order.
+fn permutations(n: usize) -> Vec<Vec<usize>> {
+    let mut current: Vec<usize> = (0..n).collect();
+    let mut all = vec![current.clone()];
+    loop {
+        let Some(pivot) = (0..n.saturating_sub(1)).rev().find(|&i| current[i] < current[i + 1])
+        else {
+            return all;
+        };
+        let successor = (pivot + 1..n).rev().find(|&j| current[j] > current[pivot]).expect("pivot");
+        current.swap(pivot, successor);
+        current[pivot + 1..].reverse();
+        all.push(current.clone());
+    }
+}
 
 /// Memory used by test consumers while deriving a claim commitment.
 const CONSUMER_CLAIM_PTR: u64 = 4096;

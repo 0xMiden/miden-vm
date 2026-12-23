@@ -22,11 +22,13 @@ prove_zk(&config, witness, setup, challenger, &mut rng)
 ```
 
 A `MultiAir` impl exposes its AIRs via `type Air` + `fn airs() -> &[Self::Air]`
-and optionally overrides `max_aux_inputs()`, `eval_external(...)`, and
+and optionally overrides `max_aux_inputs()`, `eval_external(...)`, `first_row_balance()`, and
 `observe(challenger, ...)` (defaults: zero `aux_inputs` budget, no cross-AIR assertions,
 and framed observation of the total public-input count, flattened `air_inputs`, `max_aux_inputs()`,
-`aux_inputs.len()`, then `aux_inputs`). Both hooks receive a shared `&TraceShape`
-with the original row counts in instance order. Each AIR builds its auxiliary trace via
+`aux_inputs.len()`, then `aux_inputs`). The `observe` and `eval_external` hooks receive the original
+row counts in instance order. If the relation declares a first-row balance,
+`Statement::new` records its correction function. The prover and verifier later evaluate
+it on the lookup challenges and `aux_inputs`. Each AIR builds its auxiliary trace via
 `LiftedAir::build_aux_trace_with_preprocessed`. The default delegates to
 `build_aux_trace` for AIRs that do not use the cached preprocessed trace.
 
@@ -64,7 +66,7 @@ for the caller's contract.
 4. Grind, then sample constraint folding challenge `alpha` and cross-trace accumulator `beta`.
 5. Build periodic LDEs for periodic columns on each evaluation grid.
 6. Compute each AIR's quotient on its native quotient coset, recovering any masked tail from extra samples.
-7. Lift and accumulate per-AIR quotient coefficients, then check the aggregate degree bound.
+7. Combine the lifted per-AIR quotients with the optional first-row quotient and check the aggregate degree bound.
 8. Commit quotient chunks and, in blinded mode, the query-only DEEP mask.
 9. Grind, then sample a nonzero OOD point `z` outside the trace subgroup and LDE coset, derive `z_next`.
 10. Open via PCS at `[z, z_next]` for the optional setup, main, aux, and quotient trees.
@@ -252,16 +254,32 @@ shift $g^{r_j}$. The procedure for each AIR is:
    $m_j$ in place of $n_j$, $L$ in place of $N$, and recover the tail as above.
 
 4. For $a$ AIRs in commitment order, add coefficient $i$ of $Q_j$ at index
-   $i r_j$ with weight $\beta^{a-1-j}$. The resulting polynomial is
+   $i r_j$ with weight $\beta^{a-1-j}$. The local quotients contribute
 
 $$
-Q(X) = \sum_{j=0}^{a-1} \beta^{a-1-j} Q_j(X^{r_j}).
+Q_{\mathrm{local}}(X) = \sum_{j=0}^{a-1} \beta^{a-1-j} Q_j(X^{r_j}).
 $$
 
 For example, if $r_j=4$, the term $cX^3$ contributes
 $\beta^{a-1-j} c X^{12}$. This works even when $D_j<D_{\max}$, so the
 prover can skip extending each quotient to a denser grid. It checks the
 aggregate degree after all contributions have been added.
+
+When the relation declares a first-row balance with correction $c$, let $B_j$ be AIR $j$'s
+first committed auxiliary column, including its mask in blinded proofs.
+Every lifting map sends $1$ to $1$, so the joint balance is exactly the
+remainder of $c+\sum_j B_j(X^{r_j})$ upon division by $X-1$. The prover
+checks that this remainder vanishes and folds the quotient with its own
+power of $\beta$.
+
+$$
+Q(X) = Q_{\mathrm{local}}(X)
+     + \beta^a \frac{c+\sum_j B_j(X^{r_j})}{X-1}.
+$$
+
+The quotient builder reads the coefficients during trace commitment, before the LDE
+reuses their storage. It checks the remainder of the sum before applying the folding
+weight. For relations without a first-row constraint, $Q=Q_{\mathrm{local}}$.
 
 ### Vanishing division (periodicity trick)
 

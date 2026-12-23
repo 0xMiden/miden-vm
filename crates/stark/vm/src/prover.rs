@@ -46,9 +46,9 @@ pub fn prove(
 
 /// Proves a completed VM trace using fresh private randomness for masks and leaf salts.
 ///
-/// Use a securely seeded RNG and never reuse randomness across proofs. In addition
-/// to public inputs and trace heights, the verifier learns each AIR's normalized
-/// LogUp sum at the sampled lookup challenges. These sums can reveal witness information.
+/// Use a securely seeded RNG and never reuse randomness across proofs. The verifier
+/// sees public inputs and trace heights. The quotient checks the joint lookup
+/// balance without sending individual AIR sums.
 ///
 /// # Panics
 ///

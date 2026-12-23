@@ -8,14 +8,22 @@ constraint evaluation, and DEEP queries.
 ## Share algorithms; specialize geometry
 
 The generic STARK verifier owns the transcript and verification sequence and calls shared FRI
-code. Shared `miden-ace` renderers generate the LogUp, OOD, constraint-evaluation, and DEEP hooks
+code. Shared `miden-ace` renderers generate the OOD, constraint-evaluation, and DEEP hooks
 from relation metadata. Widths, AIR counts, message widths, and preprocessed-tree parameters are
 compile-time inputs to these algorithms. Generic MASM must not depend on `sys/vm` or `sys/pvm`.
 
-Relation adapters own statement encoding, trace-height checks, external LogUp boundary corrections,
-and the meaning of canonical AIR indices. The common LogUp stage absorbs and weights the auxiliary
-sums and asserts that their total plus the relation's boundary correction is zero. The common DEEP
-reader hashes, folds, and authenticates each opened row using generated group parameters.
+Relation adapters own statement encoding, trace-height checks, the meaning of canonical AIR
+indices, and the public LogUp contributions. The shared verifier calls `observe_aux_trace`
+for both relations.
+
+- The PVM absorbs one mean per AIR. It checks that the height-weighted means and the fixed
+  boundary terms sum to zero.
+- The MVM checks the four suffix sums at the first row in the quotient. Its two ACE boundary
+  inputs are the public LogUp contribution and the fold weight `beta^4 * (z^N - 1) / (z - 1)`
+  at common encoded height `N`. The verifier computes both values.
+
+The common DEEP reader hashes, folds, and authenticates each opened row using generated group
+parameters.
 
 ## Derive geometry from native definitions
 
@@ -30,8 +38,8 @@ into `OUT_DIR`. Library builds assemble tracked MASM; regenerate it explicitly f
 | VM parameters, ACE addresses, and shared FRI parameters | [VM generator](src/constraints_regen.rs) |
 | PVM parameters, layout, and boundary instructions | [PVM generator and templates](../../stark/precompiles/src/recursive/) |
 
-An AIR or statement change still requires reviewing the handwritten adapters: `mod.masm`,
-`public_inputs.masm`, layout field aliases, and allocation extents in the memory audit. PVM boundary
+When the AIR or statement changes, review the handwritten entry point, public input and auxiliary
+trace procedures, layout field aliases, and allocation extents in the memory audit. PVM boundary
 changes also require reviewing the [fixed-message catalogue](../../air/source/src/precompiles/fixed.rs)
 and its generator templates. Keep these dependencies explicit rather than duplicating derived counts.
 
