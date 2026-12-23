@@ -1,4 +1,4 @@
-//! Boundary corrections and normalized committed-sum metadata for the Miden VM LogUp argument.
+//! Boundary corrections for the Miden VM LogUp argument.
 
 use alloc::vec::Vec;
 
@@ -6,14 +6,9 @@ use miden_core::{WORD_SIZE, field::PrimeCharacteristicRing};
 use miden_stark::lookup::BoundaryBuilder;
 
 use super::messages::{BlockHashMsg, KernelRomMsg, LogDeferredMsg};
-use crate::vm::MIDEN_AIR_COUNT;
 
-// COMMITTED NORMALIZED SUM COUNT
-// ================================================================================================
-
-/// Number of committed normalized LogUp sums (`sigma_prime`) in the multi-AIR proof shape: one per
-/// AIR.
-pub const NUM_LOGUP_COMMITTED_FINALS: usize = MIDEN_AIR_COUNT;
+/// Number of individual LogUp subtotals sent across all VM AIRs. The quotient checks their sum.
+pub const NUM_LOGUP_COMMITTED_FINALS: usize = 0;
 
 // BOUNDARY EMITTERS
 // ================================================================================================

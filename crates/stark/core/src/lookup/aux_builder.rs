@@ -1,44 +1,46 @@
-//! Generic LogUp aux-trace construction.
+//! Build the auxiliary trace for an AIR's LogUp interactions.
 //!
-//! [`build_logup_aux_trace`] builds lookup fractions for an AIR and returns an `n`-row cyclic
-//! auxiliary trace together with the normalized global sum `sigma_prime = sigma / n`.
+//! Let `t(r)` be the sum of all signed lookup fractions on row `r` of an `n`-row trace.
+//! Column zero holds the accumulator. Each group except the implicit one has a column
+//! for its own fraction. Both layouts include the contributions of all `n` rows.
 //!
-//! ## Aux trace shape
+//! ## Centered accumulator
 //!
-//! Let `t(r)` be the total lookup contribution on row `r`, and let
-//! `sigma = sum_r t(r)`. [`accumulate`] returns exactly `num_rows` rows:
+//! The prover reports the mean `m = sum_r t(r) / n`. Starting at `A(0) = 0`, it sets
+//! `A(r + 1) = A(r) + t(r) - m`. The last step returns to zero because the centered
+//! contributions sum to zero. The verifier recovers the trace total as `n * m`.
 //!
-//! - row 0 has accumulator value `a(0) = 0`
-//! - fraction columns store their per-row values on every row, including the last row
-//! - column 0 satisfies `a(r + 1) = a(r) - sigma_prime + t(r)` cyclically, so the next row of the
-//!   last row is row 0
+//! This cyclic recurrence uses the additive coboundary construction in
+//! [Darlin, Section 3](https://eprint.iacr.org/2021/930).
 //!
-//! Summing the cyclic recurrence gives `num_rows * sigma_prime = sigma`. The single committed
-//! auxiliary value is therefore `sigma_prime`, not a terminal accumulator row. This centered
-//! cyclic recurrence instantiates the additive coboundary construction from §3, *A cohomological
-//! sumcheck argument*, of [Darlin: Recursive Proofs using Marlin].
+//! ## Suffix accumulator
 //!
-//! [Darlin: Recursive Proofs using Marlin]: https://eprint.iacr.org/2021/930
+//! Starting at `B(n - 1) = t(n - 1)`, the prover sets `B(r) = t(r) + B(r + 1)`
+//! on earlier rows. The first cell holds the trace total. The statement checks the
+//! joint balance of these first cells in the quotient, so the prover reports no mean.
+
 use alloc::{vec, vec::Vec};
 
 use miden_crypto::field::{ExtensionField, Field};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 
-use super::{Challenges, LookupAir, ProverLookupBuilder, prover::build_lookup_fraction_chunk};
+use super::{
+    Challenges, LookupAccumulator, LookupAir, ProverLookupBuilder,
+    prover::build_lookup_fraction_chunk,
+};
 use crate::air::LiftedAir;
 
-/// Rows per chunk for fraction accumulation and centered scanning.
+/// Rows per chunk for fraction accumulation and the accumulator scan.
 pub(crate) const ACCUMULATE_ROWS_PER_CHUNK: usize = 512;
 
 // TOP-LEVEL DRIVER
 // ================================================================================================
 
-/// Build the LogUp auxiliary columns and their normalized sum `sigma_prime = sigma / num_rows`.
+/// Build the LogUp columns and public reports for [`LookupAir::accumulator`].
 ///
-/// The matrix has `main.height()` rows and `air.column_shape().len()` columns.
-/// Returns `(aux_trace, vec![sigma_prime])`. The first two `challenges` are `alpha` and `beta`,
-/// in the same order as the constraint builder. Each task collects and accumulates one row
-/// chunk, releasing its fractions before the global centered prefix scan.
+/// The matrix has `main.height()` rows and `air.column_shape().len()` columns. Pass
+/// `alpha` and `beta` as the first two challenges. The report vector contains the
+/// mean row contribution for a centered accumulator and is empty for a suffix accumulator.
 pub fn build_logup_aux_trace<A, F, EF>(
     air: &A,
     main: &RowMajorMatrix<F>,
@@ -56,7 +58,7 @@ where
 
 /// Build a LogUp auxiliary trace from a setup trace already held by the prover.
 ///
-/// Returns the auxiliary trace and normalized sum described by [`build_logup_aux_trace`], using
+/// Returns the auxiliary trace and reports described by [`build_logup_aux_trace`], using
 /// the same challenge ordering.
 /// `preprocessed` must be the trace declared by `air`, or `None` when the AIR
 /// has no preprocessed columns.
@@ -78,11 +80,9 @@ where
 
 /// Build a LogUp auxiliary trace with the requested final width.
 ///
-/// The matrix has `main.height()` rows and `aux_width` columns. LogUp columns occupy the prefix
-/// `0..air.column_shape().len()`. Any trailing columns are zero-filled and excluded from the
-/// LogUp recurrence and its normalized sum. The caller fills any trailing registers, and the
-/// owning AIR supplies their constraints. The return value, setup trace and challenges follow
-/// [`build_logup_aux_trace_with_preprocessed`].
+/// As in [`build_logup_aux_trace_with_preprocessed`], with zero-filled columns appended
+/// to reach `aux_width`. The caller fills these registers and the AIR constrains them
+/// separately from the LogUp recurrence.
 ///
 /// # Panics
 ///
@@ -108,7 +108,7 @@ where
         challenges.len(),
     );
     let num_rows = main.height();
-    assert!(num_rows > 0, "LogUp normalization requires a non-empty trace");
+    assert!(num_rows > 0, "LogUp requires a non-empty trace");
     let preprocessed_width = air.preprocessed_width();
     assert_eq!(
         preprocessed.is_some(),
@@ -126,6 +126,8 @@ where
         "auxiliary trace width must accommodate all LogUp columns",
     );
 
+    let accumulator = air.accumulator();
+    assert!(accumulator.implicit_group() < num_cols, "implicit LogUp group out of range");
     let alpha = challenges[0];
     let beta = challenges[1];
     let lookup_challenges =
@@ -154,6 +156,7 @@ where
         accumulate_fraction_chunk(
             chunk.fractions(),
             chunk.counts(),
+            accumulator,
             num_cols,
             aux_width,
             out,
@@ -161,8 +164,16 @@ where
         );
     });
 
-    let sigma_prime = write_centered_accumulator(&row_totals, &mut output, aux_width);
-    (RowMajorMatrix::new(output, aux_width), vec![sigma_prime])
+    let reports = match accumulator {
+        LookupAccumulator::Centered => {
+            vec![write_centered_accumulator(&row_totals, &mut output, aux_width)]
+        },
+        LookupAccumulator::Suffix { .. } => {
+            write_suffix_accumulator(&row_totals, &mut output, aux_width);
+            Vec::new()
+        },
+    };
+    (RowMajorMatrix::new(output, aux_width), reports)
 }
 
 // LOOKUP FRACTIONS
@@ -279,12 +290,9 @@ where
 // SLOW ACCUMULATOR (REFERENCE ORACLE)
 // ================================================================================================
 
-/// Naive per-fraction normalized cyclic accumulator, used as the correctness oracle for the
-/// fused batch-inversion + partial-sum pass.
+/// Reference implementation of [`accumulate`] with one inversion per fraction.
 ///
-/// Returns `(aux, sigma_prime)`, where every auxiliary column has exactly `num_rows` entries.
-/// Column 0 starts at zero and follows the normalized cyclic recurrence; columns 1+ store their
-/// per-row values directly.
+/// Returns the centered trace in column-major order and the mean row contribution.
 pub fn accumulate_slow<F, EF>(fractions: &LookupFractions<F, EF>) -> (Vec<Vec<EF>>, EF)
 where
     F: Field,
@@ -356,27 +364,9 @@ where
 // FUSED ACCUMULATOR (FAST PATH)
 // ================================================================================================
 
-/// Materialise the normalized cyclic LogUp auxiliary trace from collected fractions.
+/// Build the centered auxiliary trace and its public mean from collected fractions.
 ///
-/// Returns `(aux_trace, sigma_prime)`, where the matrix has exactly `num_rows` rows. Let
-/// `fᵢ(r) = Σⱼ mⱼ · dⱼ⁻¹`, `t(r) = Σᵢ fᵢ(r)`, and `sigma_prime = Σᵣ t(r) / num_rows`:
-///
-/// - Fraction columns (i > 0): `output[r][i] = fᵢ(r)`
-/// - Accumulator (col 0): `output[0][0] = 0` and `output[(r+1) mod n][0] = output[r][0] -
-///   sigma_prime + t(r)`
-///
-/// ## Algorithm
-///
-/// **Prepass.** Build `row_frac_offsets` for O(1) row-range lookup into the flat buffer.
-///
-/// **Phase 1 (parallel).** Split rows into fixed-size chunks.
-/// Each chunk independently: batch-inverts its denominators (Montgomery trick), computes
-/// `fᵢ(r)` for every `(row, col)`, writes fraction columns into the output matrix, and
-/// records the row total `t(r) = Σᵢ fᵢ(r)` into a side buffer.
-///
-/// **Phase 2.** Compute `sigma_prime`, then fill the accumulator with centered prefix sums.
-/// Concurrent builds scan multiple chunks independently; a single chunk or serial build uses
-/// a direct scan.
+/// Use [`build_logup_aux_trace`] to follow the accumulator declared by an AIR.
 pub fn accumulate<F, EF>(fractions: &LookupFractions<F, EF>) -> (RowMajorMatrix<EF>, EF)
 where
     F: Field,
@@ -399,62 +389,45 @@ where
         num_rows * num_cols,
     );
 
-    // Prepass: fraction-start offset for every row (length num_rows + 1). row_frac_offsets[r] =
-    // start of row r's fractions in flat_fractions; row_frac_offsets[num_rows] = total count.
-    let row_frac_offsets = compute_row_frac_offsets(flat_counts, num_rows, num_cols);
-    debug_assert_eq!(row_frac_offsets.len(), num_rows + 1);
-    debug_assert_eq!(row_frac_offsets[num_rows], flat_fractions.len());
-
-    // Phase 1 writes fraction columns and row totals. Phase 2 fills column 0 with the
-    // centered accumulator.
-    let frac_region = &mut output_data[..num_rows * num_cols];
-    let mut row_totals: Vec<EF> = EF::zero_vec(num_rows);
-
-    let rows_per_chunk = ACCUMULATE_ROWS_PER_CHUNK;
-
-    let phase1 = |(chunk_idx, (chunk_out, totals_slice)): (usize, (&mut [EF], &mut [EF]))| {
-        let row_lo = chunk_idx * rows_per_chunk;
-        let row_hi = (row_lo + rows_per_chunk).min(num_rows);
-        let frac_lo = row_frac_offsets[row_lo];
-        let frac_hi = row_frac_offsets[row_hi];
-        let chunk_fracs = &flat_fractions[frac_lo..frac_hi];
-        let chunk_counts = &flat_counts[row_lo * num_cols..row_hi * num_cols];
-        accumulate_fraction_chunk(
-            chunk_fracs,
-            chunk_counts,
-            num_cols,
-            num_cols,
-            chunk_out,
-            totals_slice,
-        );
-    };
-
-    #[cfg(not(feature = "concurrent"))]
-    {
-        frac_region
-            .chunks_mut(rows_per_chunk * num_cols)
-            .zip(row_totals.chunks_mut(rows_per_chunk))
-            .enumerate()
-            .for_each(phase1);
+    // Counts determine the variable-length fraction slice for each chunk.
+    let chunk_rows = ACCUMULATE_ROWS_PER_CHUNK;
+    let mut chunks = Vec::with_capacity(num_rows.div_ceil(chunk_rows));
+    let mut remaining = flat_fractions;
+    for counts in flat_counts.chunks(chunk_rows * num_cols) {
+        let (chunk, rest) = remaining.split_at(counts.iter().sum());
+        chunks.push((chunk, counts));
+        remaining = rest;
     }
-    #[cfg(feature = "concurrent")]
-    {
-        use miden_crypto::parallel::*;
-        frac_region
-            .par_chunks_mut(rows_per_chunk * num_cols)
-            .zip(row_totals.par_chunks_mut(rows_per_chunk))
-            .enumerate()
-            .for_each(phase1);
-    }
+    debug_assert!(remaining.is_empty());
+
+    let mut row_totals = EF::zero_vec(num_rows);
+    use miden_crypto::parallel::*;
+    output_data
+        .par_chunks_mut(chunk_rows * num_cols)
+        .zip(row_totals.par_chunks_mut(chunk_rows))
+        .zip(chunks)
+        .for_each(|((out, totals), (chunk, counts))| {
+            accumulate_fraction_chunk(
+                chunk,
+                counts,
+                LookupAccumulator::Centered,
+                num_cols,
+                num_cols,
+                out,
+                totals,
+            );
+        });
 
     let sigma_prime = write_centered_accumulator(&row_totals, &mut output_data, num_cols);
     (RowMajorMatrix::new(output_data, num_cols), sigma_prime)
 }
 
-/// Write fraction columns and row totals into zero-initialized chunk buffers.
+/// Sum every group into the row total and write only the explicit fractions.
+/// An empty chunk leaves the zero-initialized output and totals untouched.
 fn accumulate_fraction_chunk<F: Field, EF: ExtensionField<F>>(
     fractions: &[(F, EF)],
     counts: &[usize],
+    accumulator: LookupAccumulator,
     num_cols: usize,
     row_width: usize,
     output: &mut [EF],
@@ -476,10 +449,10 @@ fn accumulate_fraction_chunk<F: Field, EF: ExtensionField<F>>(
         .zip(totals)
     {
         let mut row_total = EF::ZERO;
-        for (column, &count) in row_counts.iter().enumerate() {
+        for (group, &count) in row_counts.iter().enumerate() {
             let end = cursor + count;
             let value = scratch[cursor..end].iter().copied().sum::<EF>();
-            if column > 0 {
+            if let Some(column) = accumulator.fraction_column(group) {
                 out[column] = value;
             }
             row_total += value;
@@ -488,6 +461,39 @@ fn accumulate_fraction_chunk<F: Field, EF: ExtensionField<F>>(
         *total = row_total;
     }
     debug_assert_eq!(cursor, fractions.len());
+}
+
+/// Write inclusive suffix sums in column zero. Each chunk starts with the sum of
+/// all later chunks, so its rows can be scanned independently in reverse order.
+fn write_suffix_accumulator<EF: Field>(row_totals: &[EF], output: &mut [EF], width: usize) {
+    use miden_crypto::parallel::*;
+
+    let scan = |out: &mut [EF], totals: &[EF], mut suffix: EF| {
+        for (row, &total) in out.chunks_exact_mut(width).zip(totals).rev() {
+            suffix += total;
+            row[0] = suffix;
+        }
+    };
+    let chunk_rows = ACCUMULATE_ROWS_PER_CHUNK;
+    if !cfg!(feature = "concurrent") || row_totals.len() <= chunk_rows {
+        scan(output, row_totals, EF::ZERO);
+        return;
+    }
+    let mut carries: Vec<EF> = row_totals
+        .par_chunks(chunk_rows)
+        .map(|chunk| chunk.iter().copied().sum())
+        .collect();
+    let mut suffix = EF::ZERO;
+    for carry in carries.iter_mut().rev() {
+        let total = *carry;
+        *carry = suffix;
+        suffix += total;
+    }
+    output
+        .par_chunks_mut(chunk_rows * width)
+        .zip(row_totals.par_chunks(chunk_rows))
+        .zip(carries)
+        .for_each(|((out, totals), carry)| scan(out, totals, carry));
 }
 
 /// Write centered prefix sums to column 0 and return the mean row total.
@@ -548,25 +554,6 @@ fn write_centered_accumulator<EF: Field>(
         "normalized LogUp accumulator must close cyclically"
     );
     sigma_prime
-}
-
-/// Forward scan over the flat `counts` buffer producing per-row fraction-start offsets.
-///
-/// Returns a `Vec<usize>` of length `num_rows + 1` where `offsets[r]` is the starting index
-/// of row `r`'s fractions in the flat `fractions.fractions()` buffer and `offsets[num_rows]`
-/// equals the total fraction count. Sequential (O(num_rows · num_cols) `usize` adds).
-fn compute_row_frac_offsets(flat_counts: &[usize], num_rows: usize, num_cols: usize) -> Vec<usize> {
-    debug_assert_eq!(flat_counts.len(), num_rows * num_cols);
-    let mut offsets = Vec::with_capacity(num_rows + 1);
-    let mut acc = 0usize;
-    offsets.push(0);
-    for row_counts in flat_counts.chunks(num_cols) {
-        for &count in row_counts {
-            acc += count;
-        }
-        offsets.push(acc);
-    }
-    offsets
 }
 
 /// Montgomery batch inversion fused with multiplicity scaling: writes `scratch[j] = mⱼ · dⱼ⁻¹`
@@ -950,6 +937,30 @@ mod tests {
                 shape.len(),
                 num_rows,
             );
+        }
+    }
+
+    #[test]
+    fn suffix_layout_preserves_group_zero_across_a_partial_chunk() {
+        let n = 2 * ACCUMULATE_ROWS_PER_CHUNK + 1;
+        // Group 2 is implicit. Its final contribution changes the carry into both full chunks.
+        let mut fractions = [3, 5, 11].map(|m| (Felt::from_u32(m), Felt::ONE)).repeat(n);
+        fractions.last_mut().unwrap().0 = Felt::from_u32(17);
+        let mut rows = vec![[0, 0, 0, 13].map(Felt::from_u32); n];
+        let mut totals = Felt::zero_vec(n);
+        accumulate_fraction_chunk(
+            &fractions,
+            &vec![1; 3 * n],
+            LookupAccumulator::Suffix { implicit: 2, zero_last: false },
+            3,
+            4,
+            rows.as_flattened_mut(),
+            &mut totals,
+        );
+        write_suffix_accumulator(&totals, rows.as_flattened_mut(), 4);
+        for (i, row) in rows.into_iter().enumerate() {
+            let suffix = 19 * (n - i - 1) + 25;
+            assert_eq!(row, [suffix, 5, 3, 13].map(Felt::from_usize));
         }
     }
 

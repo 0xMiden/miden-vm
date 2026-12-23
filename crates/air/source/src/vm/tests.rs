@@ -7,7 +7,7 @@ use miden_core::{
     field::{PrimeCharacteristicRing, QuadFelt},
     program::{KernelDescriptor, MIN_STACK_DEPTH, ProgramInfo, StackInputs, StackOutputs},
 };
-use miden_stark::{TraceShape, lookup::Challenges};
+use miden_stark::lookup::Challenges;
 use p3_challenger::CanObserve;
 
 use super::{
@@ -48,28 +48,10 @@ fn and8_lookup_shape_and_degree_match_design() {
     assert_eq!(miden_stark::log_quotient_degree::<Felt, QuadFelt, _>(&air), 1);
 }
 
-fn trace_shape(log_heights: [u8; MIDEN_AIR_COUNT]) -> TraceShape {
-    TraceShape::from_log_heights::<Felt, QuadFelt, _>(&AIRS, log_heights.to_vec()).unwrap()
-}
-
 #[test]
-fn eval_external_weights_normalized_sums_by_trace_length() {
+fn logup_boundary_sums_public_contributions() {
     let raw_challenges = [QuadFelt::from_u32(7), QuadFelt::from_u32(11)];
-    let air_inputs = [vec![Felt::ZERO; NUM_PUBLIC_VALUES], vec![], vec![], vec![]];
     let aux_inputs = vec![Felt::ZERO; AUX_KERNEL_DIGESTS];
-    let normalized_sums = [
-        QuadFelt::from_u32(13),
-        QuadFelt::from_u32(17),
-        QuadFelt::from_u32(19),
-        QuadFelt::from_u32(23),
-    ];
-    let core_values = [normalized_sums[0]];
-    let chiplets_values = [normalized_sums[1]];
-    let eidos_compression_values = [normalized_sums[2]];
-    let and8_values = [normalized_sums[3]];
-    let aux_values: [&[QuadFelt]; MIDEN_AIR_COUNT] =
-        [&core_values, &chiplets_values, &eidos_compression_values, &and8_values];
-    let log_trace_heights = [6, 9, 7, 16];
 
     let lookup_challenges = Challenges::new(
         raw_challenges[0],
@@ -82,82 +64,30 @@ fn eval_external_weights_normalized_sums_by_trace_length() {
         boundary_correction += air.boundary_correction(&lookup_challenges, &aux_inputs).unwrap();
     }
 
-    let result = statement::eval_external(
-        &raw_challenges,
-        &air_inputs,
-        &aux_inputs,
-        &aux_values,
-        &trace_shape(log_trace_heights),
-    )
-    .unwrap();
+    let result = statement::logup_boundary(&raw_challenges, &aux_inputs).unwrap();
 
-    let weighted_sum = normalized_sums
-        .iter()
-        .zip(log_trace_heights)
-        .map(|(&value, log_height)| value * Felt::new_unchecked(1_u64 << u32::from(log_height)))
-        .sum::<QuadFelt>();
-    assert_eq!(result, vec![weighted_sum + boundary_correction]);
+    assert_eq!(result, boundary_correction);
 }
 
 #[test]
-fn eval_external_rejects_partial_kernel_digest() {
+fn logup_boundary_rejects_partial_kernel_digest() {
     let challenges =
         [QuadFelt::from(Felt::new_unchecked(3)), QuadFelt::from(Felt::new_unchecked(5))];
-    let air_inputs = [vec![Felt::ZERO; NUM_PUBLIC_VALUES], vec![], vec![], vec![]];
     let mut aux_inputs = vec![Felt::ZERO; AUX_KERNEL_DIGESTS];
     aux_inputs.push(Felt::ONE);
-    let zero = QuadFelt::from(Felt::ZERO);
-    let core_aux = [zero];
-    let chiplets_aux = [zero];
-    let eidos_compression_aux = [zero];
-    let and8_aux = [zero];
-    let aux_values = [
-        core_aux.as_slice(),
-        chiplets_aux.as_slice(),
-        eidos_compression_aux.as_slice(),
-        and8_aux.as_slice(),
-    ];
-
-    let err = statement::eval_external(
-        &challenges,
-        &air_inputs,
-        &aux_inputs,
-        &aux_values,
-        &trace_shape([8, 8, 8, 16]),
-    )
-    .unwrap_err();
+    let err = statement::logup_boundary(&challenges, &aux_inputs).unwrap_err();
 
     assert!(err.to_string().contains("kernel digest felts length 1 is not a multiple of 4"));
 }
 
 #[test]
-fn eval_external_rejects_too_many_kernel_digests() {
+fn logup_boundary_rejects_too_many_kernel_digests() {
     let challenges =
         [QuadFelt::from(Felt::new_unchecked(3)), QuadFelt::from(Felt::new_unchecked(5))];
-    let air_inputs = [vec![Felt::ZERO; NUM_PUBLIC_VALUES], vec![], vec![], vec![]];
     let max_aux_inputs = AUX_KERNEL_DIGESTS + KernelDescriptor::MAX_NUM_PROCEDURES * WORD_SIZE;
     let actual_aux_inputs = max_aux_inputs + WORD_SIZE;
     let aux_inputs = vec![Felt::ZERO; actual_aux_inputs];
-    let zero = QuadFelt::from(Felt::ZERO);
-    let core_aux = [zero];
-    let chiplets_aux = [zero];
-    let eidos_compression_aux = [zero];
-    let and8_aux = [zero];
-    let aux_values = [
-        core_aux.as_slice(),
-        chiplets_aux.as_slice(),
-        eidos_compression_aux.as_slice(),
-        and8_aux.as_slice(),
-    ];
-
-    let err = statement::eval_external(
-        &challenges,
-        &air_inputs,
-        &aux_inputs,
-        &aux_values,
-        &trace_shape([8, 8, 8, 16]),
-    )
-    .unwrap_err();
+    let err = statement::logup_boundary(&challenges, &aux_inputs).unwrap_err();
 
     assert!(err.to_string().contains(&format!(
         "aux_inputs length {actual_aux_inputs} exceeds maximum {max_aux_inputs}"
@@ -264,7 +194,7 @@ fn observe_rejects_short_aux_inputs() {
     }
 
     let mut challenger = FeltSink::default();
-    let air_inputs = [vec![Felt::ZERO; NUM_PUBLIC_VALUES], vec![], vec![], vec![]];
 
+    let air_inputs = [vec![Felt::ZERO; NUM_PUBLIC_VALUES], vec![], vec![], vec![]];
     statement::observe(&mut challenger, &air_inputs, &[]);
 }

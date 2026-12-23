@@ -26,6 +26,49 @@ pub use prover::{ProverLookupBuilder, build_lookup_fractions};
 // LOOKUP AIR
 // ================================================================================================
 
+/// How column zero accumulates each row's lookup fractions.
+///
+/// One group is implicit in the accumulator difference. When that group has index
+/// `k != 0`, group zero's fraction occupies column `k`. All other groups keep their columns.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LookupAccumulator {
+    /// Start at zero and subtract the public mean on every step, including the cyclic edge.
+    Centered,
+    /// Sum from the last row back to the first. The first cell holds the private subtotal.
+    /// If `zero_last` is set, the AIR checks that the implicit group's numerator and its
+    /// contribution both vanish on the last row.
+    Suffix { implicit: usize, zero_last: bool },
+}
+
+impl LookupAccumulator {
+    /// Number of public auxiliary values reported by this accumulator.
+    pub const fn num_reports(self) -> usize {
+        match self {
+            Self::Centered => 1,
+            Self::Suffix { .. } => 0,
+        }
+    }
+
+    /// Column zero holds the accumulator. If group k is implicit, group zero can use slot k.
+    fn fraction_column(self, group: usize) -> Option<usize> {
+        let implicit = self.implicit_group();
+        if group == implicit {
+            None
+        } else if group == 0 {
+            Some(implicit)
+        } else {
+            Some(group)
+        }
+    }
+
+    fn implicit_group(self) -> usize {
+        match self {
+            Self::Centered => 0,
+            Self::Suffix { implicit, .. } => implicit,
+        }
+    }
+}
+
 /// A declarative LogUp lookup argument.
 ///
 /// Shaped the same way as `p3_air::Air<AB>`: generic over the builder
@@ -54,9 +97,15 @@ pub use prover::{ProverLookupBuilder, build_lookup_fractions};
 /// - [`num_bus_ids()`](Self::num_bus_ids) must be ≥ the largest bus ID any message in the AIR
 ///   emits, plus one; the adapter precomputes exactly that many bus prefixes and indexes into the
 ///   table with `bus_id as usize`.
-/// - The auxiliary trace must have a positive row count. Its single committed value is the
-///   normalized sum `sigma_prime = sigma / n`, bound by the all-row cyclic recurrence.
+/// - The auxiliary trace must have a positive row count. The centered accumulator reports one mean.
+///   A suffix accumulator reports no values and requires the statement to check the first-row
+///   balance.
 pub trait LookupAir<LB: LookupBuilder> {
+    /// Accumulator layout shared by witness generation and constraint evaluation.
+    fn accumulator(&self) -> LookupAccumulator {
+        LookupAccumulator::Centered
+    }
+
     /// Number of LogUp permutation columns declared by this AIR.
     ///
     /// The column shape defines this count, so the two values cannot drift apart.

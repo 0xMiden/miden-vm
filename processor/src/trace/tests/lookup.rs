@@ -1,17 +1,8 @@
 //! End-to-end collection-phase tests for the prover-side LogUp pipeline.
 //!
-//! Runs real processor traces through `build_trace_from_ops`, materialises the resulting main
-//! traces as [`RowMajorMatrix<Felt>`] values, and pipes them through [`build_lookup_fractions`] +
-//! [`accumulate`]. The test validates:
-//!
-//! 1. **Shape-const drift**: every bus emitter's declared `MAX_INTERACTIONS_PER_ROW` is large
-//!    enough to accommodate real trace data (the `debug_assert!` inside
-//!    `ProverLookupBuilder::column` panics on overflow).
-//! 2. **Zero-denominator bugs**: every encoded `LookupMessage` evaluates to a non-zero
-//!    extension-field element, so per-fraction `try_inverse` inside the accumulator does not panic.
-//! 3. **Pipeline plumbing**: row slicing with wraparound, per-row periodic composition, `RowWindow`
-//!    construction over a real matrix, and the dense `LookupFractions` buffer all line up.
-//! 4. **Constraint agreement**: the trace and its prover-built auxiliary columns satisfy the AIR.
+//! Collects the lookup fractions of real processor traces and checks the production AIRs
+//! against their auxiliary traces. The And8 checks also reconstruct the cleared row equations
+//! directly from the raw fractions.
 
 use alloc::{boxed::Box, vec::Vec};
 use core::borrow::BorrowMut;
@@ -47,9 +38,9 @@ use miden_core::{
 };
 use miden_stark::{
     StarkConfig,
-    air::{BaseAir, ProverStatement, Statement},
+    air::{BaseAir, LiftedAir, ProverStatement, Statement},
     debug,
-    lookup::{Challenges, LookupFractions, LookupMessage, accumulate, build_lookup_fractions},
+    lookup::{Challenges, LookupFractions, LookupMessage, build_lookup_fractions},
 };
 use miden_vm_stark::setup::config::eidos_config;
 
@@ -157,95 +148,67 @@ fn test_word(value: usize) -> Word {
     [Felt::new_unchecked(value as u64), Felt::ZERO, Felt::ZERO, Felt::ZERO].into()
 }
 
-/// Cross-multiply each row-local lookup column directly from the prover's raw fractions.
-///
-/// Keeping this helper data-only tests the public prover-fraction boundary without coupling these
-/// assertions to the internal constraint builder.
-fn lookup_column_folds(
-    fractions: &LookupFractions<Felt, QuadFelt>,
-) -> Vec<Vec<(QuadFelt, QuadFelt)>> {
-    let num_columns = fractions.num_columns();
-    let mut cursor = 0;
-    let mut rows = Vec::with_capacity(fractions.num_rows());
+/// One (numerator, denominator) pair per And8 lookup group.
+type And8Row = [(QuadFelt, QuadFelt); AND8_COLUMN_SHAPE.len()];
 
-    for row_counts in fractions.counts().chunks(num_columns) {
-        let mut row = Vec::with_capacity(num_columns);
-        for &count in row_counts {
-            let mut numerator = QuadFelt::ZERO;
-            let mut denominator = QuadFelt::ONE;
-            for &(multiplicity, encoded) in &fractions.fractions()[cursor..cursor + count] {
-                let multiplicity = QuadFelt::new([multiplicity, Felt::ZERO]);
-                numerator = numerator * encoded + multiplicity * denominator;
-                denominator *= encoded;
+/// Check the production auxiliary columns against fractions collected independently of the scan.
+fn checked_and8_aux(
+    main: &RowMajorMatrix<Felt>,
+    preprocessed: &RowMajorMatrix<Felt>,
+) -> (RowMajorMatrix<QuadFelt>, Vec<And8Row>) {
+    let air = MidenAir::AND8_LOOKUP;
+    let alpha = QuadFelt::new([Felt::from_u32(7), Felt::ONE]);
+    let beta = QuadFelt::from_u32(13);
+    let challenges = Challenges::new(alpha, beta, MIDEN_MAX_MESSAGE_WIDTH, BusId::COUNT);
+    let fractions = build_lookup_fractions(&air, main, Some(preprocessed), &[], &challenges);
+    assert_eq!(fractions.shape(), &AND8_COLUMN_SHAPE);
+    let (aux, reports) =
+        air.build_aux_trace_with_preprocessed(main, Some(preprocessed), &[], &[], &[alpha, beta]);
+    assert!(reports.is_empty());
+    assert_eq!(aux.width(), AND8_COLUMN_SHAPE.len());
+    assert_eq!(aux.height(), main.height());
+
+    assert_eq!(fractions.num_rows(), aux.height());
+    let mut pairs = fractions.fractions().iter();
+    let mut folds = Vec::with_capacity(aux.height());
+    for (index, counts) in fractions.counts().chunks(aux.width()).enumerate() {
+        let row: And8Row = core::array::from_fn(|col| {
+            let (mut v, mut u) = (QuadFelt::ZERO, QuadFelt::ONE);
+            for _ in 0..counts[col] {
+                let &(multiplicity, encoded) = pairs.next().unwrap();
+                v = v * encoded + u * multiplicity;
+                u *= encoded;
             }
-            cursor += count;
-            row.push((numerator, denominator));
+            (v, u)
+        });
+        for (col, &fold) in row.iter().enumerate() {
+            assert!(and8_column_holds(&aux, index, col, fold), "And8 row {index}, column {col}");
         }
-        rows.push(row);
+        folds.push(row);
     }
-
-    assert_eq!(cursor, fractions.fractions().len());
-    rows
+    assert_eq!(folds.len(), aux.height());
+    assert!(pairs.next().is_none());
+    (aux, folds)
 }
 
-/// Checks the exact cross-multiplied constraints emitted by the lookup AIR. Column zero is the
-/// normalized cyclic accumulator; the remaining columns store their row-local batched fractions.
-fn and8_aux_constraints_hold(
+fn and8_column_holds(
     aux: &RowMajorMatrix<QuadFelt>,
-    sigma_prime: QuadFelt,
-    column_folds: &[Vec<(QuadFelt, QuadFelt)>],
-) -> bool {
-    let num_rows = column_folds.len();
-    let width = aux.width();
-    if width != AND8_COLUMN_SHAPE.len()
-        || aux.height() != num_rows
-        || aux.values[0] != QuadFelt::ZERO
-    {
-        return false;
-    }
-
-    for (row, folds) in column_folds.iter().enumerate() {
-        if folds.len() != width {
-            return false;
-        }
-
-        let current = &aux.values[row * width..(row + 1) * width];
-        let current_sum: QuadFelt = current.iter().copied().sum();
-        let next_acc = aux.values[((row + 1) % num_rows) * width];
-        let (v, u) = folds[0];
-        if u * (next_acc - current_sum + sigma_prime) != v {
-            return false;
-        }
-
-        for col in 1..width {
-            let (v, u) = folds[col];
-            if u * current[col] != v {
-                return false;
-            }
-        }
-    }
-
-    true
-}
-
-fn and8_aux_column_constraint_holds_at(
-    aux: &RowMajorMatrix<QuadFelt>,
-    sigma_prime: QuadFelt,
-    column_folds: &[Vec<(QuadFelt, QuadFelt)>],
     row: usize,
     col: usize,
+    (v, u): (QuadFelt, QuadFelt),
 ) -> bool {
-    let width = aux.width();
-    let current = &aux.values[row * width..(row + 1) * width];
-    let (v, u) = column_folds[row][col];
-    if col == 0 {
-        let current_sum: QuadFelt = current.iter().copied().sum();
-        let next_acc = aux.values[((row + 1) % aux.height()) * width];
-        u * (next_acc - current_sum + sigma_prime) == v
+    let start = row * aux.width();
+    let current = &aux.values[start..start + aux.width()];
+    let value = if col == 0 {
+        // The suffix beyond the last row is empty. It never wraps to row zero.
+        let next = aux.values.get(start + aux.width()).copied().unwrap_or(QuadFelt::ZERO);
+        current[0] - next - current[1..].iter().copied().sum::<QuadFelt>()
     } else {
-        u * current[col] == v
-    }
+        current[col]
+    };
+    u * value == v
 }
+
 #[test]
 fn lookup_constraints_close_for_tiny_span() {
     let trace = build_trace_from_ops(tiny_span(), &[]);
@@ -829,6 +792,25 @@ pub(super) fn assert_trace_constraints_reject(
     eidos_compression_matrix: RowMajorMatrix<Felt>,
     and8_matrix: RowMajorMatrix<Felt>,
 ) {
+    let statement = trace_statement(
+        trace,
+        vec![core_matrix, chip_matrix, eidos_compression_matrix, and8_matrix],
+    );
+    let config = eidos_config(config::pcs_params(), config::grinding(), config::RELATION_DIGEST);
+    let _guard = PANIC_HOOK_LOCK.lock().expect("panic hook lock poisoned");
+    let panic_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        debug::check_constraints(&statement, config.challenger());
+    }));
+    std::panic::set_hook(panic_hook);
+    assert!(result.is_err(), "mutated trace should violate AIR constraints");
+}
+
+fn trace_statement(
+    trace: &VmTrace,
+    matrices: Vec<RowMajorMatrix<Felt>>,
+) -> ProverStatement<Felt, QuadFelt, MidenMultiAir> {
     let (public_values, aux_inputs) = trace.public_inputs().to_air_inputs();
     let statement = Statement::<Felt, QuadFelt, _>::new(
         MidenMultiAir::new(),
@@ -836,21 +818,7 @@ pub(super) fn assert_trace_constraints_reject(
         aux_inputs,
     )
     .expect("valid statement inputs");
-    let prover_statement = ProverStatement::new(
-        statement,
-        vec![core_matrix, chip_matrix, eidos_compression_matrix, and8_matrix],
-    )
-    .expect("valid trace shapes");
-
-    let config = eidos_config(config::pcs_params(), config::grinding(), config::RELATION_DIGEST);
-    let _guard = PANIC_HOOK_LOCK.lock().expect("panic hook lock poisoned");
-    let panic_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {}));
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        debug::check_constraints(&prover_statement, config.challenger());
-    }));
-    std::panic::set_hook(panic_hook);
-    assert!(result.is_err(), "mutated trace should violate AIR constraints");
+    ProverStatement::new(statement, matrices).expect("valid trace shapes")
 }
 
 #[test]
@@ -872,55 +840,31 @@ fn build_lookup_fractions_run_for_mixed_bitwise_aead_stream() {
 }
 
 #[test]
-fn and8_columns_bind_every_aux_column_through_the_cyclic_wrap() {
+fn and8_suffix_and_fraction_columns_bind_interior_and_final_rows() {
     let trace = build_trace_from_ops(tiny_span(), &[]);
     let (_, _, _, and8_matrix) = trace.into_air_matrices();
     let preprocessed = MidenAir::AND8_LOOKUP
         .preprocessed_trace()
         .expect("And8 AIR must declare its fixed byte-pair table");
 
-    let raw = rand::random::<[Felt; 4]>();
-    let challenges = Challenges::<QuadFelt>::new(
-        QuadFelt::new([raw[0], raw[1]]),
-        QuadFelt::new([raw[2], raw[3]]),
-        MIDEN_MAX_MESSAGE_WIDTH,
-        BusId::COUNT,
-    );
-    let fractions = build_lookup_fractions(
-        &MidenAir::AND8_LOOKUP,
-        &and8_matrix,
-        Some(&preprocessed),
-        &[],
-        &challenges,
-    );
-    assert_eq!(fractions.shape(), &AND8_COLUMN_SHAPE);
-
-    let (aux, sigma_prime) = accumulate(&fractions);
-    let folds = lookup_column_folds(&fractions);
-    assert!(
-        and8_aux_constraints_hold(&aux, sigma_prime, &folds),
-        "honest And8 auxiliary trace must satisfy every cross-multiplied equation",
-    );
-
-    let final_row = aux.height() - 1;
-    assert!(
-        and8_aux_column_constraint_holds_at(&aux, sigma_prime, &folds, final_row, 0),
-        "the last-row accumulator constraint must close through the wrapped next row",
-    );
-
-    for row in [AND8_TABLE_ROWS / 2 + 37, final_row] {
-        for col in 0..AND8_COLUMN_SHAPE.len() {
-            let mut tampered = aux.clone();
-            tampered.values[row * AND8_COLUMN_SHAPE.len() + col] += QuadFelt::ONE;
+    let (mut aux, folds) = checked_and8_aux(&and8_matrix, &preprocessed);
+    // A cyclic read of the first accumulator would change the last-row equation.
+    assert_ne!(aux.values[0], QuadFelt::ZERO);
+    for row in [AND8_TABLE_ROWS / 2 + 37, aux.height() - 1] {
+        for (col, &fold) in folds[row].iter().enumerate() {
+            let index = row * aux.width() + col;
+            aux.values[index] += QuadFelt::ONE;
             assert!(
-                !and8_aux_column_constraint_holds_at(&tampered, sigma_prime, &folds, row, col,),
+                !and8_column_holds(&aux, row, col, fold),
                 "And8 auxiliary mutation survived at row {row}, column {col}",
             );
+            aux.values[index] -= QuadFelt::ONE;
         }
     }
 }
 
 #[test]
+#[should_panic(expected = "joint first-row balance is non-zero")]
 fn and8_paired_columns_reject_opposite_multiplicity_deltas_across_domains() {
     let trace = build_trace_from_ops(tiny_span(), &[]);
     let (core_matrix, chip_matrix, eidos_compression_matrix, honest_and8_matrix) =
@@ -929,21 +873,7 @@ fn and8_paired_columns_reject_opposite_multiplicity_deltas_across_domains() {
         .preprocessed_trace()
         .expect("And8 AIR must declare its fixed byte-pair table");
 
-    let raw = rand::random::<[Felt; 4]>();
-    let challenges = Challenges::<QuadFelt>::new(
-        QuadFelt::new([raw[0], raw[1]]),
-        QuadFelt::new([raw[2], raw[3]]),
-        MIDEN_MAX_MESSAGE_WIDTH,
-        BusId::COUNT,
-    );
-    let honest_fractions = build_lookup_fractions(
-        &MidenAir::AND8_LOOKUP,
-        &honest_and8_matrix,
-        Some(&preprocessed),
-        &[],
-        &challenges,
-    );
-    let (honest_aux, honest_sigma_prime) = accumulate(&honest_fractions);
+    let (honest_aux, _) = checked_and8_aux(&honest_and8_matrix, &preprocessed);
 
     // Each attack preserves the untagged sum of the two multiplicities. Distinct bus prefixes
     // and payloads must nevertheless keep both denominators independently binding.
@@ -955,39 +885,23 @@ fn and8_paired_columns_reject_opposite_multiplicity_deltas_across_domains() {
         attacked_and8_matrix.values[row * main_width + pair.1] -= Felt::ONE;
     }
 
-    let attacked_fractions = build_lookup_fractions(
-        &MidenAir::AND8_LOOKUP,
-        &attacked_and8_matrix,
-        Some(&preprocessed),
-        &[],
-        &challenges,
-    );
-    let attacked_folds = lookup_column_folds(&attacked_fractions);
+    // Rebuilding the auxiliary trace satisfies all local equations but changes the subtotal.
+    let (rebuilt, folds) = checked_and8_aux(&attacked_and8_matrix, &preprocessed);
+    assert_ne!(rebuilt.values[0], honest_aux.values[0]);
     for (pair_idx, &row) in attack_rows.iter().enumerate() {
         let col = pair_idx + 1;
         assert!(
-            !and8_aux_column_constraint_holds_at(
-                &honest_aux,
-                honest_sigma_prime,
-                &attacked_folds,
-                row,
-                col,
-            ),
+            !and8_column_holds(&honest_aux, row, col, folds[row][col]),
             "opposite multiplicity deltas survived in And8 pair column {col}",
         );
     }
 
-    // A prover can rebuild locally valid auxiliary columns for the mutated provider trace, but
-    // the tagged global buses must still reject those changed multiplicities.
-    let (attacked_aux, attacked_sigma_prime) = accumulate(&attacked_fractions);
-    assert!(and8_aux_constraints_hold(&attacked_aux, attacked_sigma_prime, &attacked_folds,));
-    assert_trace_constraints_reject(
+    let statement = trace_statement(
         &trace,
-        core_matrix,
-        chip_matrix,
-        eidos_compression_matrix,
-        attacked_and8_matrix,
+        vec![core_matrix, chip_matrix, eidos_compression_matrix, attacked_and8_matrix],
     );
+    let config = eidos_config(config::pcs_params(), config::grinding(), config::RELATION_DIGEST);
+    debug::check_constraints(&statement, config.challenger());
 }
 
 fn assert_lookup_fractions_run(label: &str, trace: &VmTrace) {
@@ -1016,7 +930,6 @@ fn assert_lookup_fractions_run(label: &str, trace: &VmTrace) {
         !core_fractions.fractions().is_empty(),
         "{label}: no Core fractions collected — trace is degenerate or emitters are broken",
     );
-    let _ = accumulate(&core_fractions);
 
     // --- Chiplets ---
     let chip_fractions = build_lookup_fractions(
@@ -1030,7 +943,6 @@ fn assert_lookup_fractions_run(label: &str, trace: &VmTrace) {
         !chip_fractions.fractions().is_empty(),
         "{label}: no Chiplets fractions collected — trace is degenerate or emitters are broken",
     );
-    let _ = accumulate(&chip_fractions);
 
     // --- Eidos compression ---
     let eidos_compression_fractions = build_lookup_fractions(
@@ -1049,7 +961,6 @@ fn assert_lookup_fractions_run(label: &str, trace: &VmTrace) {
         &eidos_compression_matrix,
         &eidos_compression_fractions,
     );
-    let _ = accumulate(&eidos_compression_fractions);
 
     // --- Byte-pair lookup table ---
     let and8_fractions = build_lookup_fractions(
@@ -1063,7 +974,6 @@ fn assert_lookup_fractions_run(label: &str, trace: &VmTrace) {
         !and8_fractions.fractions().is_empty(),
         "{label}: no byte-pair table fractions collected - Eidos compression must drive byte lookups",
     );
-    let _ = accumulate(&and8_fractions);
 
     miden_vm_stark::debug::check_constraints(trace);
 }

@@ -47,7 +47,6 @@ mod security_proven;
 mod verifier_stack;
 mod vm_public_inputs;
 mod vm_scatter_bench;
-mod vm_sigma_scatter;
 
 use verifier_stack::{CALLER_WORD, VERIFIER_RETURN, VerifierStack};
 
@@ -843,6 +842,7 @@ fn each_proof_parameter_is_transcript_bound() {
     let explicit = [stark_params | ((folds + 1) << 56), (fri_grinding & !31) | explicit_slots];
     assert_proof_parameter_changes_are_rejected(
         &base,
+        &config::grinding(),
         &[
             // Lowering the query count or a difficulty keeps the proof's nonces valid, so
             // rejection must come from the changed transcript.
@@ -857,7 +857,8 @@ fn each_proof_parameter_is_transcript_bound() {
     // Every difficulty of the nonuniform schedule is zero or at least eight bits, so lowering a
     // nonzero one keeps its nonce valid. Entries past the proof's folds have no witness, so only
     // the transcript can reject a change to one, or a shorter schedule that still covers the folds.
-    let base = generate_grinding_verifier_data(nonuniform_grinding(), None);
+    let schedule = nonuniform_grinding();
+    let base = generate_grinding_verifier_data(schedule, None);
     let [stark_params, fri_grinding] = [base.proof_stream[0], base.proof_stream[1]];
     let folds = vm_num_folds(&base);
     assert!(
@@ -866,6 +867,7 @@ fn each_proof_parameter_is_transcript_bound() {
     );
     assert_proof_parameter_changes_are_rejected(
         &base,
+        &schedule,
         &[
             ("auxiliary difficulty", [stark_params - (1 << 24), fri_grinding]),
             ("composition difficulty", [stark_params - (1 << 32), fri_grinding]),
@@ -878,20 +880,34 @@ fn each_proof_parameter_is_transcript_bound() {
     );
 }
 
-fn assert_proof_parameter_changes_are_rejected(base: &VerifierData, changes: &[(&str, [u64; 2])]) {
+fn assert_proof_parameter_changes_are_rejected(
+    base: &VerifierData,
+    schedule: &GrindingSchedule,
+    changes: &[(&str, [u64; 2])],
+) {
+    // With no grinding before ACE, the changed transcript must fail the circuit check.
+    let grinds_before_ace = schedule.auxiliary() + schedule.composition() + schedule.ood() > 0;
     for (name, felts) in changes {
         let mut data = base.clone();
         data.proof_stream[..2].copy_from_slice(felts);
         let error = verifier_test(data)
             .execute()
             .expect_err(&format!("a proof verified with a changed {name}"));
-        assert!(
-            matches!(
-                error.kind(),
-                ProcessorError::Operation(OperationError::FailedAssertion { .. })
-            ),
-            "a changed {name} must fail an assertion: {error:?}"
-        );
+        match error.kind() {
+            ProcessorError::Ace(miden_processor::AceError(message)) => {
+                assert_eq!(message, "circuit does not evaluate to zero", "{name}");
+            },
+            ProcessorError::Operation(OperationError::FailedAssertion { err_code, .. })
+                if grinds_before_ace =>
+            {
+                assert_eq!(
+                    *err_code,
+                    miden_core::mast::error_code_from_msg("proof-of-work check failed"),
+                    "{name}"
+                );
+            },
+            _ => panic!("unexpected failure for a changed {name}: {error:?}"),
+        }
     }
 }
 
@@ -970,7 +986,7 @@ fn vm_checks_each_grinding_witness_before_its_challenge() {
 }
 
 /// Grinding witnesses follow the proof header and the three execution-dependent heights.
-/// Each AIR contributes one auxiliary extension element.
+/// The composition witness immediately follows the auxiliary commitment.
 fn vm_grinding_sites(
     data: &VerifierData,
     schedule: &GrindingSchedule,
@@ -979,7 +995,7 @@ fn vm_grinding_sites(
     grinding::grinding_sites(
         data.proof_stream.len(),
         MAIN_OFFSET,
-        2 * MIDEN_AIR_COUNT,
+        0,
         vm_log_max_height(data) as usize,
         config::pcs_params(),
         schedule,
@@ -1175,6 +1191,37 @@ fn max_kernel_source() -> String {
 
 /// The verifier-fixed And8Lookup log trace height (the full byte-pair table).
 const AND8_LOOKUP_LOG_HEIGHT: u8 = 16;
+
+/// Log heights that place canonical AIR `order[p]` at proof position `p`.
+/// Anchor And8 at its setup height and place the variable-height AIRs around it.
+fn heights_for_order(order: &[usize]) -> Vec<u64> {
+    let and8_position = order
+        .iter()
+        .position(|&air| air == MidenAir::AND8_LOOKUP.instance_index())
+        .expect("the VM proof order includes And8");
+    let min_height = u64::from(AND8_LOOKUP_LOG_HEIGHT) - and8_position as u64;
+    let mut heights = vec![0u64; order.len()];
+    for (position, &air) in order.iter().enumerate() {
+        heights[air] = min_height + position as u64;
+    }
+    heights
+}
+
+/// Every permutation of `0..n`, in lexicographic order.
+fn permutations(n: usize) -> Vec<Vec<usize>> {
+    let mut current: Vec<usize> = (0..n).collect();
+    let mut all = vec![current.clone()];
+    loop {
+        let Some(pivot) = (0..n.saturating_sub(1)).rev().find(|&i| current[i] < current[i + 1])
+        else {
+            return all;
+        };
+        let successor = (pivot + 1..n).rev().find(|&j| current[j] > current[pivot]).expect("pivot");
+        current.swap(pivot, successor);
+        current[pivot + 1..].reverse();
+        all.push(current.clone());
+    }
+}
 
 /// Memory used by test consumers while deriving a claim commitment.
 const CONSUMER_CLAIM_PTR: u64 = 4096;

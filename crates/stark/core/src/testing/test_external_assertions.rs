@@ -10,8 +10,8 @@ use p3_matrix::{Matrix, dense::RowMajorMatrix};
 use crate::{
     TraceShape, VerifierInstance,
     air::{
-        AirBuilder, BaseAir, ExtensionBuilder, LiftedAir, LiftedAirBuilder, MultiAir,
-        ProverStatement, ReductionError, Statement, WindowAccess,
+        AirBuilder, BaseAir, ExtensionBuilder, FirstRowCorrection, LiftedAir, LiftedAirBuilder,
+        MultiAir, ProverStatement, ReductionError, Statement, WindowAccess,
     },
     testing::configs::goldilocks_poseidon2::{
         Felt, QuadFelt, generate_pow4_trace, test_challenger, test_config,
@@ -111,7 +111,15 @@ impl MultiAir<Felt, QuadFelt> for ExternalMultiAir {
     }
 
     fn max_aux_inputs(&self) -> usize {
-        1
+        2
+    }
+
+    fn first_row_balance(&self) -> Option<FirstRowCorrection<Felt, QuadFelt>> {
+        // Each AIR adds the same challenge to its unshifted constant.
+        Some(|challenges, inputs| {
+            let sum = *inputs.get(1).ok_or("missing first-row sum")?;
+            Ok(-QuadFelt::from(sum) - challenges[0].double())
+        })
     }
 
     fn eval_external(
@@ -154,19 +162,55 @@ fn external_prover_statement(
 // ---------------------------------------------------------------------------
 
 #[test]
-fn external_assertion_holds_in_instance_order() {
+fn correct_first_row_balance_still_requires_the_external_assertion() {
     let config = test_config();
     let input = Felt::from_u64(42);
-    let prover_statement = external_prover_statement(input, vec![input]);
+    let valid_sum = input.double() + Felt::ONE;
+    // A correct joint sum does not discharge the independent assertion for AIR zero.
+    let wrong = external_prover_statement(input, vec![input + Felt::ONE, valid_sum]);
+    assert!(matches!(
+        crate::prove(&config, wrong, None, test_challenger()),
+        Err(crate::ProverError::ExternalAssertionFailed { .. })
+    ));
+}
 
-    let (output, statement) = crate::prove(&config, prover_statement, None, test_challenger())
-        .expect("proving should succeed");
+#[test]
+fn missing_correction_input_cannot_disable_the_first_row_balance() {
+    let input = Felt::from_u64(42);
+    let missing = external_prover_statement(input, vec![input]);
+    assert!(matches!(
+        crate::prove(&test_config(), missing, None, test_challenger()),
+        Err(crate::ProverError::Reduction(_))
+    ));
+}
 
-    let verifier_digest = VerifierInstance::new(&config, &statement, None)
-        .expect("no preprocessed columns")
+#[test]
+fn first_row_balance_counts_each_air_once_at_unequal_heights() {
+    let input = Felt::from_u64(42);
+    let sum = input.double() + Felt::ONE;
+    let config = test_config();
+    let valid = external_prover_statement(input, vec![input, sum]);
+    crate::debug::check_constraints(&valid, test_challenger());
+    let (output, statement) = crate::prove(&config, valid, None, test_challenger()).unwrap();
+    let digest = VerifierInstance::new(&config, &statement, None)
+        .unwrap()
         .verify(&output.proof, test_challenger())
-        .expect("verification should succeed");
-    assert_eq!(output.digest, verifier_digest);
+        .unwrap();
+    assert_eq!(output.digest, digest);
+
+    let wrong = external_prover_statement(input, vec![input, sum + Felt::ONE]);
+    assert!(matches!(
+        crate::prove(&config, wrong, None, test_challenger()),
+        Err(crate::ProverError::FirstRowBalanceFailed)
+    ));
+}
+
+#[test]
+#[should_panic(expected = "joint first-row balance is non-zero")]
+fn debug_checks_first_row_balance() {
+    let input = Felt::from_u64(42);
+    let wrong = external_prover_statement(input, vec![input, input.double()]);
+    crate::debug::check_constraints(&wrong, test_challenger());
 }
 
 #[test]

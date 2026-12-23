@@ -256,7 +256,28 @@ pub(crate) fn build_circuit_for_relation(
             Some(previous) => builder.add(previous, scaled),
         });
     }
-    let accumulator = accumulator.expect("multi-AIR composition is nonempty");
+    let mut accumulator = accumulator.expect("multi-AIR composition is nonempty");
+    if relation.geometry.first_row_balance {
+        use miden_core::field::BasedVectorSpace;
+
+        // At the common point z, each AIR already supplies the two coordinate
+        // openings of its accumulator at the corresponding projected point.
+        let mut sum = builder.input(InputKey::AuxBusBoundary(0));
+        for offset in &offsets {
+            for coord in 0..EXT_DEGREE {
+                let cell =
+                    builder.input(InputKey::AuxCoord { offset: 0, index: offset.aux, coord });
+                let basis = builder.constant(
+                    <QuadFelt as BasedVectorSpace<Felt>>::ith_basis_element(coord).unwrap(),
+                );
+                let term = builder.mul(cell, basis);
+                sum = builder.add(sum, term);
+            }
+        }
+        let scale = builder.input(InputKey::AuxBusBoundary(1));
+        let joint = builder.mul(sum, scale);
+        accumulator = builder.add(accumulator, joint);
+    }
 
     // The encoded ACE circuit treats the final operation as its root.
     let root = builder.sub(accumulator, quotient_binding);

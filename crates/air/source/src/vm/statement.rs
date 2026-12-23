@@ -1,4 +1,4 @@
-//! Authored public-input binding and external LogUp closure for the VM relation.
+//! Public-input binding and LogUp boundary correction for the VM relation.
 //!
 //! Every per-AIR slice follows the canonical instance order in [`super::AIRS`]. The caller
 //! initializes the challenger with the accepted relation digest before invoking [`observe`].
@@ -7,18 +7,17 @@ use alloc::vec::Vec;
 
 use miden_core::{
     WORD_SIZE,
-    field::{ExtensionField, PrimeCharacteristicRing},
+    field::ExtensionField,
     program::{KernelDescriptor, NUM_CLAIM_ELEMENTS},
 };
 use miden_stark::{
-    TraceShape,
-    air::{LiftedAir, ReductionError},
+    air::{FirstRowCorrection, ReductionError},
     lookup::Challenges,
 };
 use p3_challenger::CanObserve;
 
 use super::{
-    AIRS, Felt, MidenAir,
+    AIRS, Felt,
     inputs::{AUX_DEFERRED_ROOT, AUX_KERNEL_DIGESTS, AUX_PROGRAM_HASH, NUM_PUBLIC_VALUES},
     logup::{BusId, MIDEN_MAX_MESSAGE_WIDTH},
     trace,
@@ -72,46 +71,24 @@ pub fn observe<C: CanObserve<Felt>>(
     }
 }
 
-/// Cross-AIR LogUp closure: each AIR commits `sigma_prime_i = sigma_i / n_i`, so the
-/// trace-length-weighted sum `sum_i(n_i * sigma_prime_i)` plus the per-trace boundary
-/// corrections must vanish. Boundary corrections are added once and are not trace-length
-/// scaled. `aux_values` and `shape` use the same instance order. `aux_inputs`
-/// carries the program hash and deferred root followed by kernel digests.
-pub fn eval_external<EF: ExtensionField<Felt>>(
+/// Require the four accumulator values at row zero and the public LogUp boundary to sum to zero.
+pub const fn first_row_balance<EF: ExtensionField<Felt>>() -> Option<FirstRowCorrection<Felt, EF>> {
+    Some(logup_boundary)
+}
+
+/// Compute the signed LogUp contribution of the public inputs at the sampled challenges.
+///
+/// Core contributes the program's block-hash seed and the initial deferred-root term
+/// minus the final one. Chiplets contributes one kernel ROM entry per procedure digest.
+pub fn logup_boundary<EF: ExtensionField<Felt>>(
     challenges: &[EF],
-    air_inputs: &[Vec<Felt>],
     aux_inputs: &[Felt],
-    aux_values: &[&[EF]],
-    shape: &TraceShape,
-) -> Result<Vec<EF>, ReductionError> {
-    if aux_values.len() != AIRS.len() {
-        return Err(format!(
-            "expected aux values for {} AIRs, got {}",
-            AIRS.len(),
-            aux_values.len()
-        )
-        .into());
-    }
-    if shape.num_airs() != AIRS.len() {
-        return Err(format!(
-            "expected log heights for {} AIRs, got {}",
-            AIRS.len(),
-            shape.num_airs()
-        )
-        .into());
-    }
+) -> Result<EF, ReductionError> {
     if challenges.len() != trace::AUX_TRACE_RAND_CHALLENGES {
         return Err(format!(
             "expected {} aux trace challenges, got {}",
             trace::AUX_TRACE_RAND_CHALLENGES,
             challenges.len()
-        )
-        .into());
-    }
-    if air_inputs[0].len() != NUM_PUBLIC_VALUES {
-        return Err(format!(
-            "expected {NUM_PUBLIC_VALUES} public values, got {}",
-            air_inputs[0].len()
         )
         .into());
     }
@@ -133,27 +110,11 @@ pub fn eval_external<EF: ExtensionField<Felt>>(
     let challenges =
         Challenges::<EF>::new(challenges[0], challenges[1], MIDEN_MAX_MESSAGE_WIDTH, BusId::COUNT);
 
-    let mut weighted_aux_sum = EF::ZERO;
-    let mut boundary_correction = EF::ZERO;
-    for (index, (air, values)) in AIRS.iter().copied().zip(aux_values).enumerate() {
-        boundary_correction += air.boundary_correction(&challenges, aux_inputs)?;
-        let expected = <MidenAir as LiftedAir<Felt, EF>>::num_aux_values(&air);
-        if values.len() != expected {
-            return Err(format!(
-                "{} expects {expected} aux boundary values, got {}",
-                air.name(),
-                values.len()
-            )
-            .into());
-        }
-
-        weighted_aux_sum +=
-            values.iter().copied().sum::<EF>() * Felt::from_usize(shape.height(index));
-    }
-
-    Ok(vec![weighted_aux_sum + boundary_correction])
+    AIRS.iter()
+        .try_fold(EF::ZERO, |sum, air| Ok(sum + air.boundary_correction(&challenges, aux_inputs)?))
 }
 
+// ================================================================================================
 // KERNEL DIGEST SUMMARY HASH
 // ================================================================================================
 

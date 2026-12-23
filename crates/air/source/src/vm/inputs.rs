@@ -69,17 +69,11 @@ impl PublicInputs {
         self.program_info.kernel_commitment()
     }
 
-    /// Returns the AIR public values (`air_inputs`) and statement inputs (`aux_inputs`).
+    /// Split the public inputs into Core AIR inputs and shared statement inputs.
     ///
-    /// `air_inputs` (read by Core; all other AIRs have empty slices) layout:
-    ///   [0..16]  stack inputs
-    ///   [16..32] stack outputs
-    ///
-    /// `aux_inputs` (statement inputs not read by the AIRs, consumed only by `observe` and
-    /// `eval_external`) layout:
-    ///   [0..4]   program hash
-    ///   [4..8]   final deferred root
-    ///   [8..]    kernel procedure digests (concatenated words, variable length)
+    /// - `air_inputs` holds the 16 initial stack elements followed by the 16 final elements.
+    /// - `aux_inputs` holds one word for the program hash, one for the final deferred root, then
+    ///   one per kernel procedure digest.
     pub fn to_air_inputs(&self) -> (Vec<Felt>, Vec<Felt>) {
         let mut air_inputs = Vec::with_capacity(NUM_PUBLIC_VALUES);
         air_inputs.extend_from_slice(self.stack_inputs.as_ref());
@@ -147,7 +141,7 @@ impl Deserializable for PublicInputs {
 ///
 /// The program hash and final deferred root are not read by any AIR constraint, so they
 /// are carried as `aux_inputs` and consumed only by [`crate::vm::statement::observe`] and
-/// [`crate::vm::statement::eval_external`].
+/// [`crate::vm::statement::logup_boundary`].
 pub const NUM_PUBLIC_VALUES: usize = MIN_STACK_DEPTH + MIN_STACK_DEPTH;
 
 // `aux_inputs` layout offsets — statement inputs that the AIRs do not read. The fixed program

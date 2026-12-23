@@ -3,7 +3,6 @@
 //! traces.
 
 use alloc::vec::Vec;
-use core::marker::PhantomData;
 
 use p3_challenger::CanObserve;
 use p3_field::{ExtensionField, Field};
@@ -12,7 +11,7 @@ use thiserror::Error;
 
 use crate::{
     TraceShape,
-    air::{BaseAir, LiftedAir, MultiAir, ReductionError},
+    air::{BaseAir, FirstRowCorrection, LiftedAir, MultiAir, ReductionError},
     order::PreprocessedOrder,
 };
 
@@ -36,7 +35,7 @@ where
     preprocessed_order: PreprocessedOrder,
     air_inputs: Vec<Vec<F>>,
     aux_inputs: Vec<F>,
-    _ef: PhantomData<EF>,
+    first_row_correction: Option<FirstRowCorrection<F, EF>>,
 }
 
 impl<F, EF, MA> Statement<F, EF, MA>
@@ -90,10 +89,10 @@ where
         }
         Ok(Self {
             preprocessed_order: PreprocessedOrder::new::<F, EF, _>(airs),
+            first_row_correction: multi_air.first_row_balance(),
             multi_air,
             air_inputs,
             aux_inputs,
-            _ef: PhantomData,
         })
     }
 
@@ -116,6 +115,16 @@ where
 
     pub(crate) fn aux_inputs(&self) -> &[F] {
         &self.aux_inputs
+    }
+
+    /// Public correction for a joint constraint on the first auxiliary columns.
+    pub(crate) fn first_row_correction(
+        &self,
+        challenges: &[EF],
+    ) -> Result<Option<EF>, ReductionError> {
+        self.first_row_correction
+            .map(|correction| correction(challenges, &self.aux_inputs))
+            .transpose()
     }
 
     /// Evaluate cross-AIR assertions via [`MultiAir::eval_external`].
