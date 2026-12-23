@@ -14,6 +14,7 @@ use miden_core::{
 use super::{DOUBLE_WORD_SIZE, WORD_SIZE_FELT};
 use crate::{
     ContextId, MemoryError, ProcessorError,
+    advice::AdviceError,
     errors::{MerklePathVerificationFailedInner, OperationError},
     processor::{
         AdviceProviderInterface, HasherInterface, MemoryInterface, Processor, StackInterface,
@@ -175,11 +176,11 @@ pub(super) fn op_mpverify<P: Processor, T: Tracer>(
 /// - new value of the node, 4 elements.
 ///
 /// To perform the operation we do the following:
-/// 1. Update the node at the specified index in the Merkle tree with the specified root, and get
-///    the Merkle path to it.
-/// 2. Use the hasher to update the root of the Merkle path for the specified node. For this we need
-///    to provide the old and the new node value.
-/// 3. Verify that the computed old root is equal to the input root provided via the stack.
+/// 1. Look up the Merkle path for the specified root, depth, and index without mutating the advice
+///    store.
+/// 2. Use the hasher to verify that the old node value opens to the claimed root, and to compute
+///    the new root from the new node value.
+/// 3. Only after that verification succeeds, update the node in the advice Merkle store.
 /// 4. Replace the old node value with the computed new root.
 ///
 /// The Merkle path for the node is expected to be provided by the prover non-deterministically
@@ -210,19 +211,23 @@ pub(super) fn op_mrupdate<P: Processor, T: Tracer>(
     let claimed_old_root = processor.stack().get_word(6);
     let new_value = processor.stack().get_word(10);
 
-    // Validate before the advice provider updates the tree.
+    // Validate before touching the advice provider.
     validate_merkle_depth(depth)?;
 
-    // update the node at the specified index in the Merkle tree specified by the old root, and
-    // get a Merkle path to it. The length of the returned path is expected to match the
-    // specified depth. If the new node is the root of a tree, this instruction will append the
-    // whole sub-tree to this node.
-    let path = processor.advice_provider_mut().update_merkle_node(
-        claimed_old_root,
-        depth,
-        index,
-        new_value,
-    )?;
+    // Fetch the opening first so a later verification failure cannot leave a mutated tree in the
+    // advice store. Replay providers return `None` here and ignore Merkle paths.
+    //
+    // Map store lookup failures onto `MerkleStoreUpdateFailed` so MRUPDATE keeps the same advice
+    // error class it returned when the path was obtained through `update_merkle_node`.
+    let path = processor
+        .advice_provider()
+        .get_merkle_path(claimed_old_root, depth, index)
+        .map_err(|err| match err {
+            AdviceError::MerkleStoreLookupFailed(inner) => {
+                AdviceError::MerkleStoreUpdateFailed(inner)
+            },
+            other => other,
+        })?;
 
     validate_merkle_path_length(path.as_ref(), depth)?;
 
@@ -242,6 +247,15 @@ pub(super) fn op_mrupdate<P: Processor, T: Tracer>(
             }),
         },
     )?;
+
+    // The old opening verified, so record the updated tree. Replay providers ignore this mutation.
+    processor.advice_provider_mut().update_merkle_node(
+        claimed_old_root,
+        depth,
+        index,
+        new_value,
+    )?;
+
     tracer.record_hasher_update_merkle_root(
         old_value,
         new_value,

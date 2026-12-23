@@ -962,6 +962,41 @@ mod merkle_validation {
         );
     }
 
+    /// An MRUPDATE rejected because the old value does not open to the claimed root must leave
+    /// the advice tree unchanged.
+    #[test]
+    fn rejected_mrupdate_with_wrong_old_value_does_not_mutate_the_advice_tree() {
+        let leaves: Vec<Word> = (1..=8).map(init_node).collect();
+        let tree = MerkleTree::new(&leaves).unwrap();
+        let root = tree.root();
+        let new_value = init_node(99);
+        let wrong_old = init_node(12345);
+
+        let mut updated_leaves = leaves.clone();
+        updated_leaves[0] = new_value;
+        let updated_root = MerkleTree::new(updated_leaves).unwrap().root();
+
+        let stack = mrupdate_stack(wrong_old, felt(tree.depth() as u64), root, new_value);
+        let mut processor = FastProcessor::new(StackInputs::new(&stack).unwrap())
+            .with_advice(AdviceInputs::default().with_merkle_store(MerkleStore::from(&tree)))
+            .expect("advice inputs should fit");
+        let err = op_mrupdate(&mut processor, &mut NoopTracer)
+            .expect_err("MRUPDATE with a wrong old value must fail");
+        match err {
+            ProcessorError::Operation(OperationError::MerklePathVerificationFailed { inner }) => {
+                assert_eq!(inner.value, wrong_old);
+                assert_eq!(inner.root, root);
+            },
+            other => panic!("expected MerklePathVerificationFailed, got {other:?}"),
+        }
+
+        assert!(processor.advice_provider().has_merkle_root(root));
+        assert!(
+            !processor.advice_provider().has_merkle_root(updated_root),
+            "failed MRUPDATE inserted the updated tree into the advice store"
+        );
+    }
+
     /// Builds an MPVERIFY stack with node index zero.
     fn mpverify_stack(node: Word, depth: Felt, root: Word) -> [Felt; 16] {
         [
