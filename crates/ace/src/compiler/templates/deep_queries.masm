@@ -3,7 +3,9 @@ use {
     AUX_TRACE_COM_PTR,
 {{blinded_constants}}    COMPOSITION_POLY_COM_PTR,
     MAIN_TRACE_COM_PTR,
+    PREPROCESSED_INDEX_MASK_PTR,
     PREPROCESSED_TRACE_COM_PTR,
+    PREPROCESSED_TREE_DEPTH_PTR,
     TMP2_PTR,
     TMP3_PTR,
 } from miden::core::stark::constants
@@ -13,10 +15,8 @@ use {
     AUX_ROW_DOUBLE_WORDS,
 {{blinded_frames}}    MAIN_LMCS_INIT_CV,
     MAIN_ROW_DOUBLE_WORDS,
-    PREPROCESSED_INDEX_MASK,
     PREPROCESSED_LMCS_INIT_CV,
     PREPROCESSED_ROW_DOUBLE_WORDS,
-    PREPROCESSED_TREE_DEPTH,
     QUOTIENT_LMCS_INIT_CV,
     QUOTIENT_ROW_DOUBLE_WORDS,
 } from {{parameters_module}}
@@ -37,8 +37,9 @@ const QUOTIENT_LEAF_VALUE_MISMATCH = "quotient query leaf hash mismatch"
 #! Computes the DEEP composition-polynomial FRI queries.
 #!
 #! The opened row is reduced in commitment-group order: preprocessed, main, auxiliary, quotient.
-#! The preprocessed group authenticates at its setup-fixed depth using the low bits of the
-#! full-domain query index; every other group authenticates at the full query depth.
+#! The preprocessed opening uses the low bits of the query index at depth
+#! `preprocessed_log_height + log_blowup`. The other three groups use the full query index and
+#! depth.
 #!
 #! Call after `stark::deep_queries::prepare_stack_deep_queries_computation`. The word-aligned
 #! range [query_ptr, query_end_ptr) must be nonempty. Each [index, depth, index, 0] record is
@@ -53,10 +54,16 @@ pub proc compute_deep_composition_polynomial_queries(
     fixed_terms: types::EvaluationPair,
     queries_start: ptr<word>,
 )
+    # The preprocessed tree's depth and index mask are the same for every query. Both stay below
+    # the loop state, where both row readers can access them.
+    mem_load.PREPROCESSED_TREE_DEPTH_PTR mem_load.PREPROCESSED_INDEX_MASK_PTR
+    movdn.12 movdn.12
+    # => [scratch(4), query_ptr, query_end_ptr, fixed_terms(4), queries_start, mask, depth, ...]
+
     # The verifier checks earlier that there is at least one query.
 {{query_loop}}
 
-    dropw dropw drop drop drop
+    dropw dropw dropw drop
 end
 
 # QUERY ROW

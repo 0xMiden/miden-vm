@@ -1,8 +1,9 @@
 use {
     BLINDED_PTR,
     LOG_AIR_TRACE_LENGTHS_PTR,
+    LOG_BLOWUP_FACTOR_PTR,
+    LOG_HEIGHT_MAX,
     LOG_TRACE_LENGTH_PTR,
-    PREPROCESSED_TRACE_COM_PTR,
     RELATION_DIGEST_PTR,
 } from miden::core::stark::constants
 use miden::core::stark::types
@@ -24,10 +25,6 @@ use {
     MIN_LOG_HEIGHT_11,
     NUM_COMPOSED_CONSTRAINTS,
     NUM_DEEP_TERMS,
-    PREPROCESSED_COMMITMENT_0,
-    PREPROCESSED_COMMITMENT_1,
-    PREPROCESSED_COMMITMENT_2,
-    PREPROCESSED_COMMITMENT_3,
     PREPROCESSED_TRACE_LOG_HEIGHT,
     RELATION_DIGEST_0,
     RELATION_DIGEST_1,
@@ -46,9 +43,6 @@ pub mod ood_frames
 pub mod parameters
 pub mod public_inputs
 
-# Inclusive upper bound used by the PVM shape checks.
-const LOG_HEIGHT_MAX = 29
-
 # Fixed ChipletAir::all() cardinality.
 # NUM_CHIPLETS = 12
 
@@ -57,8 +51,13 @@ const PROOF_REQUEST_EVENT = event("miden::core::sys::pvm::request_proof")
 
 #! Loads the fixed PVM relation context.
 #!
+#! First call `stark::utils::load_proof_parameters` for this proof in the same execution context.
+#! The stored log blowup selects the preprocessed commitment, the quotient's first shift
+#! and weight, and the preprocessed tree's index mask and depth.
+#!
 #! Stores the twelve AIR heights in `ChipletAir::all()` order, their maximum, both inverse maps of
-#! the height-sorted proof order, the out-of-domain scatter table, and relation commitments.
+#! the height-sorted proof order, the out-of-domain scatter table, relation commitments, and blowup
+#! constants.
 #!
 #! Advice order: [h0, ..., h11].
 #! Inputs:  [...]
@@ -71,7 +70,7 @@ pub proc load_air_context()
     push.MIN_LOG_HEIGHT_0 exec.load_air_height
     push.MIN_LOG_HEIGHT_1 exec.load_air_height
     push.MIN_LOG_HEIGHT_2 exec.load_air_height
-    # BytePairLut must match its fixed setup height.
+    # BytePairLut must match its fixed preprocessed height.
     push.PREPROCESSED_TRACE_LOG_HEIGHT exec.load_fixed_air_height
     push.MIN_LOG_HEIGHT_4 exec.load_air_height
     push.MIN_LOG_HEIGHT_5 exec.load_air_height
@@ -93,7 +92,10 @@ pub proc load_air_context()
     exec.ood_frames::stage_ood_scatter_table
 
     exec.store_relation_digest
-    exec.store_preprocessed_commitment
+
+    mem_load.LOG_BLOWUP_FACTOR_PTR
+    exec.parameters::blowup_constants
+    exec.utils::store_blowup_constants
 end
 
 #! Loads, validates, stores, and folds one instance's log height into the running maximum.
@@ -117,8 +119,8 @@ end
 #! Loads, validates, stores, and folds one instance's log height, requiring it to equal the
 #! relation's fixed value.
 #!
-#! BytePairLut commits its traces at one fixed height and `deep_queries.masm` opens the setup
-#! tree at the matching fixed depth, so any other height would let the recursive and native
+#! BytePairLut commits its traces at one fixed height and `deep_queries.masm` opens the
+#! preprocessed tree at the matching depth, so any other height would let the recursive and native
 #! verifiers disagree on proof shape.
 #!
 #! Inputs:  [fixed_log_height, next_height_ptr, max_height]
@@ -139,8 +141,7 @@ proc load_fixed_air_height(
     swap add.1
 end
 
-#! Validates one untrusted log height against its AIR-specific lower bound and the common u32
-#! exponentiation ceiling.
+#! Checks that an advice-supplied log height lies between the AIR's minimum and `LOG_HEIGHT_MAX`.
 #!
 #! Inputs:  [height, min_log_height, ...]
 #! Outputs: [height, ...]
@@ -177,11 +178,6 @@ proc build_security_descriptor(parameters: types::StackProofParameters) -> types
     push.MAX_CONSTRAINT_DEGREE
     push.NUM_COMPOSED_CONSTRAINTS
     movup.11 movup.11
-end
-
-proc store_preprocessed_commitment
-    push.PREPROCESSED_COMMITMENT_3.PREPROCESSED_COMMITMENT_2.PREPROCESSED_COMMITMENT_1.PREPROCESSED_COMMITMENT_0
-    mem_storew_le.PREPROCESSED_TRACE_COM_PTR dropw
 end
 
 #! Requests and stages a PVM proof package for the deferred root.
@@ -239,10 +235,11 @@ end
 #! root. A change to the proof format or to any value supplied by the verifier still changes this
 #! procedure.
 #!
-#! This verifier accepts 7..=150 queries, difficulties of 0..=31 bits at every grinding site, a
-#! uniform or explicit FRI schedule that covers the proof's folds in at most eleven entries, and
-#! AIR log trace heights from each relation-specific minimum through 29; the fixed BytePairLut
-#! height makes the returned maximum log height 16..=29.
+#! This verifier accepts log blowups 3..=6, 7..=150 queries, difficulties of 0..=31 bits at every
+#! grinding site, a uniform or explicit FRI schedule that covers the proof's folds in at most
+#! eleven entries, and AIR log trace heights from each relation-specific minimum through `32 - b`
+#! at log blowup `b`; the fixed BytePairLut height makes the returned maximum log height at least
+#! 16.
 #!
 #! Fails if the advice does not encode a supported PVM proof, or if any transcript, opening,
 #! commitment, constraint, or public-root check fails.

@@ -6,13 +6,14 @@ use alloc::vec::Vec;
 use core::marker::PhantomData;
 
 use p3_challenger::CanObserve;
-use p3_field::{ExtensionField, Field};
+use p3_field::{ExtensionField, Field, TwoAdicField};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 use thiserror::Error;
 
 use crate::{
     TraceShape,
-    air::{BaseAir, LiftedAir, MultiAir, ReductionError},
+    air::{BaseAir, LiftedAir, MultiAir, ReductionError, log2_strict_u8},
+    domain::{DomainError, LiftedDomain},
     order::PreprocessedOrder,
 };
 
@@ -349,6 +350,28 @@ where
     /// Split this value into the verifier-side statement and owned main traces.
     pub(crate) fn into_parts(self) -> (Statement<F, EF, MA>, Vec<RowMajorMatrix<F>>) {
         (self.statement, self.traces)
+    }
+}
+
+impl<F, EF, MA> ProverStatement<F, EF, MA>
+where
+    F: TwoAdicField,
+    EF: ExtensionField<F>,
+    MA: MultiAir<F, EF>,
+{
+    /// Checks that the field supports the tallest trace's LDE at `log_blowup` and that the
+    /// number of rows fits in a `usize`.
+    ///
+    /// Call this before building preprocessed data to reject an oversized trace before extending
+    /// the fixed tables.
+    pub fn check_lde_domain(&self, log_blowup: u8) -> Result<(), DomainError> {
+        let log_max_height = self
+            .traces
+            .iter()
+            .map(|trace| log2_strict_u8(trace.height()))
+            .max()
+            .unwrap_or(0);
+        LiftedDomain::<F>::checked_log_lde_order(log_max_height, log_blowup).map(|_| ())
     }
 }
 

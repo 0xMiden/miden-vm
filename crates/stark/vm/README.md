@@ -2,7 +2,7 @@
 
 This crate implements the VM relation: STARK proving and verification, concrete setup and
 configuration, security reporting, and recursive verifier inputs. Native verification is
-available without default features. `std` enables shared setup and circuit caches; `prover`
+available without default features. `std` enables shared preprocessing and circuit caches; `prover`
 enables proving, and `concurrent` enables parallel computation.
 
 Execution and trace construction live in `miden-processor`. Both packages use the completed
@@ -28,7 +28,7 @@ commitment scheme supports it.
 `miden_stark::memory::ProverMemoryModel` and the caller's byte limit. Processor applies an early
 chiplet cap, a raw fragment-buffer check, and a budget check on the final padded heights.
 The model estimates dominant VM proving allocations, including preprocessing and hash scratch.
-It does not bound total process memory, concurrent proofs, or cached setups for other configurations.
+It does not bound total process memory, concurrent proofs, or cached preprocessed bundles for other configurations.
 
 Use `miden_vm_stark::debug::check_constraints(&trace)` to evaluate production constraints over a
 completed trace. `VmTrace` provides trace inspection and buffer access.
@@ -37,7 +37,8 @@ Authored constraints and statement semantics live in `miden_air_definitions::vm`
 consumes native evaluators and embedded ACE instructions from `miden-air` without compiling AIRs
 at runtime.
 
-`miden_air::vm::config` defines PCS presets and accepted relation, circuit, and setup digests;
+`miden_air::vm::config` defines PCS presets and pins the relation digest, circuit digest, and
+preprocessed commitments.
 `setup::config::eidos_config` supplies the VM transcript domain. Generated security geometry and
 constants live in `miden_air::vm::security`; this backend's `security` module constructs the
 VM-specific inputs to the shared estimator. Generic configuration factories and security estimators

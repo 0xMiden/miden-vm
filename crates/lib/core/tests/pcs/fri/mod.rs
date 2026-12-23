@@ -33,11 +33,10 @@ fn fri_schedule_matches_rust_for_remainder_bounds_and_blowups() {
              pub const REMAINDER_MAX_COEFFICIENTS = {max_coefficients}\n\
              pub const BLINDED_REMAINDER_MAX_COEFFICIENTS = 144"
         );
-        for log_blowup in [3, 4, 5] {
+        for log_blowup in [3, 4, 5, 6] {
             let params = PcsParams::new(log_blowup, 2, log_final_degree, 1).unwrap();
             for log_height in log_final_degree - 1..=Felt::TWO_ADICITY as u8 - log_blowup {
-                // Leave LDE metadata uninitialized: only the polynomial bound determines the
-                // schedule.
+                // Neither the fold count nor the remainder length depends on the LDE size.
                 let source = format!(
                     "use test::helper
                      use {{LOG_TRACE_LENGTH_PTR}} from miden::core::stark::constants
@@ -52,7 +51,8 @@ fn fri_schedule_matches_rust_for_remainder_bounds_and_blowups() {
                     .execute_for_output()
                     .unwrap();
                 assert_eq!(output.stack.get_num_elements(16), expected_stack);
-                let domain = canonical_domain::<Felt>(log_height, log_blowup);
+                // The trace domain suffices even when the LDE has 2^32 points.
+                let domain = canonical_domain::<Felt>(log_height, 0);
                 for (name, expected) in [
                     ("NUM_FRI_LAYERS_PTR", fri_num_rounds(&params, &domain)),
                     ("REMAINDER_POLY_SIZE_PTR", fri_final_poly_len(&params, &domain)),
@@ -270,7 +270,7 @@ fn build_fri_test(log_poly_degree: u8, log_blowup: u8) -> FriTestData {
 #[case::max(6)]
 #[case::half_zero_layers(-1)]
 #[case::max_zero_layers(0)]
-fn fri_verifier_matches_rust(#[case] height_offset: i8, #[values(3, 4, 5)] log_blowup: u8) {
+fn fri_verifier_matches_rust(#[case] height_offset: i8, #[values(3, 4, 5, 6)] log_blowup: u8) {
     use std::sync::{Arc, Mutex};
 
     use miden_core::events::EventName;
@@ -444,7 +444,7 @@ fn fri_loads_and_verifies_blinded_remainder(#[case] log_height: u8, #[case] size
 #[case::max(6)]
 fn fri_fold4_ext2_rejects_tampered_remainder(
     #[case] height_offset: u8,
-    #[values(3, 4, 5)] log_blowup: u8,
+    #[values(3, 4, 5, 6)] log_blowup: u8,
 ) {
     let log_poly_degree = miden_air::vm::config::pcs_params().log_final_degree() + height_offset;
     let t = build_fri_test(log_poly_degree, log_blowup);
@@ -467,7 +467,7 @@ fn fri_fold4_ext2_rejects_tampered_remainder(
 /// A tampered opened row must make verification fail: the row no longer hashes to the
 /// authenticated Merkle leaf.
 #[rstest::rstest]
-fn fri_fold4_ext2_rejects_tampered_leaf(#[values(3, 4, 5)] log_blowup: u8) {
+fn fri_fold4_ext2_rejects_tampered_leaf(#[values(3, 4, 5, 6)] log_blowup: u8) {
     let log_poly_degree = miden_air::vm::config::pcs_params().log_final_degree() + 7;
     let t = build_fri_test(log_poly_degree, log_blowup);
     for lane in 0..FOLD_ARITY * EXTENSION_DEGREE {

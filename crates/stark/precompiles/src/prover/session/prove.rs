@@ -16,10 +16,12 @@ use miden_core::{
 #[cfg(test)]
 use miden_stark::check_constraints;
 use miden_stark::{
-    Preprocessed, StarkConfig,
+    Preprocessed, ProverError, StarkConfig,
     air::{ProverStatement, Statement},
     config::{blake3_256_config, keccak_config, protocol_challenger},
+    grinding::GrindingSchedule,
     lmcs::Lmcs as LmcsTrait,
+    pcs::PcsParams,
     proof::{StarkOutput, StarkProofData},
 };
 use serde::Serialize;
@@ -37,22 +39,22 @@ use crate::{
 };
 
 impl SessionTraces {
-    #[cfg(test)]
-    fn prover_statement(&self) -> ProverStatement<Felt, QuadFelt, ChipletMultiAir> {
-        let statement = Statement::new(
+    fn statement(&self) -> Statement<Felt, QuadFelt, ChipletMultiAir> {
+        Statement::new(
             ChipletMultiAir::new(),
             vec![(ChipletAir::TRANSCRIPT_EVAL_INDEX, self.air_inputs())],
             Vec::new(),
         )
-        .expect("chiplet statement inputs are valid");
-        let mains: Vec<RowMajorMatrix<Felt>> = self.mains().into_iter().cloned().collect();
-        ProverStatement::new(statement, mains).expect("chiplet trace shapes are valid")
+        .expect("chiplet statement inputs are valid")
     }
 
     /// Checks each AIR and the cross-chiplet assertion with the lightweight test configuration.
     #[cfg(test)]
     pub(crate) fn check(&self) {
-        check_constraints(&self.prover_statement(), test_challenger());
+        let mains: Vec<RowMajorMatrix<Felt>> = self.mains().into_iter().cloned().collect();
+        let statement =
+            ProverStatement::new(self.statement(), mains).expect("chiplet trace shapes are valid");
+        check_constraints(&statement, test_challenger());
     }
 
     /// Proves the whole chiplet stack with the requested hash function.
@@ -63,63 +65,50 @@ impl SessionTraces {
         skip_all
     )]
     pub(crate) fn prove_stark(self, hash_fn: HashFunction) -> Result<StarkProof, ProveError> {
-        let params = precompile_pcs_params();
-        match hash_fn {
-            HashFunction::Blake3_256 => {
-                let config =
-                    blake3_256_config(params, precompile_grinding(), PRECOMPILE_RELATION_DIGEST);
-                let preprocessed = preprocessed::blake3();
-                self.prove_stark_with_config(&config, &preprocessed, hash_fn)
-            },
-            HashFunction::Keccak => {
-                let config =
-                    keccak_config(params, precompile_grinding(), PRECOMPILE_RELATION_DIGEST);
-                let preprocessed = preprocessed::keccak();
-                self.prove_stark_with_config(&config, &preprocessed, hash_fn)
-            },
-            HashFunction::Eidos => {
-                let config =
-                    eidos_config(params, precompile_grinding(), PRECOMPILE_RELATION_DIGEST);
-                let preprocessed = preprocessed::eidos();
-                self.prove_stark_with_config(&config, &preprocessed, hash_fn)
-            },
-        }
+        self.prove_stark_with_parameters(hash_fn, precompile_pcs_params(), precompile_grinding())
     }
 
-    /// Proves the whole chiplet stack with Eidos commitments and `grinding` in place of the
-    /// preset schedule.
-    #[cfg(feature = "testing")]
-    pub(crate) fn prove_eidos_with_grinding(
+    /// Proves all chiplets with the supplied PCS parameters and grinding schedule.
+    pub(crate) fn prove_stark_with_parameters(
         self,
-        grinding: miden_stark::grinding::GrindingSchedule,
+        hash_fn: HashFunction,
+        params: PcsParams,
+        grinding: GrindingSchedule,
     ) -> Result<StarkProof, ProveError> {
-        let config = eidos_config(precompile_pcs_params(), grinding, PRECOMPILE_RELATION_DIGEST);
-        self.prove_stark_with_config(&config, &preprocessed::eidos(), HashFunction::Eidos)
+        let digest = PRECOMPILE_RELATION_DIGEST;
+        match hash_fn {
+            HashFunction::Blake3_256 => {
+                self.prove_stark_with_config(&blake3_256_config(params, grinding, digest), hash_fn)
+            },
+            HashFunction::Keccak => {
+                self.prove_stark_with_config(&keccak_config(params, grinding, digest), hash_fn)
+            },
+            HashFunction::Eidos => {
+                self.prove_stark_with_config(&eidos_config(params, grinding, digest), hash_fn)
+            },
+        }
     }
 
     fn prove_stark_with_config<SC>(
         self,
         config: &SC,
-        preprocessed: &Preprocessed<Felt, SC::Lmcs>,
         hash_fn: HashFunction,
     ) -> Result<StarkProof, ProveError>
     where
-        SC: StarkConfig<Felt, QuadFelt>,
+        SC: StarkConfig<Felt, QuadFelt> + 'static,
         <SC::Lmcs as LmcsTrait>::Commitment: Serialize,
+        Preprocessed<Felt, SC::Lmcs>: Send + Sync + 'static,
     {
-        let statement = Statement::new(
-            ChipletMultiAir::new(),
-            vec![(ChipletAir::TRANSCRIPT_EVAL_INDEX, self.air_inputs())],
-            Vec::new(),
-        )
-        .expect("chiplet statement inputs are valid");
-        let prover_statement = ProverStatement::new(statement, self.into_mains())
+        let prover_statement = ProverStatement::new(self.statement(), self.into_mains())
             .expect("chiplet trace shapes are valid");
-
+        prover_statement
+            .check_lde_domain(config.pcs().log_blowup())
+            .map_err(ProverError::from)?;
+        let preprocessed = preprocessed::setup(config).map_err(ProverError::from)?;
         let challenger = protocol_challenger(config);
 
         let (output, _statement): (StarkOutput<Felt, QuadFelt, SC>, _) =
-            miden_stark::prove(config, prover_statement, Some(preprocessed), challenger)?;
+            miden_stark::prove(config, prover_statement, Some(&preprocessed), challenger)?;
 
         let proof_encoding_config = wincode::config::Configuration::default();
         let proof_bytes = <SerdeCompat<StarkProofData<Felt, QuadFelt, SC>> as wincode::config::Serialize<

@@ -6,7 +6,7 @@ use alloc::{
     vec::Vec,
 };
 
-use miden_air::precompiles::{ChipletMultiAir, policy::precompile_pcs_params};
+use miden_air::precompiles::{ChipletMultiAir, NUM_CHIPLETS, policy::precompile_pcs_params};
 use miden_air_definitions::precompiles::hash::keccak::node::{MAX_SPONGE_PERMS, SPONGE_RATE_BYTES};
 use miden_core::{
     Felt,
@@ -24,7 +24,7 @@ use miden_precompiles::{
     UintBinaryOp, UintDomain, UintOp, UintPrecompile, chunks_to_bytes_exact,
     fips202::shake256_frame_lengths, n_chunks,
 };
-use miden_stark::memory;
+use miden_stark::{memory, pcs::PcsParams};
 
 use super::capacity::{self, MemoryBudget};
 use crate::prover::{
@@ -113,7 +113,7 @@ impl WitnessSession {
         self.session.msm_expr_count()
     }
 
-    pub(crate) fn trace_heights(&self) -> Option<[usize; crate::prover::session::NUM_CHIPLETS]> {
+    pub(crate) fn trace_heights(&self) -> Option<[usize; NUM_CHIPLETS]> {
         self.session.trace_heights()
     }
 }
@@ -183,18 +183,7 @@ pub(crate) fn prove(
         .session
         .trace_heights()
         .ok_or(PrecompileProvingError::MemoryEstimateOverflow)?;
-    let estimated_bytes = memory::prover_peak_bytes::<Felt, QuadFelt, _>(
-        &ChipletMultiAir::new(),
-        &heights,
-        &precompile_pcs_params(),
-    )
-    .ok_or(PrecompileProvingError::MemoryEstimateOverflow)?;
-    if estimated_bytes > max_prover_memory_bytes {
-        return Err(PrecompileProvingError::MemoryBudgetExceeded {
-            estimated_bytes,
-            budget_bytes: max_prover_memory_bytes,
-        });
-    }
+    check_proving_budget(&heights, precompile_pcs_params(), max_prover_memory_bytes)?;
 
     let traces = {
         let _span = tracing::trace_span!(target: "miden::vm::trace", "build_trace").entered();
@@ -206,37 +195,74 @@ pub(crate) fn prove(
     })
 }
 
+fn check_proving_budget(
+    heights: &[usize; NUM_CHIPLETS],
+    params: PcsParams,
+    max_prover_memory_bytes: u64,
+) -> Result<(), PrecompileProvingError> {
+    let estimated_bytes =
+        memory::prover_peak_bytes::<Felt, QuadFelt, _>(&ChipletMultiAir::new(), heights, &params)
+            .ok_or(PrecompileProvingError::MemoryEstimateOverflow)?;
+    if estimated_bytes > max_prover_memory_bytes {
+        return Err(PrecompileProvingError::MemoryBudgetExceeded {
+            estimated_bytes,
+            budget_bytes: max_prover_memory_bytes,
+        });
+    }
+    Ok(())
+}
+
 /// Phase boundaries for measuring the Eidos precompile prover.
 #[cfg(feature = "testing")]
 pub mod testing {
+    use miden_air::precompiles::policy::precompile_grinding;
     use miden_core::{
         deferred::{PrecompileLimits, PrecompileWitness},
-        field::QuadFelt,
         proof::{HashFunction, PrecompileProof},
         utils::Matrix,
     };
+    use miden_stark::grinding::GrindingSchedule;
 
     use super::{
-        ChipletMultiAir, Felt, WitnessSession, import_witnesses_with_roots, memory,
+        PcsParams, WitnessSession, check_proving_budget, import_witnesses_with_roots,
         precompile_pcs_params,
     };
     use crate::prover::{
         DEFAULT_MAX_PRECOMPILE_PROVER_MEMORY_BYTES, PrecompileProvingError, session::SessionTraces,
     };
 
-    /// Checked and lowered precompile work, before main-trace allocation.
-    pub struct PreparedSession(WitnessSession);
+    /// Checked and lowered precompile work, before main-trace allocation, with the PCS parameters
+    /// and grinding schedule it will be proved with.
+    pub struct PreparedSession {
+        imported: WitnessSession,
+        params: PcsParams,
+        grinding: GrindingSchedule,
+    }
 
     /// Main traces and public roots, before STARK generation.
     pub struct PreparedTraces {
         traces: SessionTraces,
         roots: alloc::vec::Vec<miden_core::Word>,
+        params: PcsParams,
+        grinding: GrindingSchedule,
     }
 
-    /// Imports witnesses with explicit per-witness limits and the default Eidos memory budget.
+    /// Imports witnesses for proving with the deployed Eidos parameters. Enforces per-witness
+    /// limits and the default prover memory budget.
     pub fn import(
         witnesses: alloc::vec::Vec<PrecompileWitness>,
         limits: &PrecompileLimits,
+    ) -> Result<PreparedSession, PrecompileProvingError> {
+        import_with_parameters(witnesses, limits, precompile_pcs_params(), precompile_grinding())
+    }
+
+    /// Imports witnesses as [`import`] does, checks the memory budget at `params`, and retains
+    /// `params` and `grinding` for proving.
+    pub fn import_with_parameters(
+        witnesses: alloc::vec::Vec<PrecompileWitness>,
+        limits: &PrecompileLimits,
+        params: PcsParams,
+        grinding: GrindingSchedule,
     ) -> Result<PreparedSession, PrecompileProvingError> {
         let imported = import_witnesses_with_roots(
             witnesses,
@@ -248,28 +274,19 @@ pub mod testing {
             .session
             .trace_heights()
             .ok_or(PrecompileProvingError::MemoryEstimateOverflow)?;
-        let estimated_bytes = memory::prover_peak_bytes::<Felt, QuadFelt, _>(
-            &ChipletMultiAir::new(),
-            &heights,
-            &precompile_pcs_params(),
-        )
-        .ok_or(PrecompileProvingError::MemoryEstimateOverflow)?;
-        if estimated_bytes > DEFAULT_MAX_PRECOMPILE_PROVER_MEMORY_BYTES {
-            return Err(PrecompileProvingError::MemoryBudgetExceeded {
-                estimated_bytes,
-                budget_bytes: DEFAULT_MAX_PRECOMPILE_PROVER_MEMORY_BYTES,
-            });
-        }
-        Ok(PreparedSession(imported))
+        check_proving_budget(&heights, params, DEFAULT_MAX_PRECOMPILE_PROVER_MEMORY_BYTES)?;
+        Ok(PreparedSession { imported, params, grinding })
     }
 
     impl PreparedSession {
         /// Allocates and fills the main traces for all PVM AIRs in canonical instance order.
         pub fn build_trace(self) -> PreparedTraces {
-            let imported = self.0;
+            let Self { imported, params, grinding } = self;
             PreparedTraces {
                 traces: imported.session.finish(imported.root),
                 roots: imported.roots,
+                params,
+                grinding,
             }
         }
     }
@@ -284,24 +301,15 @@ pub mod testing {
                 .collect()
         }
 
-        /// Generates the Eidos STARK and packages the ordered public roots.
+        /// Generates the Eidos STARK with the session's parameters and packages the ordered public
+        /// roots.
         pub fn prove(self) -> Result<PrecompileProof, PrecompileProvingError> {
             Ok(PrecompileProof {
-                proof: self.traces.prove_stark(HashFunction::Eidos)?,
-                roots: self.roots,
-            })
-        }
-
-        /// Generates the Eidos STARK with `grinding` in place of the preset schedule.
-        ///
-        /// The deployed relation always proves with the preset. This exists to test verifiers
-        /// against the other schedules they accept.
-        pub fn prove_with_grinding(
-            self,
-            grinding: miden_stark::grinding::GrindingSchedule,
-        ) -> Result<PrecompileProof, PrecompileProvingError> {
-            Ok(PrecompileProof {
-                proof: self.traces.prove_eidos_with_grinding(grinding)?,
+                proof: self.traces.prove_stark_with_parameters(
+                    HashFunction::Eidos,
+                    self.params,
+                    self.grinding,
+                )?,
                 roots: self.roots,
             })
         }

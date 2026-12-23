@@ -19,8 +19,9 @@ construction, then the modelled proving peak before trace allocation.
 
 `verifier::verify_deferred` verifies a serialized STARK against an explicit aggregate root and
 returns authenticated security parameters. The caller enforces execution-root coverage and
-minimum-security requirements. `setup` supplies configuration factories, preprocessing caches,
-native setup commitments, and PVM security parameters. Proving uses the shared
+minimum-security requirements. The native verifier and recursive adapter read preprocessed
+commitments from `miden_air::precompiles::protocol`. The `setup` module supplies configuration
+factories, the preprocessing cache and PVM security parameters. Proving uses the shared
 `miden_stark::memory` estimator.
 
 The `fixture-tools` feature enables the `pvm-proof-fixture` binary for regenerating and checking

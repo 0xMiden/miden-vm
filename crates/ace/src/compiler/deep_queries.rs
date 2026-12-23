@@ -5,9 +5,9 @@ use std::string::String;
 /// Renders authenticated row ingestion and Horner reduction in commitment-group order.
 ///
 /// `parameters_module` supplies each group's positive count of eight-felt blocks and LMCS
-/// initializer, plus the preprocessed tree depth and index mask. Relations supporting blinded
-/// proofs also provide separate initializers for the salted main, auxiliary and quotient leaves.
-/// The generic verifier initializes the query records and DEEP scratch before calling the hook.
+/// initializer. Relations supporting blinded proofs also provide separate initializers for
+/// the salted main, auxiliary and quotient leaves. The verifier stages the preprocessed tree
+/// depth and index mask for the selected blowup before calling the hook.
 pub fn render_masm_deep_queries(
     generated_by: &str,
     parameters_module: &str,
@@ -29,7 +29,7 @@ pub fn render_masm_deep_queries(
 
         for group in ["preprocessed", "main", "aux", "quotient"] {
             let tail = match (blinded, group) {
-                (true, "preprocessed") => continue, // Both layouts use the same setup tree.
+                (true, "preprocessed") => continue, // Both layouts use the same preprocessed tree.
                 (true, "quotient") => "    exec.absorb_mask_and_salt\n",
                 (true, _) => "    exec.absorb_salt\n",
                 (false, _) => "",

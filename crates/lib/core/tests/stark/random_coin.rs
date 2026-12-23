@@ -25,23 +25,24 @@ use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use rstest::rstest;
 
-use super::vm_security_header;
 use crate::{
     helpers::{
         masm_push_word, masm_store_felts, read_memory_felt, read_memory_word, stark_constant,
     },
-    support::security::{LOG_HEIGHT_MAX, NUM_QUERIES_MAX, NUM_QUERIES_MIN, POW_BITS_MAX},
+    support::security::{
+        LOG_HEIGHT_MAX, NUM_QUERIES_MAX, NUM_QUERIES_MIN, POW_BITS_MAX, at_log_blowup,
+    },
 };
 
 type Challenger = EidosChallenger;
 
 const SAMPLES_PTR: u32 = 100_000;
 
-/// Exercise the domain arithmetic down to the minimum AIR height, including synthetic maxima
-/// below the fixed lookup tables of both relations.
-fn supported_log_heights() -> core::ops::RangeInclusive<u8> {
-    let log_blowup = config::pcs_params().log_blowup();
-    let max = u8::try_from(Felt::TWO_ADICITY).expect("two-adicity fits in u8") - log_blowup;
+/// Trace heights for which both the MASM verifier and the native reference can represent the
+/// LDE domain. On a 32-bit host its size must also fit in a `usize`.
+fn supported_log_heights(log_blowup: u8) -> core::ops::RangeInclusive<u8> {
+    let max_order = Felt::TWO_ADICITY.min((usize::BITS - 1) as usize);
+    let max = max_order as u8 - log_blowup;
     MIN_TRACE_LEN.ilog2() as u8..=max
 }
 
@@ -527,9 +528,14 @@ impl Channel for CachedOutputChannel<'_> {
 #[rstest]
 #[case::minimum_height(MIN_TRACE_LEN.ilog2() as u8)]
 #[case::setup_height(16)]
-#[case::maximum_height(Felt::TWO_ADICITY as u8 - config::pcs_params().log_blowup())]
-fn ood_rejection_matches_rust_and_preserves_the_transcript(#[case] log_height: u8) {
-    let domain = canonical_domain::<Felt>(log_height, config::pcs_params().log_blowup());
+#[case::maximum_height(u8::MAX)]
+fn ood_rejection_matches_rust_and_preserves_the_transcript(
+    #[case] log_height: u8,
+    #[values(3, 4, 5, 6)] log_blowup: u8,
+) {
+    // The largest supported height depends on the log blowup.
+    let log_height = log_height.min(*supported_log_heights(log_blowup).end());
+    let domain = canonical_domain::<Felt>(log_height, log_blowup);
     // Eidos samples are below 2^63. Pick nontrivial domain points within that support.
     let in_subgroup = (1..domain.trace_height())
         .map(|i| domain.trace_subgroup().point_at(i as u64))
@@ -574,8 +580,10 @@ fn ood_rejection_matches_rust_and_preserves_the_transcript(#[case] log_height: u
             cached,
             stark_constant("RANDOM_COIN_OUTPUT_WORD_PTR") + 4 - cached_len as u32,
         );
-        let source = init_seed_source(
+        let (source, advice) = init_seed_source(
             &[Felt::ZERO; 4],
+            at_log_blowup(config::pcs_params(), log_blowup),
+            &config::grinding(),
             log_height,
             "use {RANDOM_COIN_CV_PTR, RANDOM_COIN_COUNTER_PTR, RANDOM_COIN_OUTPUT_LENGTH_PTR}
                 from miden::core::stark::constants",
@@ -587,10 +595,12 @@ fn ood_rejection_matches_rust_and_preserves_the_transcript(#[case] log_height: u
                 {lookahead}",
             ),
         );
-        let advice = vm_security_header(config::pcs_params(), 0);
         let test = build_test!(&source, &caller, &advice);
         let (output, _) = test.execute_for_output().unwrap_or_else(|err| {
-            panic!("{case} at height 2^{log_height}: OOD sampling failed: {err}")
+            panic!(
+                "{case} at height 2^{log_height}, log blowup {log_blowup}: OOD sampling failed: \
+                 {err}"
+            )
         });
         let z_n = z.exp_power_of_2(log_height as usize);
         let expected: Vec<Felt> =
@@ -621,9 +631,12 @@ fn ood_rejection_matches_rust_and_preserves_the_transcript(#[case] log_height: u
 #[test]
 fn ood_point_matches_the_rust_sampler_at_every_supported_height() {
     let mut rng = ChaCha20Rng::seed_from_u64(2923);
+    // A sampled point has a nonzero extension coordinate except with negligible probability, and
+    // the procedure reads the LDE domain only for a base-field candidate. The preset's log blowup
+    // therefore stands for all of them here.
     let log_blowup = config::pcs_params().log_blowup();
     let min_height = MIN_TRACE_LEN.ilog2() as u8;
-    let cases = supported_log_heights()
+    let cases = supported_log_heights(log_blowup)
         .map(|height| (height, 1 + usize::from((height - min_height) % 4)))
         .chain(core::iter::once((min_height, 2)));
     for (log_height, output_len) in cases {
@@ -705,15 +718,17 @@ fn ood_point_matches_the_rust_sampler_at_every_supported_height() {
 // TRANSCRIPT SEEDING AND DOMAIN PARAMETERS
 // ================================================================================================
 
-/// Seeds the transcript from the VM header on the advice stack, the supplied relation
-/// digest and a zero preprocessed commitment.
+/// Seed the transcript with the given proof parameters and a zero preprocessed commitment.
+/// Return the MASM program and the three advice elements it reads before running `extra`.
 fn init_seed_source(
     relation_digest: &[Felt; 4],
+    params: PcsParams,
+    grinding: &GrindingSchedule,
     log_height: u8,
     imports: &str,
     extra: &str,
-) -> String {
-    format!(
+) -> (String, [u64; 3]) {
+    let source = format!(
         "
         use miden::core::sys::vm
         use miden::core::stark::random_coin
@@ -728,13 +743,17 @@ fn init_seed_source(
             {digest} mem_storew_le.RELATION_DIGEST_PTR dropw
             push.{log_height} mem_store.LOG_TRACE_LENGTH_PTR
             padw mem_storew_le.PREPROCESSED_TRACE_COM_PTR dropw
-            exec.utils::validate_inputs
             exec.random_coin::init_seed
             {extra}
         end
         ",
         digest = masm_push_word(&Word::from(*relation_digest)),
-    )
+    );
+    let advice = packed_proof_parameters(&params, grinding)
+        .unwrap()
+        .map(|f| f.as_canonical_u64());
+    let layout = if params.mode().is_blinded() { 2 } else { 0 };
+    (source, [advice[0], advice[1], layout])
 }
 
 /// Check every position at which the schedule can end in an Eidos block. In blinded
@@ -758,7 +777,6 @@ fn init_seed_binds_the_proof_parameters_like_the_native_challenger(
          begin
             exec.utils::load_proof_parameters
             exec.vm::load_proof_layout
-            exec.utils::validate_inputs
             {relation} mem_storew_le.RELATION_DIGEST_PTR dropw
             {setup} mem_storew_le.PREPROCESSED_TRACE_COM_PTR dropw
             push.10 mem_store.LOG_TRACE_LENGTH_PTR
@@ -774,11 +792,11 @@ fn init_seed_binds_the_proof_parameters_like_the_native_challenger(
     };
     let queries = preset.num_queries();
     let mut cases = vec![
-        (queries, schedule(FoldingGrinding::uniform(3))),
+        (queries, schedule(FoldingGrinding::uniform(5))),
         (queries, schedule(FoldingGrinding::per_round(&[3, 0]).unwrap())),
         (queries, config::grinding()),
     ];
-    // Exercise every Eidos buffer position after the setup commitment.
+    // Exercise every Eidos buffer position after the preprocessed commitment.
     let entries = [1, 2, 3, 7, 11, 9, 31, 19, 23, 29, 30];
     for len in 0..=entries.len() {
         cases.push((queries, schedule(FoldingGrinding::per_round(&entries[..len]).unwrap())));
@@ -789,8 +807,15 @@ fn init_seed_binds_the_proof_parameters_like_the_native_challenger(
     for queries in [NUM_QUERIES_MIN, NUM_QUERIES_MAX] {
         cases.push((queries as usize, GrindingSchedule::new(max, max, max, pcs).unwrap()));
     }
-    for (queries, schedule) in cases {
-        let params = PcsParams::new(3, 2, 7, queries).unwrap().with_mode(preset.mode()).unwrap();
+    let log_blowups = miden_stark::recursive::advice::RECURSIVE_LOG_BLOWUPS;
+    let cases = log_blowups.flat_map(|log_blowup| {
+        cases.iter().map(move |&(queries, schedule)| (log_blowup, queries, schedule))
+    });
+    for (log_blowup, queries, schedule) in cases {
+        let params = PcsParams::new(log_blowup, 2, 7, queries)
+            .unwrap()
+            .with_mode(preset.mode())
+            .unwrap();
         let [stark_params, fri_grinding] = packed_proof_parameters(&params, &schedule).unwrap();
         let config = eidos_config(params, schedule, relation.into());
         let mut native = miden_stark::config::protocol_challenger(&config);
@@ -798,13 +823,16 @@ fn init_seed_binds_the_proof_parameters_like_the_native_challenger(
         let expected: [Felt; 4] = core::array::from_fn(|_| native.sample_algebra_element::<Felt>());
         let advice = [stark_params.as_canonical_u64(), fri_grinding.as_canonical_u64(), layout];
         let (output, _) = build_test!(&source, &[], &advice).execute_for_output().unwrap();
-        assert_eq!(read_memory_word(&output, SAMPLES_PTR), Word::new(expected), "{schedule:?}");
+        assert_eq!(
+            read_memory_word(&output, SAMPLES_PTR),
+            Word::new(expected),
+            "log blowup {log_blowup}, {schedule:?}"
+        );
 
-        // `validate_inputs` stores the decoded fields under their names. The first case gives the
-        // eight fields distinct values, so a misplaced name or word store changes some cell there.
-        let [stark_params_bits, fri_grinding_bits, _] = advice;
-        let slots = fri_grinding_bits & ((1 << 55) - 1);
-        let tag = stark_params_bits >> 56;
+        // The loader stores all eleven fold slots in one cursor and the schedule tag in a
+        // separate cell. Compare the other cells with the original schedule and PCS parameters.
+        let slots = fri_grinding.as_canonical_u64() & ((1 << 55) - 1);
+        let tag = stark_params.as_canonical_u64() >> 56;
         let decoded = [
             ("FOLD_SCHEDULE_PTR", slots),
             ("QUERY_POW_BITS_PTR", schedule.pcs().query() as u64),
@@ -814,6 +842,7 @@ fn init_seed_binds_the_proof_parameters_like_the_native_challenger(
             ("COMPOSITION_POW_BITS_PTR", schedule.composition() as u64),
             ("AUXILIARY_POW_BITS_PTR", schedule.auxiliary() as u64),
             ("NUM_QUERIES_PTR", queries as u64),
+            ("LOG_BLOWUP_FACTOR_PTR", u64::from(params.log_blowup())),
         ];
         for (name, value) in decoded {
             let stored = read_memory_felt(&output, stark_constant(name)).as_canonical_u64();
@@ -835,8 +864,10 @@ fn fri_layer_challenges_match_native_across_all_eleven_folds() {
     // to flush the absorb buffer before the first FRI commitment.
     challenger.observe_slice(&[Felt::ZERO; 4]);
     challenger.sample_algebra_element::<Felt>();
-    let source = init_seed_source(
+    let (source, parameters) = init_seed_source(
         &config::RELATION_DIGEST,
+        config::pcs_params(),
+        &grinding,
         LOG_HEIGHT_MAX as u8,
         "use miden::core::pcs::fri::helper",
         &format!(
@@ -848,11 +879,7 @@ fn fri_layer_challenges_match_native_across_all_eleven_folds() {
     );
 
     let mut rng = ChaCha20Rng::seed_from_u64(11);
-    let mut advice = packed_proof_parameters(&config::pcs_params(), &grinding)
-        .unwrap()
-        .map(|felt| felt.as_canonical_u64())
-        .to_vec();
-    advice.push(0);
+    let mut advice = parameters.to_vec();
     let mut challenges = Vec::<QuadFelt>::new();
     for (round, bits) in BITS.into_iter().enumerate() {
         let commitment = random_word(&mut rng);
@@ -886,18 +913,22 @@ fn fri_layer_challenges_match_native_across_all_eleven_folds() {
     );
 }
 
+/// `init_seed` and `generate_fri_parameters` derive the native domains and FRI parameters at
+/// every accepted log blowup and every height it supports.
 #[rstest]
-#[case::ordinary(0, config::pcs_params())]
-#[case::blinded(2, config::zk_pcs_params())]
+#[case::ordinary(config::pcs_params())]
+#[case::blinded(config::zk_pcs_params())]
 fn domain_and_fri_parameters_match_rust_at_every_supported_height(
-    #[case] layout: u64,
-    #[case] params: PcsParams,
+    #[case] preset: PcsParams,
+    #[values(3, 4, 5, 6)] log_blowup: u8,
 ) {
+    let params = at_log_blowup(preset, log_blowup);
     let relation_digest = [Felt::ZERO; 4];
-    let advice = vm_security_header(params, layout);
-    for log_height in supported_log_heights() {
-        let source = init_seed_source(
+    for log_height in supported_log_heights(log_blowup) {
+        let (source, advice) = init_seed_source(
             &relation_digest,
+            params,
+            &config::grinding(),
             log_height,
             "use miden::core::pcs::fri::helper",
             "exec.helper::generate_fri_parameters",
