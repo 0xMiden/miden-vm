@@ -3,14 +3,13 @@
 use miden_air::vm::{config, security as metadata};
 use miden_core::program::KernelDescriptor;
 use miden_stark::grinding::FoldingGrinding;
-use miden_vm_stark::security::{self, ProofSecurityParameters, ProtocolParams};
+use miden_vm_stark::security::{
+    self, AirShape, LookupShape, ProofSecurityParameters, ProtocolParams, SecurityReport,
+};
 use p3_security::{
-    budget::{
-        AirShape, LookupShape, SecurityReport,
-        report::{
-            COLLISION_LABEL, COMPOSITION_LABEL, DEEP_COMPOSITION_LABEL, FOLDING_LABEL,
-            LOOKUP_LABEL, OUT_OF_DOMAIN_LABEL, QUERY_LABEL,
-        },
+    budget::report::{
+        COLLISION_LABEL, COMPOSITION_LABEL, DEEP_COMPOSITION_LABEL, FOLDING_LABEL, LOOKUP_LABEL,
+        OUT_OF_DOMAIN_LABEL, QUERY_LABEL,
     },
     fixed,
 };

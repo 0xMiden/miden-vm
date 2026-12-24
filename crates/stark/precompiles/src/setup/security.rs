@@ -17,8 +17,9 @@ pub use miden_stark::{
     grinding::GrindingSchedule,
     pcs::PcsParams,
     security::{
-        AirShape, InstanceShape, LookupShape, ProofSecurityParameters, ProtocolParams,
-        ProvenSecurityReport, SecurityReport, SecurityTerm,
+        AirShape, DecodingRegime, InstanceShape, LookupShape, ProofSecurityParameters,
+        ProtocolParams, ProvenSecurityReport, RegimeReport, SecurityEstimateError, SecurityReport,
+        SecurityTerm,
     },
 };
 
@@ -80,7 +81,7 @@ pub fn proof_security_parameters(
     }
 }
 
-/// Independent reference estimators and constants for regression tests.
+/// Synthetic Eidos descriptors and MASM comparison constants.
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
@@ -132,56 +133,36 @@ mod tests {
         );
     }
 
-    /// [`miden_air::precompiles::protocol::ProtocolMetadata::num_deep_terms`] at
-    /// [`COMMITMENT_ALIGNMENT`] must reproduce the production AIR shape's stored
-    /// `num_deep_terms` exactly, so authenticated security parameters compute the same
-    /// level for an Eidos proof as the pinned AIR shape.
     #[test]
-    fn num_deep_terms_matches_the_reference_alignment() {
-        assert_eq!(
-            air_shape_for(COMMITMENT_ALIGNMENT),
-            AIR_SHAPE,
-            "the build-compiled full-relation shape must equal the pinned AIR_SHAPE"
-        );
-        let metadata = miden_air::precompiles::protocol::metadata();
-        assert_eq!(
-            metadata.num_deep_terms(COMMITMENT_ALIGNMENT),
-            AIR_SHAPE.num_deep_terms.unwrap()
-        );
-        assert_eq!(
-            metadata.num_deep_terms(1),
-            768,
-            "unexpected Blake3 (alignment 1) DEEP term count"
-        );
-        assert_eq!(
-            metadata.num_deep_terms(17),
-            1_005,
-            "unexpected Keccak (alignment 17) DEEP term count"
-        );
+    fn pvm_security_parameters_use_commitment_alignment() {
+        let pcs = precompile_pcs_params();
+        let grinding = precompile_grinding();
+        for (hash, alignment, terms) in [
+            (HashFunction::Blake3_256, 1, 768),
+            (HashFunction::Eidos, COMMITMENT_ALIGNMENT, 794),
+            (HashFunction::Keccak, 17, 1_005),
+        ] {
+            let params = proof_security_parameters(&pcs, &grinding, 20, alignment, hash);
+            assert_eq!(params.air_shape.num_deep_terms, Some(terms), "{hash:?}");
+            assert_eq!(params.hash_fn, hash);
+            assert_eq!(params.instance_shape.collision_resistance, hash.collision_resistance());
+        }
     }
 
-    /// Parameters built for a PVM proof must reproduce the independent PVM security report.
     #[test]
-    fn proof_security_parameters_match_pvm_security_report() {
-        let pcs_params = precompile_pcs_params();
-        let expected_protocol_params = protocol_params(&pcs_params, &precompile_grinding());
-        let security_parameters = proof_security_parameters(
-            &pcs_params,
-            &precompile_grinding(),
+    fn pvm_security_parameters_match_the_fixed_eidos_shape() {
+        let pcs = precompile_pcs_params();
+        let grinding = precompile_grinding();
+        let protocol = protocol_params(&pcs, &grinding);
+        let params = proof_security_parameters(
+            &pcs,
+            &grinding,
             19,
             COMMITMENT_ALIGNMENT,
             HashFunction::Eidos,
         );
 
-        assert_eq!(
-            security_parameters.conjectured_security_report(),
-            security_report(&expected_protocol_params, 19)
-        );
-        assert_eq!(
-            security_parameters.protocol_params.log_final_degree,
-            u32::from(pcs_params.log_final_degree())
-        );
-        assert_eq!(security_parameters.num_ood_points, NUM_OOD_POINTS);
+        assert_eq!(params, fixed_air_parameters(&protocol, 19));
     }
 
     /// PVM estimates must account for the chiplet stack's larger column batch, even when the
@@ -210,8 +191,7 @@ mod tests {
                 .iter()
                 .find(|term| term.label == "batch-combination")
                 .unwrap()
-                .bits
-                .bits()
+                .security_bits()
         };
         assert!(batch_bits(&pvm_report) < batch_bits(&mvm_report));
         assert_eq!(pvm.proven_security_level(), 57);

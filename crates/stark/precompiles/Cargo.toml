@@ -19,7 +19,7 @@ doctest = false
 [features]
 default = ["std"]
 # Reference estimators used by cross-crate regression tests.
-testing = ["std", "prover", "dep:p3-security"]
+testing = ["std", "prover"]
 prover = ["dep:miden-precompiles", "dep:miden-utils-sync", "dep:tracing"]
 concurrent = [
     "std",
@@ -50,7 +50,6 @@ miden-air.workspace = true
 miden-precompiles = { workspace = true, optional = true }
 miden-utils-sync = { workspace = true, optional = true }
 miden-serde-utils.workspace = true
-p3-security = { workspace = true, optional = true }
 serde.workspace = true
 serde-wincode.workspace = true
 thiserror.workspace = true

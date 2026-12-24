@@ -14,15 +14,14 @@ use miden_air::vm::{
 use miden_air_definitions::compiler::vm::derive_air_shape;
 use miden_air_definitions::shared::geometry::NUM_OOD_POINTS;
 use miden_core::proof::HashFunction;
-#[cfg(test)]
-use miden_stark::security::security_report_with_hash;
 use miden_stark::security::{CHALLENGE_FIELD_BITS, protocol_params};
 pub use miden_stark::{
     grinding::GrindingSchedule,
     pcs::PcsParams,
     security::{
-        AirShape, InstanceShape, LookupShape, ProofSecurityParameters, ProtocolParams,
-        ProvenSecurityReport, SecurityReport, SecurityTerm,
+        AirShape, DecodingRegime, InstanceShape, LookupShape, ProofSecurityParameters,
+        ProtocolParams, ProvenSecurityReport, RegimeReport, SecurityEstimateError, SecurityReport,
+        SecurityTerm,
     },
 };
 #[cfg(test)]
@@ -101,7 +100,7 @@ fn mvm_security_parameters_from_protocol(
     }
 }
 
-/// Independent reference reports and synthetic inputs for regression tests.
+/// Synthetic VM descriptors and native reports for regression tests.
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
@@ -113,19 +112,6 @@ mod tests {
     use p3_security::{ErrorBits, fixed};
 
     use super::{testing::*, *};
-
-    fn reference_params(params: &ProtocolParams) -> p3_security::budget::ProtocolParams {
-        p3_security::budget::ProtocolParams {
-            log_blowup: params.log_blowup,
-            log_folding_arity: params.log_folding_arity,
-            num_queries: params.num_queries,
-            query_pow_bits: params.query_pow_bits,
-            lookup_pow_bits: params.lookup_pow_bits,
-            ood_pow_bits: params.ood_pow_bits,
-            deep_pow_bits: params.deep_pow_bits,
-            folding_pow_bits: params.folding_grinding.uniform_bits().unwrap() as u32,
-        }
-    }
 
     #[test]
     fn blinded_vm_mask_and_remainder_lengths() {
@@ -197,18 +183,15 @@ mod tests {
             let rho = expanded / (8.0 * height);
             let udr = 17.0 - 28.0 * ((1.0 + rho) / 2.0).log2();
             let ldr = 17.0 - 28.0 * (rho.sqrt() * (1.0 + 0.5 / 1000.0)).log2();
-            assert!((proven.udr.security_bits() - udr).abs() < 1e-10);
-            assert!((proven.ldr.unwrap().security_bits() - ldr).abs() < 1e-10);
+            assert_directed(proven.udr.binding().bits, udr);
+            assert_directed(proven.ldr.unwrap().binding().bits, ldr);
 
-            let term =
-                |label| proven.udr.terms().iter().find(|t| t.label == label).unwrap().bits.bits();
+            let term = |label| proven.udr.terms().iter().find(|t| t.label == label).unwrap().bits;
             let degree = 9.0 * (expanded - 1.0) + height - 1.0;
             let n = f64::from(masked.air_shape.num_deep_terms.unwrap());
             let batch = 125.0 + 12.0 - (n * 8.0 * height).log2();
-            assert!(
-                (term(p3_security::report::DEEP_LABEL) - (125.0 - degree.log2())).abs() < 1e-10
-            );
-            assert!((term(p3_security::report::BATCH_LABEL) - batch).abs() < 1e-10);
+            assert_directed(term(p3_security::report::DEEP_LABEL), 125.0 - degree.log2());
+            assert_directed(term(p3_security::report::BATCH_LABEL), batch);
         }
     }
 
@@ -241,10 +224,10 @@ mod tests {
         assert!(report.udr.security_bits() > report.ldr.as_ref().unwrap().security_bits());
         assert_eq!(report.security_bits(), report.udr.security_bits());
         assert_eq!(report.udr.binding().label, "batch-combination");
-        assert_eq!(parameters.proven_security_level(), report.security_bits() as u32);
+        assert_eq!(parameters.proven_security_level(), report.security_level());
     }
 
-    /// OOD rejection must fit within the whole-bit sampling support given to Plonky3, and the
+    /// OOD rejection must fit within the whole-bit sampling support, and the
     /// commitment collision bound must still cap the complete report independently.
     #[test]
     fn proven_security_respects_the_challenger_and_collision_bound() {
@@ -263,7 +246,7 @@ mod tests {
             let report = parameters.proven_security_report();
             let composition =
                 report.udr.terms().iter().find(|term| term.label == "air-composition").unwrap();
-            assert_eq!(composition.bits.bits(), expected_bits);
+            assert_eq!(composition.security_bits(), expected_bits);
 
             // Isolate the collision cap from the lookup boundary correction, which is applied
             // after capping in the existing round budget and can lower an exact integer level.
@@ -271,6 +254,11 @@ mod tests {
             parameters.instance_shape.collision_resistance = 20;
             assert_eq!(parameters.proven_security_level(), 20);
         }
+    }
+
+    fn assert_directed(actual: u64, expected: f64) {
+        let floor = (expected * fixed::ONE as f64) as u64;
+        assert!(actual <= floor && floor - actual <= 1, "{actual} vs {floor}");
     }
 
     /// A single fold must be charged even when the height-to-final-degree gap is smaller than
@@ -296,22 +284,21 @@ mod tests {
                 .find(|term| term.label == "low-degree-test")
                 .unwrap()
                 .bits
-                .bits()
         };
         let expected_folding = 125.0 - (3.0 * (2048.0 + 1.0_f64)).log2();
-        assert!((ldt_bits(&parameters.proven_security_report()) - expected_folding).abs() < 1e-10);
+        assert_directed(ldt_bits(&parameters.proven_security_report()), expected_folding);
 
         parameters.protocol_params.log_final_degree = 8;
         let alpha = (1.0 + (256.0 + 2.0) / 2048.0_f64) / 2.0;
         let expected_query = 31.0 - 150.0 * alpha.log2();
-        assert!((ldt_bits(&parameters.proven_security_report()) - expected_query).abs() < 1e-10);
+        assert_directed(ldt_bits(&parameters.proven_security_report()), expected_query);
     }
 
     /// Both regimes include the lookup term with the kernel's boundary fractions, and list
     /// decoding charges it the selected candidate's list size.
     #[test]
     fn proven_security_includes_lookup_boundary_terms_in_both_regimes() {
-        use p3_security::{Regime, proximity::list_size_ldr_m};
+        use p3_security::proximity::list_size_ldr_m;
 
         let mut parameters = proof_security_parameters(
             &config::pcs_params(),
@@ -325,23 +312,24 @@ mod tests {
         parameters.protocol_params.query_pow_bits = 31;
         parameters.protocol_params.deep_pow_bits = 31;
         parameters.protocol_params.folding_grinding = FoldingGrinding::uniform(31);
-        let expected = parameters
-            .conjectured_security_report()
-            .terms()
-            .iter()
-            .find(|term| term.label == LOOKUP_LABEL)
-            .unwrap()
-            .bits as f64
-            / fixed::ONE as f64;
+        let shape = parameters.air_shape.lookup.unwrap();
+        let coefficient =
+            f64::from(shape.max_message_width + 2) * f64::from(shape.fractions_per_row);
+        let correction = miden_stark::security::lookup_boundary_correction(
+            parameters.num_lookup_boundary_terms,
+            shape.fractions_per_row,
+            20,
+        );
+        let expected = 126.0 - 20.0 - coefficient.log2() - correction as f64 / fixed::ONE as f64;
         let report = parameters.proven_security_report();
         let ldr = report.ldr.as_ref().unwrap();
-        let Regime::ListDecoding { m } = ldr.regime else {
+        let DecodingRegime::ListDecoding { m } = ldr.regime else {
             panic!("the LDR report must name its proximity parameter");
         };
-        let list_loss = (list_size_ldr_m(3, m)).log2();
+        let list_loss = (list_size_ldr_m(3, m as usize)).log2();
         for (regime, expected) in [(&report.udr, expected), (ldr, expected - list_loss)] {
             let lookup = regime.terms().iter().find(|term| term.label == LOOKUP_LABEL).unwrap();
-            assert!((lookup.bits.bits() - expected).abs() < 1e-12);
+            assert_directed(lookup.bits, expected);
             assert_eq!(regime.binding().label, LOOKUP_LABEL);
         }
         parameters.num_lookup_boundary_terms = 0;
@@ -388,20 +376,27 @@ mod tests {
             );
             let (expected, lookup_bits) = plonky3_proven_report(&parameters);
             let report = parameters.proven_security_report();
-            assert_eq!(report.security_bits(), expected.security_bits());
+            assert_directed(report.binding().1.bits, expected.security_bits());
             let regimes = [(&report.udr, &expected.udr)]
                 .into_iter()
                 .chain(report.ldr.as_ref().zip(expected.ldr.as_ref()));
             assert_eq!(report.ldr.is_some(), expected.ldr.is_some());
             for (actual, expected) in regimes {
-                assert_eq!(actual.regime, expected.regime);
+                let regime = match actual.regime {
+                    DecodingRegime::UniqueDecoding => p3_security::Regime::UniqueDecoding,
+                    DecodingRegime::ListDecoding { m } => {
+                        p3_security::Regime::ListDecoding { m: m as usize }
+                    },
+                };
+                assert_eq!(regime, expected.regime);
+                assert_eq!(actual.terms().len(), expected.terms().len());
                 assert_ne!(actual.binding().label, LOOKUP_LABEL);
                 for (actual, expected) in actual.terms().iter().zip(expected.terms()) {
                     assert_eq!(actual.label, expected.label);
                     if actual.label == LOOKUP_LABEL {
-                        assert!(actual.bits.bits() <= lookup_bits);
+                        assert!(actual.security_bits() <= lookup_bits);
                     } else {
-                        assert_eq!(actual.bits, expected.bits);
+                        assert_directed(actual.bits, expected.bits.bits());
                     }
                 }
             }
@@ -501,7 +496,15 @@ mod tests {
             ..AIR_SHAPE
         };
         let instance = deployed_instance(20);
-        let report = security_report_with_hash(&params, &instance, &air, HashFunction::Eidos);
+        let mut proof = ProofSecurityParameters {
+            protocol_params: params,
+            instance_shape: instance,
+            air_shape: air,
+            hash_fn: HashFunction::Eidos,
+            num_ood_points: NUM_OOD_POINTS,
+            num_lookup_boundary_terms: 0,
+        };
+        let report = proof.conjectured_security_report();
         for (label, bits) in [
             // The lookup coefficient is (6 + 2) * 128 = 2^10, at height 2^20:
             // error <= 2^30 / 2^126 = 2^-96.
@@ -520,51 +523,40 @@ mod tests {
 
         // A lower commitment-security assumption caps the 116-bit batching bound at 100.
         // Subtracting two bits from an already capped report would incorrectly give 98.
-        let capped = security_report_with_hash(
-            &params,
-            &InstanceShape { collision_resistance: 100, ..instance },
-            &air,
-            HashFunction::Eidos,
-        );
+        proof.instance_shape.collision_resistance = 100;
+        let capped = proof.conjectured_security_report();
         assert_eq!(
             capped.terms().iter().find(|term| term.label == COMPOSITION_LABEL).unwrap().bits,
             100 * 65_536
         );
 
-        let full_field =
-            p3_security::budget::security_report(&reference_params(&params), &instance, &air);
+        // A single query stays below the cap, exposing the actual rate.
+        proof.protocol_params.num_queries = 1;
+        proof.protocol_params.query_pow_bits = 0;
+        let single = proof.conjectured_security_report();
         assert_eq!(
-            report.terms().iter().find(|term| term.label == QUERY_LABEL),
-            full_field.terms().iter().find(|term| term.label == QUERY_LABEL),
-            "the FRI query rate must retain the ambient field size"
+            single.terms().iter().find(|term| term.label == QUERY_LABEL).unwrap().bits,
+            fixed::bits_per_query(params.log_blowup, CHALLENGE_FIELD_BITS)
         );
     }
 
     #[test]
-    fn full_field_challengers_preserve_their_security_bounds() {
-        let params = protocol_params(&config::pcs_params(), &config::grinding());
-        for hash_fn in [HashFunction::Blake3_256, HashFunction::Keccak] {
+    fn full_field_challengers_use_the_ambient_field_for_composition() {
+        for (hash_fn, alignment) in [(HashFunction::Blake3_256, 1), (HashFunction::Keccak, 17)] {
             let parameters = proof_security_parameters(
                 &config::pcs_params(),
                 &config::grinding(),
                 20,
                 0,
-                8,
+                alignment,
                 hash_fn,
             );
-            assert_eq!(parameters.hash_fn, hash_fn);
+            let report = parameters.conjectured_security_report();
+            let loss = fixed::ceil_log2(u64::from(AIR_SHAPE.num_composed_constraints));
+            let credit = fixed::from_bits(parameters.protocol_params.composition_pow_bits);
             assert_eq!(
-                parameters.instance_shape.collision_resistance,
-                hash_fn.collision_resistance()
-            );
-            assert_eq!(
-                security_report_with_hash(&params, &parameters.instance_shape, &AIR_SHAPE, hash_fn),
-                p3_security::budget::security_report(
-                    &reference_params(&params),
-                    &parameters.instance_shape,
-                    &AIR_SHAPE
-                ),
-                "full-field sampling changed for {hash_fn:?}"
+                report.terms()[1].bits,
+                (CHALLENGE_FIELD_BITS - loss + credit).min(parameters.instance_shape.cap())
             );
         }
     }
@@ -577,25 +569,24 @@ mod tests {
         assert_eq!(AIR_SHAPE, derive_air_shape(), "AIR_SHAPE in security.rs is stale");
     }
 
-    /// `num_deep_terms` at [`miden_air::vm::security::COMMITMENT_ALIGNMENT`] (algebraic sponges)
-    /// must reproduce [`miden_air::vm::security::AIR_SHAPE`]'s stored `num_deep_terms` exactly,
-    /// so authenticated security parameters compute the same level for an Eidos proof
-    /// as `conjectured_security_level`.
-    ///
-    /// The other two are the deployed non-algebraic configurations' actual alignments: Blake3's
-    /// `ChainingHasher` (1, no padding) and Keccak's `SerializingStatefulSponge` over its 17-word
-    /// rate (`lcm(8, 17·8)/8 = 17`).
     #[test]
-    fn num_deep_terms_matches_the_pinned_alignment() {
-        assert_eq!(num_deep_terms(COMMITMENT_ALIGNMENT), AIR_SHAPE.num_deep_terms.unwrap());
-        assert_eq!(num_deep_terms(1), 268, "unexpected Blake3 (alignment 1) DEEP term count");
-        assert_eq!(num_deep_terms(8), 274, "unexpected algebraic (alignment 8) DEEP term count");
-        assert_eq!(num_deep_terms(17), 359, "unexpected Keccak (alignment 17) DEEP term count");
+    fn mvm_security_parameters_use_commitment_alignment() {
+        let pcs = config::pcs_params();
+        let grinding = config::grinding();
+        for (hash, alignment, terms) in [
+            (HashFunction::Blake3_256, 1, 268),
+            (HashFunction::Eidos, COMMITMENT_ALIGNMENT, 274),
+            (HashFunction::Keccak, 17, 359),
+        ] {
+            let params = proof_security_parameters(&pcs, &grinding, 20, 0, alignment, hash);
+            assert_eq!(params.air_shape.num_deep_terms, Some(terms), "{hash:?}");
+            assert_eq!(params.hash_fn, hash);
+            assert_eq!(params.instance_shape.collision_resistance, hash.collision_resistance());
+        }
     }
 
-    /// Parameters built for an MVM proof must reproduce the independent MVM security report.
     #[test]
-    fn proof_security_parameters_match_mvm_security_report() {
+    fn mvm_security_parameters_match_the_fixed_eidos_shape() {
         for pcs in [config::pcs_params(), config::zk_pcs_params()] {
             let expected = protocol_params(&pcs, &config::grinding());
             let params = proof_security_parameters(
@@ -607,10 +598,7 @@ mod tests {
                 HashFunction::Eidos,
             );
 
-            assert_eq!(
-                params.conjectured_security_report(),
-                security_report(&expected, 22, HashFunction::Eidos, 255)
-            );
+            assert_eq!(params, fixed_air_parameters(&expected, 22, HashFunction::Eidos, 255));
             assert_eq!(params.protocol_params.log_final_degree, u32::from(pcs.log_final_degree()));
             assert_eq!(params.protocol_params.mode, pcs.mode());
             assert_eq!(params.num_ood_points, NUM_OOD_POINTS);

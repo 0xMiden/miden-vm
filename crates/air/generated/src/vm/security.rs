@@ -8,8 +8,9 @@
 use miden_core::proof::HashFunction;
 /// Types describing the generated AIR and lookup shapes.
 pub use miden_stark::security::{AirShape, LookupShape};
-use miden_stark::security::{CHALLENGE_FIELD_BITS, EIDOS_CHALLENGE_SAMPLE_BITS, InstanceShape};
-use p3_security::fixed;
+use miden_stark::security::{
+    CHALLENGE_FIELD_BITS, EIDOS_CHALLENGE_SAMPLE_BITS, InstanceShape, fixed,
+};
 
 use crate::vm::config;
 
@@ -50,8 +51,7 @@ pub const FIXED_POINT_FRACTIONAL_BITS: u32 = fixed::FRACTIONAL_BITS;
 pub const FIXED_POINT_ONE: u64 = fixed::ONE;
 
 /// Conjectured security contributed per FRI query, in fixed point.
-pub const BITS_PER_QUERY: u64 =
-    fixed::bits_per_query(config::LOG_BLOWUP as u32, CHALLENGE_FIELD_BITS);
+pub const BITS_PER_QUERY: u64 = fixed::bits_per_query(config::LOG_BLOWUP as u32);
 
 /// Collision resistance of the canonical Eidos commitment hash, in whole bits.
 ///
@@ -61,16 +61,16 @@ pub const COLLISION_RESISTANCE: u32 = HashFunction::Eidos.collision_resistance()
 /// Upper bound on every reported level, in fixed point.
 pub const SECURITY_CAP: u64 = deployed_instance(0).cap();
 
-/// Q16 upper bound on the log2 of the lookup round's error coefficient.
-pub(crate) const LOOKUP_COEFFICIENT: u64 = fixed::ceil_log2(
+/// Q16 loss for the lookup round's error coefficient.
+pub(crate) const LOOKUP_COEFFICIENT: u64 = fixed::log_loss(
     (LOOKUP_SHAPE.max_message_width as u64 + 2) * LOOKUP_SHAPE.fractions_per_row as u64,
 );
 
-/// Q16 upper bound on the log2 of the constraint-composition round's error coefficient.
+/// Q16 loss for the constraint-composition round's error coefficient.
 pub(crate) const COMPOSITION_COEFFICIENT: u64 =
-    fixed::ceil_log2(AIR_SHAPE.num_composed_constraints as u64);
+    fixed::log_loss(AIR_SHAPE.num_composed_constraints as u64);
 
-/// Q16 upper bound on the log2 of the out-of-domain round's error coefficient.
+/// Q16 loss for the out-of-domain round's error coefficient.
 ///
 /// The round's error size is `max(d * (H + combo - 1) + (H - 1), (c + 1) * H + combo - 1)` for a
 /// trace height `H`, maximum constraint degree `d`, out-of-domain point count `combo`, and
@@ -79,16 +79,16 @@ pub(crate) const COMPOSITION_COEFFICIENT: u64 =
 /// height-independent coefficient, so `OOD_BASE - log_max_height` stays a lower bound on the
 /// round.
 pub const OOD_COEFFICIENT: u64 =
-    fixed::ceil_log2(AIR_SHAPE.max_constraint_degree as u64 + AIR_SHAPE.max_combo as u64);
+    fixed::log_loss(AIR_SHAPE.max_constraint_degree as u64 + AIR_SHAPE.max_combo as u64);
 
-/// Q16 upper bound on the log2 of the DEEP round's error coefficient.
-pub(crate) const DEEP_COEFFICIENT: u64 = fixed::ceil_log2(match AIR_SHAPE.num_deep_terms {
+/// Q16 loss for the DEEP round's error coefficient.
+pub(crate) const DEEP_COEFFICIENT: u64 = fixed::log_loss(match AIR_SHAPE.num_deep_terms {
     Some(n) => n as u64,
-    None => 0,
+    None => panic!("canonical AIR has DEEP terms"),
 });
 
-/// Q16 upper bound on the log2 of the FRI folding round's error coefficient.
-pub const FOLDING_COEFFICIENT: u64 = fixed::ceil_log2(2 * ((1 << config::LOG_FOLDING_ARITY) - 1));
+/// Q16 loss for the FRI folding round's error coefficient.
+pub const FOLDING_COEFFICIENT: u64 = fixed::log_loss(2 * ((1 << config::LOG_FOLDING_ARITY) - 1));
 
 /// Grinding applied before the out-of-domain point is sampled.
 ///
