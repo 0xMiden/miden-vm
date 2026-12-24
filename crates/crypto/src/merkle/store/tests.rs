@@ -10,7 +10,7 @@ use assert_matches::assert_matches;
 use seq_macro::seq;
 
 use super::{
-    EmptySubtreeRoots, MerkleError, MerklePath, MerkleStore, NodeIndex, PartialMerkleTree,
+    EmptySubtreeRoots, InnerNodeInfo, MerkleError, MerklePath, MerkleStore, NodeIndex, PartialMerkleTree,
 };
 #[cfg(feature = "std")]
 use crate::utils::Deserializable;
@@ -1021,6 +1021,52 @@ fn mstore_subset() {
     check_mstore_subtree(&substore, &subtree1);
     check_mstore_subtree(&substore, &subtree2);
     check_mstore_subtree(&substore, &subtree3);
+}
+
+#[test]
+fn mstore_subset_deep_chain() {
+    // Deserialization does not verify parent hashes, so a store whose inner nodes form a long
+    // chain (each node's left child is the next node in the chain) is accepted. Extracting a
+    // subset from the head of such a chain must not recurse once per chain level: with a
+    // recursive traversal this depth aborts the process with a stack overflow.
+    fn word(value: u64) -> Word {
+        Word::new([Felt::new_unchecked(value), ZERO, ZERO, ZERO])
+    }
+
+    const CHAIN_LEN: u64 = 100_000;
+
+    let mut store = MerkleStore::new();
+    let empty_store_num_nodes = store.nodes.len();
+    store.extend((1..=CHAIN_LEN).map(|i| InnerNodeInfo {
+        value: word(1_000_000 + i),
+        left: if i < CHAIN_LEN { word(1_000_000 + i + 1) } else { word(7) },
+        right: word(8),
+    }));
+
+    // Round-trip through serialization, as a store received from elsewhere would be.
+    let store = MerkleStore::read_from_bytes(&store.to_bytes()).unwrap();
+
+    let substore = store.subset([word(1_000_001)].iter());
+    assert_eq!(substore.nodes.len(), empty_store_num_nodes + CHAIN_LEN as usize);
+}
+
+#[test]
+fn mstore_subset_cycle() {
+    // A deserialized store may also contain a cycle; subset extraction must terminate and
+    // include each node in the cycle exactly once.
+    fn word(value: u64) -> Word {
+        Word::new([Felt::new_unchecked(value), ZERO, ZERO, ZERO])
+    }
+
+    let mut store = MerkleStore::new();
+    let empty_store_num_nodes = store.nodes.len();
+    store.extend([
+        InnerNodeInfo { value: word(1), left: word(2), right: word(8) },
+        InnerNodeInfo { value: word(2), left: word(1), right: word(8) },
+    ]);
+
+    let substore = store.subset([word(1)].iter());
+    assert_eq!(substore.nodes.len(), empty_store_num_nodes + 2);
 }
 
 fn check_mstore_subtree(store: &MerkleStore, subtree: &MerkleTree) {

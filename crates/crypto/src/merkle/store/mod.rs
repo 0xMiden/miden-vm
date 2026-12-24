@@ -515,17 +515,26 @@ impl MerkleStore {
         self.nodes
     }
 
-    /// Recursively clones a tree with the specified root from the specified source into self.
+    /// Clones a tree with the specified root from the specified source into self.
     ///
     /// If the source store does not contain a tree with the specified root, this is a noop.
+    ///
+    /// This uses an explicit work stack rather than recursion: deserialization does not verify
+    /// parent hashes, so a deserialized store can contain inner nodes forming an arbitrarily
+    /// long chain (or even a cycle), and recursing once per level would overflow the stack on
+    /// such a store.
     fn clone_tree_from(&mut self, root: Word, source: &Self) {
-        // process the node only if it is in the source
-        if let Some(node) = source.nodes.get(&root) {
-            // if the node has already been inserted, no need to process it further as all of its
-            // descendants should be already cloned from the source store
-            if self.nodes.insert(root, *node).is_none() {
-                self.clone_tree_from(node.left, source);
-                self.clone_tree_from(node.right, source);
+        let mut stack = Vec::from([root]);
+        while let Some(root) = stack.pop() {
+            // process the node only if it is in the source
+            if let Some(node) = source.nodes.get(&root) {
+                // if the node has already been inserted, no need to process it further as all of
+                // its descendants should be already cloned from the source store; inserting
+                // before expanding the children is also what makes cycles terminate
+                if self.nodes.insert(root, *node).is_none() {
+                    stack.push(node.left);
+                    stack.push(node.right);
+                }
             }
         }
     }

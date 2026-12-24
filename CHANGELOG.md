@@ -25,6 +25,7 @@
 
 #### Fixes
 
+- Fixed `MerkleStore::subset` in the crypto crate aborting with a stack overflow on a deserialized store whose inner nodes form a long chain; the traversal is now iterative ([#4373](https://github.com/0xMiden/miden-vm/issues/4373)).
 - Updated the documentation preview to use `parse5` 8.1.1 to address [GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84).
 - Fixed debugger `Event` ordering to compare by event ID, the same key `Eq` and `Hash` use. A named event and its unknown form no longer sort on opposite sides of a third event ([#4342](https://github.com/0xMiden/miden-vm/pull/4342)).
 - [BREAKING] At some trace heights, the last full FRI fold enforced a weaker degree bound than the trace required. Proving, verification, and proof parsing now reject those heights with `FoldingExceedsDegree`, replacing the constructor's `FinalDegreeUnreachable` check. Both deployed presets satisfy `PcsParams::supports_every_trace_height` ([#4278](https://github.com/0xMiden/miden-vm/pull/4278)).
