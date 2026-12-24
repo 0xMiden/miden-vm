@@ -19,7 +19,10 @@ use miden_air::vm::{
     MIDEN_AIR_COUNT,
     config::{self, PROTOCOL_ID},
 };
-use miden_air_definitions::vm::AIRS;
+use miden_air_definitions::{
+    shared::geometry::{DEEP_CHALLENGES, NUM_OOD_POINTS},
+    vm::AIRS,
+};
 use miden_core::{
     Felt, WORD_SIZE, Word,
     crypto::hash::Eidos,
@@ -964,9 +967,11 @@ pub fn security_masm_matches_air() -> Result<(), String> {
     let fractional_bits = miden_air::vm::security::FIXED_POINT_FRACTIONAL_BITS;
     let fixed_point_one = miden_air::vm::security::FIXED_POINT_ONE;
     let sample_bits = miden_stark::security::EIDOS_CHALLENGE_SAMPLE_BITS;
-    let shared_literals: [(&str, u64); 9] = [
+    let shared_literals = [
         ("FP_SHIFT", u64::from(fractional_bits)),
         ("FP_ONE", fixed_point_one),
+        ("NUM_OOD_POINTS", u64::from(NUM_OOD_POINTS)),
+        ("DEEP_CHALLENGES", u64::from(DEEP_CHALLENGES)),
         ("BITS_PER_QUERY_FP", miden_air::vm::security::BITS_PER_QUERY),
         ("CHALLENGE_SAMPLE_BITS", sample_bits >> fractional_bits),
         ("SECURITY_CAP_BITS", miden_air::vm::security::SECURITY_CAP >> fractional_bits),

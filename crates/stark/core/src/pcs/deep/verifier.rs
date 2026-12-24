@@ -18,20 +18,14 @@ use crate::{
 
 /// Verifier's view of the DEEP quotient as a point-query oracle.
 ///
-/// The prover claims OOD evaluations for all committed columns at a small set of points
-/// `zⱼ`. The verifier uses a random `α` to reduce (batch) all columns into a single
-/// polynomial `f_red`, and a random `β` to combine multiple opening points into one
-/// DEEP quotient polynomial:
+/// At each opening point `zⱼ`, the verifier batches the claimed evaluations into `vⱼ`
+/// using powers of `α`. At each query point `X`, it authenticates the opened rows and
+/// uses the same powers to compute `f_reduced(X)`. It then batches the quotients with
+/// powers of `β` to compute
 ///
 /// ```text
-/// Q(X) = Σⱼ βʲ · (f_red(zⱼ) − f_red(X)) / (zⱼ − X)
+/// Q(X) = Σⱼ βʲ · (vⱼ − f_reduced(X)) / (zⱼ − X)
 /// ```
-///
-/// This oracle stores the commitments and the reduced OOD claims `(zⱼ, f_red(zⱼ))`.
-/// At query time it:
-/// - verifies Merkle openings for all committed matrices at the query index,
-/// - reduces the opened row to `f_red(X)` using Horner with the same `α`,
-/// - reconstructs `Q(X)` and returns it to the FRI verifier.
 ///
 /// For blinded openings, it returns `M(X) + scale · Q(X)` using the mask in the final group.
 ///
@@ -49,7 +43,7 @@ pub(in crate::pcs) struct DeepOracle<F: TwoAdicField, EF: ExtensionField<F>, L: 
     /// folded down to each group's committed depth when shorter.
     domain: LiftedDomain<F>,
 
-    /// Reduced openings: pairs of `(zⱼ, f_reduced(zⱼ))` from the prover's claims.
+    /// Opening points paired with the reduced claims `(zⱼ, vⱼ)`.
     reduced_openings: Vec<(EF, EF)>,
 
     /// Challenge `α` for batching columns into `f_reduced`.
@@ -131,12 +125,8 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> DeepOracle<F, EF, L
     /// `tree_indices` are domain indices (sorted, deduplicated).
     /// Returns a map from domain index to DEEP evaluation at that point.
     ///
-    /// The reduction to `f_red` must match the prover's exactly.
-    ///
-    /// In particular, the prover streams columns in a fixed commitment-group order
-    /// (e.g. main, aux, quotient). The verifier must iterate groups in the same order so
-    /// that `horner_acc` assigns the same `α` powers to the same columns; otherwise the
-    /// reconstructed `Q(X)` will not match the FRI-committed codeword.
+    /// Process commitment groups in the prover's order so that each column receives
+    /// the same power of `α` in the opened rows and the claimed evaluations.
     pub fn open_batch<Ch>(
         &self,
         lmcs: &L,
@@ -165,13 +155,8 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> DeepOracle<F, EF, L
                 .open_batch_with_salt(&group.root, &widths, group.salt_width, &leaves, channel)
                 .map_err(|source| DeepError::LmcsError { source, tree: group_idx })?;
 
-            // Reduce opened rows via Horner: f_reduced(X) = Σᵢ αᵂ⁻¹⁻ⁱ · fᵢ(X).
-            //
-            // `horner_acc` continues the running accumulation across commitment groups:
-            // group 0's columns get the highest powers, group 1's continue from where
-            // group 0 left off. The coefficient ordering must match the prover's exactly;
-            // otherwise the reconstructed DEEP quotient diverges from the FRI-committed
-            // codeword, causing verification failure.
+            // Continue Horner evaluation across group boundaries so the first group
+            // receives the highest powers of α.
             for (&tree_idx, acc) in &mut reduced_rows {
                 // Look up the folded leaf but keep the original query index for Q(X).
                 let leaf = tree_idx & ((1usize << group.log_height) - 1);
@@ -190,7 +175,7 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> DeepOracle<F, EF, L
                 }
 
                 // Reconstruct Q(X) at the queried domain point X = g·ω^{tree_idx}.
-                // Q(X) = Σⱼ βʲ · (f_reduced(zⱼ) - f_reduced(X)) / (zⱼ - X)
+                // Q(X) = Σⱼ βʲ · (vⱼ - f_reduced(X)) / (zⱼ - X)
                 // Precondition: eval points lie outside the LDE domain.
                 let row_point = self.domain.lde_coset().point_at(tree_idx as u64);
                 let mut deep_eval = EF::ZERO;

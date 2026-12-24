@@ -27,7 +27,10 @@ use miden_core::{
     deferred::{MAX_PRECOMPILE_ROOTS, PrecompileRegistry, TRUE_DIGEST},
     proof::{CURRENT_PVM_VERIFIER_ROOT, CURRENT_VM_VERIFIER_ROOT, MAX_STARK_PROOF_BYTES},
 };
-pub use miden_stark::security::{ProofSecurityParameters, ProvenSecurityReport, SecurityReport};
+pub use miden_stark::security::{
+    DecodingRegime, ProofSecurityParameters, ProvenSecurityReport, RegimeReport,
+    SecurityEstimateError, SecurityReport, SecurityTerm,
+};
 #[cfg(test)]
 use miden_vm_stark::setup::config::eidos_config;
 
@@ -90,7 +93,13 @@ impl Verifier {
         self
     }
 
-    /// Requires at least `min_security_level` bits of conjectured security for each verified STARK.
+    /// Requires a conjectured score of at least `min_security_level` bits per verified STARK.
+    ///
+    /// The conjectured score estimates query error for random words and omits list-size
+    /// losses in algebraic rounds. This check alone does not establish worst-case soundness.
+    /// To compare the bounds for unique decoding and list decoding, call
+    /// [`ProofSecurityParameters::proven_security_report`] on the authenticated parameters
+    /// returned by successful verification.
     ///
     /// The minimum applies independently to the VM STARK and any supplied precompile STARK,
     /// including standalone calls to [`Self::verify_precompile`]. It is checked using authenticated

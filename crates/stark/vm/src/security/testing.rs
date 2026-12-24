@@ -1,15 +1,15 @@
-//! Reference reports and synthetic Eidos inputs used by recursive-verifier tests.
+//! Synthetic VM descriptors and native reports for recursive-verifier tests.
 use miden_air::vm::{
     config,
-    security::{AIR_SHAPE, COMMITMENT_ALIGNMENT, FIXED_LOOKUP_ERROR_TERMS, LOOKUP_SHAPE},
+    security::{AIR_SHAPE, COMMITMENT_ALIGNMENT, FIXED_LOOKUP_ERROR_TERMS},
 };
 use miden_core::proof::HashFunction;
 use miden_stark::security::{
-    CHALLENGE_FIELD_BITS, InstanceShape, ProtocolParams, SecurityReport, apply_lookup_correction,
-    lookup_boundary_correction, protocol_params, security_report_with_hash,
+    CHALLENGE_FIELD_BITS, InstanceShape, ProofSecurityParameters, ProtocolParams, SecurityReport,
+    protocol_params,
 };
 
-/// Computes a reference level for a synthetic MVM descriptor using Eidos, zero auxiliary,
+/// Computes the native level for a synthetic MVM descriptor using Eidos, zero auxiliary,
 /// composition, and OOD difficulties, and one difficulty for all FRI folds. Tests compare this
 /// result with the MASM estimator over its supported descriptor range.
 pub fn conjectured_security_level(
@@ -37,30 +37,37 @@ pub fn conjectured_security_level(
     .conjectured_security_level()
 }
 
-/// Computes the conjectured security level of a Miden VM statement proof, for each protocol
-/// round.
+/// Computes the native conjectured report for a synthetic descriptor with the fixed VM AIR shape.
 ///
-/// `log_max_height` is the largest AIR trace height in the proof; the Fiat-Shamir transcript binds
-/// every AIR's log height, so a prover cannot understate it to inflate the reported level.
-/// `hash_fn` selects the commitment collision bound and challenger sampling support.
-/// `num_kernel_procedures` is the proof's kernel procedure count, transcript-bound through the
-/// kernel witness.
+/// `hash_fn` selects the collision bound and sampling support. The DEEP count keeps the Eidos
+/// alignment. Use [`super::proof_security_parameters`] to vary the commitment alignment.
 pub fn security_report(
     params: &ProtocolParams,
     log_max_height: u32,
     hash_fn: HashFunction,
     num_kernel_procedures: u32,
 ) -> SecurityReport {
+    fixed_air_parameters(params, log_max_height, hash_fn, num_kernel_procedures)
+        .conjectured_security_report()
+}
+
+pub(super) fn fixed_air_parameters(
+    params: &ProtocolParams,
+    log_max_height: u32,
+    hash_fn: HashFunction,
+    num_kernel_procedures: u32,
+) -> ProofSecurityParameters {
     let instance = InstanceShape {
         log_max_height,
         field_bits: CHALLENGE_FIELD_BITS,
         collision_resistance: hash_fn.collision_resistance(),
     };
-    let report = security_report_with_hash(params, &instance, &AIR_SHAPE, hash_fn);
-    let correction = lookup_boundary_correction(
-        FIXED_LOOKUP_ERROR_TERMS + num_kernel_procedures,
-        LOOKUP_SHAPE.fractions_per_row,
-        log_max_height,
-    );
-    apply_lookup_correction(report, correction)
+    ProofSecurityParameters {
+        protocol_params: *params,
+        instance_shape: instance,
+        hash_fn,
+        air_shape: AIR_SHAPE,
+        num_ood_points: super::NUM_OOD_POINTS,
+        num_lookup_boundary_terms: FIXED_LOOKUP_ERROR_TERMS + num_kernel_procedures,
+    }
 }

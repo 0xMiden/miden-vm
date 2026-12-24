@@ -13,6 +13,8 @@
 
 #### Changes
 
+- [BREAKING] STARK security reports use Miden types. Proven reports now store scores in Q16 units. Removed `SecurityReport::new`, `security_report_with_hash`, and `apply_lookup_correction` ([#4376](https://github.com/0xMiden/miden-vm/pull/4376)).
+- [BREAKING] DEEP and FRI batching scores now use the degrees of the challenge polynomials. Both recursive security estimator roots changed ([#4376](https://github.com/0xMiden/miden-vm/pull/4376)).
 - [BREAKING] Added native grinding before LogUp, constraint composition, and OOD sampling, plus per-fold FRI grinding. The MVM and PVM verifier roots changed ([#4278](https://github.com/0xMiden/miden-vm/pull/4278)).
 - [BREAKING] Pass a `GrindingSchedule` when constructing STARK configs or deriving proof security parameters. Custom configs implement `StarkConfig::grinding()`. Replace `observe_protocol_params` with `protocol_challenger(&config)` to initialize Miden transcripts. Miden's `security::ProtocolParams` now holds `log_final_degree`, moved from `ProofSecurityParameters`, adds `composition_pow_bits`, and replaces `folding_pow_bits` with `folding_grinding` ([#4278](https://github.com/0xMiden/miden-vm/pull/4278)).
 - [BREAKING] `miden-vm prove` now writes a deferred proof when the program uses precompiles. Its raw witness can disclose inputs from private advice. Use `prove-complete` to generate a fully STARK-backed proof. `verify` accepts either proof type, `verify-complete` requires a complete proof, and `verify-partial` requires a deferred proof and validates its witness. See [Complete and deferred proofs](docs/src/usage.md#complete-and-deferred-proofs) ([#4272](https://github.com/0xMiden/miden-vm/pull/4272)).
