@@ -9,6 +9,7 @@
 //! shape used by the security calculation, while
 //! `air_shape_matches_symbolic` checks it against the shape obtained from the chiplet AIRs.
 
+use miden_air_definitions::shared::geometry::NUM_OOD_POINTS;
 use miden_core::proof::HashFunction;
 #[cfg(test)]
 use miden_stark::security::COMMITMENT_ALIGNMENT;
@@ -22,11 +23,6 @@ pub use miden_stark::{
         SecurityTerm,
     },
 };
-
-/// Number of out-of-domain points opened per committed column.
-///
-/// The chiplet AIRs use `local` and `next` rotations only.
-const NUM_OOD_POINTS: u32 = 2;
 
 /// Shape of the chiplet multi-AIR statement used by the security estimator.
 ///
@@ -114,8 +110,8 @@ mod tests {
         const LOOKUP_BASE_FP: u64 = 7_460_544;
         const COMPOSITION_TERM_FP: u64 = 7_617_585;
         const OOD_BASE_FP: u64 = 8_073_553;
-        const DEEP_BASE_FP: u64 = 7_626_228;
-        const FOLDING_BASE_FP: u64 = 7_891_519;
+        const DEEP_BASE_FP: u64 = 7_626_466;
+        const FOLDING_BASE_FP: u64 = 7_945_918;
         const LOOKUP_POW_BITS_SNAPSHOT: u32 = 0;
 
         assert_eq!(FIXED_POINT_FRACTIONAL_BITS, FP_SHIFT, "FP_SHIFT is stale");
@@ -235,32 +231,32 @@ mod tests {
         const VECTORS: &[((u32, u32, u32, u8, u32), [u64; 7], u32)] = &[
             (
                 (27, 17, 12, 4, 6),
-                [7_067_205, 7_617_585, 7_693_931, 7_822_836, 8_257_536, 6_335_399, 8_257_536],
+                [7_067_205, 7_617_585, 7_693_931, 7_823_074, 8_257_536, 6_335_399, 8_257_536],
                 96,
             ),
             (
                 (27, 17, 12, 4, 16),
-                [6_411_967, 7_617_585, 7_039_549, 7_167_476, 7_105_087, 6_335_399, 8_257_536],
+                [6_411_967, 7_617_585, 7_039_549, 7_167_714, 7_170_623, 6_335_399, 8_257_536],
                 96,
             ),
             (
                 (27, 17, 12, 4, 19),
-                [6_215_359, 7_617_585, 6_842_942, 6_970_868, 6_908_479, 6_335_399, 8_257_536],
+                [6_215_359, 7_617_585, 6_842_942, 6_971_106, 6_974_015, 6_335_399, 8_257_536],
                 94,
             ),
             (
                 (27, 17, 12, 4, 20),
-                [6_149_823, 7_617_585, 6_777_406, 6_905_332, 6_842_943, 6_335_399, 8_257_536],
+                [6_149_823, 7_617_585, 6_777_406, 6_905_570, 6_908_479, 6_335_399, 8_257_536],
                 93,
             ),
             (
                 (27, 17, 12, 4, 24),
-                [5_887_679, 7_617_585, 6_515_262, 6_643_188, 6_580_799, 6_335_399, 8_257_536],
+                [5_887_679, 7_617_585, 6_515_262, 6_643_426, 6_646_335, 6_335_399, 8_257_536],
                 89,
             ),
             (
                 (7, 0, 0, 0, 16),
-                [6_411_967, 7_617_585, 7_039_549, 6_381_044, 6_842_943, 1_353_667, 8_257_536],
+                [6_411_967, 7_617_585, 7_039_549, 6_381_282, 6_908_479, 1_353_667, 8_257_536],
                 20,
             ),
         ];

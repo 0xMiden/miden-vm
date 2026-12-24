@@ -342,19 +342,19 @@ fn blinded_layout_accounts_for_rate_and_deep_mask() {
             ..minimal_synthetic_shape()
         };
         for descriptor in [
-            // Query binds with both FRI rates and the minimum raw DEEP count of one.
+            // With one column and two opening points, queries bind at both FRI rates.
             SecurityDescriptor {
                 num_queries: 7,
                 query_pow_bits: 0,
                 ..base
             },
-            // The mask takes the DEEP count from a power of two to the next rounding interval.
+            // The mask scale raises the DEEP degree from 256 to 257.
             SecurityDescriptor {
-                num_deep_terms: 256,
+                num_deep_terms: 258,
                 deep_pow_bits: 0,
                 ..base
             },
-            // The raw limit still allows a blinded mask as the 8193rd term.
+            // At the raw limit both degrees (8190 and 8191) have the same rounded loss.
             SecurityDescriptor {
                 num_deep_terms: 8192,
                 deep_pow_bits: 0,
@@ -365,7 +365,11 @@ fn blinded_layout_accounts_for_rate_and_deep_mask() {
             let blinded = run_estimator_for_layout(descriptor, 2).unwrap();
             assert_eq!(ordinary, native_level_for_layout(&descriptor, false));
             assert_eq!(blinded, native_level_for_layout(&descriptor, true));
-            assert!(blinded < ordinary);
+            if descriptor.num_deep_terms == 8192 {
+                assert_eq!(blinded, ordinary);
+            } else {
+                assert!(blinded < ordinary);
+            }
         }
     }
 }
@@ -393,7 +397,9 @@ fn estimators_check_packed_height_and_raw_deep_terms() {
         for layout in [0, 2] {
             fields[7] = packed_height(16, layout);
             for (count, message) in [
-                (0, "num_deep_terms must be positive"),
+                (0, "DEEP needs a column and two opening points"),
+                (1, "DEEP needs a column and two opening points"),
+                (2, "DEEP needs a column and two opening points"),
                 (8193, "num_deep_terms exceeds the estimator envelope"),
             ] {
                 fields[3] = count;
@@ -422,7 +428,7 @@ fn common_security_estimator_wires_each_computed_round() {
         max_message_width: 255,
         num_composed_constraints: 1,
         max_constraint_degree: 0,
-        num_deep_terms: 1,
+        num_deep_terms: 3,
         lookup_fractions_per_row: 1,
         num_lookup_boundary_terms: 0,
     };
@@ -510,9 +516,9 @@ fn common_security_estimator_wires_each_computed_round() {
 #[test]
 fn deep_round_matches_native_at_rounding_boundaries() {
     // At height 6 with no grinding, the exact 126-bit support gives
-    // 123 - ceil(log2(n)) - 6.
+    // 123 - ceil(log2(num_deep_terms - 2)) - 6.
     for (num_deep_terms, unground_level) in
-        [(255, 109), (256, 109), (257, 108), (8191, 104), (8192, 104)]
+        [(257, 109), (258, 109), (259, 108), (8191, 104), (8192, 104)]
     {
         for log_max_height in [6, 29] {
             for deep_pow_bits in [0, 1] {
@@ -554,7 +560,7 @@ fn slack_bound_never_overstates_and_loses_at_most_one_bit() {
         max_message_width: width,
         num_composed_constraints: 1,
         max_constraint_degree: 0,
-        num_deep_terms: 1,
+        num_deep_terms: 3,
         lookup_fractions_per_row: frac,
         num_lookup_boundary_terms: boundary,
     };
@@ -1021,14 +1027,14 @@ fn minimal_synthetic_shape() -> SecurityDescriptor {
         max_message_width: 255,
         num_composed_constraints: 1,
         max_constraint_degree: 0,
-        num_deep_terms: 1,
+        num_deep_terms: 3,
         lookup_fractions_per_row: 1,
         num_lookup_boundary_terms: 0,
     }
 }
 
-/// The PCS requires at least one query and the recursive verifier requires seven.
-/// Compare all positive counts through 150 at each grinding difficulty.
+/// The PCS accepts positive query counts. The recursive verifier accepts 7 through 150.
+/// Exercise the standalone estimator on 1 through 150 queries at each query difficulty.
 #[test]
 fn synthetic_query_grid_matches_native_for_positive_query_counts() {
     synthetic_sweep(minimal_synthetic_shape(), (8, 1, NUM_QUERIES_MAX), (9, 0, POW_BITS_MAX + 1));

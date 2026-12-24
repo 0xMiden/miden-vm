@@ -97,8 +97,9 @@ impl Verifier {
     ///
     /// The conjectured score estimates query error for random words and omits list-size
     /// losses in algebraic rounds. This check alone does not establish worst-case soundness.
-    /// To apply the analytic bounds, evaluate [`ProofSecurityParameters::proven_security_report`]
-    /// on the authenticated parameters returned by successful verification.
+    /// To compare the bounds for unique decoding and list decoding, call
+    /// [`ProofSecurityParameters::proven_security_report`] on the authenticated parameters
+    /// returned by successful verification.
     ///
     /// The minimum applies independently to the VM STARK and any supplied precompile STARK,
     /// including standalone calls to [`Self::verify_precompile`]. It is checked using authenticated

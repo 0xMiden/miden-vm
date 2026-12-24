@@ -188,8 +188,10 @@ mod tests {
 
             let term = |label| proven.udr.terms().iter().find(|t| t.label == label).unwrap().bits;
             let degree = 9.0 * (expanded - 1.0) + height - 1.0;
-            let n = f64::from(masked.air_shape.num_deep_terms.unwrap());
-            let batch = 125.0 + 12.0 - (n * 8.0 * height).log2();
+            // W - 1 for columns, one for the two points and one for the mask scale.
+            let columns = masked.air_shape.num_deep_terms.unwrap() - masked.num_ood_points;
+            let degree_sum = f64::from((columns - 1) + 1 + 1);
+            let batch = 125.0 + 12.0 - (degree_sum * 8.0 * height).log2();
             assert_directed(term(p3_security::report::DEEP_LABEL), 125.0 - degree.log2());
             assert_directed(term(p3_security::report::BATCH_LABEL), batch);
         }
@@ -361,8 +363,8 @@ mod tests {
         assert!(report.security_bits() < unscaled.security_bits());
     }
 
-    /// Where the lookup round cannot bind, the per-candidate composition must reproduce
-    /// Plonky3's own report: the same regimes, proximity parameter, and every other term.
+    /// Lookup never limits the score in these cases, so we can compare the selected
+    /// multiplicity and all other terms with Plonky3 at the same batching degrees.
     #[test]
     fn proven_security_matches_plonky3_where_the_lookup_round_does_not_bind() {
         for log_max_height in [6, 8, 20, 29] {
@@ -403,8 +405,8 @@ mod tests {
         }
     }
 
-    /// Plonky3's composition with the lookup term applied unchanged in both regimes, and that
-    /// term's bits.
+    /// Use Plonky3 to grade the same DEEP degree and hold Miden's lookup score
+    /// fixed across regimes. Return that score alongside the reference report.
     fn plonky3_proven_report(
         parameters: &ProofSecurityParameters,
     ) -> (p3_security::SecurityReport, f64) {
@@ -435,7 +437,11 @@ mod tests {
             log_trace_length: log_height,
             modulus_bits: 125,
             collision_resistance: parameters.instance_shape.collision_resistance as usize,
-            num_batched_functions: parameters.air_shape.num_deep_terms.unwrap_or(1) as usize,
+            // Match the Plonky3 degree k - 1 to (W - 1) + (P - 1) = M - 2.
+            num_batched_functions: parameters
+                .air_shape
+                .num_deep_terms
+                .map_or(1, |m| m as usize - 1),
         };
         let lookup_bits = parameters
             .conjectured_security_report()
@@ -488,7 +494,7 @@ mod tests {
         };
         let air = AirShape {
             num_composed_constraints: 1024,
-            num_deep_terms: Some(1024),
+            num_deep_terms: Some(1024 + NUM_OOD_POINTS),
             lookup: Some(LookupShape {
                 max_message_width: 6,
                 fractions_per_row: 128,
@@ -655,8 +661,8 @@ mod tests {
         const LOOKUP_BASE_FP: u64 = 7_578_599;
         const COMPOSITION_TERM_FP: u64 = 7_648_554;
         const OOD_BASE_FP: u64 = 8_030_818;
-        const DEEP_BASE_FP: u64 = 7_726_823;
-        const FOLDING_BASE_FP: u64 = 7_891_519;
+        const DEEP_BASE_FP: u64 = 7_727_516;
+        const FOLDING_BASE_FP: u64 = 7_945_918;
         const LOOKUP_POW_BITS_SNAPSHOT: u32 = 0;
 
         assert_eq!(FIXED_POINT_FRACTIONAL_BITS, FP_SHIFT, "FP_SHIFT is stale");
@@ -687,32 +693,32 @@ mod tests {
         const VECTORS: &[((u32, u32, u32, u8, u32), [u64; 7], u32)] = &[
             (
                 (27, 17, 12, 4, 6),
-                [7_185_322, 7_648_554, 7_645_438, 7_923_431, 8_257_536, 6_335_399, 8_257_536],
+                [7_185_322, 7_648_554, 7_645_438, 7_924_124, 8_257_536, 6_335_399, 8_257_536],
                 96,
             ),
             (
                 (27, 17, 12, 4, 20),
-                [6_267_878, 7_648_554, 6_729_109, 7_005_927, 6_842_943, 6_335_399, 8_257_536],
+                [6_267_878, 7_648_554, 6_729_109, 7_006_620, 6_908_479, 6_335_399, 8_257_536],
                 95,
             ),
             (
                 (27, 17, 12, 4, 23),
-                [6_071_270, 7_648_554, 6_532_501, 6_809_319, 6_646_335, 6_335_399, 8_257_536],
+                [6_071_270, 7_648_554, 6_532_501, 6_810_012, 6_711_871, 6_335_399, 8_257_536],
                 92,
             ),
             (
                 (27, 17, 12, 4, 29),
-                [5_678_054, 7_648_554, 6_139_285, 6_416_103, 6_253_119, 6_335_399, 8_257_536],
+                [5_678_054, 7_648_554, 6_139_285, 6_416_796, 6_318_655, 6_335_399, 8_257_536],
                 86,
             ),
             (
                 (7, 0, 0, 0, 20),
-                [6_267_878, 7_648_554, 6_729_109, 6_219_495, 6_580_799, 1_353_667, 8_257_536],
+                [6_267_878, 7_648_554, 6_729_109, 6_220_188, 6_646_335, 1_353_667, 8_257_536],
                 20,
             ),
             (
                 (150, 31, 31, 31, 29),
-                [5_678_054, 7_648_554, 6_139_285, 7_661_287, 8_022_591, 8_257_536, 8_257_536],
+                [5_678_054, 7_648_554, 6_139_285, 7_661_980, 8_088_127, 8_257_536, 8_257_536],
                 86,
             ),
         ];

@@ -1,8 +1,7 @@
 use alloc::{vec, vec::Vec};
 
-use p3_security::budget::{
-    self,
-    report::{COMPOSITION_LABEL, FOLDING_LABEL, OUT_OF_DOMAIN_LABEL},
+use p3_security::budget::report::{
+    COMPOSITION_LABEL, DEEP_COMPOSITION_LABEL, FOLDING_LABEL, OUT_OF_DOMAIN_LABEL, QUERY_LABEL,
 };
 
 use super::*;
@@ -108,6 +107,106 @@ fn invalid_remainder_extension_earns_zero_bits() {
 }
 
 #[test]
+fn blinded_list_search_skips_agreements_at_or_above_one() {
+    let mut p = parameters();
+    p.instance_shape.log_max_height = 6;
+    p.protocol_params.log_blowup = 1;
+    // At H = 64 the remainder admits half the extra coefficients at the cap of 128.
+    // With K + 2 = 98 and n = 128, the agreement exceeds one at m = 3 but falls below it at m = 4.
+    p.protocol_params.mode = blinded_mode(64, 4);
+    let report = p.try_proven_security_report().unwrap();
+    assert!(matches!(report.ldr.unwrap().regime, DecodingRegime::ListDecoding { m: 4.. }));
+
+    // With K + 2 = 127, even m = 32 (the largest admissible m) needs more than 128 positions.
+    p.protocol_params.mode = blinded_mode(122, 4);
+    assert!(p.try_proven_security_report().unwrap().ldr.is_none());
+    p.protocol_params.mode = blinded_mode(124, 4);
+    assert_eq!(p.try_proven_security_report(), Err(SecurityEstimateError::NoCandidate));
+}
+
+#[test]
+fn list_and_batching_losses_apply_to_their_own_rounds() {
+    use super::{
+        arithmetic::{Agreement, ONE},
+        rounds::{Accounting, Batch, Decoding, Query, Rounds},
+    };
+
+    let mut p = parameters();
+    p.instance_shape.log_max_height = 10;
+    p.protocol_params.folding_grinding = FoldingGrinding::per_round(&[1, 3]).unwrap();
+    let geometry = Geometry::validate_descriptor(&p).unwrap();
+    let rounds = Rounds::new(&p, geometry, Accounting::Analytic).unwrap();
+
+    // Two arity-four folds start on domains of 8192 and 2048 points. Give the
+    // second fold the larger loss so omitting it changes the weakest fold.
+    let scores = |list_loss| {
+        rounds
+            .candidate(Decoding {
+                list_loss,
+                batching_loss: |batch| match batch {
+                    Batch::Deep {
+                        domain: 8192,
+                        column_degree: 1021,
+                        point_degree: 1,
+                        mask_degree: 0,
+                    } => 20 * ONE,
+                    Batch::Fold { round: 0, parent: 8192, degree: 3 } => 30 * ONE,
+                    Batch::Fold { round: 1, parent: 2048, degree: 3 } => 40 * ONE,
+                    _ => panic!("unexpected DEEP or FRI batch"),
+                },
+                query: Query::Agreement(Agreement::Dyadic { numerator: 1, log_denominator: 1 }),
+            })
+            .evaluate(&p.protocol_params)
+    };
+    let a = scores(0);
+    let b = scores(ONE);
+    assert_eq!(b.lookup, Some(a.lookup.unwrap() - fixed::ONE));
+    assert_eq!(b.composition, a.composition - fixed::ONE);
+    assert_eq!(b.ood, a.ood - fixed::ONE);
+    assert_eq!(a.batching, Some(fixed::from_bits(125 - 20 + 31)));
+    assert_eq!(a.folding, Some(fixed::from_bits(125 - 40 + 3)));
+    assert_eq!(b.batching, a.batching);
+    assert_eq!(b.folding, a.folding);
+    assert_eq!(b.queries, a.queries);
+}
+
+#[test]
+fn deep_uses_the_sum_of_the_degree_bounds() {
+    let mut p = parameters();
+    p.protocol_params.deep_pow_bits = 0;
+    p.air_shape.max_combo = 1;
+    // With W + P = 6, the degree sum is four for every split. On a domain of
+    // size 2^32 the loss is log2(4 * 2^32) = 34 bits.
+    p.air_shape.num_deep_terms = Some(6);
+    for points in [1, 2, 3, 5] {
+        p.num_ood_points = points;
+        let c = p.try_conjectured_security_report().unwrap();
+        assert_eq!(c.terms()[3].bits, fixed::from_bits(126 - 34));
+        let u = p.try_proven_security_report().unwrap().udr;
+        let batch = u.terms().iter().find(|t| t.label == "batch-combination").unwrap();
+        assert_eq!(batch.bits, fixed::from_bits(125 - 34));
+    }
+
+    // A single column and a single point need neither challenge.
+    p.num_ood_points = 1;
+    p.air_shape.num_deep_terms = Some(2);
+    assert_eq!(
+        p.try_conjectured_security_report().unwrap().terms()[3].bits,
+        p.instance_shape.cap()
+    );
+    let u = p.try_proven_security_report().unwrap().udr;
+    assert!(u.terms().iter().all(|t| t.label != "batch-combination"));
+
+    // With a mask, the independent scale still contributes a degree-one batch.
+    p.protocol_params.mode = blinded_mode(16, 4);
+    let c = p.try_conjectured_security_report().unwrap();
+    assert_eq!(c.terms()[3].bits, fixed::from_bits(126 - 32));
+    let u = p.try_proven_security_report().unwrap().udr;
+    let batch = u.terms().iter().find(|t| t.label == "batch-combination").unwrap();
+    assert_eq!(batch.bits, fixed::from_bits(125 - 32));
+}
+
+#[test]
 fn folding_degree_bound_matches_the_pcs() {
     use crate::{domain::LiftedDomain, pcs::PcsParamsError};
 
@@ -179,64 +278,27 @@ fn reports_grade_only_active_folds() {
     assert!(parameters.proven_security_level() > 0);
 }
 
-// Build the upstream inputs directly from the descriptor. Plonky3 grades one fold at
-// the supplied parent height and uses the same field size for sampling and queries.
-fn reference_budget(p: &ProofSecurityParameters, height: u32, fold: u32) -> budget::SecurityReport {
-    let protocol = p.protocol_params;
-    let air = p.air_shape;
-    budget::security_report(
-        &budget::ProtocolParams {
-            log_blowup: protocol.log_blowup,
-            log_folding_arity: protocol.log_folding_arity,
-            num_queries: protocol.num_queries,
-            query_pow_bits: protocol.query_pow_bits,
-            ood_pow_bits: protocol.ood_pow_bits,
-            deep_pow_bits: protocol.deep_pow_bits,
-            folding_pow_bits: fold,
-            lookup_pow_bits: protocol.lookup_pow_bits,
-        },
-        &budget::InstanceShape {
-            log_max_height: height,
-            field_bits: match p.hash_fn {
-                HashFunction::Eidos => 126 << 16,
-                _ => p.instance_shape.field_bits,
-            },
-            collision_resistance: p.instance_shape.collision_resistance,
-        },
-        &budget::AirShape {
-            num_composed_constraints: air.num_composed_constraints,
-            max_constraint_degree: air.max_constraint_degree,
-            num_quotient_chunks: air.num_quotient_chunks,
-            max_combo: air.max_combo,
-            num_deep_terms: air.num_deep_terms,
-            lookup: air.lookup.map(|l| budget::LookupShape {
-                fractions_per_row: l.fractions_per_row,
-                max_message_width: l.max_message_width,
-            }),
-        },
-    )
-}
-
 #[test]
-fn conjectured_arithmetic_matches_plonky3() {
-    use p3_security::fixed as upstream;
-
-    // The first coefficient at which a Q31 mantissa differs from Q32 is 38893.
+fn coefficient_losses_round_up_and_query_rates_round_down() {
     for x in (1..=65536).chain([u64::from(u32::MAX) + 2, u64::MAX]) {
-        assert_eq!(fixed::log_loss(x), upstream::ceil_log2(x), "coefficient {x}");
+        let ceiling = ((x as f64).log2() * fixed::ONE as f64).ceil() as u64;
+        assert!(matches!(fixed::log_loss(x).checked_sub(ceiling), Some(0 | 1)), "{x}");
     }
     for b in 1..32 {
-        assert_eq!(fixed::bits_per_query(b), upstream::bits_per_query(b, CHALLENGE_FIELD_BITS));
+        let f = CHALLENGE_FIELD_BITS as f64 / fixed::ONE as f64;
+        let loss = ((f + core::f64::consts::LOG2_E + f64::from(b)) / f).log2();
+        let floor = ((f64::from(b) - loss) * fixed::ONE as f64) as u64;
+        assert!(matches!(floor.checked_sub(fixed::bits_per_query(b)), Some(0..=2)), "{b}");
     }
-    assert_eq!(fixed::log_loss(14917), 908635);
+    assert_eq!(fixed::log_loss(14917), 908636);
     assert_eq!(fixed::bits_per_query(3), 193381);
 }
 
 #[test]
-fn conjectured_terms_match_the_plonky3_budget_with_miden_sampling_and_grinding() {
+fn conjectured_terms_use_miden_sampling_batching_and_grinding() {
     for hash in [HashFunction::Eidos, HashFunction::Blake3_256, HashFunction::Keccak] {
-        // At height 64 the uncapped OOD score distinguishes the two points required by
-        // the AIR from the three opened by the protocol. Grinding to the cap hides this.
+        // Three openings raise the OOD degree even though the AIR needs only two.
+        // At height 64 the difference is visible before grinding reaches the cap.
         for (height, blowup, credit, queries) in
             [(6, 1, 0, 7), (6, 1, 31, 7), (16, 4, 0, 27), (29, 3, 3, 150)]
         {
@@ -260,53 +322,86 @@ fn conjectured_terms_match_the_plonky3_budget_with_miden_sampling_and_grinding()
                 ..p.protocol_params
             };
             check_conjectured_budget(&p);
-            p.air_shape.lookup = None;
-            p.air_shape.num_deep_terms = None;
+            // DEEP and fold losses reduce the base score, leaving the cap intact.
             p.instance_shape.collision_resistance = 20;
             check_conjectured_budget(&p);
-            p.air_shape.num_deep_terms = Some(1);
+            p.air_shape.lookup = None;
+            p.air_shape.num_deep_terms = None;
+            check_conjectured_budget(&p);
+            p.air_shape.num_deep_terms = Some(4);
             p.instance_shape.collision_resistance = hash.collision_resistance();
             check_conjectured_budget(&p);
         }
     }
 }
 
+// Evaluate the round formulas directly for the uniform schedules above.
 fn check_conjectured_budget(p: &ProofSecurityParameters) {
-    use p3_security::fixed as upstream;
-
-    let h = p.instance_shape.log_max_height;
     let params = p.protocol_params;
-    let fold = params.folding_grinding.uniform_bits().unwrap() as u32;
-    let reference = reference_budget(p, h, fold);
-    let mut expected = reference.terms().map(|t| SecurityTerm::new(t.label, t.bits));
-    let cap =
-        upstream::from_bits(p.instance_shape.collision_resistance).min(p.instance_shape.field_bits);
-    if let Some(lookup) = p.air_shape.lookup {
-        let correction = (u64::from(p.num_lookup_boundary_terms) * upstream::LOG2_E)
-            .div_ceil(u64::from(lookup.fractions_per_row) << h);
-        expected[0].bits = expected[0].bits.saturating_sub(correction);
-    }
-    expected[1].bits =
-        (expected[1].bits + upstream::from_bits(params.composition_pow_bits)).min(cap);
-    expected[2].bits -= u64::from(p.hash_fn == HashFunction::Eidos);
+    let air = p.air_shape;
+    let h = p.instance_shape.log_max_height;
+    let height = 1u64 << h;
+    let n = (height << params.log_blowup) as f64;
+    let cap = p.instance_shape.cap();
+    let support = if p.hash_fn == HashFunction::Eidos {
+        126.0
+    } else {
+        p.instance_shape.field_bits as f64 / fixed::ONE as f64
+    };
+    let score = |count: f64, grinding: u32| {
+        (((support - count.log2() + f64::from(grinding)) * fixed::ONE as f64) as u64).min(cap)
+    };
+    let lookup = air.lookup.map_or(cap, |l| {
+        let rows = height * u64::from(l.fractions_per_row);
+        let loss = (u64::from(p.num_lookup_boundary_terms) * fixed::LOG2_E).div_ceil(rows);
+        score((f64::from(l.max_message_width) + 2.0) * rows as f64, params.lookup_pow_bits) - loss
+    });
+    let openings = u64::from(air.max_combo.max(p.num_ood_points));
+    let cleared = u64::from(air.max_constraint_degree) * (height + openings - 1) + height - 1;
+    let quotient = (u64::from(air.num_quotient_chunks) + 1) * height + openings - 1;
+    let ood = score(cleared.max(quotient) as f64, params.ood_pow_bits)
+        - u64::from(p.hash_fn == HashFunction::Eidos);
+    let deep = air.num_deep_terms.map_or(cap, |terms| {
+        let columns = terms - p.num_ood_points;
+        let degree = (columns - 1) + (p.num_ood_points - 1);
+        score(f64::from(degree) * n, params.deep_pow_bits)
+    });
     // Uniform grinding makes the first active fold the weakest.
-    if h <= params.log_final_degree {
-        expected[4].bits = cap;
-    }
-    let rate = upstream::bits_per_query(params.log_blowup, p.instance_shape.field_bits);
-    expected[5].bits = (rate * u64::from(params.num_queries)
-        + upstream::from_bits(params.query_pow_bits))
+    let fold = if h <= params.log_final_degree {
+        cap
+    } else {
+        let degree = (1u32 << params.log_folding_arity) - 1;
+        let grinding = params.folding_grinding.uniform_bits().unwrap();
+        score(f64::from(degree) * (n + 1.0), grinding as u32)
+    };
+    let query = (fixed::bits_per_query(params.log_blowup) * u64::from(params.num_queries)
+        + fixed::from_bits(params.query_pow_bits))
     .min(cap);
-    expected[6].bits = cap;
+    let expected = [
+        (LOOKUP_LABEL, lookup),
+        (
+            COMPOSITION_LABEL,
+            score(f64::from(air.num_composed_constraints), params.composition_pow_bits),
+        ),
+        (OUT_OF_DOMAIN_LABEL, ood),
+        (DEEP_COMPOSITION_LABEL, deep),
+        (FOLDING_LABEL, fold),
+        (QUERY_LABEL, query),
+        (COLLISION_LABEL, cap),
+    ];
     let actual = p.try_conjectured_security_report().unwrap();
-    assert_eq!(*actual.terms(), expected, "{p:?}");
-    let binding = expected.iter().min_by_key(|t| t.bits).unwrap();
-    assert_eq!(actual.binding_term(), *binding);
-    assert_eq!(actual.security_level(), (binding.bits >> 16) as u32);
+    for (term, (label, bits)) in actual.terms().iter().zip(expected) {
+        assert_eq!(term.label, label);
+        // Directed rounding can lower a root-count score by one Q16 unit.
+        assert!(matches!(bits.checked_sub(term.bits), Some(0 | 1)), "{label}: {p:?}");
+    }
+    let (label, bits) = expected.into_iter().min_by_key(|&(_, bits)| bits).unwrap();
+    assert_eq!(actual.binding_term().label, label);
+    assert_eq!(actual.security_level(), (bits >> 16) as u32);
 }
 
 #[test]
-fn weakest_fold_matches_plonky3_at_its_parent_domain() {
+fn weakest_fold_uses_its_parent_domain() {
     use p3_security::{
         fri::{self, FriRegime},
         report::LDT_LABEL,
@@ -328,10 +423,12 @@ fn weakest_fold_matches_plonky3_at_its_parent_domain() {
             schedule[round] = 0;
             params.protocol_params.folding_grinding =
                 FoldingGrinding::per_round(&schedule).unwrap();
-            let expected = reference_budget(&params, log_height, 0);
-            assert_eq!(
+            let parent = 1u64 << (log_height + params.protocol_params.log_blowup);
+            let degree = (1u64 << log_arity) - 1;
+            let field = params.sampling_bits() as f64 / fixed::ONE as f64;
+            assert_directed(
                 params.conjectured_security_report().terms()[4].bits,
-                expected.terms()[4].bits,
+                field - ((parent + 1) as f64 * degree as f64).log2(),
             );
 
             let (fri, air, shape) = reference_inputs(&params);
@@ -411,7 +508,7 @@ fn lookup_free_shapes_charge_no_lookup_round() {
     parameters.air_shape.lookup = None;
     parameters.num_lookup_boundary_terms = 3;
     let conjectured = parameters.conjectured_security_report();
-    // Plonky3 reports an absent round at the cap of the 126-bit Eidos sampling support.
+    // In the conjectured report an absent round receives the 126-bit Eidos cap.
     let lookup = conjectured.terms().iter().find(|t| t.label == LOOKUP_LABEL).unwrap();
     assert_eq!(lookup.bits, EIDOS_CHALLENGE_SAMPLE_BITS);
     let proven = parameters.proven_security_report();
@@ -451,7 +548,8 @@ fn reference_inputs(
         log_trace_length: h as usize,
         modulus_bits: if p.hash_fn == HashFunction::Eidos { 125 } else { 127 },
         collision_resistance: p.instance_shape.collision_resistance as usize,
-        num_batched_functions: p.air_shape.num_deep_terms.unwrap_or(1) as usize,
+        // Match the Plonky3 degree k - 1 to (W - 1) + (P - 1) = M - 2.
+        num_batched_functions: p.air_shape.num_deep_terms.map_or(1, |m| m as usize - 1),
     };
     (fri, air, shape)
 }
@@ -490,7 +588,7 @@ fn proven_reports_match_plonky3_with_and_without_opening_batching() {
     };
     let (fri, air, mut shape) = reference_inputs(&params);
 
-    // The lookup term follows opening batching. With a singleton list its bound is
+    // With a singleton list, the lookup score in bits is
     // 126 + 31 - 29 - log2((6 + 2) * 128) = 118 bits.
     let lookup = [p3_security::SecurityTerm::new(LOOKUP_LABEL, ErrorBits::from_log2(118.0))];
     let expected = proven_security_report(&fri, &air, &shape, &lookup, &grinding);
@@ -499,7 +597,7 @@ fn proven_reports_match_plonky3_with_and_without_opening_batching() {
     // Plonky3 applies the same extra term to every multiplicity. Miden subtracts each
     // candidate's list penalty from lookup, so compare both regimes without lookups.
     params.air_shape.lookup = None;
-    for (deep_terms, functions) in [(None, 1), (Some(1), 1), (Some(2), 2), (Some(1024), 1024)] {
+    for (deep_terms, functions) in [(None, 1), (Some(3), 2), (Some(1024), 1023)] {
         params.air_shape.num_deep_terms = deep_terms;
         shape.num_batched_functions = functions;
         let expected = proven_security_report(&fri, &air, &shape, &[], &grinding);
@@ -530,8 +628,10 @@ fn invalid_descriptors_earn_no_grinding_credit() {
     p.air_shape.num_quotient_chunks = 3;
     check(p, InvalidShape);
     let mut p = parameters();
-    p.air_shape.num_deep_terms = Some(0);
-    check(p, InvalidShape);
+    for terms in [0, 1, 2] {
+        p.air_shape.num_deep_terms = Some(terms);
+        check(p, InvalidShape);
+    }
     let mut p = parameters();
     p.air_shape.lookup.as_mut().unwrap().fractions_per_row = 0;
     check(p, InvalidShape);
@@ -554,7 +654,7 @@ fn invalid_descriptors_earn_no_grinding_credit() {
     p.protocol_params.folding_grinding = FoldingGrinding::uniform(32);
     check(p, InvalidSchedule);
 
-    // An empty analytic decoding interval is specific to the proven estimator.
+    // The proven report requires `coefficients + openings < domain`. Here both sides equal 4.
     let mut p = parameters();
     p.instance_shape.log_max_height = 1;
     p.protocol_params.log_blowup = 1;
@@ -563,27 +663,24 @@ fn invalid_descriptors_earn_no_grinding_credit() {
 }
 
 #[test]
-fn ood_degree_uses_the_opening_count_for_each_model() {
-    use SecurityEstimateError::{InvalidShape, NoCandidate};
-
+fn ood_degree_overflow_rejects_either_source_of_opening_points() {
     let mut p = parameters();
     p.instance_shape.log_max_height = 31;
     p.protocol_params.log_blowup = 1;
     p.air_shape.max_constraint_degree = u32::MAX;
-    // The opened points exhaust the proven decoding interval. The conjectured degree
-    // still fits in u64 because the AIR requires only two points per column.
-    p.num_ood_points = u32::MAX;
-    assert_eq!(p.try_proven_security_report(), Err(NoCandidate));
-    assert!(p.try_conjectured_security_report().is_ok());
-
-    // Requiring all those points in the AIR overflows the conjectured degree.
-    p.air_shape.max_combo = u32::MAX;
-    assert_eq!(p.try_conjectured_security_report(), Err(InvalidShape));
-    assert_eq!(p.try_proven_security_report(), Err(NoCandidate));
+    p.air_shape.num_deep_terms = None;
+    for (required, opened) in [(2, u32::MAX), (u32::MAX, 2)] {
+        p.air_shape.max_combo = required;
+        p.num_ood_points = opened;
+        assert_eq!(p.try_conjectured_security_report(), Err(SecurityEstimateError::InvalidShape));
+        // The proven report rejects `coefficients + openings >= domain` before computing the OOD
+        // degree.
+        assert_eq!(p.try_proven_security_report(), Err(SecurityEstimateError::NoCandidate));
+    }
 }
 
 #[test]
-fn lookup_rounds_the_full_loss_and_preserves_the_conjectured_grade() {
+fn both_reports_round_the_lookup_loss_up_at_a_whole_bit_boundary() {
     let mut p = parameters();
     p.instance_shape.log_max_height = 16;
     p.protocol_params.lookup_pow_bits = 0;
@@ -593,13 +690,15 @@ fn lookup_rounds_the_full_loss_and_preserves_the_conjectured_grade() {
     });
     p.num_lookup_boundary_terms = 6147;
 
-    // The coefficient is 14917. Its correctly rounded upper log is 908636 in Q16,
-    // one unit above the compatibility logarithm. The boundary contributes 8869.
+    // The Q16 logarithm of 14917 lies just above 908635. Rounding up and
+    // subtracting the 8869-unit boundary loss leaves one unit less than 96 bits.
     let proven = p.try_proven_security_report().unwrap();
     assert_eq!(proven.binding().1.label, LOOKUP_LABEL);
     assert_eq!(proven.binding().1.bits, 96 * fixed::ONE - 1);
     assert_eq!(proven.security_level(), 95);
-    assert_eq!(p.conjectured_security_report().binding_term().bits, 96 * fixed::ONE);
+    let conjectured = p.try_conjectured_security_report().unwrap();
+    assert_eq!(conjectured.binding_term(), proven.binding().1);
+    assert_eq!(conjectured.security_level(), 95);
 }
 
 #[test]
@@ -672,6 +771,7 @@ fn largest_domain_and_counts_do_not_wrap() {
         fractions_per_row: u32::MAX,
     });
     // The lookup coefficient is u64::MAX and the unique agreement is 1 - 2^-33.
+    p.air_shape.num_deep_terms = Some(u32::MAX);
     p.num_ood_points = u32::MAX - 2;
     let report = p.try_proven_security_report().unwrap();
     assert!(report.ldr.is_none());

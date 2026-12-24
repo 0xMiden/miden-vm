@@ -1,8 +1,8 @@
 //! Security estimates for verified VM and precompile proofs.
 //!
 //! Use the [`ProofSecurityParameters`] returned by the verifier for each STARK. They describe
-//! the authenticated proof, its AIR and the hash used for commitments and challenge sampling.
-//! A hand-built descriptor can help compare parameters. Estimating it does not verify a proof.
+//! the AIR shape, protocol parameters and hash used in the verified proof. A hand-built
+//! descriptor lets you compare proposed parameters without verifying a proof.
 //!
 //! # Choosing a report
 //!
@@ -10,22 +10,169 @@
 //!   the score used when the native verifier has a minimum configured. It uses a random-words
 //!   approximation for the FRI query rate and charges no list-size penalty to algebraic rounds.
 //!   This is a heuristic. An adversarial word can have many nearby codewords.
-//! - [`proven_security_report`](ProofSecurityParameters::proven_security_report) compares unique
-//!   decoding with the strongest admissible analytic list-decoding bound. Each multiplicity fixes
-//!   both the query rate and the losses in earlier rounds. The report compares complete candidates
-//!   so that all rounds use the same decoding assumption.
+//! - [`proven_security_report`](ProofSecurityParameters::proven_security_report) compares the
+//!   security bounds for unique decoding and list decoding. For list decoding, each admissible
+//!   multiplicity determines the query rate and the error bounds for earlier rounds. The report
+//!   keeps the multiplicity with the highest minimum score.
 //!
-//! # Reading the scores
+//! # Round-by-round soundness
 //!
-//! A list bound counts tuples of polynomials that explain the committed columns on a common
-//! set of positions. A mixing bound counts challenges for which the combined word has an
-//! explanation but its inputs lack a joint explanation on those same positions. The latter
-//! depends on how the verifier combines columns or folds a row.
+//! The analysis of LogUp, constraint composition and out-of-domain (OOD) sampling treats
+//! the committed columns as low-degree polynomials. A prover can commit to arbitrary words,
+//! and the verifier runs the low-degree test (LDT) only after these rounds. The reduction of
+//! Block et al. explains how the final test justifies the earlier polynomial analysis
+//! (Theorem 4.6 and Section 6, <https://eprint.iacr.org/2023/1071>).
 //!
-//! The weakest round or the commitment collision bound determines a candidate's score.
-//! Each grinding step contributes once to its own round. For example, increasing query
-//! grinding cannot improve a binding lookup score. [`SecurityTerm::bits`] uses Q16 units.
-//! Use [`SecurityTerm::security_bits`] for fractional bits.
+//! A round-by-round proof marks certain transcript prefixes as *doomed*. For a false statement
+//! the empty prefix is doomed, and the verifier rejects every doomed complete transcript.
+//! For any doomed prefix and any next prover message, the round error bounds the probability
+//! that the verifier's challenge takes the transcript out of that state.
+//!
+//! ## The polynomial model (`delta = 0`)
+//!
+//! After lifting, all columns share a domain of `n` positions and a degree bound `d < n`.
+//! The verifier checks the algebraic identities on the claimed openings. The ideal LDT
+//! oracle checks all committed columns, including the quotient columns from constraint
+//! composition. For each column `w` and value `v` claimed at a point `z` outside the domain,
+//! the input to the oracle is the quotient word
+//!
+//! `q(x) = (v - w(x)) / (z - x)`.
+//!
+//! At distance zero, `q` must agree everywhere with a polynomial `Q` of degree below `d`.
+//! Then `p(X) = v + (X - z) Q(X)` has degree at most `d`, agrees with `w` on the domain
+//! and satisfies `p(z) = v`. Let `e_i` bound the error in algebraic round `i` of this model.
+//!
+//! ## The `delta`-correlated protocol
+//!
+//! Write `a = 1 - delta`. In the `delta`-correlated protocol (Definition 6.1), the oracle
+//! requires all quotient words to agree with their respective polynomials on a common set
+//! `S` of at least `a * n` positions. Assume `a * n > d`. The polynomials reconstructed from
+//! different openings of one column coincide because they agree on more than `d` positions.
+//! Thus if both checks pass, the reconstructed polynomials give an accepting transcript in
+//! the polynomial model.
+//!
+//! At each prefix, the *joint list* consists of all tuples of polynomials of degree at most
+//! `d` matching the columns committed so far on at least `a * n` common positions. Each tuple
+//! can have its own agreement set. Replacing the columns by such a tuple gives a polynomial
+//! explanation of the prefix. The prefix is doomed if all its explanations are doomed in
+//! the polynomial model.
+//!
+//! Fix a doomed prefix and the next prover message. Form the joint list for all columns
+//! received through that message, before drawing the challenge. Each explanation restricts
+//! to a doomed explanation of the prefix. The transcript can leave the doomed state only
+//! if at least one of these explanations does. Each has probability at most `e_i` of doing
+//! so. A union bound over at most `L` explanations gives `L * e_i` for LogUp, constraint
+//! composition and OOD sampling
+//! (Block et al., Lemma 4.7, equation (14)).
+//!
+//! Some explanations may cease to fit when the prover commits more columns, so the final list
+//! can be smaller than an earlier one. A uniform bound `L` for all inputs at full width covers
+//! every prefix. Padding with zero columns extends every explanation by zero polynomials on
+//! the same agreement set.
+//!
+//! For Reed-Solomon codes, encoding the column values at each position in an extension-field
+//! basis preserves joint agreement. A scalar list bound valid over every extension therefore
+//! applies at every width (Dao, Kominers and Thaler, Lemma 7.4,
+//! <https://opencryptology.org/2026/2056/versions/20260919T192511Z.pdf>).
+//!
+//! ## Replacing the oracle with a proximity test
+//!
+//! The compiler of Block et al. replaces the ideal oracle with an interactive oracle proof of
+//! proximity (IOPP) for correlated agreement. If the transcript is still doomed and the
+//! algebraic check passes, the quotient words must fail the oracle check. The IOPP then starts
+//! with a false claim. Its own round-by-round soundness applies without a further factor of
+//! `L` (Definition 6.2 and Lemma 4.8). If `e_IOPP` bounds the error in each IOPP round,
+//! the round-by-round error of the compiled protocol is at most
+//!
+//! `max(L * max_i e_i, e_IOPP)`.
+//!
+//! ## DEEP batching and FRI
+//!
+//! Miden batches the DEEP quotient words for all claimed openings into one word `Q_batch`.
+//! FRI tests proximity to the evaluations of a polynomial of degree below `d`.
+//! For ordinary proofs it tests `Q_batch`. For blinded proofs it tests `M + s * Q_batch`. The
+//! final commitment includes the mask `M`, which is opened only at query positions.
+//! The verifier samples the independent scale `s` after both batching challenges.
+//!
+//! Powers batching combines words `w_0, ..., w_g` using a scalar challenge `gamma`.
+//! Indexing each word by its exponent gives
+//!
+//! `w(gamma) = sum_{i=0}^g gamma^i w_i`.
+//!
+//! Mutual correlated agreement (MCA) relates agreement of the combined word to joint
+//! agreement of the inputs. A value of `gamma` is exceptional if there is a set `S` meeting
+//! the threshold on which `w(gamma)` agrees with a codeword but at least one input agrees
+//! with no codeword on `S`. For each code and threshold, `B(g)` bounds the number of such
+//! values for every fixed batch of `g + 1` words.
+//!
+//! DEEP opens `W` columns at `P` points. At each point `j`, it batches the columns'
+//! quotient words with weights `alpha^(W - 1 - i)` for `0 <= i < W` to obtain `Q_j`.
+//! It then batches the `P` words `Q_j` with weights `beta^j` for `0 <= j < P`.
+//!
+//! Suppose the word tested by FRI agrees with a polynomial of degree below `d` on
+//! a set `S` with `|S| >= a * n`. In a blinded proof, MCA for the mask and `Q_batch` first
+//! gives a codeword agreeing with `Q_batch` on `S`, except for at most `B(1)` values of
+//! the scale. In either mode, unless `beta` is exceptional, each `Q_j` then agrees
+//! with a codeword on that same set.
+//!
+//! Each column's tuple of quotient words is fixed before `alpha` because the verifier
+//! has already received all opening claims. Since the code is linear over the challenge
+//! field and the same set `S` works for every point, we can treat each column's tuple
+//! as one interleaved word. A single bound `B(W - 1)` covers all `P` points, even if
+//! `S` is chosen after all DEEP challenges (Dao, Kominers and Thaler, Lemma 7.6).
+//!
+//! Outside the exceptional sets, every quotient word agrees on `S` with a polynomial
+//! of degree below `d`. For an opening claim `v` at `z`, let `Q` be that polynomial.
+//! Then `p(X) = v + (X - z) Q(X)` matches the column on `S` and satisfies `p(z) = v`.
+//! For a given column, all such polynomials have degree at most `d` and agree on `S`.
+//! Since `|S| > d`, they coincide. The joint list therefore contains a tuple matching
+//! all the claimed OOD values.
+//!
+//! If each challenge value has conditional probability at most `mu` given the preceding
+//! transcript, a union bound for one attempt in ordinary mode gives
+//!
+//! `Pr[exceptional DEEP draw] <= mu * (B(W - 1) + B(P - 1))`.
+//!
+//! The descriptor counts `W + P` terms. When `B(g) = g * C`, the sum of the bounds is
+//! `(W + P - 2) * C`. A blinded proof adds `B(1) = C` for the mask scale. With Miden's
+//! two opening points the totals are `W * C` and `(W + 1) * C`, respectively.
+//!
+//! An arity-`r` FRI fold batches inverse Fourier coefficients with powers zero through `r - 1`,
+//! so it uses `B(r - 1)` for that layer. Outside the exceptional challenges, `a * n` or more
+//! passing positions would give a joint explanation of the openings. If none exists, `t`
+//! independent uniform queries all pass with probability at most `a^t`.
+//!
+//! ## Decoding regimes
+//!
+//! Unique decoding gives `L = 1` and still requires MCA bounds. In list decoding, the proven
+//! report uses one multiplicity to determine `a`, `L` and the bounds `B(g)` for every batch.
+//! Block et al. prove the reduction within the Johnson radius. The argument also applies beyond
+//! it given enough agreement for reconstruction, a joint list bound and a sound IOPP at the
+//! chosen distance.
+//!
+//! For fixed `g` and a fixed positive gap from capacity, Jeronimo gives polynomial bounds on
+//! `L` and `B(g)` under field and length conditions (Theorems 1.1 and 1.2, Sections 8.4 and 8.5,
+//! <https://arxiv.org/abs/2609.05870>). The conjectured report pairs the random-words query
+//! rate with `L = 1` and the unique-decoding formulas for `B(g)`. The asymptotic results do
+//! not justify these particular choices for Miden's codes.
+//!
+//! ## Blinded proofs
+//!
+//! Write `H` for the trace height and `K` for the coefficient bound obtained by lifting
+//! the accepted FRI remainder through all folds. The final fold can leave fewer
+//! coefficients than the ordinary cap, so the PCS rounds the extra coefficients at the actual
+//! remainder length. The query and OOD bounds account for `K`. Lookup counts and the
+//! size of the evaluation domain still depend on `H`.
+//!
+//! # Reading a score
+//!
+//! A round error bound of `2^-k` gives `k` bits before grinding. Each grinding step
+//! contributes once to its own round. In particular, all DEEP challenges share
+//! one grinding step. For a fixed decoding choice, the reported score is the minimum
+//! of the round scores and the commitment collision bound.
+//!
+//! [`SecurityTerm::bits`] stores a Q16 score, with 65,536 units per bit. Use
+//! [`SecurityTerm::security_bits`] to read the value in bits.
 //!
 //! The conjectured and proven reports return zero bits on invalid input. Use
 //! [`ProofSecurityParameters::try_conjectured_security_report`] or
@@ -36,6 +183,7 @@ mod arithmetic;
 mod conjectured;
 pub mod fixed;
 mod proven;
+mod rounds;
 
 pub use conjectured::SecurityReport;
 use miden_core::{
@@ -74,8 +222,8 @@ pub struct ProofSecurityParameters {
     pub air_shape: AirShape,
     /// Number of out-of-domain points opened per committed column.
     ///
-    /// The conjectured OOD degree uses [`AirShape::max_combo`]. The analytic bound uses
-    /// the larger of that count and the number of points opened.
+    /// The OOD identity must cover both the points required by the AIR
+    /// ([`AirShape::max_combo`]) and the points opened by the protocol.
     pub num_ood_points: u32,
     /// Number of lookup fractions contributed by the proof's boundary messages.
     pub num_lookup_boundary_terms: u32,
@@ -168,7 +316,7 @@ impl ProtocolParams {
 pub struct InstanceShape {
     /// Base-two logarithm of the largest trace height.
     pub log_max_height: u32,
-    /// Q16 logarithm of the challenge-field cardinality. Must equal [`CHALLENGE_FIELD_BITS`].
+    /// Q16 lower bound on the log2 of the field size. Must equal [`CHALLENGE_FIELD_BITS`].
     pub field_bits: u64,
     /// Collision bound in whole bits, at most the selected hash's resistance.
     pub collision_resistance: u32,
@@ -202,8 +350,10 @@ pub struct AirShape {
     /// Maximum number of distinct OOD points the AIR requires for any one column.
     /// Reading a column in both the current and next rows requires two points.
     pub max_combo: u32,
-    /// Sum of the padded committed widths in base-field coordinates, including quotient
-    /// chunks, plus one slot per OOD point. Use `None` when there is no DEEP batching round.
+    /// `M = W + P` for a batch of `W >= 1` columns opened at `P` points. The width `W` counts
+    /// padded base-field coordinates, including quotient chunks. The point count `P` is
+    /// [`ProofSecurityParameters::num_ood_points`]. The query-only mask is excluded.
+    /// Use `None` for an absent DEEP round.
     pub num_deep_terms: Option<u32>,
     /// Per-row lookup counts, excluding boundary messages.
     pub lookup: Option<LookupShape>,
@@ -212,8 +362,10 @@ pub struct AirShape {
 /// Parameters of the shared lookup argument.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LookupShape {
-    /// Sum of the per-row fraction counts over all AIRs. The estimator charges this
-    /// count at every row of the tallest trace.
+    /// Sum of the per-AIR bounds on denominator factors per row, charged at every row
+    /// of the tallest trace. Mutually exclusive branches may share this budget only
+    /// when the AIR enforces their exclusion. Count every factor in a selected batch,
+    /// including those whose multiplicity is zero.
     pub fractions_per_row: u32,
     /// Largest message width over all buses, bounding the degree in the second challenge.
     pub max_message_width: u32,
@@ -224,7 +376,7 @@ pub struct LookupShape {
 pub struct SecurityTerm {
     /// Name of the round or collision bound.
     pub label: &'static str,
-    /// Security in Q16 units. The serialized report expresses this value in fractional bits.
+    /// Score in Q16 units, serialized as a floating-point number of bits.
     #[serde(serialize_with = "serialize_bits")]
     pub bits: u64,
 }
@@ -281,8 +433,7 @@ pub const COLLISION_RESISTANCE: u32 = HashFunction::Eidos.collision_resistance()
 /// The challenge field is the quadratic extension of the Goldilocks base field. This value doubles
 /// the rounded-down Q16 value for the base field. Rounding before doubling keeps the result
 /// conservative.
-pub const CHALLENGE_FIELD_BITS: u64 =
-    EXTENSION_DEGREE as u64 * fixed::truncated_log(Felt::ORDER_U64);
+pub const CHALLENGE_FIELD_BITS: u64 = EXTENSION_DEGREE as u64 * fixed::log_lower(Felt::ORDER_U64);
 
 /// Size of the Eidos quadratic-extension challenge support, in Q16 bits.
 ///
@@ -337,101 +488,6 @@ pub fn lookup_boundary_correction(
     }
 }
 
-// SHARED ROUND EVALUATION
-// ================================================================================================
-
-/// Bounds for one candidate, before grinding. The folds follow transcript order.
-struct Candidate<F> {
-    lookup: Option<Site>,
-    composition: Site,
-    ood: Site,
-    batching: Option<Site>,
-    folds: F,
-    query: Query,
-}
-
-/// Q16 scores after grinding. Each report chooses how to display absent and combined rounds.
-#[derive(Default)]
-struct Scores {
-    lookup: Option<u64>,
-    composition: u64,
-    ood: u64,
-    batching: Option<u64>,
-    folding: Option<u64>,
-    queries: u64,
-}
-
-impl<F: Iterator<Item = Site>> Candidate<F> {
-    fn evaluate(self, params: &ProtocolParams) -> Scores {
-        let folding = self
-            .folds
-            .enumerate()
-            .map(|(round, site)| {
-                let bits = params.folding_grinding.bits(round).expect("validated fold schedule");
-                site.score(bits as u32)
-            })
-            .min();
-        Scores {
-            lookup: self.lookup.map(|site| site.score(params.lookup_pow_bits)),
-            composition: self.composition.score(params.composition_pow_bits),
-            ood: self.ood.score(params.ood_pow_bits),
-            batching: self.batching.map(|site| site.score(params.deep_pow_bits)),
-            folding,
-            queries: self.query.site(params.num_queries).score(params.query_pow_bits),
-        }
-    }
-}
-
-/// The conjectured rate is rounded per draw. The analytic rate is rounded after multiplication.
-enum Query {
-    Conjectured { rate: u64, cap: u64 },
-    Analytic(arithmetic::Agreement),
-}
-
-impl Query {
-    fn site(&self, count: u32) -> Site {
-        // At most 32 bits per query and a u32 count keep both products below 2^54 Q16 units.
-        match self {
-            Self::Conjectured { rate, cap } => Site::capped(u64::from(count) * rate, *cap, 0),
-            Self::Analytic(agreement) => Site {
-                offset: agreement.query_bits(count) as i64,
-                ceiling: None,
-            },
-        }
-    }
-}
-
-/// Q16 representation of `max(0, min(cap, base + grinding) - loss)`. Subtract the loss
-/// from both arguments of the minimum. A negative offset must absorb grinding before
-/// the site earns any bits.
-#[derive(Clone, Copy)]
-struct Site {
-    offset: i64,
-    ceiling: Option<i64>,
-}
-
-impl Site {
-    /// Convert a Q26 lower bound to a Q16 offset without a per-round ceiling.
-    fn uncapped(base: i64) -> Self {
-        Self {
-            offset: base.div_euclid(arithmetic::ONE / fixed::ONE as i64),
-            ceiling: None,
-        }
-    }
-
-    fn capped(base: u64, cap: u64, loss: u64) -> Self {
-        Self {
-            offset: base as i64 - loss as i64,
-            ceiling: Some(cap as i64 - loss as i64),
-        }
-    }
-
-    fn score(self, difficulty: u32) -> u64 {
-        let credited = self.offset + i64::from(difficulty) * fixed::ONE as i64;
-        self.ceiling.map_or(credited, |cap| credited.min(cap)).max(0) as u64
-    }
-}
-
 // DESCRIPTOR VALIDATION
 // ================================================================================================
 
@@ -444,6 +500,8 @@ struct Geometry {
     openings: u64,
     log_blowup: u32,
     rounds: usize,
+    log_arity: u32,
+    deep: Option<rounds::Batch>,
 }
 
 impl Geometry {
@@ -488,7 +546,7 @@ impl Geometry {
             || !air.num_quotient_chunks.is_power_of_two()
             || air.max_combo == 0
             || proof.num_ood_points == 0
-            || air.num_deep_terms == Some(0)
+            || air.num_deep_terms.is_some_and(|terms| terms <= proof.num_ood_points)
             || air.lookup.is_some_and(|l| l.fractions_per_row == 0)
         {
             return Err(InvalidShape);
@@ -504,6 +562,11 @@ impl Geometry {
             openings,
             log_blowup: b,
             rounds,
+            log_arity: params.log_folding_arity,
+            deep: air.num_deep_terms.and_then(|terms| {
+                let columns = terms - proof.num_ood_points;
+                rounds::Batch::deep(domain, columns, proof.num_ood_points, params.mode.is_blinded())
+            }),
         })
     }
 }

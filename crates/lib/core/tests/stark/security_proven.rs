@@ -123,8 +123,8 @@ fn run_estimator_batch(parameters: &[security::ProofSecurityParameters]) -> Vec<
         .collect()
 }
 
-/// Independent reference: exact coefficients rounded to Q16, enumerating every permissible m.
-/// It shares none of the MASM's logarithm approximation, query bound, or search.
+/// Enumerate every admissible multiplicity using floating-point logarithms rounded to Q16.
+/// The native conjectured report supplies the lookup score and the overall cap.
 fn exhaustive_level(parameters: &security::ProofSecurityParameters) -> u64 {
     const ONE: i64 = 1 << 16;
     let upper_log = |value: f64| (value.log2() * ONE as f64).ceil() as i64;
@@ -132,14 +132,16 @@ fn exhaustive_level(parameters: &security::ProofSecurityParameters) -> u64 {
     let air = &parameters.air_shape;
     let h = parameters.instance_shape.log_max_height;
     let height = (1u64 << h) as f64;
-    let n = air.num_deep_terms.unwrap() + u32::from(protocol.mode.is_blinded());
+    let points = parameters.num_ood_points;
+    let columns = air.num_deep_terms.unwrap() - points;
+    let deep_degree = (columns - 1) + (points - 1) + u32::from(protocol.mode.is_blinded());
     let domain = 8.0 * height;
     let dimension = if protocol.mode.is_blinded() {
         9.0 * height / 8.0
     } else {
         height
     };
-    let expanded = dimension + 2.0;
+    let expanded = dimension + f64::from(points);
     let cap = i64::from(parameters.conjectured_security_level()) * ONE;
     let batch_pow = i64::from(protocol.deep_pow_bits) * ONE;
     let fold_pow = protocol.folding_grinding.uniform_bits().unwrap() as i64 * ONE;
@@ -150,7 +152,7 @@ fn exhaustive_level(parameters: &security::ProofSecurityParameters) -> u64 {
     let factor = (degree * (expanded - 1.0) + height - 1.0).max(8.0 * height + expanded - 1.0);
     let base =
         125 * ONE - upper_log(f64::from(air.num_composed_constraints)).max(upper_log(factor));
-    // List decoding charges the lookup round's Q16 bound its list size, as it does `base`.
+    // The same list-size loss applies to lookup, composition and OOD sampling.
     let lookup = parameters
         .conjectured_security_report()
         .terms()
@@ -160,11 +162,8 @@ fn exhaustive_level(parameters: &security::ProofSecurityParameters) -> u64 {
         .unwrap();
     let alpha_udr = (1.0 + expanded / domain) / 2.0;
     let mut best = query_pow - queries * upper_log(alpha_udr);
-    if n > 1 {
-        best =
-            best.min(125 * ONE + batch_pow - i64::from(h + 3) * ONE - upper_log(f64::from(n - 1)));
-    }
-    best = best.min(cap);
+    let batch = 125 * ONE + batch_pow - upper_log(f64::from(deep_degree));
+    best = best.min(batch - i64::from(h + 3) * ONE).min(cap);
     let rate = if protocol.mode.is_blinded() {
         expanded / domain
     } else {
@@ -178,13 +177,7 @@ fn exhaustive_level(parameters: &security::ProofSecurityParameters) -> u64 {
         let alpha_ldr = rate.sqrt() * (1.0 + 1.0 / (2 * m) as f64);
         let query = query_pow - queries * upper_log(alpha_ldr);
         let mut candidate = query.min(base.min(lookup) - list).min(cap);
-        if n > 1 {
-            candidate = candidate.min(
-                125 * ONE + batch_pow + (3.0f64.log2() * ONE as f64).floor() as i64
-                    - upper_log(f64::from(n - 1))
-                    - d,
-            );
-        }
+        candidate = candidate.min(batch + (3.0f64.log2() * ONE as f64).floor() as i64 - d);
         if h > 7 {
             candidate = candidate.min(125 * ONE + fold_pow - d);
         }
@@ -193,9 +186,9 @@ fn exhaustive_level(parameters: &security::ProofSecurityParameters) -> u64 {
     (best / ONE) as u64
 }
 
-/// Covers no, partial, and full folding (h=6/7, 8, 16), every fixed LDR endpoint (h=6..=11),
-/// and the largest ordinary and blinded domains across positive query counts and grinding extremes.
-/// Each result must be conservative and within one bit of native.
+/// Compare with exhaustive search and native estimation through the largest ordinary
+/// and blinded heights. Include no folds, a short remainder and every fixed LDR endpoint
+/// (h=6..=11). The recursive score may be at most one bit below either reference.
 #[test]
 fn deployed_shapes_are_conservative_and_track_exhaustive_search() {
     let mut cases = Vec::new();
@@ -252,19 +245,19 @@ fn deployed_shapes_are_conservative_and_track_exhaustive_search() {
     });
 }
 
-/// One raw term removes ordinary batching but still requires batching the blinded mask.
-/// At the opposite extreme the mask takes the count past the raw limit of 8192.
+/// With one column, only the point challenge and the optional mask scale remain.
+/// The upper limit counts columns and points before adding the mask.
 #[test]
 fn envelope_at_batching_boundaries_remains_conservative() {
     let mut cases = Vec::new();
     for (base, terms) in [
-        (vm_parameters(6), 1),
-        (vm_parameters(7), 1),
-        (vm_parameters(8), 1),
-        (vm_parameters(29), 1),
+        (vm_parameters(6), 3),
+        (vm_parameters(7), 3),
+        (vm_parameters(8), 3),
+        (vm_parameters(29), 3),
         (vm_parameters(29), 8192),
-        (blinded_parameters(6), 1),
-        (blinded_parameters(8), 1),
+        (blinded_parameters(6), 3),
+        (blinded_parameters(8), 3),
         (blinded_parameters(28), 8192),
     ] {
         for degree in [0, 1, 7, 8, 9] {

@@ -1,17 +1,15 @@
 //! Native checks for the mathematics used by the common recursive security estimator.
 
 use miden_air::vm::{config, security as metadata};
+use miden_air_definitions::shared::geometry::NUM_OOD_POINTS;
 use miden_core::program::KernelDescriptor;
-use miden_stark::grinding::FoldingGrinding;
+use miden_stark::{grinding::FoldingGrinding, security::fixed};
 use miden_vm_stark::security::{
     self, AirShape, LookupShape, ProofSecurityParameters, ProtocolParams, SecurityReport,
 };
-use p3_security::{
-    budget::report::{
-        COLLISION_LABEL, COMPOSITION_LABEL, DEEP_COMPOSITION_LABEL, FOLDING_LABEL, LOOKUP_LABEL,
-        OUT_OF_DOMAIN_LABEL, QUERY_LABEL,
-    },
-    fixed,
+use p3_security::budget::report::{
+    COLLISION_LABEL, COMPOSITION_LABEL, DEEP_COMPOSITION_LABEL, FOLDING_LABEL, LOOKUP_LABEL,
+    OUT_OF_DOMAIN_LABEL, QUERY_LABEL,
 };
 
 fn security_parameters(
@@ -35,7 +33,7 @@ fn security_parameters(
     parameters
 }
 
-/// Checks the lookup slack bound at every coefficient and every remainder where either the exact
+/// Checks the lookup slack bound at every coefficient and every remainder where either the native
 /// or bounded fractional-bit decision can change.
 #[test]
 fn lookup_slack_bound_is_conservative_at_every_transition() {
@@ -53,13 +51,17 @@ fn lookup_slack_bound_is_conservative_at_every_transition() {
 
     for a in 2..=COEFFICIENT_MAX {
         let (q, g, bounded_slack) = bound(a);
-        let exact_slack = q * metadata::FIXED_POINT_ONE - fixed::ceil_log2(a);
+        let native_slack = q * metadata::FIXED_POINT_ONE - fixed::log_loss(a);
 
         assert!(
-            bounded_slack <= exact_slack,
-            "slack bound exceeds the exact slack at {a}: {bounded_slack} > {exact_slack}"
+            bounded_slack <= native_slack,
+            "slack bound exceeds the native slack at {a}: {bounded_slack} > {native_slack}"
         );
-        assert_eq!(exact_slack == 0, g == 0, "zero slack must coincide with a power of two at {a}");
+        assert_eq!(
+            native_slack == 0,
+            g == 0,
+            "zero slack must coincide with a power of two at {a}"
+        );
 
         let remainders = [
             0,
@@ -69,19 +71,19 @@ fn lookup_slack_bound_is_conservative_at_every_transition() {
             bounded_slack,
             bounded_slack + 1,
             bounded_slack + 2,
-            exact_slack.saturating_sub(2),
-            exact_slack.saturating_sub(1),
-            exact_slack,
-            exact_slack + 1,
-            exact_slack + 2,
+            native_slack.saturating_sub(2),
+            native_slack.saturating_sub(1),
+            native_slack,
+            native_slack + 1,
+            native_slack + 2,
         ];
         for r_f in remainders.into_iter().filter(|r_f| *r_f <= 65_535) {
-            let exact_bit = i64::from(exact_slack < r_f);
+            let native_bit = i64::from(native_slack < r_f);
             let bounded_bit = i64::from(bounded_slack < r_f);
             assert!(
-                bounded_bit >= exact_bit && bounded_bit - exact_bit <= 1,
+                bounded_bit >= native_bit && bounded_bit - native_bit <= 1,
                 "fractional-bit decision out of band at A = {a}, remainder {r_f}: bounded \
-                 {bounded_bit} vs exact {exact_bit}"
+                 {bounded_bit} vs native {native_bit}"
             );
         }
     }
@@ -138,8 +140,7 @@ fn lookup_slack_bound_is_conservative_at_every_transition() {
 /// The minimum lookup coefficient and zero boundary correction make the lookup term as large as
 /// the accepted bounds permit. The maximum constraint count and degree make the omitted terms as
 /// small as the bounds permit. Moving any of these values away from this corner increases the
-/// margin. Every accepted height is checked because the
-/// out-of-domain, lookup, and FRI folding terms all depend on height.
+/// margin. Check every height because the OOD, lookup and folding terms all depend on it.
 #[test]
 fn omitted_rounds_are_dominated_at_envelope_extremes() {
     let base = miden_stark::security::protocol_params(&config::pcs_params(), &config::grinding());
@@ -210,18 +211,25 @@ fn omitted_rounds_are_dominated_at_envelope_extremes() {
 /// The MASM DEEP calculation needs only an integer logarithm.
 #[test]
 fn deep_whole_bit_formula_matches_native_fixed_point_rounding() {
-    let sample_bits = miden_stark::security::EIDOS_CHALLENGE_SAMPLE_BITS;
-    let one = metadata::FIXED_POINT_ONE;
-    for n in 1..=8192u64 {
-        let q = u64::from(64 - (n - 1).leading_zeros());
+    let base = miden_stark::security::protocol_params(&config::pcs_params(), &config::grinding());
+    for terms in NUM_OOD_POINTS + 1..=8192 {
+        let columns = terms - NUM_OOD_POINTS;
+        let degree = (columns - 1) + (NUM_OOD_POINTS - 1);
+        let q = u64::from(32 - (degree - 1).leading_zeros());
+        let shape = AirShape {
+            num_deep_terms: Some(terms),
+            ..metadata::AIR_SHAPE
+        };
         for height in [6, 29] {
             for pow_bits in [0, 31] {
-                let native = (sample_bits - fixed::ceil_log2(n) - (height + 3) * one
-                    + pow_bits * one)
-                    .min(metadata::SECURITY_CAP)
-                    / one;
-                let masm = (123 - q - height + pow_bits).min(126);
-                assert_eq!(masm, native, "n={n}, height={height}, pow_bits={pow_bits}");
+                let params = ProtocolParams { deep_pow_bits: pow_bits, ..base };
+                let report =
+                    security_parameters(params, height, shape, 0).conjectured_security_report();
+                let deep =
+                    report.terms().iter().find(|t| t.label == DEEP_COMPOSITION_LABEL).unwrap();
+                let native = deep.bits / metadata::FIXED_POINT_ONE;
+                let masm = (123 - q - u64::from(height) + u64::from(pow_bits)).min(126);
+                assert_eq!(masm, native, "terms={terms}, height={height}, pow_bits={pow_bits}");
             }
         }
     }

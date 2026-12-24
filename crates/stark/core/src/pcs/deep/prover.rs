@@ -17,21 +17,10 @@ use crate::{
 
 /// The DEEP quotient `Q(X)` evaluated over the LDE domain.
 ///
-/// Combines all polynomial evaluation claims into a single low-degree polynomial.
-///
-/// Intuition: DEEP turns many separate opening claims into a single polynomial identity.
-///
-/// After reducing all opened columns with a random `α` into one polynomial `f_red(X)`,
-/// DEEP defines
-///
-/// ```text
-/// Q(X) = Σⱼ βʲ · (f_red(zⱼ) − f_red(X)) / (zⱼ − X)
-/// ```
-///
-/// If the claimed OOD values `f_red(zⱼ)` are correct, each numerator vanishes at
-/// `X = zⱼ` and cancels the denominator, so `Q` is a (low-degree) polynomial.
-/// If any claim is wrong, the corresponding term has a pole and `Q` is not even a
-/// polynomial; committing to `Q` via FRI then detects the inconsistency.
+/// The prover batches the columns into `f_reduced` using powers of `α`. For each opening
+/// point `zⱼ`, the numerator `f_reduced(zⱼ) - f_reduced(X)` is divisible by `zⱼ - X`.
+/// The prover batches these quotients with powers of `β`. In blinded mode it adds
+/// a scaled copy of the result to the mask before passing the word to FRI.
 pub struct DeepPoly<EF> {
     /// The DEEP quotient polynomial evaluated over the domain.
     /// `deep_evals[i]` is the evaluation at the i-th domain point (bit-reversed order).
@@ -125,13 +114,9 @@ impl<EF> DeepPoly<EF> {
     ///   writes and Horner reduction.
     /// - `quotient`: Precomputed `1/(zⱼ − xᵢ)` for all opening points zⱼ and domain points xᵢ.
     ///
-    /// Columns are reduced with a random `α` using Horner
-    /// (`f_red(X) = Σᵢ α^{W−1−i} · fᵢ(X)`). This lets the verifier stream the
-    /// reduction as it reads opened rows, and ensures a cheating prover cannot satisfy
-    /// some constraints while failing others with non-negligible probability.
-    ///
-    /// Implementation note: we fuse a sign change into the per-column coefficient stream
-    /// so reduction and quotient assembly can share a single traversal over the domain.
+    /// The prover sends the evaluations before sampling `α` and `β`. The column reduction
+    /// `f_reduced(X) = Σᵢ αᵂ⁻¹⁻ⁱ · fᵢ(X)` uses commitment order, including padding, so the
+    /// verifier can evaluate it by Horner's rule as it reads the opened rows.
     fn from_evals<F, M, const N: usize, Ch>(
         pow_bits: usize,
         alignment: usize,
@@ -178,21 +163,10 @@ impl<EF> DeepPoly<EF> {
         // Align each matrix width so padding is explicit in the transcript.
         let aligned_widths = aligned_widths(widths, alignment);
 
-        // Compute explicit coefficients for -f_reduced(X) = -Σᵢ α^{W−1−i}·fᵢ(X).
-        //
-        // The verifier computes f_reduced via `horner(alpha, columns)`, which assigns
-        // the highest power to the first column: column 0 gets α^{W−1}, column W-1
-        // gets α⁰. To match this with an explicit dot-product (needed for the LDE
-        // evaluation), we need coefficient[i] = −α^{W−1−i}.
-        //
-        // Construction:
-        //   shifted_powers(NEG_ONE) produces [−1, −α, −α², …, −α^{W−1}]
-        //   .rev() reverses to [−α^{W−1}, …, −α, −1]
-        //   Split into per-matrix chunks in commitment order.
-        //
-        // The negation is folded into the coefficients so the DEEP quotient loop can
-        // compute f_reduced(zⱼ) + neg_f_reduced(X) = f_reduced(zⱼ) − f_reduced(X)
-        // without a separate negation pass.
+        // Horner evaluation gives the first column the highest power of α. Reverse the
+        // powers so the dot product assigns the same weight to each column, including
+        // padding. Negating the weights lets the quotient loop add the dot product to
+        // f_reduced(zⱼ) to obtain f_reduced(zⱼ) - f_reduced(X).
         let total_width: usize = aligned_widths.iter().sum();
         let mut neg_powers_iter = challenge_columns
             .shifted_powers(EF::NEG_ONE)
@@ -280,12 +254,12 @@ impl<EF> DeepPoly<EF> {
 
 /// Accumulate a weighted sum of matrices of varying heights.
 ///
-/// In bit-reversed order, the lifted polynomial `f(Xʳ)` repeats each evaluation r times
-/// (because adjacent bit-reversed indices differ only in their low bits, mapping to points
-/// that are r-th roots of the same value). This lets us upsample by repetition instead of
-/// recomputing the lifted polynomial: when crossing a height boundary, repeat entries to
-/// match the new height, then continue accumulating. Matrices and their coefficients
-/// are sorted together by ascending height.
+/// In each aligned block of `r` consecutive rows, bit reversal sends the varying low
+/// bits of the row index to the high bits of the domain exponent. Raising the domain
+/// point to the power `r` therefore gives the same value throughout the block. To lift
+/// a partial sum to the next height, repeat each entry `r` times before accumulating
+/// the taller matrices. Sorting matrices together with their weights preserves the
+/// assignment of powers of α to columns.
 fn accumulate_matrices<F: Field, EF: ExtensionField<F>, M: Matrix<F>>(
     matrices: &mut [(&M, &[EF])],
 ) -> Vec<EF> {
@@ -375,7 +349,7 @@ mod tests {
         assert_eq!(accumulate_matrices(&mut pairs), expected);
     }
 
-    /// `reduce_with_powers` (Horner) must match explicit negative coeffs + dot product.
+    /// The dot product with negated weights must cancel the verifier's Horner reduction.
     #[test]
     fn neg_coeffs_match_neg_horner() {
         let c: QuadFelt = QuadFelt::from_u64(2);
@@ -402,7 +376,6 @@ mod tests {
         let explicit: QuadFelt =
             dot_product(neg_coeffs.iter().flatten().copied(), padded.iter_values());
 
-        // Horner using reduce_with_powers (same as used in verifier)
         let horner: QuadFelt = padded.iter_values().rev().horner(c);
 
         assert_eq!(explicit, QuadFelt::NEG_ONE * horner);
