@@ -37,12 +37,15 @@ pub enum InvalidEnumTypeError {
     DuplicateDiscriminantValue { variant: Arc<str>, value: u128 },
     #[error("invalid enum: size exceeds u32::MAX bytes")]
     SizeOverflow,
+    #[error(transparent)]
+    InvalidStructLayout(InvalidStructTypeError),
 }
 
 impl From<InvalidStructTypeError> for InvalidEnumTypeError {
     fn from(err: InvalidStructTypeError) -> Self {
         match err {
             InvalidStructTypeError::SizeOverflow => Self::SizeOverflow,
+            err => Self::InvalidStructLayout(err),
         }
     }
 }

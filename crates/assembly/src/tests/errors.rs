@@ -591,3 +591,25 @@ fn invalid_while() {
     assert_diagnostic!(&err, "expected `end` to close `while`");
     assert_diagnostic!(&err, "begin push.1 add while.true mul");
 }
+
+#[test]
+fn invalid_struct_with_too_many_fields() {
+    let context = TestContext::default();
+    let fields = (0..256).map(|i| format!("f{i}: felt")).collect::<Vec<_>>().join(", ");
+    let source = format!("type T = struct {{ {fields} }}\nproc p(v: T) nop end\nbegin exec.p end");
+    let err = context
+        .assemble(source_file!(&context, source))
+        .expect_err("expected struct with 256 fields to be rejected");
+    assert_diagnostic!(&err, "expected no more than 255 fields");
+}
+
+#[test]
+fn invalid_transparent_struct_with_two_fields() {
+    let context = TestContext::default();
+    let source = "type T = struct @transparent { a: felt, b: felt }\n\
+                  proc p(v: T) nop end\nbegin exec.p end";
+    let err = context
+        .assemble(source_file!(&context, source))
+        .expect_err("expected two-field transparent struct to be rejected");
+    assert_diagnostic!(&err, "repr(transparent) is only valid");
+}

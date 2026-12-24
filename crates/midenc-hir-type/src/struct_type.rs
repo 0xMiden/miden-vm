@@ -10,6 +10,13 @@ use super::Type;
 pub enum InvalidStructTypeError {
     #[error("invalid struct: size exceeds u32::MAX bytes")]
     SizeOverflow,
+    #[error("invalid struct: expected no more than 255 fields, got {0}")]
+    TooManyFields(usize),
+    #[error(
+        "invalid transparent representation for struct: repr(transparent) is only valid for \
+         structs with a single non-zero sized field"
+    )]
+    InvalidTransparentRepr,
 }
 
 /// Align `offset` up to `align`, which must be a power of two, or fail if that overflows `u32`.
@@ -197,9 +204,8 @@ impl StructType {
     }
 
     /// Create a new struct from the given name, repr, and fields, returning an error if the
-    /// struct would be larger than `u32::MAX` bytes.
-    ///
-    /// This function will panic if the rules of the given representation are violated.
+    /// struct would be larger than `u32::MAX` bytes, has more than 255 fields, or violates the
+    /// rules of the given representation.
     pub fn try_from_parts<I>(
         name: Option<Arc<str>>,
         repr: TypeRepr,
@@ -213,14 +219,14 @@ impl StructType {
         // NOTE: `StructField::index` is a `u8`, so 256 fields would be representable here, but
         // the field count is encoded as a `u8` on the wire, where 256 truncates to 0. Cap the
         // count at 255 so that every constructible struct can round-trip.
-        assert!(
-            u8::try_from(tys.len()).is_ok(),
-            "invalid struct: expected no more than 255 fields"
-        );
+        if tys.len() > u8::MAX as usize {
+            return Err(InvalidStructTypeError::TooManyFields(tys.len()));
+        }
         let mut fields = SmallVec::<[_; 2]>::with_capacity(tys.len());
         let size = match repr {
             TypeRepr::Transparent => {
                 let mut offset = 0u32;
+                let mut seen_non_zero_sized_field = false;
                 for (index, NameAndType { name, ty }) in tys.into_iter().enumerate() {
                     let index: u8 =
                         index.try_into().expect("invalid struct: expected no more than 255 fields");
@@ -228,14 +234,13 @@ impl StructType {
                     if field_size == 0 {
                         fields.push(StructField { name, index, align: 1, offset, ty });
                     } else {
+                        if seen_non_zero_sized_field {
+                            return Err(InvalidStructTypeError::InvalidTransparentRepr);
+                        }
+                        seen_non_zero_sized_field = true;
                         let align = ty.min_alignment().try_into().expect(
                             "invalid struct field alignment: expected power of two between 1 and \
                              2^16",
-                        );
-                        assert_eq!(
-                            offset, 0,
-                            "invalid transparent representation for struct: repr(transparent) is \
-                             only valid for structs with a single non-zero sized field"
                         );
                         fields.push(StructField { name, index, align, offset, ty });
                         offset += field_size;

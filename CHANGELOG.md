@@ -25,6 +25,7 @@
 
 #### Fixes
 
+- [BREAKING] `StructType::try_from_parts` now returns `InvalidStructTypeError::TooManyFields` for structs with more than 255 fields and `InvalidStructTypeError::InvalidTransparentRepr` for `repr(transparent)` structs with more than one non-zero sized field, instead of panicking. The assembler now reports these declarations as diagnostics. Exhaustive matches on `InvalidStructTypeError` and `InvalidEnumTypeError` must handle the new variants.
 - Updated the documentation preview to use `parse5` 8.1.1 to address [GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84).
 - Fixed debugger `Event` ordering to compare by event ID, the same key `Eq` and `Hash` use. A named event and its unknown form no longer sort on opposite sides of a third event ([#4342](https://github.com/0xMiden/miden-vm/pull/4342)).
 - [BREAKING] At some trace heights, the last full FRI fold enforced a weaker degree bound than the trace required. Proving, verification, and proof parsing now reject those heights with `FoldingExceedsDegree`, replacing the constructor's `FinalDegreeUnreachable` check. Both deployed presets satisfy `PcsParams::supports_every_trace_height` ([#4278](https://github.com/0xMiden/miden-vm/pull/4278)).

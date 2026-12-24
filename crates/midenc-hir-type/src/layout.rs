@@ -675,6 +675,33 @@ mod tests {
     }
 
     #[test]
+    fn try_from_parts_rejects_more_than_255_fields() {
+        let fields = core::iter::repeat_n(Type::U8, 256).collect::<Vec<_>>();
+        let err = StructType::try_from_parts(None, TypeRepr::Default, fields).unwrap_err();
+        assert_eq!(err, InvalidStructTypeError::TooManyFields(256));
+
+        let fields = core::iter::repeat_n(Type::U8, 255).collect::<Vec<_>>();
+        assert!(StructType::try_from_parts(None, TypeRepr::Default, fields).is_ok());
+    }
+
+    #[test]
+    fn try_from_parts_rejects_transparent_struct_with_two_non_zero_sized_fields() {
+        let err = StructType::try_from_parts(None, TypeRepr::Transparent, [Type::Felt, Type::Felt])
+            .unwrap_err();
+        assert_eq!(err, InvalidStructTypeError::InvalidTransparentRepr);
+
+        // A single non-zero sized field, alongside zero-sized fields, is valid.
+        assert!(
+            StructType::try_from_parts(
+                None,
+                TypeRepr::Transparent,
+                [Type::Never, Type::Felt, Type::Never]
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
     fn struct_type_test() {
         let ptr_ty = Type::from(PointerType::new(Type::U32));
         // A struct with default alignment and padding between fields
