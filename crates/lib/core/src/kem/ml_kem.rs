@@ -15,12 +15,12 @@
 //! The VM prover sees the message and shared secret in both suites. The Eidos procedures
 //! compute all hashes in the VM. The FIPS procedures defer SHA3-512 and SHAKE256.
 //!
-//! Settle FIPS claims privately, either locally or with a prover the sender trusts with the
-//! message and shared secret. For logged claims, `Prover::prove` includes the witness in the
-//! execution proof even if the program discards the shared secret. The SHA3-512 claim reveals
-//! both values directly. Each SHAKE256 claim reveals the seed needed to recover them from
-//! the public key and ciphertext. Keep the execution proof private, including serialized
-//! copies and any logs containing witness data.
+//! An execution proof from `Prover::prove` or `Prover::prove_zk` includes the witness of every
+//! logged FIPS claim, and that witness reveals the message and shared secret. Keep such a proof,
+//! and any copy of its witness, private.
+//!
+//! Settlement keeps the message and shared secret private only if it happens inline: the main VM
+//! program verifies the precompile proof, and the result is one zero-knowledge VM proof.
 //!
 //! Callers of `encapsulate_with_root` must log the returned root or include it in a root
 //! they log for settlement. Otherwise a complete proof can leave the hash outputs unchecked.

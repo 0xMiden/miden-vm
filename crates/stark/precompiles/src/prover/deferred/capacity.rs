@@ -38,7 +38,9 @@ pub(crate) const IMPORT_BYTES_PER_NODE: u64 = 64 << 10;
 // buffers, and 192 covers even that doubling with a wide margin. SHA-256 and SHA-512 record less
 // per input byte.
 const IMPORT_BYTES_PER_HASH_BYTE: u64 = 192;
-// A permutation records the same data whatever its rate, and whether it absorbs or squeezes.
+// A FIPS 202 permutation records the same states as a Keccak-256 block. Its padded block can also
+// absorb up to 135 bytes and output up to 136, about 3 KB of records in all, well within this
+// allowance.
 const IMPORT_BYTES_PER_KECCAK_PERMUTATION: u64 =
     SPONGE_RATE_BYTES as u64 * IMPORT_BYTES_PER_HASH_BYTE;
 // A 256-bit scalar can have 257 wNAF digits. Allow 16 KiB per digit for the ladder's EC/uint
