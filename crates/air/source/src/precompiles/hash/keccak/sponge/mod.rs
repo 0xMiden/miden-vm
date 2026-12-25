@@ -373,8 +373,10 @@ fn eval_main_inner<AB: LiftedAirBuilder<F = Felt>>(
     let rate_lane = p_rate_block.clone() - sha3_capacity.clone();
 
     // Only rate lanes advance the byte counter. A new request supplies its own length.
+    // An active trace can end just before another block starts with an inactive sponge.
+    // Its first row has no invocation marker, so exclude this edge from the counter rule.
     let enters_new_invocation = p_last.clone() * is_first_block_next.clone();
-    builder.assert_zero(
+    builder.when_transition().assert_zero(
         act.clone()
             * (AB::Expr::ONE - enters_new_invocation.clone())
             * (bytes_left_next - bytes_left.clone() + AB::Expr::from_u8(8) * rate_lane.clone()),
@@ -470,19 +472,13 @@ fn eval_main_inner<AB: LiftedAirBuilder<F = Felt>>(
     );
 
     // An invocation can end only at a block selected by the digest/output boundary checks.
-    builder.assert_zero(
-        act.clone()
-            * p_last.clone()
-            * is_first_block_next.clone()
-            * (AB::Expr::ONE - last_block.clone()),
-    );
+    let unfinished = act.clone() * (AB::Expr::ONE - last_block.clone());
+    builder.assert_zero(unfinished.clone() * p_last.clone() * is_first_block_next.clone());
 
     builder
         .when_first_row()
         .assert_zero(act.clone() * (AB::Expr::ONE - is_first_block.clone()));
-    builder
-        .when_last_row()
-        .assert_zero(act.clone() * (AB::Expr::ONE - last_block.clone()));
+    builder.when_last_row().assert_zero(unfinished.clone());
     for col in [COL_IS_FIPS, COL_IS_SHA3_512, COL_IS_OUTPUT, COL_IS_LAST_BLOCK] {
         builder.assert_bool(local[col]);
         builder.assert_zero((AB::Expr::ONE - act.clone()) * local[col]);
@@ -510,8 +506,8 @@ fn eval_main_inner<AB: LiftedAirBuilder<F = Felt>>(
         .assert_zero(fips * next[COL_ACT] * (AB::Expr::ONE - next[COL_IS_FIPS]));
     // After the padded absorption block, every continuation is a squeeze permutation.
     builder.when_transition().assert_zero(
-        act * p_last.clone()
-            * (AB::Expr::ONE - last_block.clone())
+        unfinished
+            * p_last.clone()
             * (AB::Expr::from(next[COL_IS_OUTPUT])
                 - AB::Expr::from(next[COL_IS_FIPS]) * next[COL_IS_PAD_BLOCK]
                 - squeeze

@@ -419,6 +419,9 @@ impl LiftedAir<Felt, QuadFelt> for UintStoreMulAir {
             }
         }
 
+        // The store-tail pair reads raw limbs from the next row but is inactive on BOUND.
+        crate::shared::pin_inactive_last_row(builder, [10]);
+
         // Phase 2: LogUp.
         let mut lb = ConstraintLookupBuilder::new(builder, self);
         <Self as LookupAir<_>>::eval(self, &mut lb);

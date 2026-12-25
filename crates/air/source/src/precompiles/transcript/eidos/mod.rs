@@ -154,7 +154,7 @@ impl LiftedAir<Felt, QuadFelt> for EidosCompressionAir {
 
         enforce_interface_constraints(builder);
         enforce_inactive_block_aux(builder);
-        crate::shared::eidos::enforce_register_constraints(builder, AUX_REGISTER_COL);
+        crate::shared::eidos::enforce_aux_constraints(builder, AUX_REGISTER_COL);
 
         let mut lb = ConstraintLookupBuilder::new(builder, self);
         <Self as LookupAir<_>>::eval(self, &mut lb);

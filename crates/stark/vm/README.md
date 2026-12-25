@@ -80,19 +80,15 @@ same block's first row.
   advance is transition-gated, and the fingerprint register reads a zero
   successor at every cycle start. The remaining successor read is the missing
   rotation result in the last narrow lookup pair. Both slots of that pair have
-  zero multiplicity on the final footer. Its entire column constraint there is
-  `d0 * d1 * aux = 0`. Since the main commitment precedes the lookup challenges,
-  each denominator on the lifted terminal edge is affine and monic in lookup
-  alpha for fixed lookup beta and trace. Except for a zero denominator on that
-  edge, the constraint forces `aux = 0`. Then the constraint holds after replacing
-  the successor, including if the new denominator vanishes. Across the lifted
-  Eidos trace the exceptional event is bounded by two possible alpha roots per
-  block boundary under the challenger sampling bound. This is a lookup soundness
-  event.
+  zero multiplicity on the final footer, so the lookup equation reduces to
+  `d0 * d1 * aux[15] = 0`. A separate last-row constraint sets `aux[15] = 0`.
+  The lookup equation and the cyclic sum therefore survive a change of
+  successor even if either denominator vanishes before or after the change.
 
-The [AIR dependency test](../../air/generated/tests/block_extraction.rs)
-specializes the terminal constraints using the boundary conditions above and
-identifies the Eidos lookup pair that needs this cancellation.
+The [block extraction test](../../air/generated/tests/block_extraction.rs)
+checks every VM and precompile AIR. It derives boundary facts from constraints
+that read only the current row, then checks that every last-row assertion is
+independent of which admissible first row follows.
 
 ### Encoder sizing
 

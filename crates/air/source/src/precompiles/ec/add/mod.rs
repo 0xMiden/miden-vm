@@ -413,6 +413,9 @@ impl LiftedAir<Felt, QuadFelt> for EcGroupAddAir {
             builder.assert_zero(not_term.clone() * (there - here));
         }
 
+        // On TERM rows the operand pair and both result pairs are inactive.
+        crate::shared::pin_inactive_last_row(builder, [3, 5, 6]);
+
         // Phase 2: LogUp.
         let mut lb = ConstraintLookupBuilder::new(builder, self);
         <Self as LookupAir<_>>::eval(self, &mut lb);
