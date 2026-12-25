@@ -11,6 +11,7 @@ Protocol-level overview lives in the [crate README](../../README.md).
 | Item | Purpose |
 |------|---------|
 | `prove` | Prove one or more AIR instances |
+| `prove_with_block_hashing` | Hash completed LDE blocks during ordinary proving when the LMCS supports it |
 | `prove_zk` | Blind private columns with fresh caller-supplied randomness |
 | `ProverStatement` | Validated proving input: a `Statement` plus per-AIR main witness traces in instance order |
 | `Statement` | A `MultiAir` plus the per-proof inputs (`air_inputs`, optional `aux_inputs`) |
@@ -38,9 +39,9 @@ with `traces()` (per-AIR main witness traces in instance order); `ProverStatemen
 validates the trace shape. The same `MultiAir` drives both proving and
 verification — the verifier takes the `Statement`, the prover the `ProverStatement`.
 
-Both entry points consume the witness and return a `StarkOutput` (proof and
-digest) together with the public `Statement`. This crate does not prescribe
-the *initial* challenger state used for Fiat-Shamir.
+All three entry points consume the witness and return a `StarkOutput` (proof and
+digest) together with the public `Statement`. Block hashing only changes the
+ordinary prover's schedule. The verifier uses the same configuration in either case.
 
 ## Fiat-Shamir / transcript binding
 

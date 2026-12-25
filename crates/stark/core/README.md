@@ -145,7 +145,13 @@ The steps below describe the ordinary path and the shared round order.
 7. **Reconstruct Q(z)** — Barycentric interpolation over the D quotient
    chunks.
 8. **Check identity** — `accumulated == Q(z) * Z_H(z)`.
-9. **Ensure transcript is fully consumed** — Canonicality enforcement.
+9. **Finalize the transcript** — Reject trailing data, then return the digest and `VerifierParams`.
+
+Use `verified.protocol()` and `verified.log_capacity()` together when estimating security.
+Capacity is the largest encoded trace height before LDE expansion. For example, if the
+largest original trace has 16 rows and masking requires repeating one trace to 64 rows,
+`log_capacity()` returns 6. Structured parsing with `StarkProof::from_data` returns a
+digest for replay comparisons. Only full verification yields `VerifierParams`.
 
 ## Grinding
 
@@ -262,7 +268,9 @@ at `y_j`, and the opened trace values already correspond to `p_j(y_j)`.
 | `ProverStatement` | Validated proving input: a `Statement` plus per-AIR main witness traces in instance order |
 | `Statement` | A `MultiAir` plus validated per-proof caller inputs (`air_inputs`, optional `aux_inputs`) |
 | `MultiAir` | Trusted statement definition: AIR instances, cross-AIR assertions, and statement observation hooks |
-| `VerifierInstance::verify` | Verify a multi-trace proof |
+| `VerifierInstance::verify` | Verify a multi-trace proof and return its digest and authenticated parameters |
+| `ProtocolParams` | PCS geometry, mode, query count and complete grinding schedule |
+| `VerifierParams` | Verified protocol settings and log capacity |
 | `MultiAir::eval_external` | Cross-AIR assertion hook: returns assertion expression values to be checked for zero (default: no assertions) |
 | `Statement::air_inputs` | Public-input vectors in AIR instance order; only AIRs with no public inputs may be omitted |
 | `Statement::new` | Accepts per-AIR public inputs and auxiliary public inputs for cross-AIR assertions |
@@ -276,6 +284,7 @@ at `y_j`, and the opened trace values already correspond to `p_j(y_j)`.
 |------|---------|
 | `src/config.rs` | STARK configuration and Miden transcript initialization |
 | `src/grinding.rs` | STARK and PCS grinding difficulties, including per-fold schedules |
+| `src/params.rs` | Protocol parameters and their Fiat-Shamir encoding |
 | `src/domain.rs` | `TwoAdicSubgroup`, `TwoAdicCoset`, `LiftedDomain` — the domain hierarchy, quotient reconstruction, `log_quotient_degree`, `DomainError` (incl. the `log_quotient_degree ≤ log_blowup` compat bound) |
 | `src/selectors.rs` | `Selectors<T>` — generic container for row selectors |
 | `src/shape.rs` | Native heights, quotient grids and aggregate degree bound |
