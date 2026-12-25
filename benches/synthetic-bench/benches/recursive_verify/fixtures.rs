@@ -33,7 +33,7 @@ use super::{
     recursive_host,
 };
 
-const PVM_PROOF_CACHE_KEY_VERSION: &[u8] = b"miden-synthetic-recursive-pvm-proof-cache-v7-eidos";
+const PVM_PROOF_CACHE_KEY_VERSION: &[u8] = b"miden-synthetic-recursive-pvm-proof-cache-v8-eidos";
 pub(super) struct TxProofFixture {
     program_info: ProgramInfo,
     stack_inputs: StackInputs,
@@ -166,11 +166,12 @@ fn store_cached_tx_proof(
 fn pvm_proof_cache_key(root: Word) -> String {
     use miden_air::precompiles::{PVM_RELATION_DIGEST, policy};
 
-    let protocol = protocol_digest_bytes(&miden_precompiles_stark::setup::config::eidos_config(
-        policy::precompile_pcs_params(),
-        policy::precompile_grinding(),
-        PVM_RELATION_DIGEST.map(Felt::new_unchecked),
-    ));
+    let protocol = protocol_digest_bytes(
+        &miden_precompiles_stark::setup::config::eidos_config(
+            PVM_RELATION_DIGEST.map(Felt::new_unchecked),
+        ),
+        &policy::default_params(),
+    );
     let digest: [u8; 32] = Blake3_256::hash_iter(
         [
             PVM_PROOF_CACHE_KEY_VERSION,

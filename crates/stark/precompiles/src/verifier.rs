@@ -59,7 +59,6 @@ pub fn verify_deferred_with_limits(
     if protocol.mode.is_blinded() {
         return Err(VerifierError::from(miden_stark::ShapeError::UnsupportedBlinding).into());
     }
-    let params = limits.check::<Felt>(&protocol).map_err(VerifierError::from)?;
     if proof.hash_fn() != HashFunction::Eidos
         && (protocol.log_blowup != policy::LOG_BLOWUP
             || matches!(limits, VerifierLimits::Recursive))
@@ -68,7 +67,7 @@ pub fn verify_deferred_with_limits(
     }
     match proof.hash_fn() {
         HashFunction::Blake3_256 => {
-            let config = blake3_256_config(params, protocol.grinding, PRECOMPILE_RELATION_DIGEST);
+            let config = blake3_256_config(PRECOMPILE_RELATION_DIGEST);
             verify_stark_with_config(
                 &config,
                 proof.hash_fn(),
@@ -79,7 +78,7 @@ pub fn verify_deferred_with_limits(
             )
         },
         HashFunction::Keccak => {
-            let config = keccak_config(params, protocol.grinding, PRECOMPILE_RELATION_DIGEST);
+            let config = keccak_config(PRECOMPILE_RELATION_DIGEST);
             verify_stark_with_config(
                 &config,
                 proof.hash_fn(),
@@ -90,7 +89,7 @@ pub fn verify_deferred_with_limits(
             )
         },
         HashFunction::Eidos => {
-            let config = eidos_config(params, protocol.grinding, PRECOMPILE_RELATION_DIGEST);
+            let config = eidos_config(PRECOMPILE_RELATION_DIGEST);
             verify_stark_with_config(
                 &config,
                 proof.hash_fn(),

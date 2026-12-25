@@ -132,13 +132,7 @@ pub(crate) type TestConfig =
 
 #[cfg(test)]
 pub(crate) fn test_config() -> TestConfig {
-    crate::config::GenericStarkConfig::new(
-        crate::testing::params::TEST_PCS_PARAMS,
-        crate::grinding::GrindingSchedule::NONE,
-        test_lmcs(),
-        Dft::default(),
-        test_challenger(),
-    )
+    crate::config::GenericStarkConfig::new(test_lmcs(), Dft::default(), test_challenger())
 }
 
 /// Generate a power-of-4 chain trace: `[start, start⁴, start¹⁶, start⁶⁴, ...]`
@@ -163,7 +157,8 @@ where
     let config = test_config();
 
     let (output, statement) =
-        crate::prove(&config, prover_statement, None).expect("proving should succeed");
+        crate::prove(&config, &crate::testing::params::test_params(), prover_statement, None)
+            .expect("proving should succeed");
 
     let verifier_instance =
         crate::VerifierInstance::new(&config, &statement, None).expect("no preprocessed columns");

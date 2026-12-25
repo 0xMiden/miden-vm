@@ -114,8 +114,10 @@ fn pvm_public_input_hook_matches_the_rust_challenger(#[case] folding: FoldingGri
     let relation_digest = pvm_word("RELATION_DIGEST");
     let public_inputs_ptr = pvm_layout_const("PUBLIC_INPUTS_PTR");
     let preprocessed_com_ptr = stark_constant("PREPROCESSED_TRACE_COM_PTR");
-    let config = eidos_config(params, grinding, relation_digest.map(Felt::new_unchecked));
-    let mut challenger = protocol_challenger(&config);
+    let config = eidos_config(relation_digest.map(Felt::new_unchecked));
+    let mut challenger =
+        protocol_challenger(&config, &miden_stark::ProtocolParams::from_pcs(&params, &grinding))
+            .unwrap();
     challenger.observe_slice(&PVM_PREPROCESSED_COMMITMENT.map(Felt::new_unchecked));
     let statement = Statement::<Felt, QuadFelt, _>::new(
         ChipletMultiAir::new(),

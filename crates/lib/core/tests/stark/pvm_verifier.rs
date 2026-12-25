@@ -542,8 +542,11 @@ fn pvm_test_session_checks_the_memory_budget_at_its_parameters() {
     assert!(testing::import(witnesses(), &limits).is_ok(), "the fixture fits at the preset");
 
     let params = at_log_blowup(precompile_pcs_params(), 20);
-    let imported =
-        testing::import_with_parameters(witnesses(), &limits, params, precompile_grinding());
+    let imported = testing::import_with_parameters(
+        witnesses(),
+        &limits,
+        miden_stark::ProtocolParams::from_pcs(&params, &precompile_grinding()),
+    );
     assert!(matches!(imported, Err(PrecompileProvingError::MemoryBudgetExceeded { .. })));
 }
 

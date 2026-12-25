@@ -13,11 +13,7 @@ pub mod config {
     };
 
     /// Creates the Eidos configuration bound to the VM transcript domain.
-    pub fn eidos_config(
-        params: PcsParams,
-        grinding: GrindingSchedule,
-        relation_digest: RelationDigest,
-    ) -> EidosConfig {
-        miden_stark::config::eidos_config(params, grinding, relation_digest, STARK_TRANSCRIPT)
+    pub fn eidos_config(relation_digest: RelationDigest) -> EidosConfig {
+        miden_stark::config::eidos_config(relation_digest, STARK_TRANSCRIPT)
     }
 }

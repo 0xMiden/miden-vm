@@ -28,13 +28,9 @@ where
 
 #[cfg(test)]
 mod tests {
-    use miden_air::precompiles::{
-        policy::{precompile_grinding, precompile_pcs_params},
-        protocol,
-    };
+    use miden_air::precompiles::{policy::precompile_pcs_params, protocol};
     use miden_stark::{
         config::{blake3_256_config, keccak_config},
-        pcs::PcsParams,
         recursive::advice::RECURSIVE_LOG_BLOWUPS,
     };
 
@@ -47,12 +43,10 @@ mod tests {
     #[test]
     fn preprocessed_commitments_match_the_pins() {
         let preset = precompile_pcs_params();
-        let grinding = precompile_grinding();
         let digest = PRECOMPILE_RELATION_DIGEST;
 
-        let blake3 =
-            setup(&blake3_256_config(preset, grinding, digest), preset.log_blowup()).unwrap();
-        let keccak = setup(&keccak_config(preset, grinding, digest), preset.log_blowup()).unwrap();
+        let blake3 = setup(&blake3_256_config(digest), preset.log_blowup()).unwrap();
+        let keccak = setup(&keccak_config(digest), preset.log_blowup()).unwrap();
         assert_eq!(
             <[u8; 32]>::from(blake3.commitment()),
             protocol::PVM_BLAKE3_PREPROCESSED_COMMITMENT,
@@ -65,14 +59,7 @@ mod tests {
         );
 
         for log_blowup in RECURSIVE_LOG_BLOWUPS {
-            let params = PcsParams::new(
-                log_blowup,
-                preset.log_folding_arity(),
-                preset.log_final_degree(),
-                preset.num_queries(),
-            )
-            .expect("valid PCS parameters");
-            let config = eidos_config(params, grinding, digest);
+            let config = eidos_config(digest);
             let eidos = setup(&config, log_blowup).unwrap();
             assert_eq!(
                 Some(<[u64; 4]>::from(eidos.commitment())),

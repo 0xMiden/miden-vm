@@ -158,7 +158,8 @@ fn external_assertion_holds_in_instance_order() {
     let prover_statement = external_prover_statement(input, vec![input]);
 
     let (output, statement) =
-        crate::prove(&config, prover_statement, None).expect("proving should succeed");
+        crate::prove(&config, &crate::testing::params::test_params(), prover_statement, None)
+            .expect("proving should succeed");
 
     let (verifier_digest, _) = VerifierInstance::new(&config, &statement, None)
         .expect("no preprocessed columns")
@@ -173,7 +174,7 @@ fn missing_external_input_fails_proving() {
     // The prover checks the external assertions before committing the auxiliary trace.
     let broken = external_prover_statement(Felt::from_u64(42), vec![]);
 
-    let err = crate::prove(&config, broken, None)
+    let err = crate::prove(&config, &crate::testing::params::test_params(), broken, None)
         .err()
         .expect("missing external input should fail proving");
     assert!(

@@ -190,11 +190,7 @@ fn build_from_proof_bytes(
         .map_err(|e| RecursiveVerifierInputsError::ProofDeserialization(e.to_string()))?;
     // Reject unsupported recursive protocols before allocating the transcript.
     let proof_parameters = packed_proof_parameters(header.params())?;
-    let params = header
-        .params()
-        .validate::<Felt>()
-        .map_err(|_| AdviceError::UnsupportedParameters)?;
-    let grinding = header.params().grinding;
+    let log_blowup = header.params().log_blowup;
     let proof = header
         .decode(&VerifierLimits::Recursive, MIDEN_AIR_COUNT)
         .map_err(|e| RecursiveVerifierInputsError::ProofDeserialization(e.to_string()))?;
@@ -203,9 +199,9 @@ fn build_from_proof_bytes(
             "blinded proofs require an empty deferred root",
         ));
     }
-    let preprocessed_commitment = config::eidos_preprocessed_commitment(params.log_blowup())
+    let preprocessed_commitment = config::eidos_preprocessed_commitment(log_blowup)
         .ok_or(AdviceError::UnsupportedParameters)?;
-    let config = eidos_config(params, grinding, config::RELATION_DIGEST);
+    let config = eidos_config(config::RELATION_DIGEST);
 
     let (public_values, aux_inputs) = pub_inputs.to_air_inputs();
     let statement = Statement::<Felt, Challenge, _>::new(

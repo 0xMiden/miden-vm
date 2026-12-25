@@ -255,8 +255,16 @@ impl EcStackTraces {
             .expect("subset statement inputs are valid");
         let prover_statement = ProverStatement::new(statement, self.0.to_vec())
             .expect("subset trace shapes are valid");
-        let (output, statement) =
-            miden_stark::prove(&config, prover_statement, Some(&preprocessed)).expect("prove");
+        let (output, statement) = miden_stark::prove(
+            &config,
+            &miden_stark::ProtocolParams::from_pcs(
+                &crate::setup::config::test_pcs_params(),
+                &miden_stark::grinding::GrindingSchedule::NONE,
+            ),
+            prover_statement,
+            Some(&preprocessed),
+        )
+        .expect("prove");
 
         let (digest, _) =
             VerifierInstance::new(&config, &statement, Some(preprocessed.commitment()))

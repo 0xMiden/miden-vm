@@ -279,7 +279,8 @@ fn malformed_transcript_is_rejected() {
     .expect("valid");
 
     let (output, statement) =
-        crate::prove(&config, prover_statement, None).expect("proving should succeed");
+        crate::prove(&config, &crate::testing::params::test_params(), prover_statement, None)
+            .expect("proving should succeed");
 
     // Baseline should verify
     let baseline_statement =
@@ -335,7 +336,8 @@ fn malformed_log_trace_heights_is_rejected() {
     )
     .expect("valid");
     let (output, statement) =
-        crate::prove(&config, prover_statement, None).expect("proving should succeed");
+        crate::prove(&config, &crate::testing::params::test_params(), prover_statement, None)
+            .expect("proving should succeed");
     let stark_statement =
         VerifierInstance::new(&config, &statement, None).expect("no preprocessed columns");
 
@@ -389,24 +391,23 @@ fn grinding_roundtrips_and_rejects_changed_settings() {
         (256, 2, 3, explicit(&[2, 0, 1, 31])),
         (64, 3, 2, explicit(&[2, 0])),
     ] {
-        let mut config = test_config();
-        config.grinding = schedule(1, 2, 3, folding);
-        config.pcs = PcsParams::new(3, log_arity, 2, 4).unwrap();
+        let config = test_config();
+        let protocol = crate::ProtocolParams::from_pcs(
+            &PcsParams::new(3, log_arity, 2, 4).unwrap(),
+            &schedule(1, 2, 3, folding),
+        );
         let input = tiny_prover_statement(
             vec![TinyAir::new([])],
             vec![trace_of_height(height)],
             vec![(0, vec![Felt::from_u64(START)])],
         )
         .unwrap();
-        let (output, statement) = crate::prove(&config, input, None).unwrap();
+        let (output, statement) = crate::prove(&config, &protocol, input, None).unwrap();
         let instance = VerifierInstance::new(&config, &statement, None).unwrap();
         let (digest, verified) =
             instance.verify(&output.proof, &crate::testing::params::test_limits()).unwrap();
         assert_eq!(digest, output.digest);
-        assert_eq!(
-            verified.protocol(),
-            &crate::ProtocolParams::from_pcs(&config.pcs, &config.grinding)
-        );
+        assert_eq!(verified.protocol(), &protocol);
         let (_, digest) =
             StarkProof::from_data(&instance, &output.proof, &crate::testing::params::test_limits())
                 .unwrap();
@@ -450,8 +451,11 @@ fn grinding_schedule_must_be_valid_for_the_proof() {
         proof::StarkProof,
     };
 
-    let mut config = test_config();
-    config.pcs = PcsParams::new(3, 2, 2, 4).unwrap();
+    let config = test_config();
+    let mut protocol = crate::ProtocolParams::from_pcs(
+        &PcsParams::new(3, 2, 2, 4).unwrap(),
+        &GrindingSchedule::NONE,
+    );
     let input = || {
         tiny_prover_statement(
             vec![TinyAir::new([])],
@@ -460,12 +464,12 @@ fn grinding_schedule_must_be_valid_for_the_proof() {
         )
         .unwrap()
     };
-    let (output, statement) = crate::prove(&config, input(), None).unwrap();
+    let (output, statement) = crate::prove(&config, &protocol, input(), None).unwrap();
     let mut output = output;
-    config.grinding.query = 32;
-    output.proof.params.grinding = config.grinding;
+    protocol.grinding.query = 32;
+    output.proof.params.grinding = protocol.grinding;
     assert!(matches!(
-        crate::prove(&config, input(), None),
+        crate::prove(&config, &protocol, input(), None),
         Err(ProverError::Parameters(PcsParamsError::InvalidGrindingBits {
             bits: 32,
             max: 31
@@ -481,9 +485,9 @@ fn grinding_schedule_must_be_valid_for_the_proof() {
     ));
 
     let short = FoldingGrinding::per_round(&[0; 2]).unwrap();
-    config.grinding = GrindingSchedule { folding: short, ..GrindingSchedule::NONE };
-    output.proof.params.grinding = config.grinding;
-    let err = crate::prove(&config, input(), None).err().unwrap();
+    protocol.grinding = GrindingSchedule { folding: short, ..GrindingSchedule::NONE };
+    output.proof.params.grinding = protocol.grinding;
+    let err = crate::prove(&config, &protocol, input(), None).err().unwrap();
     assert!(matches!(
         err,
         ProverError::Parameters(PcsParamsError::GrindingScheduleTooShort {
@@ -606,7 +610,9 @@ fn air_order_reflects_caller_order() {
         .map(|(start, height)| generate_pow4_trace(Felt::from_u64(start), height));
     let prover_statement = tiny_prover_statement(airs.clone(), traces.to_vec(), inputs).unwrap();
     crate::debug::check_constraints(&prover_statement, test_challenger());
-    let (output, statement) = crate::prove(&config, prover_statement, None).unwrap();
+    let (output, statement) =
+        crate::prove(&config, &crate::testing::params::test_params(), prover_statement, None)
+            .unwrap();
     let verifier = VerifierInstance::new(&config, &statement, None).unwrap();
     let (digest, _) =
         verifier.verify(&output.proof, &crate::testing::params::test_limits()).unwrap();
@@ -710,9 +716,16 @@ fn block_hashing_preserves_proof_transcript() {
         )
         .unwrap()
     };
-    let (eager, _) = crate::prove(&config, prover_statement(), None).unwrap();
-    let (blocks, statement) =
-        crate::prover::prove_with_block_hashing(&config, prover_statement(), None).unwrap();
+    let (eager, _) =
+        crate::prove(&config, &crate::testing::params::test_params(), prover_statement(), None)
+            .unwrap();
+    let (blocks, statement) = crate::prover::prove_with_block_hashing(
+        &config,
+        &crate::testing::params::test_params(),
+        prover_statement(),
+        None,
+    )
+    .unwrap();
     assert_eq!(blocks.proof.transcript.as_slices(), eager.proof.transcript.as_slices());
     assert_eq!(blocks.digest, eager.digest);
     let (digest, _) = VerifierInstance::new(&config, &statement, None)

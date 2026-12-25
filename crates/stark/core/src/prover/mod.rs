@@ -19,7 +19,7 @@
 //! the PCS parameters.
 //!
 //! ```ignore
-//! let (output, statement) = prove(&config, prover_statement, None)?;
+//! let (output, statement) = prove(&config, &params, prover_statement, None)?;
 //! let verifier = VerifierInstance::new(&config, &statement, None)?;
 //! let (digest, verified) = verifier.verify(&output.proof, &limits)?;
 //! assert_eq!(output.digest, digest);
@@ -104,7 +104,7 @@ type ProveResult<F, EF, MA, SC> = Result<
 /// - per AIR: `trace.width() == air.width()`
 /// - per AIR: `trace.height() >= 2` and `trace.height().is_power_of_two()`
 /// - per AIR: `trace.height() >= max periodic column length`
-/// - per AIR: `log_quotient_degree(air) <= config.pcs().log_blowup()`
+/// - per AIR: `log_quotient_degree(air) <= params.log_blowup`
 /// - LDE domain fits the field's two-adicity (via `LiftedDomain::try_canonical`)
 /// - Preprocessed bundle presence, shape, config-dependent LDE dimensions and LMCS alignment
 ///
@@ -130,6 +130,7 @@ type ProveResult<F, EF, MA, SC> = Result<
 /// an external assertion fails.
 pub fn prove<F, EF, MA, SC>(
     config: &SC,
+    params: &crate::ProtocolParams,
     witness: ProverStatement<F, EF, MA>,
     preprocessed: Option<&Preprocessed<F, SC::Lmcs>>,
 ) -> ProveResult<F, EF, MA, SC>
@@ -140,7 +141,7 @@ where
     MA: MultiAir<F, EF>,
     <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
 {
-    prove_inner(config, witness, preprocessed, false, None)
+    prove_inner(config, params, witness, preprocessed, false, None)
 }
 
 /// Like [`prove`], but hash the final trace's LDE in blocks as the DFT produces them.
@@ -149,6 +150,7 @@ where
 /// eager hashing. Blinded proofs need the mask coefficients and always use eager hashing.
 pub fn prove_with_block_hashing<F, EF, MA, SC>(
     config: &SC,
+    params: &crate::ProtocolParams,
     witness: ProverStatement<F, EF, MA>,
     preprocessed: Option<&Preprocessed<F, SC::Lmcs>>,
 ) -> ProveResult<F, EF, MA, SC>
@@ -159,7 +161,7 @@ where
     MA: MultiAir<F, EF>,
     <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
 {
-    prove_inner(config, witness, preprocessed, true, None)
+    prove_inner(config, params, witness, preprocessed, true, None)
 }
 
 /// Prove with fresh private randomness for trace masks, quotient masks and optional leaf salts.
@@ -176,6 +178,7 @@ where
 /// The relation's public auxiliary claims, including lookup sums, remain visible.
 pub fn prove_zk<F, EF, MA, SC>(
     config: &SC,
+    params: &crate::ProtocolParams,
     witness: ProverStatement<F, EF, MA>,
     preprocessed: Option<&Preprocessed<F, SC::Lmcs>>,
     rng: &mut dyn CryptoRng,
@@ -188,16 +191,17 @@ where
     MA: MultiAir<F, EF>,
     <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
 {
-    let h = config
-        .pcs()
+    let h = params
+        .validate::<F>()?
         .mask_coefficients(EF::DIMENSION)
         .ok_or(ProverError::BlindingCapacity)?;
-    prove_inner(config, witness, preprocessed, false, Some(Blinding::new(rng, h)))
+    prove_inner(config, params, witness, preprocessed, false, Some(Blinding::new(rng, h)))
 }
 
 #[instrument(target = "miden::vm::prove", level = "trace", name = "prove", skip_all)]
 fn prove_inner<F, EF, MA, SC>(
     config: &SC,
+    params: &crate::ProtocolParams,
     witness: ProverStatement<F, EF, MA>,
     preprocessed: Option<&Preprocessed<F, SC::Lmcs>>,
     hash_lde_blocks: bool,
@@ -210,6 +214,7 @@ where
     MA: MultiAir<F, EF>,
     <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
 {
+    let pcs = params.validate::<F>()?;
     let airs = witness.statement().airs();
     let expected = airs.iter().any(|air| air.preprocessed_width() != 0);
     if expected != preprocessed.is_some() {
@@ -222,7 +227,7 @@ where
     let heights: Vec<_> = witness.traces().iter().map(Matrix::height).collect();
     let trace_shape = TraceShape::from_trace_heights::<F, EF, _>(airs, &heights)
         .map_err(PreprocessedValidationError::from)?;
-    let shape = ProofShape::new::<EF, _>(config.pcs(), airs, trace_shape, blinding.is_some())?;
+    let shape = ProofShape::new::<EF, _>(&pcs, airs, trace_shape, blinding.is_some())?;
     if let Some(setup) = preprocessed {
         validate_preprocessed(config, shape.pcs.log_blowup(), &witness, setup)?;
     }
@@ -230,13 +235,11 @@ where
     let airs = statement.airs();
     let air_inputs = statement.air_inputs();
     let domain = shape.reconstruction.lifted();
-    let grinding = config.grinding();
-    config.pcs().validate_domain(domain, grinding)?;
-    grinding.validate_field::<F>()?;
-    let params = crate::ProtocolParams::from_pcs(config.pcs(), grinding);
+    let grinding = &params.grinding;
+    pcs.validate_domain(domain, grinding)?;
     let challenger = crate::proof::start_transcript(
         config,
-        &params,
+        params,
         &statement,
         &shape.trace_shape,
         preprocessed.map(Preprocessed::commitment),
@@ -253,7 +256,14 @@ where
         .collect();
     let mut main =
         trace_span!(target: "miden::vm::prove", "commit to main traces").in_scope(|| {
-            commit_traces(config, &shape.airs, ordered, hash_lde_blocks, blinding.as_mut())
+            commit_traces(
+                config,
+                &shape.airs,
+                params.mode.salt_width(),
+                ordered,
+                hash_lde_blocks,
+                blinding.as_mut(),
+            )
         })?;
     channel.send_commitment(main.committed.root());
 
@@ -337,7 +347,14 @@ where
 
     let mut aux =
         trace_span!(target: "miden::vm::prove", "commit to aux traces").in_scope(|| {
-            commit_traces(config, &shape.airs, aux_traces, hash_lde_blocks, blinding.as_mut())
+            commit_traces(
+                config,
+                &shape.airs,
+                params.mode.salt_width(),
+                aux_traces,
+                hash_lde_blocks,
+                blinding.as_mut(),
+            )
         })?;
     channel.send_commitment(aux.committed.root());
     // Observe aux values into the transcript (binds to Fiat-Shamir state).
@@ -405,7 +422,7 @@ where
     });
     trace_span!(target: "miden::vm::prove", "open").in_scope(|| {
         open_with_channel::<F, EF, SC::Lmcs, RowMajorMatrix<F>, _, 2>(
-            *config.pcs(),
+            pcs,
             grinding,
             config.lmcs(),
             domain,
@@ -418,7 +435,7 @@ where
 
     let (digest, transcript) = channel.finalize();
     let proof = StarkProofData {
-        params,
+        params: *params,
         log_trace_heights: shape.trace_shape.into_log_heights(),
         transcript,
     };
@@ -428,7 +445,7 @@ where
         let verifier =
             VerifierInstance::new(config, &statement, preprocessed.map(Preprocessed::commitment))?;
         trace_span!(target: "miden::vm::prove", "self-verify blinded proof")
-            .in_scope(|| verifier.verify(&proof, &crate::VerifierLimits::Exact(params)))
+            .in_scope(|| verifier.verify(&proof, &crate::VerifierLimits::Exact(*params)))
             .map_err(ProverError::SelfVerification)?;
     }
     Ok((StarkOutput { digest, proof }, statement))

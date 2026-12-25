@@ -109,3 +109,8 @@ pub(crate) fn test_limits() -> crate::VerifierLimits {
         ..Default::default()
     })
 }
+
+#[cfg(test)]
+pub(crate) fn test_params() -> crate::ProtocolParams {
+    crate::ProtocolParams::from_pcs(&TEST_PCS_PARAMS, &crate::grinding::GrindingSchedule::NONE)
+}

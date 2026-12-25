@@ -16,9 +16,7 @@ use miden_stark::{
     Preprocessed, ProverError, StarkConfig,
     air::{ProverStatement, Statement},
     config::{blake3_256_config, keccak_config},
-    grinding::GrindingSchedule,
     lmcs::Lmcs as LmcsTrait,
-    pcs::PcsParams,
 };
 use serde::Serialize;
 
@@ -54,8 +52,7 @@ impl SessionTraces {
 
     #[cfg(test)]
     pub(crate) fn prove_stark(self, hash_fn: HashFunction) -> Result<StarkProof, ProveError> {
-        use miden_air::precompiles::policy::{precompile_grinding, precompile_pcs_params};
-        self.prove_stark_with_parameters(hash_fn, precompile_pcs_params(), precompile_grinding())
+        self.prove_stark_with_parameters(hash_fn, &crate::default_params())
     }
 
     /// Proves all chiplets with the supplied PCS parameters and grinding schedule.
@@ -68,19 +65,18 @@ impl SessionTraces {
     pub(crate) fn prove_stark_with_parameters(
         self,
         hash_fn: HashFunction,
-        params: PcsParams,
-        grinding: GrindingSchedule,
+        protocol: &miden_stark::ProtocolParams,
     ) -> Result<StarkProof, ProveError> {
         let digest = PRECOMPILE_RELATION_DIGEST;
         match hash_fn {
             HashFunction::Blake3_256 => {
-                self.prove_stark_with_config(&blake3_256_config(params, grinding, digest), hash_fn)
+                self.prove_stark_with_config(&blake3_256_config(digest), protocol, hash_fn)
             },
             HashFunction::Keccak => {
-                self.prove_stark_with_config(&keccak_config(params, grinding, digest), hash_fn)
+                self.prove_stark_with_config(&keccak_config(digest), protocol, hash_fn)
             },
             HashFunction::Eidos => {
-                self.prove_stark_with_config(&eidos_config(params, grinding, digest), hash_fn)
+                self.prove_stark_with_config(&eidos_config(digest), protocol, hash_fn)
             },
         }
     }
@@ -88,6 +84,7 @@ impl SessionTraces {
     fn prove_stark_with_config<SC>(
         self,
         config: &SC,
+        protocol: &miden_stark::ProtocolParams,
         hash_fn: HashFunction,
     ) -> Result<StarkProof, ProveError>
     where
@@ -98,12 +95,12 @@ impl SessionTraces {
         let prover_statement = ProverStatement::new(self.statement(), self.into_mains())
             .expect("chiplet trace shapes are valid");
         prover_statement
-            .check_lde_domain(config.pcs().log_blowup())
+            .check_lde_domain(protocol.log_blowup)
             .map_err(ProverError::from)?;
         let preprocessed =
-            preprocessed::setup(config, config.pcs().log_blowup()).map_err(ProverError::from)?;
+            preprocessed::setup(config, protocol.log_blowup).map_err(ProverError::from)?;
         let (output, _statement) =
-            miden_stark::prove(config, prover_statement, Some(&preprocessed))?;
+            miden_stark::prove(config, protocol, prover_statement, Some(&preprocessed))?;
 
         let proof_bytes = output.proof.to_bytes()?;
         Ok(StarkProof::new(proof_bytes, hash_fn))

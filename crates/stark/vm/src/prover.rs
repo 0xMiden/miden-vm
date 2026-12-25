@@ -97,7 +97,6 @@ pub fn prove_with_parameters(
     if protocol.mode.is_blinded() != rng.is_some() {
         return Err(ProvingError::ModeMismatch);
     }
-    let grinding = protocol.grinding;
     let trace_len_summary = trace.trace_len_summary();
     tracing::event!(
         target: "miden::vm::prove",
@@ -129,16 +128,16 @@ pub fn prove_with_parameters(
 
     let proof_bytes = match hash_fn {
         HashFunction::Blake3_256 => {
-            let config = blake3_256_config(params, grinding, config::RELATION_DIGEST);
-            prove_stark(&config, witness, hash_lde_blocks, rng)
+            let config = blake3_256_config(config::RELATION_DIGEST);
+            prove_stark(&config, protocol, witness, hash_lde_blocks, rng)
         },
         HashFunction::Keccak => {
-            let config = keccak_config(params, grinding, config::RELATION_DIGEST);
-            prove_stark(&config, witness, hash_lde_blocks, rng)
+            let config = keccak_config(config::RELATION_DIGEST);
+            prove_stark(&config, protocol, witness, hash_lde_blocks, rng)
         },
         HashFunction::Eidos => {
-            let config = eidos_config(params, grinding, config::RELATION_DIGEST);
-            prove_stark(&config, witness, hash_lde_blocks, rng)
+            let config = eidos_config(config::RELATION_DIGEST);
+            prove_stark(&config, protocol, witness, hash_lde_blocks, rng)
         },
     }?;
 
@@ -159,6 +158,7 @@ pub fn prove_with_parameters(
 #[instrument(target = "miden::vm::prove", level = "trace", skip_all)]
 fn prove_stark<SC>(
     config: &SC,
+    protocol: &ProtocolParams,
     witness: ProverStatement<Felt, QuadFelt, MidenMultiAir>,
     hash_lde_blocks: bool,
     rng: Option<&mut dyn CryptoRng>,
@@ -168,17 +168,17 @@ where
     <SC::Lmcs as Lmcs>::Commitment: Serialize,
     Preprocessed<Felt, SC::Lmcs>: Send + Sync + 'static,
 {
-    witness.check_lde_domain(config.pcs().log_blowup()).map_err(ProverError::from)?;
+    witness.check_lde_domain(protocol.log_blowup).map_err(ProverError::from)?;
     let preprocessed =
-        preprocessed::setup(config, config.pcs().log_blowup()).map_err(ProverError::from)?;
+        preprocessed::setup(config, protocol.log_blowup).map_err(ProverError::from)?;
     let setup = Some(&*preprocessed);
 
     let (output, _) = match rng {
-        Some(rng) => miden_stark::prove_zk(config, witness, setup, rng),
+        Some(rng) => miden_stark::prove_zk(config, protocol, witness, setup, rng),
         None if hash_lde_blocks => {
-            miden_stark::prover::prove_with_block_hashing(config, witness, setup)
+            miden_stark::prover::prove_with_block_hashing(config, protocol, witness, setup)
         },
-        None => miden_stark::prove(config, witness, setup),
+        None => miden_stark::prove(config, protocol, witness, setup),
     }?;
     let bytes = output.proof.to_bytes()?;
     Ok(bytes)
@@ -209,7 +209,7 @@ mod tests {
             preset.num_queries(),
         )
         .expect("valid PCS parameters");
-        let config = eidos_config(params, config::grinding(), config::RELATION_DIGEST);
+        let config = eidos_config(config::RELATION_DIGEST);
         let zeros = |air: usize, height: usize| {
             let width = BaseAir::<Felt>::width(&AIRS[air]);
             RowMajorMatrix::new(vec![Felt::ZERO; width * height], width)
@@ -231,8 +231,14 @@ mod tests {
             ],
         )
         .unwrap();
-        let error = prove_stark(&config, witness, false, None)
-            .expect_err("the LDE of the core trace exceeds the field's two-adicity");
+        let error = prove_stark(
+            &config,
+            &ProtocolParams::from_pcs(&params, &config::grinding()),
+            witness,
+            false,
+            None,
+        )
+        .expect_err("the LDE of the core trace exceeds the field's two-adicity");
 
         let expected = DomainError::LdeOrderTooLarge { log_lde_order: bound + 2, bound };
         assert!(matches!(error, ProvingError::Prover(ProverError::Domain(err)) if err == expected));

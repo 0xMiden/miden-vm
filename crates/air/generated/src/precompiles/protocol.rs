@@ -205,11 +205,7 @@ mod tests {
 
         let multi_air = AuthoredAirs(source::ChipletAir::all());
         let relation_digest = PINS.relation_digest.map(Felt::new_unchecked);
-        let blake3_config = miden_stark::config::blake3_256_config(
-            policy::precompile_pcs_params(),
-            policy::precompile_grinding(),
-            relation_digest,
-        );
+        let blake3_config = miden_stark::config::blake3_256_config(relation_digest);
         assert_eq!(
             <[u8; 32]>::from(
                 miden_stark::Preprocessed::build(&multi_air, &blake3_config, policy::LOG_BLOWUP)
@@ -219,11 +215,7 @@ mod tests {
             PVM_BLAKE3_PREPROCESSED_COMMITMENT,
             "{UPDATE_HINT}"
         );
-        let keccak_config = miden_stark::config::keccak_config(
-            policy::precompile_pcs_params(),
-            policy::precompile_grinding(),
-            relation_digest,
-        );
+        let keccak_config = miden_stark::config::keccak_config(relation_digest);
         assert_eq!(
             <[u64; 4]>::from(
                 miden_stark::Preprocessed::build(&multi_air, &keccak_config, policy::LOG_BLOWUP)
@@ -234,8 +226,6 @@ mod tests {
             "{UPDATE_HINT}"
         );
         let config = miden_stark::config::eidos_config(
-            policy::precompile_pcs_params(),
-            policy::precompile_grinding(),
             relation_digest,
             miden_core::program::domain::STARK_TRANSCRIPT,
         );

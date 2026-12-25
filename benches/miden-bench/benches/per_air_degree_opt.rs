@@ -273,13 +273,11 @@ fn run_prove(
     core_height: usize,
     chip_height: usize,
 ) {
-    let config = GenericStarkConfig::new(
-        bench_pcs_params(),
-        miden_stark::grinding::GrindingSchedule::NONE,
-        test_lmcs(),
-        Dft::default(),
-        test_challenger(),
+    let protocol = miden_stark::ProtocolParams::from_pcs(
+        &bench_pcs_params(),
+        &miden_stark::grinding::GrindingSchedule::NONE,
     );
+    let config = GenericStarkConfig::new(test_lmcs(), Dft::default(), test_challenger());
 
     let core_air = OverrideConstraintDegree {
         inner: BenchAir { kind: BenchAirKind::Core },
@@ -305,7 +303,8 @@ fn run_prove(
     eprintln!("{}\n", "=".repeat(70));
 
     let start = Instant::now();
-    let _output = miden_stark::prove(&config, prover_statement, None).expect("prove succeeds");
+    let _output =
+        miden_stark::prove(&config, &protocol, prover_statement, None).expect("prove succeeds");
     let elapsed = start.elapsed();
 
     eprintln!(">>> Total prove time: {elapsed:.3?}\n");

@@ -20,7 +20,6 @@ use crate::{
         ProverStatement, Statement, WindowAccess, log2_strict_u8,
     },
     check_constraints,
-    pcs::params::PcsParams,
     proof::{StarkDigest, StarkOutput, StarkProof},
     testing::{
         configs::goldilocks_poseidon2::{
@@ -320,7 +319,8 @@ where
         Preprocessed::build(ps.statement().multi_air(), config, TEST_PCS_PARAMS.log_blowup())
             .expect("has preprocessed");
     let (output, statement) =
-        crate::prove(config, ps, Some(&preprocessed)).expect("prove succeeds");
+        crate::prove(config, &crate::testing::params::test_params(), ps, Some(&preprocessed))
+            .expect("prove succeeds");
     (output, preprocessed, statement)
 }
 
@@ -408,7 +408,8 @@ fn rejects_width_mismatch() {
     let preprocessed =
         Preprocessed::build(ps.statement().multi_air(), &config, TEST_PCS_PARAMS.log_blowup())
             .expect("has preprocessed");
-    let result = crate::prove(&config, ps, Some(&preprocessed));
+    let result =
+        crate::prove(&config, &crate::testing::params::test_params(), ps, Some(&preprocessed));
     assert!(
         matches!(
             result,
@@ -432,7 +433,8 @@ fn rejects_height_mismatch() {
     let preprocessed =
         Preprocessed::build(ps.statement().multi_air(), &config, TEST_PCS_PARAMS.log_blowup())
             .expect("has preprocessed");
-    let result = crate::prove(&config, ps, Some(&preprocessed));
+    let result =
+        crate::prove(&config, &crate::testing::params::test_params(), ps, Some(&preprocessed));
     assert!(
         matches!(
             result,
@@ -458,7 +460,7 @@ fn rejects_setup_with_different_preprocessed_height() {
         .expect("has preprocessed");
     let ps = row_counter_statement(vec![row_index_trace(8)]);
     assert!(matches!(
-        crate::prove(&config, ps, Some(&setup)),
+        crate::prove(&config, &crate::testing::params::test_params(), ps, Some(&setup)),
         Err(crate::ProverError::Preprocessed(PreprocessedValidationError::HeightMismatch {
             air: 0,
             main: 8,
@@ -479,9 +481,11 @@ fn rejects_log_blowup_mismatch() {
     )
     .expect("has preprocessed");
 
-    let mut proving_config = test_config();
-    proving_config.pcs = PcsParams::new(2, 2, 2, 2).expect("valid PCS params");
-    let result = crate::prove(&proving_config, ps, Some(&preprocessed));
+    let params = crate::ProtocolParams {
+        log_blowup: 2,
+        ..crate::testing::params::test_params()
+    };
+    let result = crate::prove(&build_config, &params, ps, Some(&preprocessed));
     assert!(
         matches!(
             result,
@@ -647,7 +651,9 @@ fn reuses_setup_with_equal_table_heights_and_variable_main_height() {
             multi_air.airs.clone(),
             vec![squaring_trace(height), row_index_trace(4), shifted_row_index_trace(4)],
         );
-        let (output, statement) = crate::prove(&config, ps, Some(&setup)).expect("prove succeeds");
+        let (output, statement) =
+            crate::prove(&config, &crate::testing::params::test_params(), ps, Some(&setup))
+                .expect("prove succeeds");
         verify_and_reparse(&config, &statement, &output, &setup);
     }
 }
@@ -657,17 +663,25 @@ fn blinding_changes_private_order_but_reuses_fixed_tables() {
     use rand::{SeedableRng, rngs::StdRng};
 
     let witness = || row_counter_statement(vec![row_index_trace(16), shifted_row_index_trace(8)]);
-    let mut config = test_config();
+    let config = test_config();
     let (ordinary, setup, statement) = prove_with_preprocessed(&config, witness());
     let (_, parsed) = verify_and_reparse(&config, &statement, &ordinary, &setup);
     assert_eq!(parsed.air_order(), [1, 0]);
 
     // Repetition puts AIR 0 first in the private tree. AIR 1 still owns setup slot 0.
     for (width, wrong_width) in [(0, 4), (2, 4), (4, 0), (u8::MAX, 2)] {
-        config.pcs = config.pcs.with_mode(blinded_mode(1, width)).unwrap();
-        let (blinded, statement) =
-            crate::prove_zk(&config, witness(), Some(&setup), &mut StdRng::seed_from_u64(12))
-                .unwrap();
+        let params = crate::ProtocolParams {
+            mode: blinded_mode(1, width),
+            ..crate::testing::params::test_params()
+        };
+        let (blinded, statement) = crate::prove_zk(
+            &config,
+            &params,
+            witness(),
+            Some(&setup),
+            &mut StdRng::seed_from_u64(12),
+        )
+        .unwrap();
         let (_, parsed) = verify_and_reparse(&config, &statement, &blinded, &setup);
         assert_eq!(parsed.air_order(), [0, 1]);
         assert_eq!(statement.preprocessed_order().tables(), &[(3, 1), (4, 0)]);
@@ -920,7 +934,9 @@ fn prover_reuses_setup_and_evaluation_data() {
         .map(|trace| trace.as_ref().map_or(0, |trace| trace.values.as_ptr() as usize))
         .collect();
     for ps in [first, make_statement()] {
-        let (output, statement) = crate::prove(&config, ps, Some(&preprocessed)).expect("prove");
+        let (output, statement) =
+            crate::prove(&config, &crate::testing::params::test_params(), ps, Some(&preprocessed))
+                .expect("prove");
         verify_and_reparse(&config, &statement, &output, &preprocessed);
         for (air, &address) in airs.iter().zip(&original_addresses) {
             assert_eq!(
@@ -981,9 +997,10 @@ fn blinded_selected_cosets_use_projected_preprocessed_rows() {
         let air = CountedAir::new(MixedAir::RowCounter(air));
         assert_eq!(crate::log_quotient_degree(&air), log_d);
         let witness = prover_statement(vec![air.clone()], vec![trace]);
-        let mut config = test_config();
-        config.pcs = config.pcs.with_mode(blinded_mode(1, 4)).unwrap();
-        config.grinding = GrindingSchedule {
+        let config = test_config();
+        let mut params = crate::testing::params::test_params();
+        params.mode = blinded_mode(1, 4);
+        params.grinding = GrindingSchedule {
             auxiliary: 1,
             composition: 2,
             ood: 3,
@@ -995,9 +1012,14 @@ fn blinded_selected_cosets_use_projected_preprocessed_rows() {
             TEST_PCS_PARAMS.log_blowup(),
         )
         .unwrap();
-        let (output, statement) =
-            crate::prove_zk(&config, witness, Some(&setup), &mut StdRng::seed_from_u64(12))
-                .unwrap();
+        let (output, statement) = crate::prove_zk(
+            &config,
+            &params,
+            witness,
+            Some(&setup),
+            &mut StdRng::seed_from_u64(12),
+        )
+        .unwrap();
         let (log_capacity, _) = verify_and_reparse(&config, &statement, &output, &setup);
         assert!(log_capacity > output.proof.log_trace_heights()[0]);
 
@@ -1025,7 +1047,13 @@ fn blinded_proof_requires_blinded_mode() {
         Preprocessed::build(witness.statement().multi_air(), &config, TEST_PCS_PARAMS.log_blowup())
             .unwrap();
     let mut rng = StdRng::seed_from_u64(12);
-    let result = crate::prove_zk(&config, witness, Some(&setup), &mut rng);
+    let result = crate::prove_zk(
+        &config,
+        &crate::testing::params::test_params(),
+        witness,
+        Some(&setup),
+        &mut rng,
+    );
     assert!(matches!(
         result,
         Err(crate::ProverError::Shape(ShapeError::UnsupportedBlinding)),

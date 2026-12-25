@@ -145,9 +145,9 @@ pub(super) struct TraceCommitment<F: TwoAdicField, L: Lmcs<F = F>> {
 /// `(g·ω)ʳ = gʳ·ωʳ` sends the max domain down to the smaller one.
 ///
 /// # Arguments
-/// - `config`: STARK configuration containing PCS params, LMCS, and DFT
-/// - `domains`: One pre-validated [`AirDomain`] per trace, in the same order as `traces`. The last
-///   entry is the batch's max-trace domain (heights are sorted ascending).
+/// - `config`: STARK backend containing LMCS and DFT
+/// - `domains`: One pre-validated domain per trace, in the same order as `traces`. The last entry
+///   is the batch's max-trace domain (heights are sorted ascending).
 /// - `traces`: Trace matrices in the same order as `domains`. Each input must have the original
 ///   height `domains[i].domain.trace_height() >> domains[i].log_repeat`.
 /// - `hash_lde_blocks`: Hash completed blocks of the last ordinary trace during its LDE.
@@ -160,6 +160,7 @@ pub(super) struct TraceCommitment<F: TwoAdicField, L: Lmcs<F = F>> {
 pub(super) fn commit_traces<F, EF, SC>(
     config: &SC,
     domains: &[AirDomain<F>],
+    salt_width: u8,
     mut traces: Vec<RowMajorMatrix<F>>,
     hash_lde_blocks: bool,
     mut blinding: Option<&mut Blinding<'_, F>>,
@@ -238,7 +239,7 @@ where
         })
     } else {
         let salt = match blinding {
-            Some(rng) => salt_matrix(config.pcs().mode().salt_width(), height, rng)?,
+            Some(rng) => salt_matrix(salt_width, height, rng)?,
             None => None,
         };
         config.lmcs().build_aligned_with_optional_salt(ldes, salt)

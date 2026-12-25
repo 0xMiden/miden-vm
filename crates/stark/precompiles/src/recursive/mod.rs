@@ -164,18 +164,13 @@ fn build_verifier_advice(
         .map_err(|e| PvmRecursiveVerifierInputsError::ProofDeserialization(e.to_string()))?;
     // Reject unsupported recursive protocols before allocating the transcript.
     let proof_parameters = packed_proof_parameters(header.params())?;
-    let params = header
-        .params()
-        .validate::<Felt>()
-        .map_err(|_| AdviceError::UnsupportedParameters)?;
-    let grinding = header.params().grinding;
+    let log_blowup = header.params().log_blowup;
     let proof_data = header
         .decode(&VerifierLimits::Recursive, NUM_CHIPLETS)
         .map_err(|e| PvmRecursiveVerifierInputsError::ProofDeserialization(e.to_string()))?;
-    let preprocessed_commitment = eidos_preprocessed_commitment(params.log_blowup())
-        .ok_or(AdviceError::UnsupportedParameters)?;
-    let config =
-        eidos_config(params, grinding, ace_constants::PVM_RELATION_DIGEST.map(Felt::new_unchecked));
+    let preprocessed_commitment =
+        eidos_preprocessed_commitment(log_blowup).ok_or(AdviceError::UnsupportedParameters)?;
+    let config = eidos_config(ace_constants::PVM_RELATION_DIGEST.map(Felt::new_unchecked));
     if proof_data.is_blinded() {
         return Err(PvmRecursiveVerifierInputsError::InvalidProofShape(
             "blinded inner proofs are unsupported",

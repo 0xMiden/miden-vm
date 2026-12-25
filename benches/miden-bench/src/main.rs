@@ -223,19 +223,19 @@ fn main() {
         (traces, None)
     };
 
+    let protocol = miden_stark::ProtocolParams::from_pcs(&pcs, &grinding);
     // Run prove/verify.
     let start = Instant::now();
     let result = match cli.mode {
         Mode::Lifted => match cli.hash {
             HashFn::Eidos => {
                 let config = eidos_config(
-                    pcs,
-                    grinding,
                     [MidenFelt::ZERO; 4],
                     miden_core::program::domain::STARK_TRANSCRIPT,
                 );
                 lifted::run_lifted(
                     &config,
+                    &protocol,
                     &specs,
                     native_traces.expect("native Eidos traces"),
                     &cli,
@@ -243,33 +243,27 @@ fn main() {
             },
             HashFn::Keccak => {
                 let config = GenericStarkConfig::<Felt, QuadFelt, _, _, _>::new(
-                    pcs,
-                    grinding,
                     keccak::test_lmcs(),
                     Dft::default(),
                     keccak::test_challenger(),
                 );
-                lifted::run_lifted(&config, &specs, traces, &cli)
+                lifted::run_lifted(&config, &protocol, &specs, traces, &cli)
             },
             HashFn::Blake3 => {
                 let config = GenericStarkConfig::<Felt, QuadFelt, _, _, _>::new(
-                    pcs,
-                    grinding,
                     blake3::test_lmcs(),
                     Dft::default(),
                     blake3::test_challenger(),
                 );
-                lifted::run_lifted(&config, &specs, traces, &cli)
+                lifted::run_lifted(&config, &protocol, &specs, traces, &cli)
             },
             HashFn::Blake3_192 => {
                 let config = GenericStarkConfig::<Felt, QuadFelt, _, _, _>::new(
-                    pcs,
-                    grinding,
                     blake3_192::test_lmcs(),
                     Dft::default(),
                     blake3_192::test_challenger(),
                 );
-                lifted::run_lifted(&config, &specs, traces, &cli)
+                lifted::run_lifted(&config, &protocol, &specs, traces, &cli)
             },
         },
         Mode::Batch => match cli.hash {

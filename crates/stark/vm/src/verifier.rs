@@ -78,7 +78,6 @@ fn verify_header(
 
     let stark = &proof.proof;
     let params = *header.params();
-    let pcs_params = limits.check::<Felt>(&params).map_err(VerifierError::from)?;
     if (stark.hash_fn() != HashFunction::Eidos
         && (params.log_blowup != config::LOG_BLOWUP || matches!(limits, VerifierLimits::Recursive)))
         || (matches!(limits, VerifierLimits::Recursive)
@@ -97,7 +96,7 @@ fn verify_header(
     let num_kernel_procedures = claim.kernel().proc_hashes().len() as u32;
     match stark.hash_fn() {
         HashFunction::Blake3_256 => {
-            let config = blake3_256_config(pcs_params, params.grinding, config::RELATION_DIGEST);
+            let config = blake3_256_config(config::RELATION_DIGEST);
             verify_stark_proof(
                 &config,
                 stark.hash_fn(),
@@ -109,7 +108,7 @@ fn verify_header(
             )
         },
         HashFunction::Eidos => {
-            let config = eidos_config(pcs_params, params.grinding, config::RELATION_DIGEST);
+            let config = eidos_config(config::RELATION_DIGEST);
             verify_stark_proof(
                 &config,
                 stark.hash_fn(),
@@ -123,7 +122,7 @@ fn verify_header(
             )
         },
         HashFunction::Keccak => {
-            let config = keccak_config(pcs_params, params.grinding, config::RELATION_DIGEST);
+            let config = keccak_config(config::RELATION_DIGEST);
             verify_stark_proof(
                 &config,
                 stark.hash_fn(),

@@ -831,8 +831,12 @@ fn init_seed_binds_the_proof_parameters_like_the_native_challenger(
         let [stark_params, fri_grinding] =
             packed_proof_parameters(&miden_stark::ProtocolParams::from_pcs(&params, &schedule))
                 .unwrap();
-        let config = eidos_config(params, schedule, relation.into());
-        let mut native = miden_stark::config::protocol_challenger(&config);
+        let config = eidos_config(relation.into());
+        let mut native = miden_stark::config::protocol_challenger(
+            &config,
+            &miden_stark::ProtocolParams::from_pcs(&params, &schedule),
+        )
+        .unwrap();
         native.observe_slice(setup.as_slice());
         let expected: [Felt; 4] = core::array::from_fn(|_| native.sample_algebra_element::<Felt>());
         let advice = [stark_params.as_canonical_u64(), fri_grinding.as_canonical_u64(), layout];
@@ -872,8 +876,12 @@ fn fri_layer_challenges_match_native_across_all_eleven_folds() {
     const BITS: [u8; 11] = [3, 0, 1, 5, 0, 4, 9, 1, 0, 6, 8];
     let folds = FoldingGrinding::per_round(&BITS).unwrap();
     let grinding = GrindingSchedule { folding: folds, ..GrindingSchedule::NONE };
-    let native_config = eidos_config(config::pcs_params(), grinding, config::RELATION_DIGEST);
-    let mut challenger = miden_stark::config::protocol_challenger(&native_config);
+    let native_config = eidos_config(config::RELATION_DIGEST);
+    let mut challenger = miden_stark::config::protocol_challenger(
+        &native_config,
+        &miden_stark::ProtocolParams::from_pcs(&config::pcs_params(), &grinding),
+    )
+    .unwrap();
     // Match the zero preprocessed commitment in `init_seed_source` and consume one sample
     // to flush the absorb buffer before the first FRI commitment.
     challenger.observe_slice(&[Felt::ZERO; 4]);

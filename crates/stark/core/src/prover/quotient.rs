@@ -304,15 +304,15 @@ where
     let salt = if let Some(rng) = blinding {
         // The DEEP mask is queried with the chunks but never opened at the
         // OOD points. Fill all coefficients allowed by the rounded FRI bound.
-        let count = config
-            .pcs()
+        let count = shape
+            .pcs
             .coefficient_bound(domain.log_trace_height())
             .filter(|&count| (n..=2 * n).contains(&count))
             .ok_or(ProverError::BlindingCapacity)?;
         let mut mask: Vec<F> = (0..count * EF::DIMENSION).map(|_| rng.draw()).collect();
         let tail = mask.split_off(n * EF::DIMENSION);
         leaves.push(coefficient_lde(RowMajorMatrix::new(mask, EF::DIMENSION), &tail, lifted));
-        salt_matrix(config.pcs().mode().salt_width(), height, rng)?
+        salt_matrix(shape.pcs.mode().salt_width(), height, rng)?
     } else {
         None
     };
