@@ -6,6 +6,23 @@ use super::*;
 use crate::{MemoryError, ProcessorError, fast::Memory};
 
 #[test]
+fn read_words_matches_individual_reads_across_gaps() {
+    let mut memory = Memory::default();
+    let ctx = 0_u32.into();
+    let clk = RowIndex::from(0);
+    for addr in [0, 8, 16, 20, 28] {
+        memory
+            .write_element(ctx, Felt::from_u32(addr), Felt::from_u32(addr + 1))
+            .unwrap();
+    }
+    memory.write_element(1_u32.into(), Felt::from_u32(12), ONE).unwrap();
+
+    // The range starts and ends with an unwritten word, with another gap at address 12.
+    let expected = (1..=6).map(|i| memory.read_word(ctx, Felt::from_u32(i * 4), clk).unwrap());
+    assert!(memory.read_words(ctx, 4, 6).eq(expected));
+}
+
+#[test]
 fn test_memory_word_access_alignment() {
     let mut host = DefaultHost::default();
 

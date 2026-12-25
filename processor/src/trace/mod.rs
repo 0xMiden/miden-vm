@@ -141,7 +141,7 @@ const EXECUTION_WITNESS_BYTE_READ_BUDGET_MULTIPLIER: usize = 4;
 ///
 /// The version is written as the first byte of every serialized witness. Deserialization only
 /// accepts this exact value; older formats are intentionally unsupported.
-const EXECUTION_WITNESS_WIRE_VERSION: u8 = 2;
+const EXECUTION_WITNESS_WIRE_VERSION: u8 = 3;
 
 impl Serializable for ExecutionWitness {
     fn write_into<W: ByteWriter>(&self, target: &mut W) {
@@ -293,17 +293,14 @@ mod wire_tests {
     use miden_core::{
         Felt,
         deferred::TRUE_DIGEST,
-        mast::{BasicBlockNodeBuilder, MastForest, MastNodeId},
+        mast::{BasicBlockNodeBuilder, JoinNodeBuilder, MastForest, MastNodeId},
         operations::Operation,
         program::{Program, StackInputs},
         serde::Serializable,
     };
     use rstest::rstest;
 
-    use super::{
-        TraceGenerationError,
-        trace_state::{AeadStreamReplayEntry, BitwiseOp, BitwiseReplayEntry},
-    };
+    use super::TraceGenerationError;
     use crate::{DefaultHost, ExecutionWitness, Processor, ProcessorError};
 
     fn execution_witness(source: &str) -> ExecutionWitness {
@@ -336,40 +333,16 @@ mod wire_tests {
         assert!(deferred.has_precompiles());
     }
 
-    fn aead_stream_witness() -> ExecutionWitness {
-        let mut mast_forest = MastForest::new();
-        let basic_block_id = BasicBlockNodeBuilder::new(vec![Operation::CryptoStream])
-            .add_to_forest(&mut mast_forest)
-            .unwrap();
-        mast_forest.make_root(basic_block_id);
-        let program = Program::new(mast_forest.into(), basic_block_id);
-
-        let stack = [
-            1, 2, 3, 4, // K_CTR
-            0, // counter
-            0, // src_ptr
-            8, // dst_ptr
-            1, // remaining
-            0, 0, 0, 0, 0, 0, 0, 0, // tail
-        ]
-        .map(Felt::new_unchecked);
-        let mut host = DefaultHost::default();
-        Processor::new(&program)
-            .with_stack_inputs(StackInputs::new(&stack).unwrap())
-            .record_witness()
-            .run_sync(&mut host)
-            .map(|output| output.witness)
-            .expect("AEAD stream execution should produce a witness")
-    }
-
     #[test]
     fn witness_wire_rejects_unsupported_version() {
         let mut bytes = deferred_witness_bytes();
         assert!(ExecutionWitness::read_from_bytes(&bytes).is_ok());
-        assert_eq!(bytes[0], 2, "Eidos witnesses must use wire version 2");
+        assert_eq!(bytes[0], 3);
 
-        // Rejected versions are checked before decoding replay or witness payloads.
-        for version in [0, 1, super::EXECUTION_WITNESS_WIRE_VERSION + 1] {
+        for version in 0..=u8::MAX {
+            if version == super::EXECUTION_WITNESS_WIRE_VERSION {
+                continue;
+            }
             bytes[0] = version;
             let err = ExecutionWitness::read_from_bytes(&bytes)
                 .expect_err("unsupported witness format must be rejected");
@@ -450,8 +423,249 @@ mod wire_tests {
     }
 
     #[test]
+    fn memory_replay_checks_reads_against_writes_across_fragments() {
+        let program = Assembler::default()
+            .assemble_program(
+                "memory",
+                "begin push.7 mem_store.0 mem_load.0 drop
+                   push.9 mem_store.0 padw mem_loadw_be.0 dropw end",
+            )
+            .unwrap()
+            .unwrap_program();
+        let options = crate::ExecutionOptions::default().with_core_trace_fragment_size(1).unwrap();
+        let halted = Processor::new(&program)
+            .with_options(options)
+            .record_witness()
+            .start()
+            .unwrap()
+            .run_to_completion_sync(&mut DefaultHost::default())
+            .unwrap();
+        let estimated = halted.trace_len_upper_bound().unwrap().chiplets();
+        // The assembler also initializes the frame pointer with a store.
+        assert_eq!(estimated.memory_chiplet_len(), 5);
+        let bytes = halted.finish().unwrap().witness.to_bytes();
+        let restore = || ExecutionWitness::read_from_bytes(&bytes).unwrap().into_parts().0;
+        let budget = miden_vm_stark::memory::default_budget();
+        let trace = restore().build_trace(&budget).unwrap();
+        assert_eq!(estimated, trace.trace_len_summary().chiplets());
+        miden_vm_stark::debug::check_constraints(&trace);
+
+        let rejects = |vm: crate::VmWitness, reason| {
+            let error = vm.build_trace(&budget).unwrap_err();
+            assert!(
+                matches!(error, TraceGenerationError::InvalidReplay(msg) if msg == reason),
+                "{error}"
+            );
+        };
+        let mut vm = restore();
+        *vm.trace
+            .core_trace_contexts
+            .iter_mut()
+            .find_map(|c| c.replay.memory_reads.elements_read.front_mut())
+            .unwrap() = Felt::from_u32(9);
+        rejects(vm, "memory element replay mismatch");
+
+        let mut vm = restore();
+        vm.trace
+            .core_trace_contexts
+            .iter_mut()
+            .find_map(|c| c.replay.memory_reads.words_read.front_mut())
+            .unwrap()[0] = Felt::from_u32(7);
+        rejects(vm, "memory word replay mismatch");
+
+        let mut vm = restore();
+        vm.trace.core_trace_contexts[0]
+            .replay
+            .memory_reads
+            .elements_read
+            .push_back(Felt::from_u32(7));
+        rejects(vm, "unused memory reads in fragment");
+
+        let mut vm = restore();
+        vm.trace.core_trace_contexts[1].state.system.clk = 0_u32.into();
+        rejects(vm, "inconsistent fragment clock");
+    }
+
+    #[test]
+    fn ace_reconstructs_reads_at_each_clock_after_witness_round_trip() {
+        // The first circuit checks x - y = 0. The second checks x - x = 0 with different
+        // inputs at the same addresses. Both instructions and inputs are overwritten again.
+        let xy = 5 + (4_u64 << 30);
+        let xx = 5 + (5_u64 << 30);
+        let source = format!(
+            "begin
+            push.7 mem_store.0 push.7 mem_store.2
+            push.{xy}.{xy}.{xy}.{xy}.4 mem_storew_be dropw
+            push.4.2.0 eval_circuit drop drop drop
+            push.9 mem_store.0
+            push.{xx}.{xx}.{xx}.{xx}.4 mem_storew_be dropw
+            push.4.2.0 eval_circuit drop drop drop
+            push.11 mem_store.0 push.0 mem_store.7
+        end"
+        );
+        let program =
+            Assembler::default().assemble_program("ace", source).unwrap().unwrap_program();
+        let options = crate::ExecutionOptions::default().with_core_trace_fragment_size(8).unwrap();
+        let halted = Processor::new(&program)
+            .with_options(options)
+            .record_witness()
+            .start()
+            .unwrap()
+            .run_to_completion_sync(&mut DefaultHost::default())
+            .unwrap();
+        let estimated = halted.trace_len_upper_bound().unwrap().chiplets();
+        assert_eq!(estimated.ace_chiplet_len(), 10);
+        let witness = halted.finish().unwrap().witness;
+        assert!(
+            witness
+                .vm
+                .trace
+                .core_trace_contexts
+                .iter()
+                .all(|fragment| fragment.replay.memory_reads.is_empty())
+        );
+        let bytes = witness.to_bytes();
+        let (vm, _) = ExecutionWitness::read_from_bytes(&bytes).unwrap().into_parts();
+        let trace = vm.build_trace(&miden_vm_stark::memory::default_budget()).unwrap();
+        assert_eq!(estimated, trace.trace_len_summary().chiplets());
+        let start = estimated.hash_chiplet_len()
+            + estimated.bitwise_chiplet_len()
+            + estimated.memory_chiplet_len();
+        for (row, x) in [(start, 7), (start + 5, 9)] {
+            let read = trace.main_trace().chiplet_cols(row.into()).ace_cols();
+            assert_eq!(read.v_0.0, Felt::from_u32(x));
+        }
+        miden_vm_stark::debug::check_constraints(&trace);
+    }
+
+    #[rstest]
+    #[case::nonzero(5 + (4_u64 << 30), "circuit does not evaluate to zero")]
+    #[case::unresolved(0, "failed to read from the wiring bus")]
+    #[case::invalid_opcode(3_u64 << 60, "failed to decode instruction")]
+    #[case::out_of_range(1_u64 << 29, "failed to read from the wiring bus")]
+    fn ace_rejects_invalid_circuits_in_execution_and_replay(
+        #[case] gate: u64,
+        #[case] message: &str,
+    ) {
+        let program = Assembler::default()
+            .assemble_program("ace", "begin push.1 mem_store.0 push.4 mem_storew_be dropw push.4.2.0 eval_circuit drop drop drop end")
+            .unwrap()
+            .unwrap_program();
+        let inputs = |gate| StackInputs::new(&[Felt::new_unchecked(gate); 4]).unwrap();
+        let mut host = DefaultHost::default();
+        let invalid = || Processor::new(&program).with_stack_inputs(inputs(gate));
+        let error = invalid().execute().run_sync(&mut host).unwrap_err();
+        assert!(matches!(error.kind(), ProcessorError::Ace(e) if e.0 == message));
+        let error = invalid().record_witness().run_sync(&mut host).unwrap_err();
+        assert!(matches!(error.kind(), ProcessorError::Ace(e) if e.0 == message));
+
+        // Record a valid x - x circuit, then corrupt the word that the first fragment
+        // writes to memory. Trace construction must check the reconstructed circuit.
+        let valid = 5 + (5_u64 << 30);
+        let mut witness = Processor::new(&program)
+            .with_stack_inputs(inputs(valid))
+            .record_witness()
+            .run_sync(&mut host)
+            .unwrap()
+            .witness;
+        let stack = &mut witness.vm.trace.core_trace_contexts[0].state.stack;
+        stack.stack_top[12..].fill(Felt::new_unchecked(gate));
+        let error = witness
+            .into_parts()
+            .0
+            .build_trace(&miden_vm_stark::memory::default_budget())
+            .unwrap_err();
+        assert!(
+            matches!(error, TraceGenerationError::Replay(ProcessorError::Ace(e)) if e.0 == message)
+        );
+    }
+
+    #[test]
+    fn compression_replay_crosses_fragments_and_memoized_blocks() {
+        // Visit the same multi-batch block twice to interleave memoized controller rows,
+        // RESPAN and both kinds of packed compression across fragment boundaries.
+        let mut forest = MastForest::new();
+        let mut ops = vec![Operation::Compress; 80];
+        ops.push(Operation::LogDeferred);
+        let block = BasicBlockNodeBuilder::new(ops).add_to_forest(&mut forest).unwrap();
+        let root = JoinNodeBuilder::new([block, block]).add_to_forest(&mut forest).unwrap();
+        forest.make_root(root);
+        let program = Program::new(forest.into(), root);
+        let options = crate::ExecutionOptions::default().with_core_trace_fragment_size(8).unwrap();
+        let witness = Processor::new(&program)
+            .with_options(options)
+            .record_witness()
+            .run_sync(&mut DefaultHost::default())
+            .unwrap()
+            .witness;
+        let bytes = witness.to_bytes();
+        let (vm, _) = ExecutionWitness::read_from_bytes(&bytes).unwrap().into_parts();
+        let budget = miden_vm_stark::memory::default_budget();
+        let trace = vm.build_trace(&budget).unwrap();
+        assert_eq!(trace.stack_outputs(), witness.claim().stack_outputs());
+        miden_vm_stark::debug::check_constraints(&trace);
+
+        let (mut vm, _) = witness.into_parts();
+        vm.trace.core_trace_contexts[1].replay.controller_rows += 1;
+        assert!(matches!(
+            vm.build_trace(&budget),
+            Err(TraceGenerationError::InvalidReplay("inconsistent fragment controller offset"))
+        ));
+    }
+
+    #[test]
     fn aead_stream_witness_round_trip_builds_valid_trace() {
-        let witness = aead_stream_witness();
+        let mut mast_forest = MastForest::new();
+        // The second stream reads ciphertext from the first. Interleave both kinds of
+        // bitwise operations and split the whole sequence across one-cycle fragments.
+        use Operation::{CryptoStream, Drop, Dup0, Dup1, U32and, U32xor};
+        let basic_block_id = BasicBlockNodeBuilder::new(vec![
+            CryptoStream,
+            Dup0,
+            Dup1,
+            U32and,
+            Drop,
+            CryptoStream,
+            Dup0,
+            Dup1,
+            U32xor,
+            Drop,
+        ])
+        .add_to_forest(&mut mast_forest)
+        .unwrap();
+        mast_forest.make_root(basic_block_id);
+        let program = Program::new(mast_forest.into(), basic_block_id);
+
+        let stack = [
+            1, 2, 3, 4, // K_CTR
+            0, // counter
+            0, // src_ptr
+            8, // dst_ptr
+            2, // remaining
+            0, 0, 0, 0, 0, 0, 0, 0, // tail
+        ]
+        .map(Felt::new_unchecked);
+        let options = crate::ExecutionOptions::default().with_core_trace_fragment_size(1).unwrap();
+        let halted = Processor::new(&program)
+            .with_options(options)
+            .with_stack_inputs(StackInputs::new(&stack).unwrap())
+            .record_witness()
+            .start()
+            .unwrap()
+            .run_to_completion_sync(&mut DefaultHost::default())
+            .unwrap();
+        let estimated = halted.trace_len_upper_bound().unwrap().chiplets();
+        assert_eq!(estimated.bitwise_chiplet_len(), 34);
+        assert_eq!(estimated.memory_chiplet_len(), 16);
+        let witness = halted.finish().unwrap().witness;
+        assert!(
+            witness
+                .vm
+                .trace
+                .core_trace_contexts
+                .iter()
+                .all(|f| f.replay.memory_reads.is_empty())
+        );
         let bytes = witness.to_bytes();
         let claim = witness.claim();
         let restored =
@@ -464,61 +678,9 @@ mod wire_tests {
             .build_trace(&miden_vm_stark::memory::default_budget())
             .expect("restored trace should build");
 
+        assert_eq!(restored_trace.trace_len_summary().chiplets(), estimated);
         assert_eq!(restored_trace.stack_outputs(), claim.stack_outputs());
         miden_vm_stark::debug::check_constraints(&restored_trace);
-    }
-
-    #[rstest]
-    #[case::keystream_not_u32(
-        |entry: &mut AeadStreamReplayEntry, lane: usize| {
-            entry.keystream[lane] = Felt::new_unchecked(1 << 32);
-        },
-        "operation expected u32 values"
-    )]
-    #[case::ciphertext_not_u32(
-        |entry: &mut AeadStreamReplayEntry, lane: usize| {
-            entry.ciphertext[lane] = Felt::new_unchecked(1 << 32);
-        },
-        "operation expected u32 values"
-    )]
-    #[case::ciphertext_mismatch(
-        |entry: &mut AeadStreamReplayEntry, lane: usize| {
-            entry.ciphertext[lane] =
-                Felt::new_unchecked(entry.ciphertext[lane].as_canonical_u64() ^ 1);
-        },
-        "AEAD stream ciphertext does not match plaintext XOR keystream"
-    )]
-    fn build_trace_rejects_inconsistent_aead_stream_replay(
-        #[case] tamper: fn(&mut AeadStreamReplayEntry, usize),
-        #[case] expected_error: &str,
-        #[values(0, 7)] lane: usize,
-    ) {
-        let mut witness = aead_stream_witness();
-        let replay = &mut witness.vm.trace_replay_mut().bitwise_replay;
-        let mut tampered = false;
-        for entry in core::mem::take(replay) {
-            match entry {
-                BitwiseReplayEntry::AeadStream(mut entry) => {
-                    if !tampered {
-                        tamper(&mut entry, lane);
-                        tampered = true;
-                    }
-                    replay.record_aead_stream(*entry);
-                },
-                BitwiseReplayEntry::U32(BitwiseOp::U32And, a, b) => replay.record_u32and(a, b),
-                BitwiseReplayEntry::U32(BitwiseOp::U32Xor, a, b) => replay.record_u32xor(a, b),
-            }
-        }
-        assert!(tampered, "the witness should contain an AEAD stream entry");
-
-        let witness = ExecutionWitness::read_from_bytes(&witness.to_bytes())
-            .expect("the wire reader accepts Felt-valued replay lanes");
-        let (vm_witness, _) = witness.into_parts();
-        let Err(error) = vm_witness.build_trace(&miden_vm_stark::memory::default_budget()) else {
-            panic!("invalid AEAD stream replay must return an error");
-        };
-        assert!(matches!(error, TraceGenerationError::Replay(ProcessorError::Operation(_))));
-        assert!(format!("{error}").contains(expected_error), "unexpected error: {error}");
     }
 
     #[test]

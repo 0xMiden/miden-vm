@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 use core::borrow::BorrowMut;
 
-use miden_ace::instruction::{Op, decode_instruction};
+use miden_ace::instruction::Op;
 use miden_air_definitions::vm::{
     AceCols, QuadFeltExpr,
     trace::{RowIndex, chiplets::ace::ACE_CHIPLET_NUM_COLS},
@@ -9,19 +9,14 @@ use miden_air_definitions::vm::{
 use miden_core::{
     Felt, Word,
     field::{BasedVectorSpace, QuadFelt},
-    serde::{ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable},
 };
 
-use super::MAX_NUM_ACE_WIRES;
+use super::{MAX_NUM_ACE_WIRES, evaluate_gate, input_values, wire_index};
 use crate::{AceError, ContextId};
 
 /// One row of the ACE chiplet trace in `READ` mode: two memory-loaded wires per row, plus the
 /// pointer of the word that was loaded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    all(feature = "arbitrary", test),
-    miden_test_serialization_macros::serialization_test
-)]
 struct ReadNode {
     ptr: Felt,
     id_0: Felt,
@@ -34,10 +29,6 @@ struct ReadNode {
 /// two inputs `(id_1, v_1)` (left) and `(id_2, v_2)` (right), the instruction pointer that
 /// produced it, and the gate's `eval_op` selector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    all(feature = "arbitrary", test),
-    miden_test_serialization_macros::serialization_test
-)]
 struct EvalNode {
     ptr: Felt,
     eval_op: Felt,
@@ -54,10 +45,6 @@ struct EvalNode {
 ///
 /// The set of nodes is used to fill the ACE chiplet trace.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    all(feature = "arbitrary", test),
-    miden_test_serialization_macros::serialization_test
-)]
 pub(crate) struct CircuitEvaluation {
     ctx: ContextId,
     clk: RowIndex,
@@ -87,21 +74,11 @@ impl CircuitEvaluation {
         }
     }
 
-    pub fn num_rows(&self) -> usize {
-        self.read_nodes.len() + self.eval_nodes.len()
-    }
-
-    pub fn clk(&self) -> u32 {
-        self.clk.into()
-    }
-
     /// Reads the word from memory at `ptr`, interpreting it as `[v_00, v_01, v_10, v_11]`, and
     /// adds wires with values `v_0 = QuadFelt(v_00, v_01)` and `v_1 = QuadFelt(v_10, v_11)`.
     pub fn do_read(&mut self, ptr: Felt, word: Word) {
-        let v_0 = QuadFelt::from_basis_coefficients_fn(|i: usize| [word[0], word[1]][i]);
+        let [v_0, v_1] = input_values(word);
         let id_0 = self.wire_bus.insert(v_0);
-
-        let v_1 = QuadFelt::from_basis_coefficients_fn(|i: usize| [word[2], word[3]][i]);
         let id_1 = self.wire_bus.insert(v_1);
 
         self.read_nodes.push(ReadNode { ptr, id_0, v_0, id_1, v_1 });
@@ -110,29 +87,9 @@ impl CircuitEvaluation {
     /// Reads the next instruction at `ptr`, requests the inputs from the wire bus
     /// and inserts a new wire with the result.
     pub fn do_eval(&mut self, ptr: Felt, instruction: Felt) -> Result<(), AceError> {
-        let (id_l, id_r, op) = decode_instruction(instruction)
-            .ok_or(AceError("failed to decode instruction".into()))?;
-
-        let v_l = self
-            .wire_bus
-            .read_value(id_l)
-            .ok_or(AceError("failed to read from the wiring bus".into()))?;
-        let id_1 = Felt::from_u32(id_l);
-
-        let v_r = self
-            .wire_bus
-            .read_value(id_r)
-            .ok_or(AceError("failed to read from the wiring bus".into()))?;
-        let id_2 = Felt::from_u32(id_r);
-
-        let v_0 = match op {
-            Op::Sub => v_l - v_r,
-            Op::Mul => v_l * v_r,
-            Op::Add => v_l + v_r,
-        };
-        let id_0 = self.wire_bus.insert(v_0);
-
-        let eval_op = match op {
+        let gate = evaluate_gate(instruction, |id| self.wire_bus.read_value(id))?;
+        let id_0 = self.wire_bus.insert(gate.output);
+        let eval_op = match gate.op {
             Op::Sub => -Felt::ONE,
             Op::Mul => Felt::ZERO,
             Op::Add => Felt::ONE,
@@ -142,22 +99,22 @@ impl CircuitEvaluation {
             ptr,
             eval_op,
             id_0,
-            v_0,
-            id_1,
-            v_1: v_l,
-            id_2,
-            v_2: v_r,
+            v_0: gate.output,
+            id_1: Felt::from_u32(gate.id_l),
+            v_1: gate.lhs,
+            id_2: Felt::from_u32(gate.id_r),
+            v_2: gate.rhs,
         });
         Ok(())
     }
 
     /// Writes this circuit evaluation's rows into the row-major buffer `out`
-    /// (`ACE_CHIPLET_NUM_COLS` contiguous cells per row), starting at row `offset`. `out`
+    /// (`ACE_CHIPLET_NUM_COLS` contiguous cells per row). `out`
     /// is assumed zero-initialized, so columns that are zero on a row are left untouched.
     ///
     /// # Panics
     /// Panics if no evaluation nodes have been recorded.
-    pub fn fill(&self, offset: usize, out: &mut [Felt]) {
+    pub fn fill(&self, out: &mut [Felt]) {
         assert!(
             !self.eval_nodes.is_empty(),
             "ACE circuit evaluation must contain at least one eval node"
@@ -174,7 +131,7 @@ impl CircuitEvaluation {
 
         // READ rows.
         for (i, node) in self.read_nodes.iter().enumerate() {
-            let cols: &mut AceCols<Felt> = out_rows[offset + i].as_mut_slice().borrow_mut();
+            let cols: &mut AceCols<Felt> = out_rows[i].as_mut_slice().borrow_mut();
             cols.s_start = if i == 0 { Felt::ONE } else { Felt::ZERO };
             cols.s_block = Felt::ZERO;
             cols.ctx = ctx_felt;
@@ -200,8 +157,7 @@ impl CircuitEvaluation {
 
         // EVAL rows.
         for (i, node) in self.eval_nodes.iter().enumerate() {
-            let cols: &mut AceCols<Felt> =
-                out_rows[offset + num_read_rows + i].as_mut_slice().borrow_mut();
+            let cols: &mut AceCols<Felt> = out_rows[num_read_rows + i].as_mut_slice().borrow_mut();
             cols.s_start = Felt::ZERO;
             cols.s_block = Felt::ONE;
             cols.ctx = ctx_felt;
@@ -255,10 +211,6 @@ fn quad_to_expr(v: QuadFelt) -> QuadFeltExpr<Felt> {
 /// the value of the output wire back with multiplicity equal to the fan-out of the respective gate.
 /// Note that the messages include extra data in order to avoid collisions.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    all(feature = "arbitrary", test),
-    miden_test_serialization_macros::serialization_test
-)]
 struct WireBus {
     // Circuit ID as Felt of the next wire to be inserted
     id_next: Felt,
@@ -290,11 +242,7 @@ impl WireBus {
     /// Reads the value of a wire with given `id`, incrementing its multiplicity.
     /// Returns `None` if the sequential witness construction has not resolved the wire yet.
     fn read_value(&mut self, id: u32) -> Option<QuadFelt> {
-        // Ensures subtracting the id from num_wires results in a valid wire index
-        let (v, m) = self
-            .num_wires
-            .checked_sub(id + 1)
-            .and_then(|id| self.wires.get_mut(id as usize))?;
+        let (v, m) = self.wires.get_mut(wire_index(self.num_wires, id)?)?;
         *m += 1;
         Some(*v)
     }
@@ -302,363 +250,5 @@ impl WireBus {
     /// Return true if the expected number of wires have been inserted.
     fn is_finalized(&self) -> bool {
         self.wires.len() == self.num_wires as usize
-    }
-}
-
-// SERIALIZATION
-// ================================================================================================
-
-impl Serializable for ReadNode {
-    fn write_into<W: ByteWriter>(&self, target: &mut W) {
-        self.ptr.write_into(target);
-        self.id_0.write_into(target);
-        self.v_0.write_into(target);
-        self.id_1.write_into(target);
-        self.v_1.write_into(target);
-    }
-}
-
-impl Deserializable for ReadNode {
-    fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
-        Ok(Self {
-            ptr: Felt::read_from(source)?,
-            id_0: Felt::read_from(source)?,
-            v_0: QuadFelt::read_from(source)?,
-            id_1: Felt::read_from(source)?,
-            v_1: QuadFelt::read_from(source)?,
-        })
-    }
-
-    fn min_serialized_size() -> usize {
-        Felt::min_serialized_size() * 3 + QuadFelt::min_serialized_size() * 2
-    }
-}
-
-impl Serializable for EvalNode {
-    fn write_into<W: ByteWriter>(&self, target: &mut W) {
-        self.ptr.write_into(target);
-        self.eval_op.write_into(target);
-        self.id_0.write_into(target);
-        self.v_0.write_into(target);
-        self.id_1.write_into(target);
-        self.v_1.write_into(target);
-        self.id_2.write_into(target);
-        self.v_2.write_into(target);
-    }
-}
-
-impl Deserializable for EvalNode {
-    fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
-        Ok(Self {
-            ptr: Felt::read_from(source)?,
-            eval_op: Felt::read_from(source)?,
-            id_0: Felt::read_from(source)?,
-            v_0: QuadFelt::read_from(source)?,
-            id_1: Felt::read_from(source)?,
-            v_1: QuadFelt::read_from(source)?,
-            id_2: Felt::read_from(source)?,
-            v_2: QuadFelt::read_from(source)?,
-        })
-    }
-
-    fn min_serialized_size() -> usize {
-        Felt::min_serialized_size() * 5 + QuadFelt::min_serialized_size() * 3
-    }
-}
-
-impl Serializable for WireBus {
-    fn write_into<W: ByteWriter>(&self, target: &mut W) {
-        self.id_next.write_into(target);
-        self.wires.write_into(target);
-        self.num_wires.write_into(target);
-    }
-}
-
-impl Deserializable for WireBus {
-    fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
-        let id_next = Felt::read_from(source)?;
-        let wires = Vec::<(QuadFelt, u32)>::read_from(source)?;
-        let wire_count = wires.len();
-        let num_wires = u32::read_from(source)?;
-        if num_wires == 0 {
-            return Err(DeserializationError::InvalidValue(
-                "ACE wire bus must contain at least one wire".into(),
-            ));
-        }
-        if num_wires > MAX_NUM_ACE_WIRES {
-            return Err(DeserializationError::InvalidValue(format!(
-                "ACE declared wire count {num_wires} exceeds maximum {MAX_NUM_ACE_WIRES}"
-            )));
-        }
-        if wire_count != num_wires as usize {
-            return Err(DeserializationError::InvalidValue(format!(
-                "ACE wire count {wire_count} does not match declared wire count {num_wires}"
-            )));
-        }
-        Ok(Self { id_next, wires, num_wires })
-    }
-
-    fn min_serialized_size() -> usize {
-        Felt::min_serialized_size() + Vec::<u8>::min_serialized_size() + u32::min_serialized_size()
-    }
-}
-
-impl Serializable for CircuitEvaluation {
-    fn write_into<W: ByteWriter>(&self, target: &mut W) {
-        self.ctx.write_into(target);
-        self.clk.write_into(target);
-        self.wire_bus.write_into(target);
-        self.read_nodes.write_into(target);
-        self.eval_nodes.write_into(target);
-    }
-}
-
-impl Deserializable for CircuitEvaluation {
-    fn read_from<R: ByteReader>(source: &mut R) -> Result<Self, DeserializationError> {
-        let evaluation = Self {
-            ctx: ContextId::read_from(source)?,
-            clk: RowIndex::read_from(source)?,
-            wire_bus: WireBus::read_from(source)?,
-            read_nodes: Vec::<ReadNode>::read_from(source)?,
-            eval_nodes: Vec::<EvalNode>::read_from(source)?,
-        };
-        evaluation.validate_wire_count()?;
-        Ok(evaluation)
-    }
-
-    fn min_serialized_size() -> usize {
-        ContextId::min_serialized_size()
-            + RowIndex::min_serialized_size()
-            + WireBus::min_serialized_size()
-            + Vec::<ReadNode>::min_serialized_size()
-            + Vec::<EvalNode>::min_serialized_size()
-    }
-}
-
-impl CircuitEvaluation {
-    fn validate_wire_count(&self) -> Result<(), DeserializationError> {
-        if self.eval_nodes.is_empty() {
-            return Err(DeserializationError::InvalidValue(
-                "ACE circuit evaluation must contain at least one eval node".into(),
-            ));
-        }
-        let read_wires = self.read_nodes.len().checked_mul(2).ok_or_else(|| {
-            DeserializationError::InvalidValue("ACE read-node wire count overflow".into())
-        })?;
-        let expected_wires = read_wires.checked_add(self.eval_nodes.len()).ok_or_else(|| {
-            DeserializationError::InvalidValue("ACE total wire count overflow".into())
-        })?;
-
-        if expected_wires == 0 {
-            return Err(DeserializationError::InvalidValue(
-                "ACE circuit evaluation must contain at least one wire".into(),
-            ));
-        }
-        if expected_wires > MAX_NUM_ACE_WIRES as usize {
-            return Err(DeserializationError::InvalidValue(format!(
-                "ACE circuit evaluation wire count {expected_wires} exceeds maximum {MAX_NUM_ACE_WIRES}"
-            )));
-        }
-        if self.wire_bus.num_wires as usize != expected_wires {
-            return Err(DeserializationError::InvalidValue(format!(
-                "ACE wire bus count {} does not match read/eval node wire count {expected_wires}",
-                self.wire_bus.num_wires
-            )));
-        }
-
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod serialization_tests {
-    use alloc::vec;
-
-    use super::*;
-
-    fn sample_read_node(value: QuadFelt) -> ReadNode {
-        ReadNode {
-            ptr: Felt::ZERO,
-            id_0: Felt::ZERO,
-            v_0: value,
-            id_1: Felt::ONE,
-            v_1: value,
-        }
-    }
-
-    fn sample_eval_node(value: QuadFelt) -> EvalNode {
-        EvalNode {
-            ptr: Felt::ZERO,
-            eval_op: Felt::ZERO,
-            id_0: Felt::ZERO,
-            v_0: value,
-            id_1: Felt::ZERO,
-            v_1: value,
-            id_2: Felt::ONE,
-            v_2: value,
-        }
-    }
-
-    #[test]
-    fn circuit_evaluation_read_rejects_mismatched_wire_bus_count() {
-        let value = QuadFelt::new([Felt::ONE, Felt::ZERO]);
-        let evaluation = CircuitEvaluation {
-            ctx: ContextId::from(0),
-            clk: RowIndex::from(0_u32),
-            wire_bus: WireBus {
-                id_next: Felt::ZERO,
-                wires: vec![(value, 0), (value, 0)],
-                num_wires: 2,
-            },
-            read_nodes: vec![sample_read_node(value)],
-            eval_nodes: vec![sample_eval_node(value)],
-        };
-
-        let err = CircuitEvaluation::read_from_bytes(&evaluation.to_bytes()).unwrap_err();
-        let DeserializationError::InvalidValue(message) = err else {
-            panic!("expected invalid ACE wire count error");
-        };
-        assert!(message.contains("does not match read/eval node wire count"));
-    }
-
-    #[test]
-    fn circuit_evaluation_read_rejects_empty_eval_section() {
-        let value = QuadFelt::new([Felt::ONE, Felt::ZERO]);
-        let evaluation = CircuitEvaluation {
-            ctx: ContextId::from(0),
-            clk: RowIndex::from(0_u32),
-            wire_bus: WireBus {
-                id_next: Felt::ZERO,
-                wires: vec![(value, 0), (value, 0)],
-                num_wires: 2,
-            },
-            read_nodes: vec![sample_read_node(value)],
-            eval_nodes: Vec::new(),
-        };
-
-        let err = CircuitEvaluation::read_from_bytes(&evaluation.to_bytes()).unwrap_err();
-        let DeserializationError::InvalidValue(message) = err else {
-            panic!("expected invalid ACE eval section error");
-        };
-        assert!(message.contains("at least one eval node"));
-    }
-}
-
-// ARBITRARY (proptest)
-// ================================================================================================
-
-#[cfg(any(test, feature = "arbitrary"))]
-mod arbitrary {
-    use miden_air_definitions::vm::trace::RowIndex;
-    use miden_core::{Felt, field::QuadFelt};
-    use proptest::prelude::*;
-
-    use super::{CircuitEvaluation, ContextId, EvalNode, ReadNode, WireBus};
-
-    fn quad() -> impl Strategy<Value = QuadFelt> {
-        (any::<Felt>(), any::<Felt>()).prop_map(|(a, b)| QuadFelt::new([a, b]))
-    }
-
-    impl Arbitrary for ReadNode {
-        type Parameters = ();
-        type Strategy = BoxedStrategy<Self>;
-
-        fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-            // All fields are any-valid on the wire (ids and values are unvalidated Felts).
-            (any::<Felt>(), any::<Felt>(), quad(), any::<Felt>(), quad())
-                .prop_map(|(ptr, id_0, v_0, id_1, v_1)| Self { ptr, id_0, v_0, id_1, v_1 })
-                .boxed()
-        }
-    }
-
-    impl Arbitrary for EvalNode {
-        type Parameters = ();
-        type Strategy = BoxedStrategy<Self>;
-
-        fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-            (
-                any::<Felt>(),
-                any::<Felt>(),
-                any::<Felt>(),
-                quad(),
-                any::<Felt>(),
-                quad(),
-                any::<Felt>(),
-                quad(),
-            )
-                .prop_map(|(ptr, eval_op, id_0, v_0, id_1, v_1, id_2, v_2)| Self {
-                    ptr,
-                    eval_op,
-                    id_0,
-                    v_0,
-                    id_1,
-                    v_1,
-                    id_2,
-                    v_2,
-                })
-                .boxed()
-        }
-    }
-
-    impl Arbitrary for WireBus {
-        type Parameters = ();
-        type Strategy = BoxedStrategy<Self>;
-
-        fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-            // The reader enforces num_wires == wires.len() and 1 <= num_wires <=
-            // MAX_NUM_ACE_WIRES; bound the length by construction (well under the maximum) and
-            // let id_next pass through verbatim. Multiplicities are any-valid u32s on the wire.
-            proptest::collection::vec((quad(), any::<u32>()), 1..=8)
-                .prop_map(|wires| {
-                    let num_wires = wires.len() as u32;
-                    Self {
-                        id_next: Felt::from_u32(num_wires - 1),
-                        wires,
-                        num_wires,
-                    }
-                })
-                .boxed()
-        }
-    }
-
-    impl Arbitrary for CircuitEvaluation {
-        type Parameters = ();
-        type Strategy = BoxedStrategy<Self>;
-
-        fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
-            // The reader enforces eval_nodes non-empty and wire_bus.num_wires ==
-            // 2 * read_nodes.len() + eval_nodes.len(); construct with matching counts (bounded
-            // well under MAX_NUM_ACE_WIRES).
-            (any::<ContextId>(), any::<RowIndex>(), 0usize..=4, 1usize..=4)
-                .prop_flat_map(|(ctx, clk, read_count, eval_count)| {
-                    (
-                        Just(ctx),
-                        Just(clk),
-                        Just(read_count),
-                        Just(eval_count),
-                        proptest::collection::vec(any::<ReadNode>(), read_count),
-                        proptest::collection::vec(any::<EvalNode>(), eval_count),
-                    )
-                })
-                .prop_map(|(ctx, clk, read_count, eval_count, read_nodes, eval_nodes)| {
-                    let num_wires = (2 * read_count + eval_count) as u32;
-                    let mut wire_bus = WireBus::new(num_wires);
-                    for node in &read_nodes {
-                        wire_bus.insert(node.v_0);
-                        wire_bus.insert(node.v_1);
-                    }
-                    for node in &eval_nodes {
-                        wire_bus.insert(node.v_0);
-                    }
-                    Self {
-                        ctx,
-                        clk,
-                        wire_bus,
-                        read_nodes,
-                        eval_nodes,
-                    }
-                })
-                .boxed()
-        }
     }
 }

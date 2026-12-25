@@ -22,21 +22,20 @@ impl BlockStack {
     // STATE ACCESSORS AND MUTATORS
     // --------------------------------------------------------------------------------------------
 
-    /// Pushes a new code block onto the block stack and returns the address of the block's parent.
+    /// Pushes a new code block onto the block stack.
     ///
     /// The block is identified by its address. For CALL, SYSCALL and DYNCALL blocks, execution
     /// context info must be provided so that the caller's context can be restored on END.
     ///
     /// When the block is later popped (on END), the flags for the trace row are fully reconstructed
     /// from the continuation stack, and hence do not need to be stored in this data structure.
-    pub fn push(&mut self, addr: Felt, ctx_info: Option<ExecutionContextInfo>) -> Felt {
+    pub fn push(&mut self, addr: Felt, ctx_info: Option<ExecutionContextInfo>) {
         let parent_addr = match self.blocks.last() {
             Some(parent) => parent.addr,
             None => ZERO,
         };
 
         self.blocks.push(BlockInfo { addr, parent_addr, ctx_info });
-        parent_addr
     }
 
     pub fn pop(&mut self) -> BlockInfo {

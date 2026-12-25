@@ -9,9 +9,8 @@ use miden_core::{
 };
 
 use crate::{
-    AceError, ContextId, Continuation, ProcessorError,
-    continuation_stack::ContinuationStack,
-    trace::{chiplets::CircuitEvaluation, utils::split_u32_into_u16},
+    AceError, Continuation, ProcessorError, continuation_stack::ContinuationStack,
+    trace::utils::split_u32_into_u16,
 };
 
 // TRACER TRAIT
@@ -145,155 +144,44 @@ pub(crate) trait Tracer {
     // IN-CYCLE METHODS
     // --------------------------------------------------------------------------------------------
 
-    /// Records the result of a block-preserving Eidos compression.
-    ///
-    /// Called by: `COMPRESS`, `LOG_DEFERRED`.
-    fn record_hasher_compress(
-        &mut self,
-        _input_state: [Felt; STATE_WIDTH],
-        _output_state: [Felt; STATE_WIDTH],
-    ) {
+    /// Records the input and chaining value of COMPRESS or LOG_DEFERRED. Only core trace
+    /// generation needs the returned controller address for the operation helpers.
+    fn record_hasher_compress(&mut self, _input: [Felt; STATE_WIDTH], _cv: Word) -> Felt {
+        ZERO
     }
 
-    /// Records one AEAD-XOF compression request.
-    ///
-    /// Called by: `AEADSTREAM`.
-    fn record_hasher_aead_xof(
-        &mut self,
-        _ctx: ContextId,
-        _clk: RowIndex,
-        _input_state: [Felt; STATE_WIDTH],
-    ) {
-    }
+    /// Records an AEAD stream request, which bypasses the controller.
+    fn record_hasher_aead_xof(&mut self, _clk: RowIndex, _input: [Felt; STATE_WIDTH]) {}
 
-    /// Records the result of a call to `Hasher::build_merkle_root()`.
-    ///
-    /// The `path` is an `Option` to support environments where the `Hasher` is not present, such as
-    /// in the context of parallel trace generation.
-    ///
-    /// Called by: `MPVERIFY`.
-    fn record_hasher_build_merkle_root(
+    /// Returns the controller address of MPVERIFY or MRUPDATE. Live execution supplies the
+    /// path. Core replay supplies the request from the stack, including the new value and
+    /// new root for MRUPDATE.
+    fn record_merkle_path(
         &mut self,
-        _node: Word,
-        _path: Option<&MerklePath>,
+        _path: Option<MerklePath>,
         _depth: Felt,
         _index: Felt,
-        _output_root: Word,
-    ) {
+        _value: Word,
+        _root: Word,
+        _update: Option<(Word, Word)>,
+    ) -> Felt {
+        ZERO
     }
 
-    /// Records the result of a call to `Hasher::update_merkle_root()`.
-    ///
-    /// The `path` is an `Option` to support environments where the `Hasher` is not present, such as
-    /// in the context of parallel trace generation.
-    ///
-    /// Called by: `MRUPDATE`.
-    fn record_hasher_update_merkle_root(
-        &mut self,
-        _old_value: Word,
-        _new_value: Word,
-        _path: Option<&MerklePath>,
-        _depth: Felt,
-        _index: Felt,
-        _old_root: Word,
-        _new_root: Word,
-    ) {
-    }
+    /// Records the value returned by MLOAD.
+    fn record_memory_read_element(&mut self, _element: Felt) {}
 
-    /// Records the element read from memory at the given address.
-    ///
-    /// Called by: `MLOAD`.
-    fn record_memory_read_element(
-        &mut self,
-        _element: Felt,
-        _addr: Felt,
-        _ctx: ContextId,
-        _clk: RowIndex,
-    ) {
-    }
+    /// Records a word read by MLOADW, MSTREAM, HORNER_EVAL_BASE, HORNER_EVAL_EXT, DYN or DYNCALL.
+    fn record_memory_read_word(&mut self, _word: Word) {}
 
-    /// Records the word read from memory at the given address.
-    ///
-    /// Called by: `MLOADW`, `HORNER_EVAL_BASE`, `HORNER_EVAL_EXT`, `DYN`.
-    fn record_memory_read_word(
-        &mut self,
-        _word: Word,
-        _addr: Felt,
-        _ctx: ContextId,
-        _clk: RowIndex,
-    ) {
-    }
-
-    /// Records the element written to memory at the given address.
-    ///
-    /// Called by: `MSTORE`, `CALL` (non-syscall, for FMP initialization).
-    fn record_memory_write_element(
-        &mut self,
-        _element: Felt,
-        _addr: Felt,
-        _ctx: ContextId,
-        _clk: RowIndex,
-    ) {
-    }
-
-    /// Records the word written to memory at the given address.
-    ///
-    /// Called by: `MSTOREW`.
-    fn record_memory_write_word(
-        &mut self,
-        _word: Word,
-        _addr: Felt,
-        _ctx: ContextId,
-        _clk: RowIndex,
-    ) {
-    }
-
-    /// Records two consecutive word reads (a "dword" read) starting at the given address.
-    ///
-    /// Called by: `MSTREAM`.
-    fn record_memory_read_dword(
-        &mut self,
-        _words: [Word; 2],
-        _addr: Felt,
-        _ctx: ContextId,
-        _clk: RowIndex,
-    ) {
-    }
-
-    /// Records a `DYNCALL`'s memory operations: reading the callee hash from memory and writing
-    /// the initial FMP value to the new context's memory.
-    ///
-    /// Called by: `DYNCALL`.
-    fn record_dyncall_memory(
-        &mut self,
-        _callee_hash: Word,
-        _read_addr: Felt,
-        _read_ctx: ContextId,
-        _fmp_ctx: ContextId,
-        _clk: RowIndex,
-    ) {
-    }
-
-    /// Records an `AEADSTREAM` operation.
-    ///
-    /// Called by: `AEADSTREAM`.
-    fn record_aead_stream(
-        &mut self,
-        _plaintext: [Word; 2],
-        _src_addr: Felt,
-        _keystream: [Felt; 16],
-        _ciphertext: [Felt; 16],
-        _dst_addr: Felt,
-        _ctx: ContextId,
-        _clk: RowIndex,
-    ) {
-    }
+    /// Counts one write from MSTORE, MSTOREW, CALL or DYNCALL for trace sizing.
+    fn record_memory_write(&mut self) {}
 
     /// Records a `PIPE` operation: popping a dword from the advice stack and writing it to two
     /// consecutive memory words.
     ///
     /// Called by: `PIPE`.
-    fn record_pipe(&mut self, _words: [Word; 2], _addr: Felt, _ctx: ContextId, _clk: RowIndex) {}
+    fn record_pipe(&mut self, _words: [Word; 2]) {}
 
     /// Records the value returned by a [crate::host::advice::AdviceProvider::pop_stack] operation.
     ///
@@ -309,12 +197,12 @@ pub(crate) trait Tracer {
     /// Records the operands of a u32and operation.
     ///
     /// Called by: `U32AND`.
-    fn record_u32and(&mut self, _a: Felt, _b: Felt) {}
+    fn record_u32and(&mut self, _a: u32, _b: u32) {}
 
     /// Records the operands of a u32xor operation.
     ///
     /// Called by: `U32XOR`.
-    fn record_u32xor(&mut self, _a: Felt, _b: Felt) {}
+    fn record_u32xor(&mut self, _a: u32, _b: u32) {}
 
     /// Records the high and low 32-bit limbs of the result of a u32 operation. This is expected to
     /// result in four 16-bit range-check requests.
@@ -343,15 +231,8 @@ pub(crate) trait Tracer {
     /// Called by: `SYSCALL`.
     fn record_kernel_proc_access(&mut self, _proc_hash: Word) {}
 
-    /// Records the evaluation of a circuit.
-    ///
-    /// Returns an error if recording the evaluation would exceed the tracer's resource limits.
-    ///
-    /// Called by: `EVAL_CIRCUIT`.
-    fn record_circuit_evaluation(
-        &mut self,
-        _circuit_evaluation: CircuitEvaluation,
-    ) -> Result<(), AceError> {
+    /// Charges the ACE row budget before live evaluation or collecting an invocation for replay.
+    fn record_circuit(&mut self, _num_rows: usize) -> Result<(), AceError> {
         Ok(())
     }
 }

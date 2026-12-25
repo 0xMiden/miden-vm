@@ -15,12 +15,12 @@ use miden_air_definitions::vm::trace::{
 use miden_core::{Felt, ONE, ZERO, field::PrimeCharacteristicRing};
 
 use crate::{
-    operation::OperationError,
+    AceError,
     trace::{ChipletTraceFragment, range::RangeChecker},
 };
 
 mod aead_stream;
-pub(crate) use aead_stream::{AEAD_STREAM_CYCLE_LEN, AeadStream};
+pub(crate) use aead_stream::{AEAD_STREAM_CYCLE_LEN, AeadStream, AeadStreamInvocation};
 
 mod and8_trace;
 pub(crate) use and8_trace::build_and8_lookup_trace;
@@ -35,7 +35,7 @@ const _: () = assert!(AEAD_PREFIX.len() + aead_stream::TRACE_WIDTH == CHIPLETS_W
 const _: () = assert!(CONTROLLER_TRACE_ALIGNMENT.is_multiple_of(AEAD_STREAM_CYCLE_LEN));
 
 mod hasher;
-pub(crate) use hasher::Hasher;
+pub(crate) use hasher::{Hasher, ReplayedCompression};
 pub use hasher::{
     build_external_eidos_compression_traces, build_ordered_external_eidos_compression_traces,
 };
@@ -44,8 +44,8 @@ mod memory;
 pub(crate) use memory::Memory;
 
 mod ace;
-pub(crate) use ace::{Ace, CircuitEvaluation, MAX_NUM_ACE_WIRES, PTR_OFFSET_ELEM, PTR_OFFSET_WORD};
-pub use ace::{MAX_EVAL_CIRCUIT_INVOCATIONS, MAX_EVAL_CIRCUIT_WIRES};
+pub(crate) use ace::{Ace, AceRowBudget, CircuitInvocation};
+pub use ace::{MAX_ACE_ROWS, MAX_EVAL_CIRCUIT_WIRES};
 
 mod kernel_rom;
 pub(crate) use kernel_rom::KernelRom;
@@ -170,7 +170,7 @@ impl Chiplets {
         self,
         trace_len: usize,
         eidos_compression_trace_len: usize,
-    ) -> (ChipletsTrace, EidosCompressionTrace, Vec<u64>) {
+    ) -> Result<(ChipletsTrace, EidosCompressionTrace, Vec<u64>), AceError> {
         assert!(self.trace_len() <= trace_len, "target trace length too small");
         assert!(
             self.eidos_compression_trace_len() <= eidos_compression_trace_len,
@@ -180,13 +180,13 @@ impl Chiplets {
         let mut trace = Felt::zero_vec(CHIPLETS_WIDTH * trace_len);
         let mut eidos_compression_trace =
             Felt::zero_vec(NUM_EIDOS_COMPRESSION_COLS * eidos_compression_trace_len);
-        let and8_counts = self.fill_trace(&mut trace, trace_len, &mut eidos_compression_trace);
+        let and8_counts = self.fill_trace(&mut trace, trace_len, &mut eidos_compression_trace)?;
 
-        (
+        Ok((
             ChipletsTrace { trace },
             EidosCompressionTrace { trace: eidos_compression_trace },
             and8_counts,
-        )
+        ))
     }
 
     // HELPER METHODS
@@ -198,7 +198,7 @@ impl Chiplets {
         trace: &mut [Felt],
         trace_len: usize,
         eidos_compression_trace: &mut [Felt],
-    ) -> Vec<u64> {
+    ) -> Result<Vec<u64>, AceError> {
         const W: usize = CHIPLETS_WIDTH;
         debug_assert_eq!(trace.len(), W * trace_len);
 
@@ -272,15 +272,13 @@ impl Chiplets {
                 memory.fill_trace(&mut memory_fragment);
             });
             s.spawn(move |_| {
-                ace.fill_trace(&mut ace_fragment);
-            });
-            s.spawn(move |_| {
                 kernel_rom.fill_trace(&mut kernel_rom_fragment);
             });
             s.spawn(move |_| {
                 fill_padding_rows(padding_band);
             });
-        });
+            ace.fill_trace(&mut ace_fragment)
+        })?;
 
         #[cfg(not(feature = "std"))]
         let (mut and8_counts, bitwise_region_and8_counts) = {
@@ -289,7 +287,7 @@ impl Chiplets {
             aead_stream.fill_trace(&mut aead_stream_fragment, &mut counts);
             bitwise.fill_trace(&mut bitwise_fragment, &mut counts);
             memory.fill_trace(&mut memory_fragment);
-            ace.fill_trace(&mut ace_fragment);
+            ace.fill_trace(&mut ace_fragment)?;
             kernel_rom.fill_trace(&mut kernel_rom_fragment);
             fill_padding_rows(padding_band);
             (and8_counts, counts)
@@ -299,13 +297,8 @@ impl Chiplets {
             *count += bitwise_count;
         }
 
-        and8_counts
+        Ok(and8_counts)
     }
-}
-
-fn assert_u32(value: Felt) -> Result<u32, OperationError> {
-    u32::try_from(value.as_canonical_u64())
-        .map_err(|_| OperationError::NotU32Values { values: vec![value] })
 }
 
 fn count_and8(counts: &mut [u64], a: u8, b: u8) {

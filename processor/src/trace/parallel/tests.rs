@@ -874,6 +874,41 @@ fn external_program() -> Program {
     Program::new(Arc::new(program), root_join_node)
 }
 
+#[test]
+fn ace_row_budget_is_shared_across_replay_fragments() {
+    use crate::{AceError, ProcessorError, trace::chiplets::MAX_ACE_ROWS};
+
+    // The same small circuit can be evaluated more than 32 times, even across fragments.
+    let gate = 5 + (5_u64 << 30);
+    let source = format!(
+        "begin push.{gate}.{gate}.{gate}.{gate}.4 mem_storew_be dropw
+         repeat.64 eval_circuit end end"
+    );
+    let program = miden_assembly::Assembler::default()
+        .assemble_program("ace", source)
+        .unwrap()
+        .unwrap_program();
+    let inputs = [ZERO, Felt::from_u32(2), Felt::from_u32(4)];
+    let record = || record_vm_witness(&program, &inputs, 1, &mut DefaultHost::default());
+    let trace = record().build_trace(&miden_vm_stark::memory::default_budget()).unwrap();
+    assert_eq!(trace.trace_len_summary().chiplets().ace_chiplet_len(), 64 * 5);
+
+    // Enlarge the input count in the snapshots. Each fragment fits on its own, but
+    // 64 circuits at 16,385 rows each must fail before the memory chiplet runs.
+    let mut witness = record();
+    for fragment in &mut witness.trace_replay_mut().core_trace_contexts {
+        let stack = &mut fragment.state.stack;
+        if stack.get(0) == inputs[0] && stack.get(1) == inputs[1] && stack.get(2) == inputs[2] {
+            stack.stack_top[MIN_STACK_DEPTH - 2] = Felt::from_u32(32_762);
+        }
+    }
+    let error = witness.build_trace(&miden_vm_stark::memory::default_budget()).unwrap_err();
+    assert!(
+        matches!(error, TraceGenerationError::Replay(ProcessorError::Ace(AceError(message)))
+        if message == format!("ACE trace cannot exceed {MAX_ACE_ROWS} rows"))
+    );
+}
+
 /// Verifies that `build_trace` returns `Err` (instead of panicking) when a
 /// `CoreTraceFragmentContext` has an empty memory-reads replay for a program that actually reads
 /// memory (the DYN program reads the callee hash from memory).
@@ -894,10 +929,7 @@ fn test_build_trace_returns_err_on_empty_memory_reads_replay() {
     }
 
     let result = vm_witness.build_trace(&miden_vm_stark::memory::default_budget());
-    assert!(
-        result.is_err(),
-        "build_trace should return Err when hasher replay has bad node ID"
-    );
+    assert!(result.is_err(), "build_trace should return Err when the DYN read is missing");
 }
 
 #[test]
@@ -917,6 +949,23 @@ fn missing_execution_context_is_invalid_replay() {
     ));
 }
 
+#[test]
+fn overflow_replay_only_records_pops_from_prior_fragments() {
+    let program = basic_block_program_small();
+    for (size, expected) in [(1, 1), (16, 0)] {
+        let mut witness =
+            record_vm_witness(&program, DEFAULT_STACK, size, &mut DefaultHost::default());
+        let recorded = witness
+            .trace_replay_mut()
+            .core_trace_contexts
+            .iter()
+            .filter(|fragment| fragment.replay.stack_overflow.peek_replay_pop_overflow().is_some())
+            .count();
+        assert_eq!(recorded, expected);
+        witness.build_trace(&miden_vm_stark::memory::default_budget()).unwrap();
+    }
+}
+
 #[rstest]
 #[case::start_hook(true)]
 #[case::finalize_hook(false)]
@@ -930,13 +979,7 @@ fn replay_tracer_hook_failure_stops_at_original_error(#[case] failing_start: boo
             "stack depth is above minimum, but no corresponding overflow pop in the replay",
         )
     } else {
-        (
-            basic_block_program_small(),
-            DEFAULT_STACK,
-            4,
-            0,
-            "no block address operations recorded",
-        )
+        (basic_block_program_small(), DEFAULT_STACK, 5, 1, "missing ancestor address")
     };
     let mut witness =
         record_vm_witness(&program, stack_inputs, fragment_size, &mut DefaultHost::default());
@@ -948,13 +991,13 @@ fn replay_tracer_hook_failure_stops_at_original_error(#[case] failing_start: boo
         fragment.replay.stack_overflow = Default::default();
         fragment.replay.memory_reads = Default::default();
     } else {
-        // The first JOIN's finalizer needs its recorded block address. If replay continues,
-        // the PUSH in the following basic block exceeds the replay stack limit below.
-        fragment.replay.block_address = Default::default();
+        // The fragment starts at the first basic block's END, which exposes an ancestor.
+        fragment.replay.block_stack = Default::default();
     }
     let mut rows = Felt::zero_vec(fragment_size * CORE_STORAGE_WIDTH);
     let writer =
         RowMajorTraceWriter::with_stride(&mut rows, CORE_STORAGE_WIDTH, CORE_STORAGE_WIDTH);
+    let ace_budget = AceRowBudget::default();
     let (mut processor, mut tracer, mut continuation_stack, mut current_forest) =
         split_trace_fragment_context(
             fragment,
@@ -962,6 +1005,7 @@ fn replay_tracer_hook_failure_stops_at_original_error(#[case] failing_start: boo
             fragment_size,
             &replay.mast_forest_store,
             MIN_STACK_DEPTH,
+            &ace_budget,
         )
         .unwrap();
     let initial_clock = processor.system.clk;
@@ -983,36 +1027,6 @@ fn replay_tracer_hook_failure_stops_at_original_error(#[case] failing_start: boo
     if failing_start {
         assert_eq!(processor.stack.stack_top, initial_stack);
     }
-}
-
-/// Verifies that `build_trace` returns `Err` (instead of panicking) when the hasher chiplet replay
-/// contains a `HashBasicBlock` entry whose `MastNodeId` does not exist in the associated
-/// `MastForest`.
-#[test]
-fn test_build_trace_returns_err_on_bad_node_id_in_hasher_replay() {
-    const MAX_FRAGMENT_SIZE: usize = 1 << 20;
-
-    let program = basic_block_program_small();
-
-    let mut vm_witness =
-        record_vm_witness(&program, DEFAULT_STACK, MAX_FRAGMENT_SIZE, &mut DefaultHost::default());
-
-    // Inject a HashBasicBlock entry that references the executed program's forest (id 0 in the
-    // store, which the tracer always populates with the entrypoint's forest) with a node ID that
-    // is well past any node actually in the sparse forest.
-    let bogus_node_id = MastNodeId::new_unchecked(u32::MAX);
-    let forest_id = MastForestId::from(0u32);
-    vm_witness.trace_replay_mut().hasher_for_chiplet.record_hash_basic_block(
-        forest_id,
-        bogus_node_id,
-        [ZERO; 4].into(),
-    );
-
-    let result = vm_witness.build_trace(&miden_vm_stark::memory::default_budget());
-    assert!(
-        result.is_err(),
-        "build_trace should return Err when hasher replay has bad node ID"
-    );
 }
 
 /// Where to tamper with a [`miden_core::mast::MastForestId`] in a [`VmWitness`].
@@ -1098,29 +1112,34 @@ fn test_build_trace_returns_err_on_invalid_mast_forest_id(
 
 #[test]
 fn chiplet_preflight_caps_combined_trace_len() {
-    let mut bitwise = BitwiseReplay::default();
-    bitwise.record_u32xor(ZERO, ZERO);
-
-    let mut memory_writes = MemoryWritesReplay::default();
-    memory_writes.record_write_element(ZERO, ZERO, ContextId::root(), RowIndex::from(0));
-
-    let kernel = KernelDescriptor::default();
-    let ace = AceReplay::default();
-    let combined_len = bitwise.trace_len().expect("single bitwise operation length fits") + 2;
+    let bitwise_rows = 1;
+    let aead_count = 1;
+    let memory_rows = 1;
+    let ace_rows = 0;
+    let kernel_rows = 1;
+    let combined_len = bitwise_rows + memory_rows + kernel_rows + 16 + 8 + 1;
 
     assert!(matches!(
         non_hasher_trace_len(
-            &kernel,
-            &[],
-            &memory_writes,
-            &bitwise,
-            &ace,
+            kernel_rows,
+            memory_rows,
+            ace_rows,
+            bitwise_rows,
+            aead_count,
             combined_len - 1,
         ),
         Err(TraceGenerationError::TraceLenExceeded(limit)) if limit == combined_len - 1
     ));
     assert_eq!(
-        non_hasher_trace_len(&kernel, &[], &memory_writes, &bitwise, &ace, combined_len).unwrap(),
+        non_hasher_trace_len(
+            kernel_rows,
+            memory_rows,
+            ace_rows,
+            bitwise_rows,
+            aead_count,
+            combined_len
+        )
+        .unwrap(),
         combined_len
     );
 }
@@ -1266,26 +1285,18 @@ fn test_build_trace_returns_err_on_fragment_size_overflow() {
 /// a cheap core/chiplets trace does not bound the Eidos compression AIR height.
 #[test]
 fn test_build_trace_returns_err_when_eidos_compression_trace_exceeds_budget() {
-    // Use the DYN program because it exercises both hasher and memory chiplets.
-    let program = dyn_program();
-    let stack_inputs = dyn_target_proc_hash();
-
-    // Inject enough unique compression requests that the padded Eidos compression trace is strictly
-    // taller than the fixed And8 table as well as the core and chiplets traces. Unique states
-    // prevent replay deduplication from weakening the test.
-    fn inject_extra_compressions(vm_witness: &mut VmWitness) {
-        let num_compressions = AND8_LOOKUP_TRACE_HEIGHT / EIDOS_COMPRESSION_CYCLE_LEN + 1;
-        for i in 0..num_compressions {
-            let mut state = [ZERO; 12];
-            state[0] = Felt::from_u32(i as u32);
-            vm_witness.trace_replay_mut().hasher_for_chiplet.record_compress_input(state);
-        }
-    }
-
-    // Measure the actual padded per-AIR heights under the default (generous) budget.
-    let mut measuring_witness =
-        record_vm_witness(&program, stack_inputs, MIN_TRACE_LEN, &mut DefaultHost::default());
-    inject_extra_compressions(&mut measuring_witness);
+    // Each COMPRESS feeds its chaining value into the next request, so deduplication
+    // cannot collapse the compression AIR below the fixed And8 table.
+    let num_compressions = AND8_LOOKUP_TRACE_HEIGHT / EIDOS_COMPRESSION_CYCLE_LEN + 1;
+    let mut forest = MastForest::new();
+    let root = BasicBlockNodeBuilder::new(vec![Operation::Compress; num_compressions])
+        .add_to_forest(&mut forest)
+        .unwrap();
+    forest.make_root(root);
+    let program = Program::new(Arc::new(forest), root);
+    let build_witness =
+        || record_vm_witness(&program, DEFAULT_STACK, MIN_TRACE_LEN, &mut DefaultHost::default());
+    let measuring_witness = build_witness();
     let measured = measuring_witness
         .build_trace(&miden_vm_stark::memory::default_budget())
         .expect("default budget must succeed");
@@ -1302,9 +1313,7 @@ fn test_build_trace_returns_err_when_eidos_compression_trace_exceeds_budget() {
         .prover_peak_bytes(&heights)
         .expect("modelled peak fits in u64");
 
-    let mut vm_witness =
-        record_vm_witness(&program, stack_inputs, MIN_TRACE_LEN, &mut DefaultHost::default());
-    inject_extra_compressions(&mut vm_witness);
+    let vm_witness = build_witness();
     let result = vm_witness.build_trace(&miden_vm_stark::memory::canonical_budget(exact_peak - 1));
 
     assert!(
@@ -1349,44 +1358,60 @@ fn test_build_trace_returns_err_on_inconsistent_continuation(
     );
 }
 
-fn replayed_merkle_path_op(update: bool, depth: usize, index: u64) -> HasherOp {
-    let path = MerklePath::new(alloc::vec![Word::default(); depth]);
-    let index = Felt::new_unchecked(index);
-    if update {
-        HasherOp::UpdateMerkleRoot((Word::default(), Word::default(), path, index))
-    } else {
-        HasherOp::BuildMerkleRoot((Word::default(), path, index))
+#[rstest]
+#[case::empty(0, 0, 0, "replayed Merkle path is empty")]
+#[case::index_exceeds_depth(3, 3, 8, "replayed Merkle path index exceeds the path depth")]
+#[case::wrong_depth(2, 3, 0, "Merkle path depth mismatch")]
+fn rejects_invalid_merkle_path(
+    #[case] len: usize,
+    #[case] depth: u32,
+    #[case] index: u32,
+    #[case] expected: &str,
+) {
+    let path = MerklePath::new(alloc::vec![Word::default(); len]);
+    for update in [None, Some((Word::default(), Word::default()))] {
+        let op = ReplayedHash::Merkle {
+            depth: Felt::from_u32(depth),
+            index: Felt::from_u32(index),
+            value: Word::default(),
+            root: Word::default(),
+            update,
+        };
+        assert!(matches!(
+            build_hasher_chiplet([path.clone()], [op], usize::MAX, usize::MAX),
+            Err(TraceGenerationError::InvalidReplay(reason)) if reason == expected
+        ));
     }
 }
 
-/// Merkle path requests in the hasher replay come from a deserialized witness, so an empty path
-/// or an index that does not fit in the path's depth must make the hasher chiplet builder return
-/// an error instead of panicking.
-#[rstest]
-#[case::build_root_empty_path(false, 0, 0)]
-#[case::build_root_index_exceeds_depth(false, 3, 8)]
-#[case::update_root_empty_path(true, 0, 0)]
-#[case::update_root_index_exceeds_depth(true, 3, 8)]
-fn test_build_hasher_chiplet_rejects_invalid_replayed_merkle_path(
-    #[case] update: bool,
-    #[case] depth: usize,
-    #[case] index: u64,
-) {
-    let op = replayed_merkle_path_op(update, depth, index);
-    let err = build_hasher_chiplet([op], &[], usize::MAX, usize::MAX).err();
-    assert!(
-        matches!(err, Some(TraceGenerationError::InvalidReplay(_))),
-        "expected TraceGenerationError::InvalidReplay, got: {err:?}"
-    );
-}
-
-/// The largest index that fits in the path's depth is still accepted.
-#[rstest]
-#[case::build_root(false)]
-#[case::update_root(true)]
-fn test_build_hasher_chiplet_accepts_replayed_merkle_path_at_max_index(#[case] update: bool) {
-    let op = replayed_merkle_path_op(update, 3, 7);
-    assert!(build_hasher_chiplet([op], &[], usize::MAX, usize::MAX).is_ok());
+#[test]
+fn checks_merkle_roots_at_max_index() {
+    let path = MerklePath::new(alloc::vec![Word::default(); 3]);
+    let value = Word::default();
+    let new_value = Word::from([ONE; 4]);
+    let root = path.compute_root(7, value).unwrap();
+    let new_root = path.compute_root(7, new_value).unwrap();
+    let build = |root, update| {
+        let op = ReplayedHash::Merkle {
+            depth: Felt::from_u32(3),
+            index: Felt::from_u32(7),
+            value,
+            root,
+            update,
+        };
+        build_hasher_chiplet([path.clone()], [op], usize::MAX, usize::MAX)
+    };
+    for update in [None, Some((new_value, new_root))] {
+        assert!(build(root, update).is_ok());
+        assert!(matches!(
+            build(new_root, update),
+            Err(TraceGenerationError::InvalidReplay("Merkle root mismatch"))
+        ));
+    }
+    assert!(matches!(
+        build(root, Some((new_value, root))),
+        Err(TraceGenerationError::InvalidReplay("Merkle root mismatch"))
+    ));
 }
 
 /// Verifies that `build_trace` returns `TraceGenerationError::InvalidReplay` when

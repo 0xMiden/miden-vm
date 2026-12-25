@@ -1,22 +1,85 @@
 use alloc::vec::Vec;
 use core::{borrow::BorrowMut, mem::size_of};
 
-use miden_air_definitions::vm::AeadStreamCols;
-use miden_core::{Felt, ZERO, chiplets::eidos_compression, field::Field};
+use miden_air_definitions::vm::{AeadStreamCols, trace::RowIndex};
+use miden_core::{Felt, WORD_SIZE, Word, ZERO, chiplets::eidos_compression, field::Field};
 
-use super::{assert_u32, count_and8};
-use crate::{
-    operation::OperationError,
-    trace::{ChipletTraceFragment, trace_state::AeadStreamReplayEntry},
-};
+use super::count_and8;
+use crate::{ContextId, MemoryError, trace::ChipletTraceFragment};
 
 pub(super) const TRACE_WIDTH: usize = size_of::<AeadStreamCols<u8>>();
 pub(crate) const AEAD_STREAM_CYCLE_LEN: usize = 8;
 
+/// Core replay produces the keystream once. Memory replay supplies the two source words
+/// at this clock, including any ciphertext written by earlier stream operations.
+#[derive(Debug)]
+pub(crate) struct AeadStreamInvocation {
+    pub ctx: ContextId,
+    pub clk: RowIndex,
+    pub src_addr: Felt,
+    pub dst_addr: Felt,
+    pub keystream: [u32; 16],
+}
+
+impl AeadStreamInvocation {
+    /// Live execution and memory replay share the lane order and ciphertext computation.
+    pub(crate) fn encrypt(
+        &self,
+        mut read: impl FnMut(Felt) -> Result<Word, MemoryError>,
+    ) -> Result<[AeadStreamEntry; 2], MemoryError> {
+        let sources = [self.src_addr, self.src_addr + Felt::from_u32(WORD_SIZE as u32)];
+        let words = [read(sources[0])?, read(sources[1])?];
+        Ok(core::array::from_fn(|i| {
+            let lane_base = Felt::from_u32((8 * i) as u32);
+            let keystream = core::array::from_fn(|j| self.keystream[8 * i + j]);
+            let plaintext: [Felt; 4] = words[i].into();
+            let mut ciphertext = [ZERO; 8];
+            for (j, value) in plaintext.iter().enumerate() {
+                let (lo, hi) = eidos_compression::unpack(*value);
+                ciphertext[2 * j] = Felt::from_u32(lo ^ keystream[2 * j]);
+                ciphertext[2 * j + 1] = Felt::from_u32(hi ^ keystream[2 * j + 1]);
+            }
+            AeadStreamEntry {
+                ctx: Felt::from_u32(self.ctx.into()),
+                clk: self.clk.into(),
+                src_ptr: sources[i],
+                dst_ptr: self.dst_addr + lane_base,
+                lane_base,
+                plaintext,
+                keystream,
+                ciphertext,
+            }
+        }))
+    }
+}
+
+/// Eight lanes computed by a single half of a stream operation.
+#[derive(Debug)]
+pub(crate) struct AeadStreamEntry {
+    pub(super) ctx: Felt,
+    pub(super) clk: Felt,
+    pub(super) src_ptr: Felt,
+    pub(super) dst_ptr: Felt,
+    pub(super) lane_base: Felt,
+    pub(super) plaintext: [Felt; 4],
+    pub(super) keystream: [u32; 8],
+    pub(super) ciphertext: [Felt; 8],
+}
+
+impl AeadStreamEntry {
+    pub(crate) fn writes(&self) -> [(Felt, Word); 2] {
+        let [a, b, c, d, e, f, g, h] = self.ciphertext;
+        [
+            (self.dst_ptr, [a, b, c, d].into()),
+            (self.dst_ptr + Felt::from_u32(WORD_SIZE as u32), [e, f, g, h].into()),
+        ]
+    }
+}
+
 /// Records AEAD stream entries and writes their eight-row payloads.
 #[derive(Debug, Default)]
 pub(crate) struct AeadStream {
-    entries: Vec<AeadStreamReplayEntry>,
+    entries: Vec<AeadStreamEntry>,
 }
 
 impl AeadStream {
@@ -24,21 +87,26 @@ impl AeadStream {
         self.entries.len() * AEAD_STREAM_CYCLE_LEN
     }
 
-    /// Checks that the keystream and ciphertext lanes are u32 values and that each ciphertext
-    /// lane is the plaintext lane XOR its keystream lane.
-    pub(crate) fn record(&mut self, entry: AeadStreamReplayEntry) -> Result<(), OperationError> {
-        let limbs = entry.plaintext.map(eidos_compression::unpack);
-        for (idx, (&ks, &c)) in entry.keystream.iter().zip(&entry.ciphertext).enumerate() {
-            let (lo, hi) = limbs[idx / 2];
-            let plaintext_limb = if idx % 2 == 0 { lo } else { hi };
-            if plaintext_limb ^ assert_u32(ks)? != assert_u32(c)? {
-                return Err(OperationError::Internal(
-                    "AEAD stream ciphertext does not match plaintext XOR keystream",
-                ));
-            }
-        }
-
+    pub(super) fn record(&mut self, entry: AeadStreamEntry) {
         self.entries.push(entry);
+    }
+
+    pub(crate) fn apply(
+        &mut self,
+        op: AeadStreamInvocation,
+        memory: &mut super::Memory,
+    ) -> Result<(), MemoryError> {
+        let entries = op.encrypt(|addr| {
+            // Both four-row halves of the chiplet issue a read for the same source word.
+            memory.read_word(op.ctx, addr, op.clk)?;
+            memory.read_word(op.ctx, addr, op.clk)
+        })?;
+        for entry in entries {
+            for (addr, word) in entry.writes() {
+                memory.write_word(op.ctx, addr, op.clk, word)?;
+            }
+            self.record(entry);
+        }
         Ok(())
     }
 
@@ -56,18 +124,17 @@ impl AeadStream {
 
 fn fill_aead_stream_chunk(
     chunk: &mut [Felt; TRACE_WIDTH * AEAD_STREAM_CYCLE_LEN],
-    op: &AeadStreamReplayEntry,
+    op: &AeadStreamEntry,
     and8_counts: &mut [u64],
 ) {
     let limbs = op.plaintext.map(eidos_compression::unpack);
     let witnesses: [[Felt; 12]; 8] = core::array::from_fn(|idx| {
         let (lo, hi) = limbs[idx / 2];
         let plaintext_limb = if idx % 2 == 0 { lo } else { hi };
-        let ks = felt_to_u32(op.keystream[idx]);
-        let ciphertext = felt_to_u32(op.ciphertext[idx]);
+        let ks = op.keystream[idx];
         debug_assert_eq!(
-            plaintext_limb ^ ks,
-            ciphertext,
+            Felt::from_u32(plaintext_limb ^ ks),
+            op.ciphertext[idx],
             "AEAD stream ciphertext mismatch at limb {idx}",
         );
         limb_xor_witness(plaintext_limb, ks, and8_counts)
@@ -95,7 +162,7 @@ fn fill_aead_stream_chunk(
 
 fn fill_stream_word_pair(
     chunk: &mut [Felt],
-    op: &AeadStreamReplayEntry,
+    op: &AeadStreamEntry,
     plaintext_offset: usize,
     lane_offset: usize,
     limbs: [(u32, u32); 2],
@@ -191,10 +258,6 @@ fn canonical_hi_quotient((lo, hi): (u32, u32)) -> Felt {
     Felt::from_u32(lo) * gap.try_inverse().unwrap_or(ZERO)
 }
 
-fn felt_to_u32(value: Felt) -> u32 {
-    u32::try_from(value.as_canonical_u64()).expect("AEAD stream value is not u32")
-}
-
 #[cfg(test)]
 mod tests {
     use alloc::vec;
@@ -210,10 +273,9 @@ mod tests {
         let plaintext = core::array::from_fn(|idx| {
             eidos_compression::pack(plaintext_limbs[2 * idx], plaintext_limbs[2 * idx + 1])
         });
-        let keystream = core::array::from_fn(|idx| Felt::from_u32(20 + idx as u32));
-        let ciphertext = core::array::from_fn(|idx| {
-            Felt::from_u32(plaintext_limbs[idx] ^ keystream[idx].as_canonical_u64() as u32)
-        });
+        let keystream = core::array::from_fn(|idx| 20 + idx as u32);
+        let ciphertext =
+            core::array::from_fn(|idx| Felt::from_u32(plaintext_limbs[idx] ^ keystream[idx]));
 
         let ctx = Felt::from_u32(3);
         let clk = Felt::from_u32(11);
@@ -221,18 +283,16 @@ mod tests {
         let dst_ptr = Felt::from_u32(200);
         let lane_base = Felt::from_u32(40);
         let mut stream = AeadStream::default();
-        stream
-            .record(AeadStreamReplayEntry {
-                ctx,
-                clk,
-                src_ptr,
-                dst_ptr,
-                lane_base,
-                plaintext,
-                keystream,
-                ciphertext,
-            })
-            .expect("consistent AEAD stream entry");
+        stream.record(AeadStreamEntry {
+            ctx,
+            clk,
+            src_ptr,
+            dst_ptr,
+            lane_base,
+            plaintext,
+            keystream,
+            ciphertext,
+        });
         assert_eq!(stream.trace_len(), AEAD_STREAM_CYCLE_LEN);
 
         let mut band = [ZERO; TRACE_WIDTH * AEAD_STREAM_CYCLE_LEN];
@@ -250,11 +310,8 @@ mod tests {
         assert_eq!(read.lane_base, lane_base);
         assert_eq!(read.plaintext, plaintext);
         assert_eq!(read.bytes[0], Felt::from_u8(plaintext_limbs[0] as u8));
-        assert_eq!(read.bytes[4], keystream[0]);
-        assert_eq!(
-            read.bytes[8],
-            Felt::from_u8((plaintext_limbs[0] as u8) & (keystream[0].as_canonical_u64() as u8)),
-        );
+        assert_eq!(read.bytes[4], Felt::from_u32(keystream[0]));
+        assert_eq!(read.bytes[8], Felt::from_u8((plaintext_limbs[0] as u8) & (keystream[0] as u8)),);
 
         // Row 1 carries ciphertext limb 0 and plaintext[1].
         let cols: &AeadStreamCols<Felt> = band[TRACE_WIDTH..2 * TRACE_WIDTH].borrow();

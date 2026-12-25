@@ -24,7 +24,6 @@ use miden_core::{
 use p3_maybe_rayon::prelude::*;
 
 use super::{ChipletTraceFragment, HasherState, RangeChecker, build_and8_lookup_trace};
-use crate::ContextId;
 
 mod trace;
 use trace::HasherTrace;
@@ -33,6 +32,21 @@ mod tests;
 
 // HASH PROCESSOR
 // ================================================================================================
+
+/// Standalone operations reconstructed during core replay. Only packed compressions
+/// occupy a controller row. XOF requests go directly to the compression AIR.
+#[derive(Debug)]
+pub(crate) enum ReplayedCompression {
+    Packed {
+        addr: Felt,
+        input: HasherState,
+        cv: Digest,
+    },
+    AeadXof {
+        clk: RowIndex,
+        input: HasherState,
+    },
+}
 
 /// Key type for digest-based lookups.
 type DigestKey = [u64; 4];
@@ -95,6 +109,11 @@ impl Hasher {
     // STATE ACCESSORS
     // --------------------------------------------------------------------------------------------
 
+    /// Returns the address before controller alignment padding.
+    pub(crate) fn next_row_addr(&self) -> Felt {
+        self.trace.next_row_addr()
+    }
+
     /// Returns the controller row count including the alignment padding added by `fill_trace()`.
     pub(crate) fn trace_len(&self) -> usize {
         self.trace.trace_len().next_multiple_of(CONTROLLER_TRACE_ALIGNMENT)
@@ -135,27 +154,34 @@ impl Hasher {
     // HASHING METHODS
     // --------------------------------------------------------------------------------------------
 
-    /// Applies one packed Eidos compression.
-    pub fn compress(&mut self, state: HasherState) -> (Felt, HasherState) {
-        let addr = self.trace.next_row_addr();
-
-        let compressed = self.append_hash_compression(LINEAR_HASH, state, true);
-
-        (addr, compressed)
+    /// Uses the chaining value computed by core replay while retaining the compression AIR lookup.
+    pub(crate) fn record_replayed_compression(&mut self, op: ReplayedCompression) {
+        match op {
+            ReplayedCompression::Packed { input, cv, .. } => {
+                self.record_hash_compression(LINEAR_HASH, input, cv, true);
+            },
+            ReplayedCompression::AeadXof { clk, input } => {
+                self.record_compression_request(
+                    &input,
+                    CompressionOutput::AeadXof { clk: clk.into() },
+                );
+            },
+        }
     }
 
-    /// Applies one Eidos compression and returns all 16 raw output lanes.
-    pub fn compress_aead_xof(
-        &mut self,
-        _ctx: ContextId,
-        clk: RowIndex,
-        state: HasherState,
-    ) -> [Felt; 16] {
-        self.record_compression_request(
-            &state,
-            CompressionOutput::AeadXof { clk: Felt::from(clk) },
-        );
-        eidos_compression::compress_raw_xof_lanes(&state).map(Felt::from_u32)
+    /// Exercises the same forwarding path as a COMPRESS operation in core replay.
+    #[cfg(test)]
+    pub fn compress(&mut self, state: HasherState) -> (Felt, HasherState) {
+        let addr = self.next_row_addr();
+        let mut compressed = state;
+        compress_state(&mut compressed);
+        self.record_replayed_compression(ReplayedCompression::Packed {
+            addr,
+            input: state,
+            cv: get_digest(&compressed),
+        });
+
+        (addr, compressed)
     }
 
     /// Computes hash(h1, h2) for a control block and returns the result.
@@ -244,6 +270,7 @@ impl Hasher {
 
     /// Performs Merkle root update computation and records its execution trace.
     ///
+    /// Returns both computed roots for comparison with the replayed operation.
     /// Increments the mrupdate_id counter. Both MV and MU legs share the same id.
     pub fn update_merkle_root(
         &mut self,
@@ -251,13 +278,16 @@ impl Hasher {
         new_value: Digest,
         path: &MerklePath,
         index: Felt,
-    ) {
+    ) -> (Digest, Digest) {
         self.mrupdate_id += ONE;
 
         let index = index.as_canonical_u64();
 
-        self.verify_merkle_path(old_value, path, index, MerklePathContext::MrUpdateOld);
-        self.verify_merkle_path(new_value, path, index, MerklePathContext::MrUpdateNew);
+        let old_root =
+            self.verify_merkle_path(old_value, path, index, MerklePathContext::MrUpdateOld);
+        let new_root =
+            self.verify_merkle_path(new_value, path, index, MerklePathContext::MrUpdateNew);
+        (old_root, new_root)
     }
 
     // TRACE GENERATION
@@ -291,14 +321,23 @@ impl Hasher {
         let mut compressed = state;
         compress_state(&mut compressed);
 
-        let digest = get_digest(&compressed).into();
+        self.record_hash_compression(selectors, state, get_digest(&compressed), is_final);
+        compressed
+    }
+
+    fn record_hash_compression(
+        &mut self,
+        selectors: Selectors,
+        state: HasherState,
+        cv: Digest,
+        is_final: bool,
+    ) {
+        let digest = cv.into();
         let op_final = if is_final { ONE } else { ZERO };
         self.trace
             .append_controller_row(selectors, &state, digest, op_final, self.mrupdate_id);
 
         self.record_compression_request(&state, CompressionOutput::Packed);
-
-        compressed
     }
 
     /// Appends a Merkle-controller compression row and records the Eidos compression request.

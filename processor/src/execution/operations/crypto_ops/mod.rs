@@ -11,7 +11,7 @@ use miden_core::{
     field::{BasedVectorSpace, QuadFelt},
 };
 
-use super::{DOUBLE_WORD_SIZE, WORD_SIZE_FELT};
+use super::DOUBLE_WORD_SIZE;
 use crate::{
     ContextId, MemoryError, ProcessorError,
     errors::{MerklePathVerificationFailedInner, OperationError},
@@ -19,6 +19,7 @@ use crate::{
         AdviceProviderInterface, HasherInterface, MemoryInterface, Processor, StackInterface,
         SystemInterface,
     },
+    trace::chiplets::AeadStreamInvocation,
     tracer::{OperationHelperRegisters, Tracer},
 };
 
@@ -49,6 +50,15 @@ fn read_hasher_state<P: Processor>(processor: &P) -> [Felt; STATE_WIDTH] {
     ]
 }
 
+/// COMPRESS and LOG_DEFERRED use the same computation in execution and core replay.
+#[inline(always)]
+pub(super) fn compress(input: [Felt; STATE_WIDTH], tracer: &mut impl Tracer) -> (Felt, Word) {
+    let mut output = input;
+    eidos_compression::compress_state(&mut output);
+    let cv = output[CV_RANGE].try_into().expect("chaining value has four elements");
+    (tracer.record_hasher_compress(input, cv), cv)
+}
+
 /// Applies one Eidos compression and writes only the next chaining value.
 ///
 /// Stack transition: `[block(8), cv(4), ...] -> [block(8), cv'(4), ...]`.
@@ -56,16 +66,10 @@ fn read_hasher_state<P: Processor>(processor: &P) -> [Felt; STATE_WIDTH] {
 pub(super) fn op_compress<P: Processor, T: Tracer>(
     processor: &mut P,
     tracer: &mut T,
-) -> Result<OperationHelperRegisters, OperationError> {
-    let input_state = read_hasher_state(processor);
-    let (addr, output_state) = processor.hasher().compress(input_state)?;
-
-    let cv_next: Word =
-        output_state[CV_RANGE].try_into().expect("chaining-value slice has length 4");
+) -> OperationHelperRegisters {
+    let (addr, cv_next) = compress(read_hasher_state(processor), tracer);
     processor.stack_mut().set_word(8, &cv_next);
-
-    tracer.record_hasher_compress(input_state, output_state);
-    Ok(OperationHelperRegisters::Compress { addr })
+    OperationHelperRegisters::Compress { addr }
 }
 
 /// Rejects Merkle depths outside the VM's supported range.
@@ -146,10 +150,7 @@ pub(super) fn op_mpverify<P: Processor, T: Tracer>(
     let path = processor.advice_provider().get_merkle_path(root, depth, index)?;
     validate_merkle_path_length(path.as_ref(), depth)?;
 
-    tracer.record_hasher_build_merkle_root(node, path.as_ref(), depth, index, root);
-
-    // verify the path
-    let addr = processor.hasher().verify_merkle_root(root, node, path.as_ref(), index, || {
+    processor.hasher().verify_merkle_root(root, node, path.as_ref(), index, || {
         // If the hasher doesn't compute the same root (using the same path),
         // then it means that `node` is not the value currently in the tree at `index`
         OperationError::MerklePathVerificationFailed {
@@ -163,6 +164,7 @@ pub(super) fn op_mpverify<P: Processor, T: Tracer>(
         }
     })?;
 
+    let addr = tracer.record_merkle_path(path, depth, index, node, root, None);
     Ok(OperationHelperRegisters::MerklePath { addr, index })
 }
 
@@ -226,7 +228,7 @@ pub(super) fn op_mrupdate<P: Processor, T: Tracer>(
 
     validate_merkle_path_length(path.as_ref(), depth)?;
 
-    let (addr, new_root) = processor.hasher().update_merkle_root(
+    let new_root = processor.hasher().update_merkle_root(
         claimed_old_root,
         old_value,
         new_value,
@@ -242,14 +244,13 @@ pub(super) fn op_mrupdate<P: Processor, T: Tracer>(
             }),
         },
     )?;
-    tracer.record_hasher_update_merkle_root(
-        old_value,
-        new_value,
-        path.as_ref(),
+    let addr = tracer.record_merkle_path(
+        path,
         depth,
         index,
+        old_value,
         claimed_old_root,
-        new_root,
+        Some((new_value, new_root)),
     );
 
     // Replace the old node value with computed new root.
@@ -280,7 +281,7 @@ fn read_horner_eval_point<P: Processor, T: Tracer>(
         .into());
     }
 
-    tracer.record_memory_read_word(word, addr, ctx, clk);
+    tracer.record_memory_read_word(word);
 
     Ok(QuadFelt::new([word[0], word[1]]))
 }
@@ -503,45 +504,18 @@ pub(super) fn op_aead_stream<P: Processor, T: Tracer>(
     let input_state = [
         counter, ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, k_ctr[0], k_ctr[1], k_ctr[2], k_ctr[3],
     ];
-    let keystream = processor.hasher().compress_aead_xof(ctx, clk, input_state)?;
-    tracer.record_hasher_aead_xof(ctx, clk, input_state);
+    let keystream = eidos_compression::compress_raw_xof_lanes(&input_state);
+    tracer.record_hasher_aead_xof(clk, input_state);
 
     validate_aead_stream_addrs(src_addr, dst_addr, ctx, clk)?;
 
-    // Each 4-row stream half emits a read interaction, so the trace records each source word twice.
-    let plaintext0 = processor.memory_mut().read_word(ctx, src_addr, clk)?;
-    let plaintext0_dup = processor.memory_mut().read_word(ctx, src_addr, clk)?;
-    let plaintext1 = processor.memory_mut().read_word(ctx, src_addr + WORD_SIZE_FELT, clk)?;
-    let plaintext1_dup = processor.memory_mut().read_word(ctx, src_addr + WORD_SIZE_FELT, clk)?;
-    debug_assert_eq!(plaintext0, plaintext0_dup);
-    debug_assert_eq!(plaintext1, plaintext1_dup);
-    let plaintext = [plaintext0, plaintext1];
-
-    let mut ciphertext = [ZERO; 16];
-    for i in 0..8 {
-        let (lo, hi) = eidos_compression::unpack(plaintext[i / 4][i % 4]);
-        ciphertext[2 * i] = Felt::from_u32(lo ^ keystream[2 * i].as_canonical_u64() as u32);
-        ciphertext[2 * i + 1] = Felt::from_u32(hi ^ keystream[2 * i + 1].as_canonical_u64() as u32);
-    }
-
-    for word_idx in 0..4 {
-        let base = 4 * word_idx;
-        let word: Word = [
-            ciphertext[base],
-            ciphertext[base + 1],
-            ciphertext[base + 2],
-            ciphertext[base + 3],
-        ]
-        .into();
-        processor.memory_mut().write_word(
-            ctx,
-            dst_addr + Felt::new_unchecked((4 * word_idx) as u64),
-            clk,
-            word,
-        )?;
-    }
-
-    tracer.record_aead_stream(plaintext, src_addr, keystream, ciphertext, dst_addr, ctx, clk);
+    processor.memory_mut().aead_stream(AeadStreamInvocation {
+        ctx,
+        clk,
+        src_addr,
+        dst_addr,
+        keystream,
+    })?;
 
     processor.stack_mut().set(COUNTER_IDX, counter_next);
     processor.stack_mut().set(SRC_PTR_IDX, src_addr + DOUBLE_WORD_SIZE);

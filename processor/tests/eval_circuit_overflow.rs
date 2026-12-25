@@ -4,9 +4,9 @@ use miden_core::{
     mast::{BasicBlockNodeBuilder, MastForest},
 };
 use miden_processor::{
-    AceError, DefaultHost, Felt, Processor, ProcessorError, Program, StackInputs,
+    AceError, DefaultHost, Felt, MemoryError, Processor, ProcessorError, Program, StackInputs,
     operation::Operation,
-    trace::chiplets::{MAX_EVAL_CIRCUIT_INVOCATIONS, MAX_EVAL_CIRCUIT_WIRES},
+    trace::chiplets::{MAX_ACE_ROWS, MAX_EVAL_CIRCUIT_WIRES},
 };
 
 #[test]
@@ -52,41 +52,86 @@ fn eval_circuit_rejects_excessive_wires_before_memory_access() {
 }
 
 #[test]
-fn eval_circuit_witness_invocation_limit_across_calls() {
-    let limit = MAX_EVAL_CIRCUIT_INVOCATIONS;
-    // Two zero inputs and four gates, each subtracting the first input (wire 5) from itself.
+fn eval_circuit_checks_the_whole_address_range() {
+    // Place x - x gates in the last word. The preceding word holds two unwritten inputs.
     let gate = 5 + (5_u64 << 30);
-    for invocations in [limit, limit + 1] {
+    let source = format!(
+        "begin push.{gate}.{gate}.{gate}.{gate}.{} mem_storew_be dropw eval_circuit end",
+        u32::MAX - 3
+    );
+    let program = Assembler::default()
+        .assemble_program("program", source)
+        .unwrap()
+        .unwrap_program();
+    // Two extension inputs and four gates occupy eight consecutive addresses.
+    for ptr in [1, u32::MAX - 3, u32::MAX - 7] {
+        let stack = [ptr, 2, 4].map(Felt::from);
+        let result = Processor::new(&program)
+            .with_stack_inputs(StackInputs::new(&stack).unwrap())
+            .record_witness()
+            .run_sync(&mut DefaultHost::default());
+        if ptr == 1 {
+            assert!(matches!(
+                result.unwrap_err().kind(),
+                ProcessorError::Memory(MemoryError::UnalignedWordAccess { .. })
+            ));
+        } else if ptr == u32::MAX - 3 {
+            assert!(matches!(
+                result.unwrap_err().kind(),
+                ProcessorError::Memory(MemoryError::AddressOutOfBounds { .. })
+            ));
+        } else {
+            result.unwrap();
+        }
+    }
+}
+
+#[test]
+fn eval_circuit_row_budget_across_calls() {
+    // Each call reads 16,380 unwritten words and evaluates four x - x gates. The first
+    // 63 calls enter fresh contexts. Two more input wires on the last call cost one extra row.
+    let rows = 1 << 14;
+    let calls = MAX_ACE_ROWS / rows;
+    let inputs = (rows - 4) * 2;
+    let id = (inputs + 4 - 1) as u64;
+    let gate = id + (id << 30);
+    for extra in [0, 2] {
         let source = format!(
             r#"
             proc evaluate
-                push.{gate}.{gate}.{gate}.{gate}.4 mem_storew_be dropw
-                push.4.2.0 eval_circuit drop drop drop
+                push.{gate}.{gate}.{gate}.{gate}.{} mem_storew_be dropw
+                push.4.{inputs}.0 eval_circuit drop drop drop
             end
             begin
-                repeat.{invocations} call.evaluate end
+                repeat.{} call.evaluate end
+                push.{gate}.{gate}.{gate}.{gate}.{} mem_storew_be dropw
+                push.4.{}.0 eval_circuit drop drop drop
             end
-            "#
+            "#,
+            2 * inputs,
+            calls - 1,
+            2 * (inputs + extra),
+            inputs + extra,
         );
         let program = Assembler::default()
             .assemble_program("program", source)
             .unwrap()
             .unwrap_program();
-        // Each call enters a fresh context, but all evaluations belong to the same witness.
+        let mut host = DefaultHost::default();
         let result = Processor::new(&program)
             .record_witness()
-            .run_sync(&mut DefaultHost::default())
-            .map(|output| output.witness);
-        if invocations == limit {
-            result.unwrap();
+            .start()
+            .unwrap()
+            .run_to_completion_sync(&mut host);
+        if extra == 0 {
+            let lengths = result.unwrap().trace_len_upper_bound().unwrap();
+            assert_eq!(lengths.chiplets().ace_chiplet_len(), MAX_ACE_ROWS);
         } else {
-            let ProcessorError::Ace(AceError(message)) = result.unwrap_err().into_kind() else {
-                panic!("expected an ACE invocation-limit error");
-            };
-            assert_eq!(
-                message,
-                format!("number of recorded eval_circuit invocations cannot exceed {limit}")
-            );
+            let error = result.err().expect("one row over budget must fail");
+            assert!(matches!(error.kind(), ProcessorError::Ace(AceError(message))
+                if message == &format!("ACE trace cannot exceed {MAX_ACE_ROWS} rows")));
+            // Execution without recording still enforces only the per-circuit wire limit.
+            Processor::new(&program).execute().run_sync(&mut host).unwrap();
         }
     }
 }

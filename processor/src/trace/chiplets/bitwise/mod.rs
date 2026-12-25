@@ -7,17 +7,11 @@ use miden_air_definitions::vm::{
 };
 use miden_core::{Felt, ZERO};
 
-use super::{assert_u32, count_and8};
-use crate::{operation::OperationError, trace::ChipletTraceFragment};
+use super::count_and8;
+use crate::trace::ChipletTraceFragment;
 
 #[cfg(test)]
 mod tests;
-
-// CONSTANTS
-// ================================================================================================
-
-/// Initial capacity, in ops.
-const INIT_OPS_CAPACITY: usize = 128;
 
 // BITWISE OPERATION
 // ================================================================================================
@@ -36,13 +30,6 @@ impl Op {
             Self::Xor => BITWISE_XOR,
         }
     }
-
-    fn apply(self, a: u32, b: u32) -> u32 {
-        match self {
-            Self::And => a & b,
-            Self::Xor => a ^ b,
-        }
-    }
 }
 
 /// A single bitwise operation recorded for later trace materialization.
@@ -56,8 +43,7 @@ struct BitwiseOp {
 // BITWISE
 // ================================================================================================
 
-/// Helper for the VM that computes AND and XOR bitwise operations on 32-bit values.
-/// It also builds an execution trace of these operations.
+/// Collects validated AND and XOR operands during core replay.
 ///
 /// ## Bitwise operation execution trace (AND and XOR)
 /// Each operation uses one row. The row stores the operation flag, little-endian bytes of both
@@ -73,54 +59,26 @@ struct BitwiseOp {
 /// - `s` selects the bitwise operator: 0 = AND, 1 = XOR.
 /// - `a*` and `b*` are little-endian input bytes.
 /// - `c*` are bytewise `a & b` witnesses.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct Bitwise {
     entries: Vec<BitwiseOp>,
 }
 
 impl Bitwise {
-    // CONSTRUCTOR
-    // --------------------------------------------------------------------------------------------
-    /// Returns a new [Bitwise] initialized with an empty op log.
-    pub fn new() -> Self {
-        Self {
-            entries: Vec::with_capacity(INIT_OPS_CAPACITY),
-        }
-    }
-
-    // PUBLIC ACCESSORS
-    // --------------------------------------------------------------------------------------------
-
-    /// Returns length of execution trace required to describe bitwise operations executed on the
-    /// VM.
     pub fn trace_len(&self) -> usize {
         self.entries.len() * OP_CYCLE_LEN
     }
 
-    // TRACE MUTATORS
-    // --------------------------------------------------------------------------------------------
-
-    /// Computes a bitwise AND of `a` and `b` and returns the result. We assume that `a` and `b`
-    /// are 32-bit values. If that's not the case, the result of the computation is undefined.
-    ///
-    /// Records the op for later trace generation in [`Self::fill_trace`].
-    pub fn u32and(&mut self, a: Felt, b: Felt) -> Result<Felt, OperationError> {
-        self.record(Op::And, a, b)
+    pub fn u32and(&mut self, a: u32, b: u32) {
+        self.entries.push(BitwiseOp { op: Op::And, a, b });
     }
 
-    /// Computes a bitwise XOR of `a` and `b` and returns the result. We assume that `a` and `b`
-    /// are 32-bit values. If that's not the case, the result of the computation is undefined.
-    ///
-    /// Records the op for later trace generation in [`Self::fill_trace`].
-    pub fn u32xor(&mut self, a: Felt, b: Felt) -> Result<Felt, OperationError> {
-        self.record(Op::Xor, a, b)
+    pub fn u32xor(&mut self, a: u32, b: u32) {
+        self.entries.push(BitwiseOp { op: Op::Xor, a, b });
     }
 
-    fn record(&mut self, op: Op, a: Felt, b: Felt) -> Result<Felt, OperationError> {
-        let a = assert_u32(a)?;
-        let b = assert_u32(b)?;
-        self.entries.push(BitwiseOp { op, a, b });
-        Ok(Felt::from_u32(op.apply(a, b)))
+    pub fn append(&mut self, other: Self) {
+        self.entries.extend(other.entries);
     }
 
     /// Writes one payload row per operation and accumulates its AND8 lookup counts.
@@ -144,11 +102,5 @@ impl Bitwise {
             });
             trace.copy_rows_into(row, &payload);
         }
-    }
-}
-
-impl Default for Bitwise {
-    fn default() -> Self {
-        Self::new()
     }
 }

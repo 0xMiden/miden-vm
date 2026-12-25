@@ -280,7 +280,24 @@ compatible VM and PVM verifier root histories. Native verification requires a sh
 shared PVM root with the verifier's private support policy. Transport preserves the portable
 witness without validating consistency between proof artifacts.
 
-`ExecutionProof`, `ExecutionWitness`, and `PrecompileWitness` use encoding version 2.
+`ExecutionProof` and `PrecompileWitness` use encoding version 2. `ExecutionWitness` uses version 3.
+Each fragment starts with a hasher controller row count and reconstructs block addresses
+and MAST hash requests as it visits nodes. It rebuilds local block and overflow stacks.
+Only pops that reach into earlier fragments need recorded entries.
+
+Core replay computes the Eidos chaining values for `compress` and `log_deferred` and forwards
+them to the hasher chiplet. For Merkle operations the witness stores the paths in execution
+order and the new roots needed by `mrupdate` in each fragment. The hasher checks both the
+original and updated roots as it builds the trace.
+
+Fragments collect range checks, AND and XOR operands, and kernel procedure accesses. Replay
+reconstructs AEAD XOF requests and forwards each keystream to the memory chiplet.
+For memory accesses the witness stores only the element and word values that the core
+needs to replay in parallel.
+Replay reconstructs writes and derives each access's address, context and clock. The memory
+chiplet processes the fragments in order, checks read values against preceding writes and
+recovers ACE inputs and circuits at each invocation clock. For AEAD streams it reads the
+plaintext at that clock and writes the ciphertext before processing later accesses.
 Each canonical decoder accepts only its supported version and rejects other versions before
 decoding their payloads. Previous encodings and conversion between formats are not supported.
 

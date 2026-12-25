@@ -67,12 +67,7 @@ where
         {
             return ControlFlow::Break(BreakReason::Err(state.error_with_current_context(err)));
         }
-        state.tracer.record_memory_write_element(
-            FMP_INIT_VALUE,
-            FMP_ADDR,
-            new_ctx,
-            state.processor.system().clock(),
-        );
+        state.tracer.record_memory_write();
     }
 
     // Update the continuation stack: first push the finish call continuation, then the callee node
@@ -149,12 +144,7 @@ where
         {
             return ControlFlow::Break(BreakReason::Err(state.error_with_current_context(err)));
         }
-        state.tracer.record_memory_write_element(
-            FMP_INIT_VALUE,
-            FMP_ADDR,
-            new_ctx,
-            state.processor.system().clock(),
-        );
+        state.tracer.record_memory_write();
     }
 
     // Update the continuation stack: first push the finish call continuation, then the callee node
