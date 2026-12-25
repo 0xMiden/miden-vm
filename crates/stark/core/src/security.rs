@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use miden_core::{
     Felt,
-    field::{BasedVectorSpace, PrimeCharacteristicRing, PrimeField64, QuadFelt, TwoAdicField},
+    field::{BasedVectorSpace, PrimeField64, QuadFelt, TwoAdicField},
     proof::HashFunction,
 };
 pub use p3_security::budget::{AirShape, InstanceShape, LookupShape, SecurityReport, SecurityTerm};
@@ -55,7 +55,7 @@ pub struct ProtocolParams {
 }
 
 impl ProtocolParams {
-    /// Encodes the protocol parameters in Fiat-Shamir order for every Miden challenger.
+    /// Encodes the protocol parameters in Fiat-Shamir order for every challenger.
     ///
     /// The twelve-felt header binds the PCS geometry and grinding settings. An explicit
     /// schedule sets the uniform difficulty to zero and appends all configured entries,
@@ -63,31 +63,31 @@ impl ProtocolParams {
     ///
     /// Ordinary proofs end after the schedule. Blinded proofs append the extra coefficient
     /// count at the full cap and the private salt width, then pad to an eight-felt Eidos block.
-    pub(crate) fn transcript_elements(&self) -> impl Iterator<Item = Felt> + '_ {
+    pub(crate) fn transcript_words(&self) -> impl Iterator<Item = u32> + '_ {
         use miden_crypto::hash::eidos::BLOCK_LEN;
 
         let explicit = self.folding_grinding.per_round_bits();
         let entries = explicit.unwrap_or_default();
         let header = [
-            Felt::from_u32(self.num_queries),
-            Felt::from_u32(self.query_pow_bits),
-            Felt::from_u32(self.deep_pow_bits),
-            Felt::from_u32(self.folding_grinding.uniform_bits().unwrap_or(0) as u32),
-            Felt::from_u32(self.log_blowup),
-            Felt::from_u32(self.log_final_degree),
-            Felt::ONE.mul_2exp_u64(u64::from(self.log_folding_arity)),
-            Felt::from_u32(u32::from(explicit.is_some())),
-            Felt::from_u32(self.lookup_pow_bits),
-            Felt::from_u32(self.composition_pow_bits),
-            Felt::from_u32(self.ood_pow_bits),
-            Felt::from_u32(entries.len() as u32),
+            self.num_queries,
+            self.query_pow_bits,
+            self.deep_pow_bits,
+            self.folding_grinding.uniform_bits().unwrap_or(0) as u32,
+            self.log_blowup,
+            self.log_final_degree,
+            1 << self.log_folding_arity,
+            u32::from(explicit.is_some()),
+            self.lookup_pow_bits,
+            self.composition_pow_bits,
+            self.ood_pow_bits,
+            entries.len() as u32,
         ];
         // With one slot left in the current block, the salt width starts a new block.
-        let mut suffix = [Felt::ZERO; BLOCK_LEN + 1];
+        let mut suffix = [0; BLOCK_LEN + 1];
         let suffix_len =
             if let ProofMode::Blinded { extra_final_coefficients, salt_width } = self.mode {
-                suffix[0] = Felt::from_u32(extra_final_coefficients.get());
-                suffix[1] = Felt::from_u8(salt_width);
+                suffix[0] = extra_final_coefficients.get();
+                suffix[1] = u32::from(salt_width);
                 let prefix_len = header.len() + entries.len();
                 (prefix_len + 2).next_multiple_of(BLOCK_LEN) - prefix_len
             } else {
@@ -95,7 +95,7 @@ impl ProtocolParams {
             };
         header
             .into_iter()
-            .chain(entries.iter().copied().map(Felt::from_u8))
+            .chain(entries.iter().copied().map(u32::from))
             .chain(suffix.into_iter().take(suffix_len))
     }
 
@@ -892,20 +892,18 @@ mod tests {
                 query: 13,
                 ..GrindingSchedule::NONE
             };
-            let mut expected = [29, 13, 11, 0, 3, 7, 4, 1, 0, 0, 0, entries.len() as u32]
-                .map(Felt::from_u32)
-                .to_vec();
-            expected.extend(entries.iter().copied().map(Felt::from_u8));
+            let mut expected = [29, 13, 11, 0, 3, 7, 4, 1, 0, 0, 0, entries.len() as u32].to_vec();
+            expected.extend(entries.iter().copied().map(u32::from));
             let elements = |params: &PcsParams| {
-                protocol_params(params, &grinding).transcript_elements().collect::<Vec<_>>()
+                protocol_params(params, &grinding).transcript_words().collect::<Vec<_>>()
             };
             assert_eq!(elements(&pcs), expected);
 
             let unsalted = pcs.with_mode(blinded_mode(16, 0)).unwrap();
             for (params, extra, width) in [(first, 15, 4), (second, 16, 4), (unsalted, 16, 0)] {
                 let mut blinded = expected.clone();
-                blinded.extend([Felt::from_u32(extra), Felt::from_u8(width)]);
-                blinded.resize(padded_len, Felt::ZERO);
+                blinded.extend([extra, width]);
+                blinded.resize(padded_len, 0);
                 assert_eq!(elements(&params), blinded);
             }
         }

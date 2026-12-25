@@ -37,7 +37,6 @@ use miden_serde_utils::deserialize_schema_exact;
 use miden_stark::{
     StarkConfig, VerifierInstance,
     air::Statement,
-    config::protocol_challenger,
     grinding::GrindingSchedule,
     pcs::PcsParams,
     proof::{StarkProof, StarkProofData},
@@ -225,8 +224,7 @@ fn build_verifier_advice(
     .map_err(|_| PvmRecursiveVerifierInputsError::InvalidProofShape("invalid PVM statement"))?;
     let verifier_instance =
         VerifierInstance::new(&config, &statement, Some(preprocessed_commitment.into()))?;
-    let challenger = protocol_challenger(&config);
-    let (stark, _digest) = StarkProof::from_data(&verifier_instance, &proof_data, challenger)?;
+    let (stark, _digest) = StarkProof::from_data(&verifier_instance, &proof_data)?;
 
     build_advice(proof_parameters, &stark)
 }

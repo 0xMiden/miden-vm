@@ -11,7 +11,7 @@ use miden_core::{
 use miden_stark::{
     Preprocessed, ProverError, StarkConfig,
     air::{ProverStatement, Statement},
-    config::{blake3_256_config, keccak_config, protocol_challenger},
+    config::{blake3_256_config, keccak_config},
     grinding::GrindingSchedule,
     lmcs::Lmcs,
     pcs::PcsParams,
@@ -168,9 +168,9 @@ fn prove_vm(
 
 /// Generates a multi-AIR STARK proof for the Miden trace set and public values.
 ///
-/// Pre-seeds the challenger with the protocol parameters. The lifted multi-AIR prover
-/// then absorbs the AIR public values and the statement `aux_inputs` (program hash, final
-/// deferred root, and the concatenated kernel-procedure digests).
+/// The STARK binds the protocol parameters and trusted setup root, then absorbs the AIR public
+/// values and the statement `aux_inputs` (program hash, final deferred root, and the concatenated
+/// kernel-procedure digests).
 ///
 /// Both layouts reuse the unsalted public And8 setup. Only private commitments consume salts.
 #[instrument(target = "miden::vm::prove", level = "trace", skip_all)]
@@ -185,18 +185,16 @@ where
     <SC::Lmcs as Lmcs>::Commitment: Serialize,
     Preprocessed<Felt, SC::Lmcs>: Send + Sync + 'static,
 {
-    let challenger = protocol_challenger(config);
-
     witness.check_lde_domain(config.pcs().log_blowup()).map_err(ProverError::from)?;
     let preprocessed = preprocessed::setup(config).map_err(ProverError::from)?;
     let setup = Some(&*preprocessed);
 
     let (output, _) = match rng {
-        Some(rng) => miden_stark::prove_zk(config, witness, setup, challenger, rng),
+        Some(rng) => miden_stark::prove_zk(config, witness, setup, rng),
         None if hash_lde_blocks => {
-            miden_stark::prover::prove_with_block_hashing(config, witness, setup, challenger)
+            miden_stark::prover::prove_with_block_hashing(config, witness, setup)
         },
-        None => miden_stark::prove(config, witness, setup, challenger),
+        None => miden_stark::prove(config, witness, setup),
     }?;
     let bytes = <SerdeCompat<StarkProofData<Felt, _>> as wincode::config::Serialize<_>>::serialize(
         &output.proof,

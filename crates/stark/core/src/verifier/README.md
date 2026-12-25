@@ -18,7 +18,7 @@ Protocol-level overview lives in `miden-stark/README.md`.
 
 ```text
 let verifier = VerifierInstance::new(config, &statement, preprocessed_commitment)?;
-verifier.verify(&proof, challenger)
+verifier.verify(&proof)
 ```
 
 The `statement` carries its `MultiAir` (the AIRs and the cross-AIR assertions
@@ -28,13 +28,11 @@ from `eval_external`) plus the statement-owned `air_inputs` and (if any)
 a single AIR when blinding requires repetition. AIR authors must justify this property
 for their constraints and public auxiliary claims.
 
-The proof is read from the provided transcript channel. This crate does not
-prescribe the *initial* challenger state used for Fiat-Shamir.
-
 ## Fiat-Shamir / statement binding
 
-The caller must produce the same challenger state as the prover — see the
-prover module-level docs for the full binding contract.
+Seed the configuration with the same application domain and ordered AIR relation as the
+prover. Verification and structured parsing both absorb the complete protocol parameters,
+trusted setup root and statement before reading the first trace commitment.
 
 ## Transcript boundaries
 

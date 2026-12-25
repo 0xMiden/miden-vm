@@ -5,9 +5,8 @@
 //! arguments; all parameters have sensible defaults.
 //!
 //! `--mode lifted` (the default) runs the lifted STARK prover of `miden-stark`, and `--mode batch`
-//! runs Plonky3's batch-STARK. Under the lifted prover, the Eidos profile starts its transcript
-//! with `protocol_challenger`, as Miden proofs do. The Keccak and Blake3 profiles start from
-//! their test challengers, without that preamble.
+//! runs Plonky3's batch-STARK. All lifted profiles bind the protocol parameters before
+//! observing the statement.
 //!
 //! By default the output is concise (config header + proof size + total time).
 //! Pass `-v` for the full hierarchical tracing tree, or set `RUST_LOG` for
@@ -40,8 +39,8 @@ use std::{fmt, time::Instant};
 use clap::{CommandFactory, Parser, error::ErrorKind};
 use miden_core::Felt as MidenFelt;
 use miden_stark::{
-    GenericStarkConfig, StarkConfig,
-    config::{eidos_config, protocol_challenger},
+    GenericStarkConfig,
+    config::eidos_config,
     grinding::{FoldingGrinding, GrindingSchedule},
     pcs::PcsParams,
     testing::{
@@ -237,7 +236,6 @@ fn main() {
                 );
                 lifted::run_lifted(
                     &config,
-                    protocol_challenger,
                     &specs,
                     native_traces.expect("native Eidos traces"),
                     &cli,
@@ -251,7 +249,7 @@ fn main() {
                     Dft::default(),
                     keccak::test_challenger(),
                 );
-                lifted::run_lifted(&config, StarkConfig::challenger, &specs, traces, &cli)
+                lifted::run_lifted(&config, &specs, traces, &cli)
             },
             HashFn::Blake3 => {
                 let config = GenericStarkConfig::<Felt, QuadFelt, _, _, _>::new(
@@ -261,7 +259,7 @@ fn main() {
                     Dft::default(),
                     blake3::test_challenger(),
                 );
-                lifted::run_lifted(&config, StarkConfig::challenger, &specs, traces, &cli)
+                lifted::run_lifted(&config, &specs, traces, &cli)
             },
             HashFn::Blake3_192 => {
                 let config = GenericStarkConfig::<Felt, QuadFelt, _, _, _>::new(
@@ -271,7 +269,7 @@ fn main() {
                     Dft::default(),
                     blake3_192::test_challenger(),
                 );
-                lifted::run_lifted(&config, StarkConfig::challenger, &specs, traces, &cli)
+                lifted::run_lifted(&config, &specs, traces, &cli)
             },
         },
         Mode::Batch => match cli.hash {

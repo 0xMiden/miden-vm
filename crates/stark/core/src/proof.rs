@@ -7,7 +7,7 @@
 //! - [`StarkProof`]: structured parse-only view of the full protocol interaction
 //!
 //! [`StarkProof`] has a [`from_data`](StarkProof::from_data) constructor
-//! that parses it from a verifier instance, proof data, and a challenger, following
+//! that parses it from a verifier instance and proof data, following
 //! the same pattern as [`PcsProof`] alongside the PCS verifier. After parsing,
 //! custom verifiers can use the structured proof plus the same
 //! [`VerifierInstance`] without replaying the challenger.
@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::transcript::{TranscriptChallenger, TranscriptData, TranscriptError};
 use crate::{
     ShapeError, StarkConfig, TraceShape,
-    air::{BaseAir, LiftedAir, MultiAir},
+    air::{BaseAir, LiftedAir, MultiAir, Statement},
     domain::Coset,
     lmcs::Lmcs,
     order::CommitmentOrder,
@@ -143,6 +143,28 @@ pub struct StarkOutput<F, C, D> {
     pub proof: StarkProofData<F, C>,
 }
 
+/// Shared Fiat-Shamir prefix for proving, verification and structured replay.
+/// The preprocessing root is trusted setup, supplied independently of the proof.
+pub(crate) fn start_transcript<F, EF, MA, SC>(
+    config: &SC,
+    statement: &Statement<F, EF, MA>,
+    shape: &TraceShape,
+    preprocessed: Option<Commitment<F, EF, SC>>,
+) -> SC::Challenger
+where
+    F: TwoAdicField,
+    EF: ExtensionField<F>,
+    MA: MultiAir<F, EF>,
+    SC: StarkConfig<F, EF>,
+{
+    let mut challenger = crate::config::protocol_challenger(config);
+    if let Some(root) = preprocessed {
+        challenger.observe(root);
+    }
+    statement.observe(&mut challenger, shape);
+    challenger
+}
+
 pub(crate) struct StarkHeader<F, EF, C> {
     pub(crate) auxiliary_pow_witness: F,
     pub(crate) composition_pow_witness: F,
@@ -162,7 +184,6 @@ pub(crate) struct StarkHeader<F, EF, C> {
 pub(crate) fn read_header<'p, F, EF, MA, SC>(
     instance: &VerifierInstance<'_, F, EF, MA, SC>,
     data: &'p StarkProofData<F, Commitment<F, EF, SC>>,
-    mut challenger: SC::Challenger,
 ) -> Result<
     (
         ProofShape<F>,
@@ -208,13 +229,7 @@ where
         .collect();
     let log_blowup = config.pcs().log_blowup();
 
-    // Observe the preprocessed commitment first (when present), mirroring the
-    // prover. It is a trusted statement input, not read from the proof.
-    if let Some(root) = preprocessed {
-        challenger.observe(root.clone());
-    }
-
-    statement.observe(&mut challenger, &shape.trace_shape);
+    let challenger = start_transcript(config, statement, &shape.trace_shape, preprocessed.cloned());
     let mut channel = VerifierTranscript::from_data(challenger, &data.transcript);
 
     // 1. Receive main trace commitment
@@ -374,12 +389,12 @@ where
         self.commitment_order.instance_indices().to_vec()
     }
 
-    /// Parse a STARK transcript from a verifier instance, proof data, and a challenger.
+    /// Parse a STARK transcript from a verifier instance and proof data.
     ///
     /// Mirrors the transcript-facing steps of
     /// [`VerifierInstance::verify`](crate::VerifierInstance::verify):
-    /// 0. Reconstruct and validate AIR ordering from the proof shape, observe the optional
-    ///    preprocessed commitment, then absorb statement-owned inputs and trace-shape data.
+    /// 0. Reconstruct and validate AIR ordering from the proof shape. Bind protocol parameters, the
+    ///    optional setup commitment, statement inputs and trace heights.
     /// 1. Receive the main trace commitment.
     /// 2. Check the grinding witness, then sample randomness for auxiliary traces.
     /// 3. Receive the auxiliary trace commitment.
@@ -392,17 +407,12 @@ where
     ///    preprocessed tree.
     /// 9. Parse the PCS sub-proof via `PcsProof::read_from_channel`.
     ///
-    /// For a Miden instance, initialize `challenger` with
-    /// [`protocol_challenger(config)`](crate::config::protocol_challenger) using the verifier
-    /// instance's config.
-    ///
     /// Returns the parsed proof and the digest of the consumed transcript. Use
     /// [`VerifierInstance::verify`](crate::VerifierInstance::verify) to authenticate the proof.
     #[allow(clippy::type_complexity)]
     pub fn from_data<MA, SC>(
         instance: &VerifierInstance<'_, L::F, EF, MA, SC>,
         data: &StarkProofData<L::F, L::Commitment>,
-        challenger: SC::Challenger,
     ) -> Result<(Self, StarkDigest<L::F, EF, SC>), VerifierError>
     where
         MA: MultiAir<L::F, EF>,
@@ -418,7 +428,7 @@ where
             },
             header,
             mut channel,
-        ) = read_header(instance, data, challenger)?;
+        ) = read_header(instance, data)?;
 
         // The structured parser consumes the transcript directly, so widths here are
         // the aligned widths stored in LMCS committed matrices. Each group also carries its tree

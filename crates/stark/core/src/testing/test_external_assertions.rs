@@ -13,9 +13,7 @@ use crate::{
         AirBuilder, BaseAir, ExtensionBuilder, LiftedAir, LiftedAirBuilder, MultiAir,
         ProverStatement, ReductionError, Statement, WindowAccess,
     },
-    testing::configs::goldilocks_poseidon2::{
-        Felt, QuadFelt, generate_pow4_trace, test_challenger, test_config,
-    },
+    testing::configs::goldilocks_poseidon2::{Felt, QuadFelt, generate_pow4_trace, test_config},
 };
 
 // ---------------------------------------------------------------------------
@@ -159,12 +157,12 @@ fn external_assertion_holds_in_instance_order() {
     let input = Felt::from_u64(42);
     let prover_statement = external_prover_statement(input, vec![input]);
 
-    let (output, statement) = crate::prove(&config, prover_statement, None, test_challenger())
-        .expect("proving should succeed");
+    let (output, statement) =
+        crate::prove(&config, prover_statement, None).expect("proving should succeed");
 
     let verifier_digest = VerifierInstance::new(&config, &statement, None)
         .expect("no preprocessed columns")
-        .verify(&output.proof, test_challenger())
+        .verify(&output.proof)
         .expect("verification should succeed");
     assert_eq!(output.digest, verifier_digest);
 }
@@ -175,7 +173,7 @@ fn missing_external_input_fails_proving() {
     // The prover checks the external assertions before committing the auxiliary trace.
     let broken = external_prover_statement(Felt::from_u64(42), vec![]);
 
-    let err = crate::prove(&config, broken, None, test_challenger())
+    let err = crate::prove(&config, broken, None)
         .err()
         .expect("missing external input should fail proving");
     assert!(

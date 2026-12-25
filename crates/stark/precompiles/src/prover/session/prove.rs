@@ -18,7 +18,7 @@ use miden_stark::check_constraints;
 use miden_stark::{
     Preprocessed, ProverError, StarkConfig,
     air::{ProverStatement, Statement},
-    config::{blake3_256_config, keccak_config, protocol_challenger},
+    config::{blake3_256_config, keccak_config},
     grinding::GrindingSchedule,
     lmcs::Lmcs as LmcsTrait,
     pcs::PcsParams,
@@ -105,10 +105,8 @@ impl SessionTraces {
             .check_lde_domain(config.pcs().log_blowup())
             .map_err(ProverError::from)?;
         let preprocessed = preprocessed::setup(config).map_err(ProverError::from)?;
-        let challenger = protocol_challenger(config);
-
         let (output, _statement) =
-            miden_stark::prove(config, prover_statement, Some(&preprocessed), challenger)?;
+            miden_stark::prove(config, prover_statement, Some(&preprocessed))?;
 
         let proof_encoding_config = wincode::config::Configuration::default();
         let proof_bytes = <SerdeCompat<StarkProofData<Felt, _>> as wincode::config::Serialize<

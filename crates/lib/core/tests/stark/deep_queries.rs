@@ -9,7 +9,7 @@ use miden_serde_utils::deserialize_schema_exact;
 use miden_stark::{
     StarkConfig, VerifierInstance,
     air::{MultiAir, Statement},
-    config::{EidosConfig, protocol_challenger},
+    config::EidosConfig,
     lmcs::proof::BatchProofView,
     proof::{StarkProof, StarkProofData},
     testing::{Coset, canonical_domain},
@@ -42,11 +42,8 @@ fn native_queries<MA: MultiAir<Felt, QuadFelt>>(
     )
     .unwrap();
     let verifier = VerifierInstance::new(config, statement, Some(preprocessed.into())).unwrap();
-    let challenger = protocol_challenger(config);
-    verifier
-        .verify(&data, challenger.clone())
-        .expect("native STARK verification must pass");
-    let (proof, _) = StarkProof::from_data(&verifier, &data, challenger).unwrap();
+    verifier.verify(&data).expect("native STARK verification must pass");
+    let (proof, _) = StarkProof::from_data(&verifier, &data).unwrap();
     let domain = canonical_domain::<Felt>(
         *proof.log_trace_heights().iter().max().unwrap(),
         config.pcs().log_blowup(),

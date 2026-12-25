@@ -319,7 +319,7 @@ where
     let preprocessed =
         Preprocessed::build(ps.statement().multi_air(), config).expect("has preprocessed");
     let (output, statement) =
-        crate::prove(config, ps, Some(&preprocessed), test_challenger()).expect("prove succeeds");
+        crate::prove(config, ps, Some(&preprocessed)).expect("prove succeeds");
     (output, preprocessed, statement)
 }
 
@@ -336,13 +336,12 @@ where
         VerifierInstance::new(config, statement, Some(preprocessed.commitment()))
             .expect("valid preprocessed setup");
     let (digest, log_capacity) = verifier_instance
-        .verify_with_log_capacity(&output.proof, test_challenger())
+        .verify_with_log_capacity(&output.proof)
         .expect("verify succeeds");
     assert_eq!(output.digest, digest);
 
-    let (parsed, reparse_digest) =
-        StarkProof::from_data(&verifier_instance, &output.proof, test_challenger())
-            .expect("preprocessed transcript re-parse should succeed");
+    let (parsed, reparse_digest) = StarkProof::from_data(&verifier_instance, &output.proof)
+        .expect("preprocessed transcript re-parse should succeed");
     assert_eq!(output.digest, reparse_digest);
     (log_capacity, parsed)
 }
@@ -403,7 +402,7 @@ fn rejects_width_mismatch() {
 
     let preprocessed =
         Preprocessed::build(ps.statement().multi_air(), &config).expect("has preprocessed");
-    let result = crate::prove(&config, ps, Some(&preprocessed), test_challenger());
+    let result = crate::prove(&config, ps, Some(&preprocessed));
     assert!(
         matches!(
             result,
@@ -426,7 +425,7 @@ fn rejects_height_mismatch() {
 
     let preprocessed =
         Preprocessed::build(ps.statement().multi_air(), &config).expect("has preprocessed");
-    let result = crate::prove(&config, ps, Some(&preprocessed), test_challenger());
+    let result = crate::prove(&config, ps, Some(&preprocessed));
     assert!(
         matches!(
             result,
@@ -451,7 +450,7 @@ fn rejects_setup_with_different_preprocessed_height() {
     let setup = Preprocessed::build(&multi_air, &config).expect("has preprocessed");
     let ps = row_counter_statement(vec![row_index_trace(8)]);
     assert!(matches!(
-        crate::prove(&config, ps, Some(&setup), test_challenger()),
+        crate::prove(&config, ps, Some(&setup)),
         Err(crate::ProverError::Preprocessed(PreprocessedValidationError::HeightMismatch {
             air: 0,
             main: 8,
@@ -470,7 +469,7 @@ fn rejects_log_blowup_mismatch() {
 
     let mut proving_config = test_config();
     proving_config.pcs = PcsParams::new(2, 2, 2, 2).expect("valid PCS params");
-    let result = crate::prove(&proving_config, ps, Some(&preprocessed), test_challenger());
+    let result = crate::prove(&proving_config, ps, Some(&preprocessed));
     assert!(
         matches!(
             result,
@@ -504,8 +503,8 @@ fn rejects_reassigned_preprocessed_tables() {
         VerifierInstance::new(&config, intended.statement(), Some(intended_setup.commitment()))
             .expect("valid intended setup");
     for result in [
-        verifier.verify(&output.proof, test_challenger()).map(|_| ()),
-        StarkProof::from_data(&verifier, &output.proof, test_challenger()).map(|_| ()),
+        verifier.verify(&output.proof).map(|_| ()),
+        StarkProof::from_data(&verifier, &output.proof).map(|_| ()),
     ] {
         assert!(matches!(
             result,
@@ -535,10 +534,7 @@ fn rejects_reassigned_equal_height_preprocessed_tables() {
     let verifier =
         VerifierInstance::new(&config, intended.statement(), Some(intended_setup.commitment()))
             .expect("valid intended setup");
-    assert!(matches!(
-        verifier.verify(&output.proof, test_challenger()),
-        Err(VerifierError::Pcs(_))
-    ));
+    assert!(matches!(verifier.verify(&output.proof), Err(VerifierError::Pcs(_))));
 }
 
 #[test]
@@ -622,8 +618,7 @@ fn reuses_setup_with_equal_table_heights_and_variable_main_height() {
             multi_air.airs.clone(),
             vec![squaring_trace(height), row_index_trace(4), shifted_row_index_trace(4)],
         );
-        let (output, statement) =
-            crate::prove(&config, ps, Some(&setup), test_challenger()).expect("prove succeeds");
+        let (output, statement) = crate::prove(&config, ps, Some(&setup)).expect("prove succeeds");
         verify_and_reparse(&config, &statement, &output, &setup);
     }
 }
@@ -641,23 +636,18 @@ fn blinding_changes_private_order_but_reuses_fixed_tables() {
     // Repetition puts AIR 0 first in the private tree. AIR 1 still owns setup slot 0.
     for (width, wrong_width) in [(0, 4), (2, 4), (4, 0), (u8::MAX, 2)] {
         config.pcs = config.pcs.with_mode(blinded_mode(1, width)).unwrap();
-        let (blinded, statement) = crate::prove_zk(
-            &config,
-            witness(),
-            Some(&setup),
-            test_challenger(),
-            &mut StdRng::seed_from_u64(12),
-        )
-        .unwrap();
+        let (blinded, statement) =
+            crate::prove_zk(&config, witness(), Some(&setup), &mut StdRng::seed_from_u64(12))
+                .unwrap();
         let (_, parsed) = verify_and_reparse(&config, &statement, &blinded, &setup);
         assert_eq!(parsed.air_order(), [0, 1]);
         assert_eq!(statement.preprocessed_order().tables(), &[(3, 1), (4, 0)]);
 
-        // Use the same challenger to isolate the leaf layout from transcript binding.
+        // The salt width is bound both by the transcript and the leaf layout.
         config.pcs = config.pcs.with_mode(blinded_mode(1, wrong_width)).unwrap();
         let verifier =
             VerifierInstance::new(&config, &statement, Some(setup.commitment())).unwrap();
-        assert!(verifier.verify(&blinded.proof, test_challenger()).is_err());
+        assert!(verifier.verify(&blinded.proof).is_err());
     }
 }
 
@@ -677,7 +667,7 @@ fn rejects_wrong_trusted_preprocessed_commitment() {
             .expect("presence is valid");
 
     assert!(
-        verifier_instance.verify(&output.proof, test_challenger()).is_err(),
+        verifier_instance.verify(&output.proof).is_err(),
         "verification must reject a proof checked against the wrong preprocessed commitment",
     );
 }
@@ -896,8 +886,7 @@ fn prover_reuses_setup_and_evaluation_data() {
         .map(|trace| trace.as_ref().map_or(0, |trace| trace.values.as_ptr() as usize))
         .collect();
     for ps in [first, make_statement()] {
-        let (output, statement) =
-            crate::prove(&config, ps, Some(&preprocessed), test_challenger()).expect("prove");
+        let (output, statement) = crate::prove(&config, ps, Some(&preprocessed)).expect("prove");
         verify_and_reparse(&config, &statement, &output, &preprocessed);
         for (air, &address) in airs.iter().zip(&original_addresses) {
             assert_eq!(
@@ -967,21 +956,16 @@ fn blinded_selected_cosets_use_projected_preprocessed_rows() {
             ..GrindingSchedule::NONE
         };
         let setup = Preprocessed::build(witness.statement().multi_air(), &config).unwrap();
-        let (output, statement) = crate::prove_zk(
-            &config,
-            witness,
-            Some(&setup),
-            test_challenger(),
-            &mut StdRng::seed_from_u64(12),
-        )
-        .unwrap();
+        let (output, statement) =
+            crate::prove_zk(&config, witness, Some(&setup), &mut StdRng::seed_from_u64(12))
+                .unwrap();
         let (log_capacity, _) = verify_and_reparse(&config, &statement, &output, &setup);
         assert!(log_capacity > output.proof.log_trace_heights()[0]);
 
         config.grinding = GrindingSchedule::NONE;
         let verifier =
             VerifierInstance::new(&config, &statement, Some(setup.commitment())).unwrap();
-        assert!(verifier.verify(&output.proof, test_challenger()).is_err());
+        assert!(verifier.verify(&output.proof).is_err());
 
         // This single AIR fills the proof domain. A shared preparation sees all
         // native packs plus the additional packs used to recover the masked tail.
@@ -999,7 +983,7 @@ fn blinded_proof_requires_blinded_mode() {
     let config = test_config();
     let setup = Preprocessed::build(witness.statement().multi_air(), &config).unwrap();
     let mut rng = StdRng::seed_from_u64(12);
-    let result = crate::prove_zk(&config, witness, Some(&setup), test_challenger(), &mut rng);
+    let result = crate::prove_zk(&config, witness, Some(&setup), &mut rng);
     assert!(matches!(
         result,
         Err(crate::ProverError::Shape(ShapeError::UnsupportedBlinding)),

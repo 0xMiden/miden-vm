@@ -9,38 +9,19 @@
 //!
 //! # Fiat-Shamir / transcript binding (initial challenger state)
 //!
-//! This crate does **not** prescribe the *initial* transcript state. The caller
-//! must bind protocol and AIR configuration data before calling
-//! [`prove`] or [`prove_zk`]. Both prover and verifier must produce
-//! identical challenger states. Concretely, the caller **MUST** observe:
+//! Seed the configuration's challenger with the application domain and ordered AIR
+//! configurations. Miden factories take a relation digest for this purpose.
 //!
-//! 1. **Protocol parameters** — Bind the PCS geometry (including the extra final coefficient
-//!    count), the complete grinding schedule and the application domain separator.
-//!
-//! 2. **AIR configurations** — The framework does not commit to the [`MultiAir::airs`] list. The
-//!    caller MUST bind every AIR configuration into the challenger before calling [`prove`] or
-//!    [`prove_zk`] and [`VerifierInstance::verify`](crate::VerifierInstance::verify). Both layouts
-//!    order private commitments by `(log_encoded_height, instance_index)`. The encoded height
-//!    equals the original height in ordinary proofs and includes any private trace repetition in
-//!    blinded proofs.
-//!
-//! The protocol observes the trusted preprocessed commitment first, when present.
-//! [`Statement::observe`](crate::air::Statement::observe) binds the public inputs, then
-//! the AIR count and original log heights in instance order. Both layouts derive capacity
-//! and private commitment order from these heights, the AIRs and the PCS parameters.
-//!
-//! ## Recommended pattern
-//!
-//! For a Miden configuration, pass the digest of the ordered AIR relation to the config factory.
-//! [`protocol_challenger`](crate::config::protocol_challenger) then absorbs the protocol
-//! parameters.
+//! Both provers, verification and structured replay absorb the PCS geometry, complete
+//! grinding schedule, optional trusted setup root and statement in the same order.
+//! [`Statement::observe`] binds the public inputs, AIR count and original log heights.
+//! Both layouts derive capacity and commitment order from these heights, the AIRs and
+//! the PCS parameters.
 //!
 //! ```ignore
-//! let challenger = miden_stark::config::protocol_challenger(&config);
-//! let (output, statement) = prove(&config, prover_statement, None, challenger.clone())?;
-//! let verifier_instance = VerifierInstance::new(&config, &statement, None)?;
-//! let verifier_digest = verifier_instance.verify(&output.proof, challenger)?;
-//! assert_eq!(output.digest, verifier_digest);
+//! let (output, statement) = prove(&config, prover_statement, None)?;
+//! let verifier = VerifierInstance::new(&config, &statement, None)?;
+//! assert_eq!(output.digest, verifier.verify(&output.proof)?);
 //! ```
 //!
 //! ## Multi-AIR binding example
@@ -68,7 +49,6 @@ use alloc::vec::Vec;
 
 use blinding::Blinding;
 use commit::commit_traces;
-use p3_challenger::CanObserve;
 use p3_field::{BasedVectorSpace, ExtensionField, PrimeField64, TwoAdicField};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 use p3_maybe_rayon::prelude::*;
@@ -103,11 +83,8 @@ type ProveResult<F, EF, MA, SC> = Result<
 
 /// Consume the witness and return an ordinary proof, its digest and the public statement.
 ///
-/// The caller's challenger must already be bound to protocol parameters and
-/// AIR configurations — see the [module-level docs](crate::prover). The statement's `air_inputs`
-/// and `aux_inputs` are absorbed internally via
-/// [`Statement::observe`](crate::air::Statement::observe); both prover and verifier
-/// must carry the same statement.
+/// The configuration's challenger must bind the application domain and AIR configurations.
+/// See the [module-level docs](crate::prover) for the transcript order.
 ///
 /// # Trust contract
 ///
@@ -141,7 +118,6 @@ type ProveResult<F, EF, MA, SC> = Result<
 /// - `witness`: the validated prover statement (AIRs, per-AIR `air_inputs`, and per-AIR traces, all
 ///   in instance order)
 /// - `preprocessed`: [`Preprocessed::build`] output for the same AIRs and configuration
-/// - `challenger`: Fiat-Shamir challenger pre-bound to protocol parameters and AIR configurations
 ///
 /// `preprocessed` must be `Some` exactly when some AIR declares preprocessed
 /// columns. Otherwise this errors with [`PreprocessedValidationError::PresenceMismatch`].
@@ -155,7 +131,6 @@ pub fn prove<F, EF, MA, SC>(
     config: &SC,
     witness: ProverStatement<F, EF, MA>,
     preprocessed: Option<&Preprocessed<F, SC::Lmcs>>,
-    challenger: SC::Challenger,
 ) -> ProveResult<F, EF, MA, SC>
 where
     F: TwoAdicField,
@@ -164,7 +139,7 @@ where
     MA: MultiAir<F, EF>,
     <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
 {
-    prove_inner(config, witness, preprocessed, challenger, false, None)
+    prove_inner(config, witness, preprocessed, false, None)
 }
 
 /// Like [`prove`], but hash the final trace's LDE in blocks as the DFT produces them.
@@ -175,7 +150,6 @@ pub fn prove_with_block_hashing<F, EF, MA, SC>(
     config: &SC,
     witness: ProverStatement<F, EF, MA>,
     preprocessed: Option<&Preprocessed<F, SC::Lmcs>>,
-    challenger: SC::Challenger,
 ) -> ProveResult<F, EF, MA, SC>
 where
     F: TwoAdicField,
@@ -184,7 +158,7 @@ where
     MA: MultiAir<F, EF>,
     <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
 {
-    prove_inner(config, witness, preprocessed, challenger, true, None)
+    prove_inner(config, witness, preprocessed, true, None)
 }
 
 /// Prove with fresh private randomness for trace masks, quotient masks and optional leaf salts.
@@ -203,7 +177,6 @@ pub fn prove_zk<F, EF, MA, SC>(
     config: &SC,
     witness: ProverStatement<F, EF, MA>,
     preprocessed: Option<&Preprocessed<F, SC::Lmcs>>,
-    challenger: SC::Challenger,
     rng: &mut dyn CryptoRng,
 ) -> ProveResult<F, EF, MA, SC>
 where
@@ -218,7 +191,7 @@ where
         .pcs()
         .mask_coefficients(EF::DIMENSION)
         .ok_or(ProverError::BlindingCapacity)?;
-    prove_inner(config, witness, preprocessed, challenger, false, Some(Blinding::new(rng, h)))
+    prove_inner(config, witness, preprocessed, false, Some(Blinding::new(rng, h)))
 }
 
 #[instrument(target = "miden::vm::prove", level = "trace", name = "prove", skip_all)]
@@ -226,7 +199,6 @@ fn prove_inner<F, EF, MA, SC>(
     config: &SC,
     witness: ProverStatement<F, EF, MA>,
     preprocessed: Option<&Preprocessed<F, SC::Lmcs>>,
-    mut challenger: SC::Challenger,
     hash_lde_blocks: bool,
     mut blinding: Option<Blinding<'_, F>>,
 ) -> ProveResult<F, EF, MA, SC>
@@ -260,14 +232,12 @@ where
     let grinding = config.grinding();
     config.pcs().validate_domain(domain, grinding)?;
     grinding.validate_field::<F>()?;
-    // Local verification replays every observation, including the trusted setup root.
-    let replay = blinding.as_ref().map(|_| challenger.clone());
-    // Observe the preprocessed commitment first (when present); it is part of
-    // the statement and binds Fiat-Shamir before any other instance data.
-    if let Some(setup) = preprocessed {
-        challenger.observe(setup.commitment());
-    }
-    statement.observe(&mut challenger, &shape.trace_shape);
+    let challenger = crate::proof::start_transcript(
+        config,
+        &statement,
+        &shape.trace_shape,
+        preprocessed.map(Preprocessed::commitment),
+    );
     let mut channel = ProverTranscript::new(challenger);
 
     // 1. Commit all main traces in ascending encoded height order.
@@ -455,11 +425,11 @@ where
     };
     // A sparse interpolant can fit the degree bound even when division has a remainder.
     // Check the transcript's random-point quotient identity before releasing a blinded proof.
-    if let Some(challenger) = replay {
+    if blinding.is_some() {
         let verifier =
             VerifierInstance::new(config, &statement, preprocessed.map(Preprocessed::commitment))?;
         trace_span!(target: "miden::vm::prove", "self-verify blinded proof")
-            .in_scope(|| verifier.verify(&proof, challenger))
+            .in_scope(|| verifier.verify(&proof))
             .map_err(ProverError::SelfVerification)?;
     }
     Ok((StarkOutput { digest, proof }, statement))

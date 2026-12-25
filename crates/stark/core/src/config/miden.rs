@@ -19,10 +19,8 @@ use p3_challenger::{CanObserve, HashChallenger, SerializingChallenger64};
 use p3_dft::Radix2DitParallel;
 use p3_symmetric::{CompressionFunctionFromHasher, PaddingFreeSponge};
 
-use super::{EidosLmcs, GenericStarkConfig, StarkConfig, lmcs_config};
-use crate::{
-    grinding::GrindingSchedule, lmcs::config::LmcsConfig, pcs::PcsParams, security::protocol_params,
-};
+use super::{EidosLmcs, GenericStarkConfig, lmcs_config};
+use crate::{grinding::GrindingSchedule, lmcs::config::LmcsConfig, pcs::PcsParams};
 
 // SHARED TYPES
 // ================================================================================================
@@ -53,18 +51,6 @@ pub fn relation_digest(protocol_id: u64, circuit_digest: &Word) -> RelationDiges
     let digest = Eidos::hash_elements(&input);
     let elements = digest.as_elements();
     [elements[0], elements[1], elements[2], elements[3]]
-}
-
-/// Starts a Miden proof transcript by absorbing the PCS geometry and grinding schedule into the
-/// challenger initialized by `config`. The Miden config factories initialize that challenger
-/// with the relation digest.
-pub fn protocol_challenger<SC: StarkConfig<Felt, QuadFelt>>(config: &SC) -> SC::Challenger {
-    let mut challenger = config.challenger();
-    let params = protocol_params(config.pcs(), config.grinding());
-    for element in params.transcript_elements() {
-        challenger.observe(element);
-    }
-    challenger
 }
 
 // BLAKE3

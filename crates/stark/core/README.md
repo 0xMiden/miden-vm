@@ -67,13 +67,13 @@ shows how block extraction works for the VM AIRs.
 ## Proving modes
 
 `PcsParams::new` selects `ProofMode::Clear`. Call
-`miden_stark::prove(&config, witness, setup, challenger)` for an ordinary proof.
+`miden_stark::prove(&config, witness, setup)` for an ordinary proof.
 For a blinded proof, use `PcsParams::with_mode` with
 `ProofMode::Blinded { extra_final_coefficients, salt_width }`. The count is a `NonZeroU32`.
 The width is a `u8` counting independent base-field elements per private leaf. A width of
 zero keeps polynomial masking and skips leaf salting. The VM preset uses four elements.
 
-Call `miden_stark::prove_zk(&config, witness, setup, challenger, &mut rng)`. The prover derives the
+Call `miden_stark::prove_zk(&config, witness, setup, &mut rng)`. The prover derives the
 per-column mask budget from the configured query count and the extension degree.
 It uses the original trace matrices to construct auxiliary rows in both modes.
 
@@ -103,8 +103,8 @@ The steps below describe the ordinary path and the shared round order.
 
 ### Prover (`prove`)
 
-1. **Validate and bind instance shape** — Validate runtime inputs,
-   absorb the optional trusted setup root, and call `Statement::observe` to bind
+1. **Validate and bind instance shape** — Validate runtime inputs, bind the protocol
+   parameters, absorb the optional trusted setup root, and call `Statement::observe` to bind
    the public inputs, AIR count and original log heights in instance order.
 2. **Commit main traces** — Evaluate each trace on its lifted coset in bit-reversed
    order, build the LMCS tree and send its root.
@@ -128,8 +128,8 @@ The steps below describe the ordinary path and the shared round order.
 ### Verifier (`VerifierInstance::verify`)
 
 1. **Validate and bind instance shape** — Validate proof heights against the
-   AIRs, including their fixed preprocessing heights. Absorb the optional
-   trusted setup root and call `Statement::observe` to bind the public inputs,
+   AIRs, including their fixed preprocessing heights. Bind the protocol parameters,
+   absorb the optional trusted setup root and call `Statement::observe` to bind the public inputs,
    AIR count and original log heights in instance order.
 2. **Receive trace commitments** — Read the main root, check the grinding witness, sample auxiliary
    randomness, then read the auxiliary root and public auxiliary values.
@@ -151,9 +151,9 @@ The steps below describe the ordinary path and the shared round order.
 
 A `GrindingSchedule` sets the proof-of-work difficulty before the auxiliary challenges, the
 constraint-composition challenges, the OOD point, the two DEEP challenges, each FRI fold, and
-query sampling. Each difficulty is in `0..=31`. For a Miden configuration, initialize the
-prover's and verifier's transcripts with `protocol_challenger(&config)`. It binds the PCS
-geometry and grinding schedule before the statement.
+query sampling. Each difficulty is in `0..=31`. The STARK absorbs the PCS geometry and
+complete grinding schedule before the trusted setup root and statement. The configuration
+provides a challenger seeded with the application domain and ordered AIR relation.
 
 FRI grinding can be uniform or use an explicit schedule of at most 63 entries, starting at the
 first fold. The schedule must cover the proof's fold count, derived from its trace height,

@@ -3,15 +3,9 @@
 //! This module provides:
 //! - [`VerifierInstance::verify`](crate::VerifierInstance::verify): Verify a [`Statement`].
 //!
-//! Takes a challenger (consumed by value) and proof data, constructs the
-//! verifier transcript internally, and returns a [`StarkDigest`] on success.
-//! The caller must check that the digest matches the prover's digest.
-//!
-//! # Fiat-Shamir / transcript binding
-//!
-//! The caller must produce the same challenger state as the prover — see the
-//! prover module-level docs for the full binding contract and recommended
-//! pattern.
+//! Verification starts with the relation seed from the configuration, binds all protocol
+//! parameters and the optional trusted setup root, then observes the statement. See the
+//! [prover module](crate::prover) for the full transcript order.
 //!
 //! The proof's per-AIR log trace heights are carried on [`StarkProofData`] (in
 //! instance order); [`VerifierInstance::verify`](crate::VerifierInstance::verify)
@@ -123,17 +117,12 @@ where
         })
     }
 
-    /// Verify a proof against this instance.
-    ///
-    /// For a Miden instance, initialize `challenger` with
-    /// [`protocol_challenger(config)`](crate::config::protocol_challenger) using this instance's
-    /// config.
+    /// Verify a proof against this instance and return its transcript digest.
     pub fn verify(
         &self,
         proof: &StarkProofData<F, Commitment<F, EF, SC>>,
-        challenger: SC::Challenger,
     ) -> Result<StarkDigest<F, EF, SC>, VerifierError> {
-        self.verify_with_log_capacity(proof, challenger).map(|(digest, _)| digest)
+        self.verify_with_log_capacity(proof).map(|(digest, _)| digest)
     }
 
     /// Verify as in [`Self::verify`] and return the digest and log₂ of the encoded height
@@ -142,9 +131,8 @@ where
     pub fn verify_with_log_capacity(
         &self,
         proof: &StarkProofData<F, Commitment<F, EF, SC>>,
-        challenger: SC::Challenger,
     ) -> Result<(StarkDigest<F, EF, SC>, u8), VerifierError> {
-        verify(self, proof, challenger)
+        verify(self, proof)
     }
 
     /// Borrow the STARK configuration.
@@ -198,10 +186,10 @@ pub enum VerifierError {
 /// Verify a [`Statement`].
 ///
 /// The verifier derives the encoded heights and private commitment order from
-/// the original log trace heights, AIRs and PCS parameters. The caller must
-/// first bind the protocol parameters and AIR configurations to the challenger.
+/// the original log trace heights, AIRs and PCS parameters. The configuration must
+/// bind the application domain and AIR configurations.
 ///
-/// 1. Validate the proof shape and absorb the optional trusted setup commitment.
+/// 1. Validate the proof shape, then bind protocol parameters and the optional setup commitment.
 /// 2. Bind the statement and original heights via [`Statement::observe`].
 /// 3. Receive commitments and sample challenges in the same order as the prover.
 /// 4. Evaluate each AIR in commitment order and accumulate its folded constraints with β.
@@ -236,7 +224,6 @@ pub enum VerifierError {
 fn verify<F, EF, MA, SC>(
     instance: &VerifierInstance<'_, F, EF, MA, SC>,
     proof: &StarkProofData<F, Commitment<F, EF, SC>>,
-    challenger: SC::Challenger,
 ) -> Result<(StarkDigest<F, EF, SC>, u8), VerifierError>
 where
     F: TwoAdicField,
@@ -246,7 +233,7 @@ where
 {
     let config = instance.config();
     let statement = instance.statement();
-    let (shape, header, mut channel) = crate::proof::read_header(instance, proof, challenger)?;
+    let (shape, header, mut channel) = crate::proof::read_header(instance, proof)?;
     let crate::proof::StarkHeader {
         groups: commitments,
         aux_values: all_aux_values,

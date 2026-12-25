@@ -17,8 +17,8 @@ Protocol-level overview lives in the [crate README](../../README.md).
 | `MultiAir` | Trusted statement definition: AIR instances, cross-AIR assertions, and a Fiat-Shamir `observe` hook |
 
 ```text
-prove(&config, witness, setup, challenger)
-prove_zk(&config, witness, setup, challenger, &mut rng)
+prove(&config, witness, setup)
+prove_zk(&config, witness, setup, &mut rng)
 ```
 
 A `MultiAir` impl exposes its AIRs via `type Air` + `fn airs() -> &[Self::Air]`
@@ -44,10 +44,9 @@ the *initial* challenger state used for Fiat-Shamir.
 
 ## Fiat-Shamir / transcript binding
 
-The caller must bind the PCS geometry, grinding schedule and AIR configurations into the
-challenger before calling `prove` or `prove_zk`. For Miden configurations, use
-`protocol_challenger(&config)` to bind the geometry and schedule. Both entry points absorb the
-optional trusted setup root first. `Statement::observe` delegates the public inputs to
+Seed the configuration's challenger with the application domain and ordered AIR relation.
+The STARK binds the PCS geometry and complete grinding schedule, then absorbs the optional
+trusted setup root. `Statement::observe` delegates the public inputs to
 `MultiAir::observe` and appends the AIR count and original log heights in instance order.
 
 The verifier derives the private commitment order and maximum encoded height

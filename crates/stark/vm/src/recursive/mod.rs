@@ -40,7 +40,6 @@ use miden_serde_utils::deserialize_schema_exact;
 use miden_stark::{
     PreprocessedValidationError, StarkConfig, VerifierInstance,
     air::Statement,
-    config::protocol_challenger,
     grinding::GrindingSchedule,
     pcs::PcsParams,
     proof::{ProofLayout, StarkProof, StarkProofData},
@@ -238,8 +237,6 @@ fn build_from_proof_bytes(
     let config = eidos_config(params, grinding, config::RELATION_DIGEST);
 
     let (public_values, aux_inputs) = pub_inputs.to_air_inputs();
-    let challenger = protocol_challenger(&config);
-
     let statement = Statement::<Felt, Challenge, _>::new(
         MidenMultiAir::new(),
         vec![(0, public_values)],
@@ -249,7 +246,7 @@ fn build_from_proof_bytes(
     let verifier_instance =
         VerifierInstance::new(&config, &statement, Some(preprocessed_commitment.into()))?;
 
-    let (stark, _digest) = StarkProof::from_data(&verifier_instance, &proof, challenger)?;
+    let (stark, _digest) = StarkProof::from_data(&verifier_instance, &proof)?;
 
     build_advice(proof_parameters, &stark, proof.layout(), pub_inputs, claim_commitment)
 }

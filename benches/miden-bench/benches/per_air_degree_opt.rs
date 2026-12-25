@@ -305,8 +305,7 @@ fn run_prove(
     eprintln!("{}\n", "=".repeat(70));
 
     let start = Instant::now();
-    let _output = miden_stark::prove(&config, prover_statement, None, test_challenger())
-        .expect("prove succeeds");
+    let _output = miden_stark::prove(&config, prover_statement, None).expect("prove succeeds");
     let elapsed = start.elapsed();
 
     eprintln!(">>> Total prove time: {elapsed:.3?}\n");

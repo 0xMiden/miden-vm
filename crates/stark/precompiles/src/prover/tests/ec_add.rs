@@ -47,7 +47,7 @@ use crate::prover::{
     primitives::byte_pair_lut::{BytePairLutAir, BytePairLutRequires, generate_trace as bpl_trace},
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
     session::ChipletAir,
-    stark_config::{test_challenger, test_config},
+    stark_config::test_config,
     tests::bus_balance::fold_balance,
     uint::{
         UintRequire,
@@ -252,12 +252,11 @@ impl EcStackTraces {
         let prover_statement = ProverStatement::new(statement, self.0.to_vec())
             .expect("subset trace shapes are valid");
         let (output, statement) =
-            miden_stark::prove(&config, prover_statement, Some(&preprocessed), test_challenger())
-                .expect("prove");
+            miden_stark::prove(&config, prover_statement, Some(&preprocessed)).expect("prove");
 
         let digest = VerifierInstance::new(&config, &statement, Some(preprocessed.commitment()))
             .expect("preprocessed commitment matches the declared columns")
-            .verify(&output.proof, test_challenger())
+            .verify(&output.proof)
             .expect("the arithmetic + EC subset must verify");
         assert_eq!(digest, output.digest, "prover/verifier digests must agree");
     }

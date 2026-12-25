@@ -13,7 +13,7 @@ use miden_serde_utils::deserialize_schema_exact;
 use miden_stark::{
     PreprocessedValidationError, StarkConfig, VerifierInstance,
     air::Statement,
-    config::{blake3_256_config, keccak_config, protocol_challenger},
+    config::{blake3_256_config, keccak_config},
     lmcs::Lmcs,
     proof::{ProofLayout, StarkProofData},
     security::ProofSecurityParameters,
@@ -111,7 +111,7 @@ pub fn verify(
 /// Verifies the VM STARK and derives its security parameters from the authenticated encoded
 /// height, blinding mode, and configuration used to verify it.
 ///
-/// Pre-seeds the challenger with protocol parameters. The lifted multi-AIR verifier then
+/// The STARK binds the protocol parameters and trusted setup root, then
 /// absorbs the AIR public values and statement `aux_inputs` (program hash, final deferred
 /// root, and kernel-procedure digests).
 fn verify_stark_proof<SC>(
@@ -133,11 +133,9 @@ where
         proof_encoding_config,
     )?;
 
-    let challenger = protocol_challenger(config);
-
     let (_, log_capacity) =
         VerifierInstance::new(config, statement, Some(preprocessed_commitment))?
-            .verify_with_log_capacity(&proof, challenger)?;
+            .verify_with_log_capacity(&proof)?;
 
     Ok(security::proof_security_parameters(
         config.pcs(),

@@ -17,7 +17,7 @@ use miden_serde_utils::deserialize_schema_exact;
 use miden_stark::{
     PreprocessedValidationError, StarkConfig, VerifierError, VerifierInstance,
     air::Statement,
-    config::{blake3_256_config, keccak_config, protocol_challenger},
+    config::{blake3_256_config, keccak_config},
     lmcs::Lmcs as LmcsTrait,
     proof::StarkProofData,
     security::ProofSecurityParameters,
@@ -115,10 +115,8 @@ where
         return Err(VerifyError::Verifier(miden_stark::ShapeError::UnsupportedBlinding.into()));
     }
 
-    let challenger = protocol_challenger(config);
-
     let verifier = VerifierInstance::new(config, &statement, Some(preprocessed_commitment))?;
-    let (_, log_capacity) = verifier.verify_with_log_capacity(&proof, challenger)?;
+    let (_, log_capacity) = verifier.verify_with_log_capacity(&proof)?;
 
     Ok(security::proof_security_parameters(
         config.pcs(),

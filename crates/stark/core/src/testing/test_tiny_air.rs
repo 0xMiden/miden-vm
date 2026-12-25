@@ -278,15 +278,13 @@ fn malformed_transcript_is_rejected() {
     )
     .expect("valid");
 
-    let (output, statement) = crate::prove(&config, prover_statement, None, test_challenger())
-        .expect("proving should succeed");
+    let (output, statement) =
+        crate::prove(&config, prover_statement, None).expect("proving should succeed");
 
     // Baseline should verify
     let baseline_statement =
         VerifierInstance::new(&config, &statement, None).expect("no preprocessed columns");
-    let _digest = baseline_statement
-        .verify(&output.proof, test_challenger())
-        .expect("baseline proof should verify");
+    let _digest = baseline_statement.verify(&output.proof).expect("baseline proof should verify");
 
     // Fields 0, 3 and 4 are the auxiliary, composition and OOD witnesses. This AIR's two
     // auxiliary-value coefficients sit at 1 and 2.
@@ -297,8 +295,8 @@ fn malformed_transcript_is_rejected() {
         fields[index] = Felt::ONE;
         bad_proof.transcript = TranscriptData::new(fields, commitments);
         for err in [
-            baseline_statement.verify(&bad_proof, test_challenger()).err().unwrap(),
-            crate::proof::StarkProof::from_data(&baseline_statement, &bad_proof, test_challenger())
+            baseline_statement.verify(&bad_proof).err().unwrap(),
+            crate::proof::StarkProof::from_data(&baseline_statement, &bad_proof)
                 .err()
                 .unwrap(),
         ] {
@@ -313,7 +311,7 @@ fn malformed_transcript_is_rejected() {
     bad_proof.transcript = TranscriptData::new(fields, commitments);
 
     let err = baseline_statement
-        .verify(&bad_proof, test_challenger())
+        .verify(&bad_proof)
         .expect_err("extra transcript data should fail verification");
     assert!(matches!(err, VerifierError::Transcript(TranscriptError::TrailingData)));
 }
@@ -327,8 +325,8 @@ fn malformed_log_trace_heights_is_rejected() {
         vec![(0, vec![Felt::from_u64(START)])],
     )
     .expect("valid");
-    let (output, statement) = crate::prove(&config, prover_statement, None, test_challenger())
-        .expect("proving should succeed");
+    let (output, statement) =
+        crate::prove(&config, prover_statement, None).expect("proving should succeed");
     let stark_statement =
         VerifierInstance::new(&config, &statement, None).expect("no preprocessed columns");
 
@@ -341,7 +339,7 @@ fn malformed_log_trace_heights_is_rejected() {
     let mut bad_proof = output.proof.clone();
     bad_proof.log_trace_heights = vec![200];
     let err = stark_statement
-        .verify(&bad_proof, test_challenger())
+        .verify(&bad_proof)
         .expect_err("oversized log trace height should fail verification");
     assert!(matches!(
         err,
@@ -353,7 +351,7 @@ fn malformed_log_trace_heights_is_rejected() {
     let mut bad_proof = output.proof;
     bad_proof.log_trace_heights = vec![30];
     let err = stark_statement
-        .verify(&bad_proof, test_challenger())
+        .verify(&bad_proof)
         .expect_err("log_h + log_blowup exceeding two-adicity should fail verification");
     assert!(matches!(err, VerifierError::Domain(DomainError::LdeOrderTooLarge { .. })));
 }
@@ -391,16 +389,13 @@ fn grinding_roundtrips_and_rejects_changed_settings() {
             vec![(0, vec![Felt::from_u64(START)])],
         )
         .unwrap();
-        let (output, statement) = crate::prove(&config, input, None, test_challenger()).unwrap();
+        let (output, statement) = crate::prove(&config, input, None).unwrap();
         let instance = VerifierInstance::new(&config, &statement, None).unwrap();
-        assert_eq!(instance.verify(&output.proof, test_challenger()).unwrap(), output.digest);
-        let (_, digest) =
-            StarkProof::from_data(&instance, &output.proof, test_challenger()).unwrap();
+        assert_eq!(instance.verify(&output.proof).unwrap(), output.digest);
+        let (_, digest) = StarkProof::from_data(&instance, &output.proof).unwrap();
         assert_eq!(digest, output.digest);
 
-        // Keep the initial challenger fixed, so only the changed difficulty separates the
-        // configurations. Verification then fails at that site's witness check, or later because
-        // only a positive difficulty absorbs the witness and the transcripts diverge.
+        // Changing any difficulty changes the preamble, even before its witness is read.
         for site in 0..3 + num_folds {
             let mut wrong = config.clone();
             wrong.grinding = match site {
@@ -415,12 +410,10 @@ fn grinding_roundtrips_and_rejects_changed_settings() {
                 },
             };
             let instance = VerifierInstance::new(&wrong, &statement, None).unwrap();
-            assert!(instance.verify(&output.proof, test_challenger()).is_err(), "site {site}");
+            assert!(instance.verify(&output.proof).is_err(), "site {site}");
             // Parsing checks the wire format and witnesses. It can succeed under a different
             // transcript if the opening lengths still match.
-            if let Ok((_, digest)) =
-                StarkProof::from_data(&instance, &output.proof, test_challenger())
-            {
+            if let Ok((_, digest)) = StarkProof::from_data(&instance, &output.proof) {
                 assert_ne!(digest, output.digest, "site {site}");
             }
         }
@@ -446,10 +439,10 @@ fn grinding_schedule_must_be_valid_for_the_proof() {
         )
         .unwrap()
     };
-    let (output, statement) = crate::prove(&config, input(), None, test_challenger()).unwrap();
+    let (output, statement) = crate::prove(&config, input(), None).unwrap();
     config.grinding.query = 32;
     assert!(matches!(
-        crate::prove(&config, input(), None, test_challenger()),
+        crate::prove(&config, input(), None),
         Err(ProverError::Parameters(PcsParamsError::InvalidGrindingBits {
             bits: 32,
             max: 31
@@ -457,7 +450,7 @@ fn grinding_schedule_must_be_valid_for_the_proof() {
     ));
     let instance = VerifierInstance::new(&config, &statement, None).unwrap();
     assert!(matches!(
-        instance.verify(&output.proof, test_challenger()),
+        instance.verify(&output.proof),
         Err(VerifierError::Parameters(PcsParamsError::InvalidGrindingBits {
             bits: 32,
             max: 31
@@ -466,7 +459,7 @@ fn grinding_schedule_must_be_valid_for_the_proof() {
 
     let short = FoldingGrinding::per_round(&[0; 2]).unwrap();
     config.grinding = GrindingSchedule { folding: short, ..GrindingSchedule::NONE };
-    let err = crate::prove(&config, input(), None, test_challenger()).err().unwrap();
+    let err = crate::prove(&config, input(), None).err().unwrap();
     assert!(matches!(
         err,
         ProverError::Parameters(PcsParamsError::GrindingScheduleTooShort {
@@ -476,10 +469,8 @@ fn grinding_schedule_must_be_valid_for_the_proof() {
     ));
     let instance = VerifierInstance::new(&config, &statement, None).unwrap();
     for err in [
-        instance.verify(&output.proof, test_challenger()).err().unwrap(),
-        StarkProof::from_data(&instance, &output.proof, test_challenger())
-            .err()
-            .unwrap(),
+        instance.verify(&output.proof).err().unwrap(),
+        StarkProof::from_data(&instance, &output.proof).err().unwrap(),
     ] {
         assert!(matches!(
             err,
@@ -586,10 +577,9 @@ fn air_order_reflects_caller_order() {
         .map(|(start, height)| generate_pow4_trace(Felt::from_u64(start), height));
     let prover_statement = tiny_prover_statement(airs.clone(), traces.to_vec(), inputs).unwrap();
     crate::debug::check_constraints(&prover_statement, test_challenger());
-    let (output, statement) =
-        crate::prove(&config, prover_statement, None, test_challenger()).unwrap();
+    let (output, statement) = crate::prove(&config, prover_statement, None).unwrap();
     let verifier = VerifierInstance::new(&config, &statement, None).unwrap();
-    let digest = verifier.verify(&output.proof, test_challenger()).unwrap();
+    let digest = verifier.verify(&output.proof).unwrap();
     assert_eq!(digest, output.digest);
     let explicit_inputs = statement.air_inputs().iter().cloned().enumerate().collect();
     let explicit_statement =
@@ -597,12 +587,11 @@ fn air_order_reflects_caller_order() {
     assert_eq!(
         VerifierInstance::new(&config, &explicit_statement, None)
             .unwrap()
-            .verify(&output.proof, test_challenger())
+            .verify(&output.proof)
             .unwrap(),
         digest
     );
-    let (proof, replay) =
-        crate::proof::StarkProof::from_data(&verifier, &output.proof, test_challenger()).unwrap();
+    let (proof, replay) = crate::proof::StarkProof::from_data(&verifier, &output.proof).unwrap();
     assert_eq!(digest, replay);
     assert_eq!(proof.trace_shape().log_heights(), &[4, 3, 2]);
     assert_eq!(proof.trace_shape().height(0), 16);
@@ -624,7 +613,7 @@ fn air_order_reflects_caller_order() {
         assert!(
             VerifierInstance::new(&config, &statement, None)
                 .unwrap()
-                .verify(&output.proof, test_challenger())
+                .verify(&output.proof)
                 .is_err()
         );
     }
@@ -685,19 +674,14 @@ fn block_hashing_preserves_proof_transcript() {
         )
         .unwrap()
     };
-    let (eager, _) = crate::prove(&config, prover_statement(), None, test_challenger()).unwrap();
-    let (blocks, statement) = crate::prover::prove_with_block_hashing(
-        &config,
-        prover_statement(),
-        None,
-        test_challenger(),
-    )
-    .unwrap();
+    let (eager, _) = crate::prove(&config, prover_statement(), None).unwrap();
+    let (blocks, statement) =
+        crate::prover::prove_with_block_hashing(&config, prover_statement(), None).unwrap();
     assert_eq!(blocks.proof.transcript.as_slices(), eager.proof.transcript.as_slices());
     assert_eq!(blocks.digest, eager.digest);
     let digest = VerifierInstance::new(&config, &statement, None)
         .unwrap()
-        .verify(&blocks.proof, test_challenger())
+        .verify(&blocks.proof)
         .unwrap();
     assert_eq!(digest, blocks.digest);
 }

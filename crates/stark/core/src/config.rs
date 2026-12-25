@@ -15,13 +15,14 @@ use core::marker::PhantomData;
 
 pub use miden::{
     Blake3Config, EidosConfig, KeccakConfig, MidenStarkConfig, RelationDigest, blake3_256_config,
-    eidos_config, keccak_config, protocol_challenger, relation_digest,
+    eidos_config, keccak_config, relation_digest,
 };
 use miden_crypto::hash::eidos::{
     DIGEST_WIDTH, EidosLmcsCompressor, EidosLmcsHasher, PACKED_LANES, PackedFelt,
 };
+use p3_challenger::CanObserve;
 use p3_dft::TwoAdicSubgroupDft;
-use p3_field::{ExtensionField, TwoAdicField};
+use p3_field::{ExtensionField, Field, TwoAdicField};
 use p3_matrix::{bitrev::BitReversibleMatrix, dense::RowMajorMatrix};
 
 use crate::{
@@ -56,8 +57,32 @@ pub trait StarkConfig<F: TwoAdicField, EF: ExtensionField<F>>: Clone {
     /// DFT implementation for LDE computation.
     fn dft(&self) -> &Self::Dft;
     /// Returns the configuration's initial challenger. Miden factories seed it with the relation
-    /// digest. Use [`protocol_challenger`] to bind the PCS geometry and grinding schedule as well.
+    /// digest. The STARK binds the PCS geometry and grinding schedule internally.
     fn challenger(&self) -> Self::Challenger;
+}
+
+/// Starts a transcript with the relation seed, PCS geometry and full grinding schedule.
+///
+/// Proving, verification and structured parsing call this internally. It is also useful for
+/// comparing the native transcript to a recursive implementation.
+pub fn protocol_challenger<F, EF, SC>(config: &SC) -> SC::Challenger
+where
+    F: TwoAdicField,
+    EF: ExtensionField<F>,
+    SC: StarkConfig<F, EF>,
+{
+    let mut challenger = config.challenger();
+    let params = crate::security::protocol_params(config.pcs(), config.grinding());
+    // A word occupies one element in Goldilocks. Smaller prime fields need fixed-width
+    // limbs so distinct query counts or masking parameters cannot alias under reduction.
+    let bits = (F::PrimeSubfield::bits() - 1).min(32);
+    let mask = u32::MAX >> (32 - bits);
+    for word in params.transcript_words() {
+        for shift in (0..32).step_by(bits) {
+            challenger.observe(F::from_u32((word >> shift) & mask));
+        }
+    }
+    challenger
 }
 
 /// Generic [`StarkConfig`] implementation.
@@ -247,12 +272,9 @@ mod tests {
         let statement = Statement::new(airs, vec![], vec![]).unwrap();
         let trace = RowMajorMatrix::new(vec![Felt::ZERO; 64 * 9], 9);
         let input = ProverStatement::new(statement, vec![trace]).unwrap();
-        let (output, statement) =
-            prove(&original, input, None, protocol_challenger(&original)).unwrap();
+        let (output, statement) = prove(&original, input, None).unwrap();
         let verify = |config: &_| {
-            VerifierInstance::new(config, &statement, None)
-                .unwrap()
-                .verify(&output.proof, protocol_challenger(config))
+            VerifierInstance::new(config, &statement, None).unwrap().verify(&output.proof)
         };
         assert_eq!(verify(&original).unwrap(), output.digest);
         assert!(verify(&config(8)).is_err());
