@@ -984,6 +984,54 @@ fn plain_exec_preserves_dynamic_dependency_reexports() -> TestResult {
 }
 
 #[test]
+fn static_import_resolves_external_calls_in_nested_exec_definitions() -> TestResult {
+    let context = TestContext::default();
+    let helper: Arc<Package> =
+        Arc::from(Assembler::new(context.source_manager()).assemble_library(
+            "helper",
+            "namespace helper\npub proc leaf push.42 drop end",
+            None::<String>,
+        )?);
+    let dependency = Assembler::new(context.source_manager())
+        .with_package(Arc::clone(&helper), Linkage::Dynamic)?
+        .assemble_library(
+            "dep",
+            "namespace dep
+             use helper
+             proc core(flag: i1)
+                 if.true exec.helper::leaf end
+             end
+             pub proc wrapper push.1 exec.core end",
+            None::<String>,
+        )?;
+
+    // Resolve leaf before importing both the invocation and the definition of core.
+    let package = Assembler::new(context.source_manager())
+        .with_package(helper, Linkage::Static)?
+        .with_package(Arc::from(dependency), Linkage::Static)?
+        .assemble_program(
+            "test",
+            "use helper\nuse dep\nbegin exec.helper::leaf exec.dep::wrapper end",
+        )?;
+    let debug = package.debug_info().into_diagnostic()?.unwrap();
+    let core = debug
+        .functions()
+        .iter()
+        .find(|f| debug[f.name_idx].ends_with("::core"))
+        .unwrap()
+        .source_node
+        .into_option()
+        .unwrap();
+    let calls = reachable_source_nodes(&debug, core)
+        .into_iter()
+        .flat_map(|source| debug[source].inline_calls.iter())
+        .map(|call| debug[debug.get_function(call.callee_idx).unwrap().name_idx].to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(calls, ["::helper::leaf"]);
+    Ok(())
+}
+
+#[test]
 fn static_imports_preserve_resolved_external_inline_calls_in_either_order() -> TestResult {
     let context = TestContext::default();
     let dependency: Arc<Package> =
