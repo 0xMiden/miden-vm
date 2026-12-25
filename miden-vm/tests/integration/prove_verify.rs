@@ -127,6 +127,32 @@ fn test_clear_deferred_prove_verify() {
 }
 
 #[test]
+fn custom_vm_protocol_survives_transport_and_recursive_verification() {
+    use miden_vm::{SecurityRequirement, VerifierLimits, default_vm_params};
+
+    let program = Assembler::default()
+        .assemble_program("custom_protocol", "begin push.1 drop end")
+        .unwrap()
+        .unwrap_program();
+    let WitnessOutput { claim, witness, .. } = Processor::new(&program)
+        .record_witness()
+        .run_sync(&mut DefaultHost::default())
+        .unwrap();
+
+    let mut params = default_vm_params();
+    params.log_blowup = 4;
+    params.grinding.auxiliary = 3;
+    let proof = Prover::new().with_vm_params(params).unwrap().prove(witness).unwrap();
+    let transported = ExecutionProof::read_from_bytes(&proof.to_bytes()).unwrap();
+    assert!(Verifier::new().verify(&claim, &transported).is_err());
+    let verifier = Verifier::new()
+        .with_stark_policy(VerifierLimits::Recursive, SecurityRequirement::Conjectured(96));
+    let outcome = verifier.verify(&claim, &transported).unwrap();
+    assert_eq!(outcome.vm_security_parameters().protocol(), &params);
+    assert_recursive_verify(&claim, &transported);
+}
+
+#[test]
 fn test_all_hash_functions_prove_verify() {
     let source = "
         begin
