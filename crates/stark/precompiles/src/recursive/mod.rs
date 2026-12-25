@@ -189,9 +189,9 @@ fn build_verifier_advice(
     )
     .map_err(|_| PvmRecursiveVerifierInputsError::InvalidProofShape("invalid PVM statement"))?;
     let verifier_instance =
-        VerifierInstance::new(&config, &statement, Some(preprocessed_commitment.into()))?
-            .with_limits(VerifierLimits::Recursive);
-    let (stark, _digest) = StarkProof::from_data(&verifier_instance, &proof_data)?;
+        VerifierInstance::new(&config, &statement, Some(preprocessed_commitment.into()))?;
+    let (stark, _digest) =
+        StarkProof::from_data(&verifier_instance, &proof_data, &VerifierLimits::Recursive)?;
 
     build_advice(proof_parameters, &stark)
 }

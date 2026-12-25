@@ -105,7 +105,6 @@ where
     MA: MultiAir<F, EF>,
     SC: StarkConfig<F, EF>,
 {
-    limits: crate::VerifierLimits,
     config: &'a SC,
     statement: &'a Statement<F, EF, MA>,
     preprocessed_commitment: Option<<SC::Lmcs as Lmcs>::Commitment>,
@@ -134,10 +133,6 @@ where
             return Err(PreprocessedValidationError::PresenceMismatch { expected, actual });
         }
         Ok(Self {
-            limits: crate::VerifierLimits::Exact(ProtocolParams::from_pcs(
-                config.pcs(),
-                config.grinding(),
-            )),
             config,
             statement,
             preprocessed_commitment,
@@ -148,18 +143,9 @@ where
     pub fn verify(
         &self,
         proof: &StarkProofData<F, Commitment<F, EF, SC>>,
+        limits: &crate::VerifierLimits,
     ) -> Result<(StarkDigest<F, EF, SC>, VerifierParams), VerifierError> {
-        verify(self, proof)
-    }
-
-    /// Enforce additional resource limits during verification and structured replay.
-    pub fn with_limits(mut self, limits: crate::VerifierLimits) -> Self {
-        self.limits = limits;
-        self
-    }
-
-    pub(crate) fn limits(&self) -> &crate::VerifierLimits {
-        &self.limits
+        verify(self, proof, limits)
     }
 
     /// Borrow the STARK configuration.
@@ -251,6 +237,7 @@ pub enum VerifierError {
 fn verify<F, EF, MA, SC>(
     instance: &VerifierInstance<'_, F, EF, MA, SC>,
     proof: &StarkProofData<F, Commitment<F, EF, SC>>,
+    limits: &crate::VerifierLimits,
 ) -> Result<(StarkDigest<F, EF, SC>, VerifierParams), VerifierError>
 where
     F: TwoAdicField,
@@ -260,7 +247,7 @@ where
 {
     let config = instance.config();
     let statement = instance.statement();
-    let (shape, header, mut channel) = crate::proof::read_header(instance, proof)?;
+    let (shape, header, mut channel) = crate::proof::read_header(instance, proof, limits)?;
     let crate::proof::StarkHeader {
         groups: commitments,
         aux_values: all_aux_values,
@@ -284,8 +271,8 @@ where
 
     // 9. Verify PCS openings (returns per-matrix RowMajorMatrix<EF>, truncated to original widths)
     let opened = verify_aligned::<F, EF, SC::Lmcs, _, 2>(
-        *config.pcs(),
-        config.grinding(),
+        shape.pcs,
+        &proof.params.grinding,
         config.lmcs(),
         &commitments,
         row_domain,

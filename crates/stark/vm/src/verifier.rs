@@ -158,8 +158,7 @@ where
 {
     let proof = header.decode(limits, statement.airs().len())?;
     let (_, verified) = VerifierInstance::new(config, statement, Some(preprocessed_commitment))?
-        .with_limits(*limits)
-        .verify(&proof)?;
+        .verify(&proof, limits)?;
 
     Ok(security::proof_security_parameters(
         &verified,

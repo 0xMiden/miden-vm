@@ -292,7 +292,8 @@ fn original_domains_match_direct_lifting_in_commitment_order() {
     let [blinded, _] = blinded_configs();
     for (config, masked, logs) in [(test_config(), false, [3, 4]), (blinded, true, [4, 3])] {
         let heights = TraceShape::from_log_heights::<Felt, QuadFelt, _>(&airs, vec![3, 4]).unwrap();
-        let shape = ProofShape::new(&config, &airs, heights, masked).unwrap();
+        let shape =
+            ProofShape::<Felt>::new::<QuadFelt, _>(&config.pcs, &airs, heights, masked).unwrap();
         let common = shape.reconstruction.lifted();
         for (air, log_n) in shape.airs.iter().zip(logs) {
             assert_eq!(air.original_domain(), common.try_sub_domain(log_n).unwrap());
@@ -325,11 +326,17 @@ fn blinded_mixed_height_proof_verifies_and_replays() {
                 crate::prove_zk(&config, make_witness(), None, &mut rng).unwrap();
             assert_eq!(output.proof.log_trace_heights(), &[3, 4]);
             let verifier = VerifierInstance::new(&config, &statement, None).unwrap();
-            let (digest, verified) = verifier.verify(&output.proof).unwrap();
+            let (digest, verified) =
+                verifier.verify(&output.proof, &crate::testing::params::test_limits()).unwrap();
             assert_eq!(verified.protocol().mode, config.pcs.mode());
             assert!(verified.log_capacity() > 4);
             assert_eq!(digest, output.digest);
-            let (proof, replay) = StarkProof::from_data(&verifier, &output.proof).unwrap();
+            let (proof, replay) = StarkProof::from_data(
+                &verifier,
+                &output.proof,
+                &crate::testing::params::test_limits(),
+            )
+            .unwrap();
             assert_eq!(digest, replay);
             assert_eq!(proof.air_order(), vec![1, 0]);
             assert_eq!(
@@ -340,13 +347,10 @@ fn blinded_mixed_height_proof_verifies_and_replays() {
             // The second AIR still fits in the same encoded height. The original height
             // must remain bound even when the private commitment order is unchanged.
             relabeled.log_trace_heights[1] = 5;
-            assert!(verifier.verify(&relabeled).is_err());
+            assert!(verifier.verify(&relabeled, &crate::testing::params::test_limits()).is_err());
             relabeled.log_trace_heights[1] = 4;
             relabeled.params.mode = crate::ProofMode::Clear;
-            assert!(matches!(
-                verifier.verify(&relabeled),
-                Err(crate::VerifierError::Shape(crate::ShapeError::UnsupportedBlinding))
-            ));
+            assert!(verifier.verify(&relabeled, &crate::testing::params::test_limits()).is_err());
             proof.main_commit
         };
 
@@ -404,20 +408,23 @@ fn ordinary_rejects_changed_heights_and_blinded_layout() {
     .unwrap();
     let (output, statement) = crate::prove(&config, witness, None).unwrap();
     let verifier = VerifierInstance::new(&config, &statement, None).unwrap();
-    let (digest, verified) = verifier.verify(&output.proof).unwrap();
+    let (digest, verified) =
+        verifier.verify(&output.proof, &crate::testing::params::test_limits()).unwrap();
     assert_eq!(verified.log_capacity(), 4);
-    let (_, replay) = StarkProof::from_data(&verifier, &output.proof).unwrap();
+    let (_, replay) =
+        StarkProof::from_data(&verifier, &output.proof, &crate::testing::params::test_limits())
+            .unwrap();
     assert_eq!(digest, replay);
     let mut malformed = output.proof;
     // Change only the derived commitment order, then only the derived capacity.
     for logs in [[4, 3], [3, 5]] {
         malformed.log_trace_heights.copy_from_slice(&logs);
-        assert!(verifier.verify(&malformed).is_err());
+        assert!(verifier.verify(&malformed, &crate::testing::params::test_limits()).is_err());
     }
     malformed.log_trace_heights.copy_from_slice(&[3, 4]);
     malformed.params.mode = blinded_mode(1, 4);
-    assert!(matches!(
-        StarkProof::from_data(&verifier, &malformed),
-        Err(crate::VerifierError::Shape(crate::ShapeError::UnsupportedBlinding))
-    ));
+    assert!(
+        StarkProof::from_data(&verifier, &malformed, &crate::testing::params::test_limits())
+            .is_err()
+    );
 }

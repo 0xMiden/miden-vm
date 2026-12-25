@@ -71,8 +71,19 @@ where
     EF: ExtensionField<F>,
     SC: StarkConfig<F, EF>,
 {
+    bind_protocol(config, &crate::ProtocolParams::from_pcs(config.pcs(), config.grinding()))
+}
+
+pub(crate) fn bind_protocol<F, EF, SC>(
+    config: &SC,
+    params: &crate::ProtocolParams,
+) -> SC::Challenger
+where
+    F: TwoAdicField,
+    EF: ExtensionField<F>,
+    SC: StarkConfig<F, EF>,
+{
     let mut challenger = config.challenger();
-    let params = crate::ProtocolParams::from_pcs(config.pcs(), config.grinding());
     // A word occupies one element in Goldilocks. Smaller prime fields need fixed-width
     // limbs so distinct query counts or masking parameters cannot alias under reduction.
     let bits = (F::PrimeSubfield::bits() - 1).min(32);
@@ -273,11 +284,12 @@ mod tests {
         let trace = RowMajorMatrix::new(vec![Felt::ZERO; 64 * 9], 9);
         let input = ProverStatement::new(statement, vec![trace]).unwrap();
         let (output, statement) = prove(&original, input, None).unwrap();
-        let verify = |config: &_| {
-            VerifierInstance::new(config, &statement, None).unwrap().verify(&output.proof)
-        };
-        assert_eq!(verify(&original).unwrap().0, output.digest);
-        assert!(verify(&config(8)).is_err());
+        let instance = VerifierInstance::new(&original, &statement, None).unwrap();
+        let limits = crate::testing::params::test_limits();
+        assert_eq!(instance.verify(&output.proof, &limits).unwrap().0, output.digest);
+        let mut altered = output.proof;
+        altered.params.grinding = config(8).grinding;
+        assert!(instance.verify(&altered, &limits).is_err());
     }
 
     #[test]

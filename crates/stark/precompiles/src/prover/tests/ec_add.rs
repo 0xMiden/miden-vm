@@ -257,7 +257,7 @@ impl EcStackTraces {
         let (digest, _) =
             VerifierInstance::new(&config, &statement, Some(preprocessed.commitment()))
                 .expect("preprocessed commitment matches the declared columns")
-                .verify(&output.proof)
+                .verify(&output.proof, &miden_stark::VerifierLimits::Native(Default::default()))
                 .expect("the arithmetic + EC subset must verify");
         assert_eq!(digest, output.digest, "prover/verifier digests must agree");
     }

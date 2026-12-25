@@ -141,7 +141,7 @@ where
         trace_span!(target: "miden::bench", "verify").in_scope(|| {
             let (digest, _) = VerifierInstance::new(config, &statement, None)
                 .expect("no preprocessed columns")
-                .verify(&output.proof)
+                .verify(&output.proof, &miden_stark::VerifierLimits::Native(Default::default()))
                 .expect("verification failed");
             assert_eq!(output.digest, digest);
         });

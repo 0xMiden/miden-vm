@@ -167,14 +167,18 @@ where
 
     let verifier_instance =
         crate::VerifierInstance::new(&config, &statement, None).expect("no preprocessed columns");
-    let (verifier_digest, _) =
-        verifier_instance.verify(&output.proof).expect("verification should succeed");
+    let (verifier_digest, _) = verifier_instance
+        .verify(&output.proof, &crate::testing::params::test_limits())
+        .expect("verification should succeed");
     assert_eq!(output.digest, verifier_digest);
 
     // Re-parse transcript from a fresh challenger and verify digest agreement.
-    let (_, reparse_digest) =
-        crate::proof::StarkProof::from_data(&verifier_instance, &output.proof)
-            .expect("transcript re-parse should succeed");
+    let (_, reparse_digest) = crate::proof::StarkProof::from_data(
+        &verifier_instance,
+        &output.proof,
+        &crate::testing::params::test_limits(),
+    )
+    .expect("transcript re-parse should succeed");
     assert_eq!(output.digest, reparse_digest);
 }
 

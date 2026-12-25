@@ -6,7 +6,7 @@ use core::num::NonZeroU32;
 use p3_field::{ExtensionField, TwoAdicField};
 
 use crate::{
-    DomainError, ProofMode, ShapeError, StarkConfig, TraceShape,
+    DomainError, ProofMode, ShapeError, TraceShape,
     air::{LiftedAir, log2_strict_u8},
     domain::{Coset, EvaluationDomain, LiftedDomain, log_quotient_degree},
     order::CommitmentOrder,
@@ -93,6 +93,8 @@ impl<F: TwoAdicField> AirDomain<F> {
 pub(crate) struct ProofShape<F: TwoAdicField> {
     /// Original row heights in statement order, independent of private trace repetition.
     pub trace_shape: TraceShape,
+    /// Checked geometry used by PCS proving, verification and structured replay.
+    pub pcs: PcsParams,
     pub commitment_order: CommitmentOrder,
     /// Native domains in private commitment order.
     pub airs: Vec<AirDomain<F>>,
@@ -103,12 +105,11 @@ pub(crate) struct ProofShape<F: TwoAdicField> {
 
 impl<F: TwoAdicField> ProofShape<F> {
     pub fn new<EF: ExtensionField<F>, A: LiftedAir<F, EF>>(
-        config: &impl StarkConfig<F, EF>,
+        params: &PcsParams,
         airs: &[A],
         trace_shape: TraceShape,
         blinded: bool,
     ) -> Result<Self, ShapeError> {
-        let params = config.pcs();
         let blowup = params.log_blowup();
         // Infer per-AIR quotient degrees. The default `constraint_degree` runs symbolic
         // evaluation and may panic if the AIR is invalid. The AIR is trusted (see
@@ -163,6 +164,7 @@ impl<F: TwoAdicField> ProofShape<F> {
             });
         }
         Ok(Self {
+            pcs: *params,
             trace_shape,
             commitment_order,
             airs: native,

@@ -162,7 +162,7 @@ fn external_assertion_holds_in_instance_order() {
 
     let (verifier_digest, _) = VerifierInstance::new(&config, &statement, None)
         .expect("no preprocessed columns")
-        .verify(&output.proof)
+        .verify(&output.proof, &crate::testing::params::test_limits())
         .expect("verification should succeed");
     assert_eq!(output.digest, verifier_digest);
 }

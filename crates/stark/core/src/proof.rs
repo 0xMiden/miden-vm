@@ -161,6 +161,7 @@ pub struct StarkOutput<F, C, D> {
 /// The preprocessing root is trusted setup, supplied independently of the proof.
 pub(crate) fn start_transcript<F, EF, MA, SC>(
     config: &SC,
+    params: &crate::ProtocolParams,
     statement: &Statement<F, EF, MA>,
     shape: &TraceShape,
     preprocessed: Option<Commitment<F, EF, SC>>,
@@ -171,7 +172,7 @@ where
     MA: MultiAir<F, EF>,
     SC: StarkConfig<F, EF>,
 {
-    let mut challenger = crate::config::protocol_challenger(config);
+    let mut challenger = crate::config::bind_protocol(config, params);
     if let Some(root) = preprocessed {
         challenger.observe(root);
     }
@@ -198,6 +199,7 @@ pub(crate) struct StarkHeader<F, EF, C> {
 pub(crate) fn read_header<'p, F, EF, MA, SC>(
     instance: &VerifierInstance<'_, F, EF, MA, SC>,
     data: &'p StarkProofData<F, Commitment<F, EF, SC>>,
+    limits: &crate::VerifierLimits,
 ) -> Result<
     (
         ProofShape<F>,
@@ -215,6 +217,7 @@ where
     let config = instance.config();
     let statement = instance.statement();
     let preprocessed = instance.preprocessed_commitment();
+    let params = limits.check::<F>(&data.params)?;
     let blinded = data.is_blinded();
     // `TraceShape::from_log_heights` validates the (untrusted) proof heights
     // against the AIRs: it bounds `log_h` within the host's `usize` width
@@ -224,22 +227,16 @@ where
     let heights =
         TraceShape::from_log_heights::<F, EF, _>(statement.airs(), data.log_trace_heights.clone())?;
     let shape =
-        ProofShape::new::<EF, _>(config, statement.airs(), heights, blinded).map_err(|err| {
+        ProofShape::new::<EF, _>(&params, statement.airs(), heights, blinded).map_err(|err| {
             match err {
                 ShapeError::Domain(domain) => VerifierError::Domain(domain),
                 other => VerifierError::Shape(other),
             }
         })?;
     let pcs = shape.reconstruction.lifted();
-    let grinding = config.grinding();
-    config.pcs().validate_domain(pcs, grinding)?;
-    grinding.validate_field::<F>()?;
-    let limits = instance.limits();
-    limits.check::<F>(&data.params)?;
+    let grinding = &data.params.grinding;
     limits.check_capacity(&data.params, pcs.log_trace_height())?;
-    if data.params != crate::ProtocolParams::from_pcs(config.pcs(), grinding) {
-        return Err(crate::pcs::PcsParamsError::OutsideLimits.into());
-    }
+    params.validate_domain(pcs, grinding)?;
 
     let airs: Vec<_> = shape
         .commitment_order
@@ -247,9 +244,15 @@ where
         .iter()
         .map(|&i| &statement.airs()[i as usize])
         .collect();
-    let log_blowup = config.pcs().log_blowup();
+    let log_blowup = params.log_blowup();
 
-    let challenger = start_transcript(config, statement, &shape.trace_shape, preprocessed.cloned());
+    let challenger = start_transcript(
+        config,
+        &data.params,
+        statement,
+        &shape.trace_shape,
+        preprocessed.cloned(),
+    );
     let mut channel = VerifierTranscript::from_data(challenger, &data.transcript);
 
     // 1. Receive main trace commitment
@@ -302,7 +305,7 @@ where
             salt_width: 0,
         });
     }
-    let salt_width = usize::from(config.pcs().mode().salt_width());
+    let salt_width = usize::from(params.mode().salt_width());
     groups.extend([
         CommitmentGroup {
             root: main,
@@ -433,6 +436,7 @@ where
     pub fn from_data<MA, SC>(
         instance: &VerifierInstance<'_, L::F, EF, MA, SC>,
         data: &StarkProofData<L::F, L::Commitment>,
+        limits: &crate::VerifierLimits,
     ) -> Result<(Self, StarkDigest<L::F, EF, SC>), VerifierError>
     where
         MA: MultiAir<L::F, EF>,
@@ -441,6 +445,7 @@ where
         let config = instance.config();
         let (
             ProofShape {
+                pcs,
                 trace_shape,
                 commitment_order,
                 reconstruction,
@@ -448,7 +453,7 @@ where
             },
             header,
             mut channel,
-        ) = read_header(instance, data)?;
+        ) = read_header(instance, data, limits)?;
 
         // The structured parser consumes the transcript directly, so widths here are
         // the aligned widths stored in LMCS committed matrices. Each group also carries its tree
@@ -461,8 +466,8 @@ where
 
         // 9. Parse PCS sub-proof
         let pcs_proof = PcsProof::read_from_channel::<_, 2>(
-            *config.pcs(),
-            config.grinding(),
+            pcs,
+            &data.params.grinding,
             config.lmcs(),
             &commitments,
             reconstruction.lifted(),

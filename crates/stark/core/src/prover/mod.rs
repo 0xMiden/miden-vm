@@ -21,7 +21,7 @@
 //! ```ignore
 //! let (output, statement) = prove(&config, prover_statement, None)?;
 //! let verifier = VerifierInstance::new(&config, &statement, None)?;
-//! let (digest, verified) = verifier.verify(&output.proof)?;
+//! let (digest, verified) = verifier.verify(&output.proof, &limits)?;
 //! assert_eq!(output.digest, digest);
 //! ```
 //!
@@ -222,7 +222,7 @@ where
     let heights: Vec<_> = witness.traces().iter().map(Matrix::height).collect();
     let trace_shape = TraceShape::from_trace_heights::<F, EF, _>(airs, &heights)
         .map_err(PreprocessedValidationError::from)?;
-    let shape = ProofShape::new::<EF, _>(config, airs, trace_shape, blinding.is_some())?;
+    let shape = ProofShape::new::<EF, _>(config.pcs(), airs, trace_shape, blinding.is_some())?;
     if let Some(setup) = preprocessed {
         validate_preprocessed(config, &witness, setup)?;
     }
@@ -233,8 +233,10 @@ where
     let grinding = config.grinding();
     config.pcs().validate_domain(domain, grinding)?;
     grinding.validate_field::<F>()?;
+    let params = crate::ProtocolParams::from_pcs(config.pcs(), grinding);
     let challenger = crate::proof::start_transcript(
         config,
+        &params,
         &statement,
         &shape.trace_shape,
         preprocessed.map(Preprocessed::commitment),
@@ -416,7 +418,7 @@ where
 
     let (digest, transcript) = channel.finalize();
     let proof = StarkProofData {
-        params: crate::ProtocolParams::from_pcs(config.pcs(), config.grinding()),
+        params,
         log_trace_heights: shape.trace_shape.into_log_heights(),
         transcript,
     };
@@ -426,7 +428,7 @@ where
         let verifier =
             VerifierInstance::new(config, &statement, preprocessed.map(Preprocessed::commitment))?;
         trace_span!(target: "miden::vm::prove", "self-verify blinded proof")
-            .in_scope(|| verifier.verify(&proof))
+            .in_scope(|| verifier.verify(&proof, &crate::VerifierLimits::Exact(params)))
             .map_err(ProverError::SelfVerification)?;
     }
     Ok((StarkOutput { digest, proof }, statement))

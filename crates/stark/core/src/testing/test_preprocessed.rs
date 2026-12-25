@@ -335,11 +335,17 @@ where
     let verifier_instance =
         VerifierInstance::new(config, statement, Some(preprocessed.commitment()))
             .expect("valid preprocessed setup");
-    let (digest, verified) = verifier_instance.verify(&output.proof).expect("verify succeeds");
+    let (digest, verified) = verifier_instance
+        .verify(&output.proof, &crate::testing::params::test_limits())
+        .expect("verify succeeds");
     assert_eq!(output.digest, digest);
 
-    let (parsed, reparse_digest) = StarkProof::from_data(&verifier_instance, &output.proof)
-        .expect("preprocessed transcript re-parse should succeed");
+    let (parsed, reparse_digest) = StarkProof::from_data(
+        &verifier_instance,
+        &output.proof,
+        &crate::testing::params::test_limits(),
+    )
+    .expect("preprocessed transcript re-parse should succeed");
     assert_eq!(output.digest, reparse_digest);
     (verified.log_capacity(), parsed)
 }
@@ -501,8 +507,11 @@ fn rejects_reassigned_preprocessed_tables() {
         VerifierInstance::new(&config, intended.statement(), Some(intended_setup.commitment()))
             .expect("valid intended setup");
     for result in [
-        verifier.verify(&output.proof).map(|_| ()),
-        StarkProof::from_data(&verifier, &output.proof).map(|_| ()),
+        verifier
+            .verify(&output.proof, &crate::testing::params::test_limits())
+            .map(|_| ()),
+        StarkProof::from_data(&verifier, &output.proof, &crate::testing::params::test_limits())
+            .map(|_| ()),
     ] {
         assert!(matches!(
             result,
@@ -532,7 +541,10 @@ fn rejects_reassigned_equal_height_preprocessed_tables() {
     let verifier =
         VerifierInstance::new(&config, intended.statement(), Some(intended_setup.commitment()))
             .expect("valid intended setup");
-    assert!(matches!(verifier.verify(&output.proof), Err(VerifierError::Pcs(_))));
+    assert!(matches!(
+        verifier.verify(&output.proof, &crate::testing::params::test_limits()),
+        Err(VerifierError::Pcs(_))
+    ));
 }
 
 #[test]
@@ -642,10 +654,11 @@ fn blinding_changes_private_order_but_reuses_fixed_tables() {
         assert_eq!(statement.preprocessed_order().tables(), &[(3, 1), (4, 0)]);
 
         // The salt width is bound both by the transcript and the leaf layout.
-        config.pcs = config.pcs.with_mode(blinded_mode(1, wrong_width)).unwrap();
+        let mut blinded = blinded;
+        blinded.proof.params.mode = blinded_mode(1, wrong_width);
         let verifier =
             VerifierInstance::new(&config, &statement, Some(setup.commitment())).unwrap();
-        assert!(verifier.verify(&blinded.proof).is_err());
+        assert!(verifier.verify(&blinded.proof, &crate::testing::params::test_limits()).is_err());
     }
 }
 
@@ -665,7 +678,9 @@ fn rejects_wrong_trusted_preprocessed_commitment() {
             .expect("presence is valid");
 
     assert!(
-        verifier_instance.verify(&output.proof).is_err(),
+        verifier_instance
+            .verify(&output.proof, &crate::testing::params::test_limits())
+            .is_err(),
         "verification must reject a proof checked against the wrong preprocessed commitment",
     );
 }
@@ -960,10 +975,11 @@ fn blinded_selected_cosets_use_projected_preprocessed_rows() {
         let (log_capacity, _) = verify_and_reparse(&config, &statement, &output, &setup);
         assert!(log_capacity > output.proof.log_trace_heights()[0]);
 
-        config.grinding = GrindingSchedule::NONE;
+        let mut output = output;
+        output.proof.params.grinding = GrindingSchedule::NONE;
         let verifier =
             VerifierInstance::new(&config, &statement, Some(setup.commitment())).unwrap();
-        assert!(verifier.verify(&output.proof).is_err());
+        assert!(verifier.verify(&output.proof, &crate::testing::params::test_limits()).is_err());
 
         // This single AIR fills the proof domain. A shared preparation sees all
         // native packs plus the additional packs used to recover the masked tail.

@@ -215,10 +215,10 @@ fn build_from_proof_bytes(
     )
     .map_err(|e| RecursiveVerifierInputsError::StatementAssembly(e.to_string()))?;
     let verifier_instance =
-        VerifierInstance::new(&config, &statement, Some(preprocessed_commitment.into()))?
-            .with_limits(VerifierLimits::Recursive);
+        VerifierInstance::new(&config, &statement, Some(preprocessed_commitment.into()))?;
 
-    let (stark, _digest) = StarkProof::from_data(&verifier_instance, &proof)?;
+    let (stark, _digest) =
+        StarkProof::from_data(&verifier_instance, &proof, &VerifierLimits::Recursive)?;
 
     build_advice(proof_parameters, &stark, proof.layout(), pub_inputs, claim_commitment)
 }

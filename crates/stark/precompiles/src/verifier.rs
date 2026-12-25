@@ -128,9 +128,8 @@ where
     .expect("chiplet statement inputs are valid");
 
     let proof = header.decode(limits, statement.airs().len())?;
-    let verifier = VerifierInstance::new(config, &statement, Some(preprocessed_commitment))?
-        .with_limits(*limits);
-    let (_, verified) = verifier.verify(&proof)?;
+    let verifier = VerifierInstance::new(config, &statement, Some(preprocessed_commitment))?;
+    let (_, verified) = verifier.verify(&proof, limits)?;
 
     Ok(security::proof_security_parameters(
         &verified,

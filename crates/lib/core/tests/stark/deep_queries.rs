@@ -38,8 +38,11 @@ fn native_queries<MA: MultiAir<Felt, QuadFelt>>(
         .decode(&miden_stark::VerifierLimits::Recursive, statement.airs().len())
         .unwrap();
     let verifier = VerifierInstance::new(config, statement, Some(preprocessed.into())).unwrap();
-    verifier.verify(&data).expect("native STARK verification must pass");
-    let (proof, _) = StarkProof::from_data(&verifier, &data).unwrap();
+    verifier
+        .verify(&data, &miden_stark::VerifierLimits::Recursive)
+        .expect("native STARK verification must pass");
+    let (proof, _) =
+        StarkProof::from_data(&verifier, &data, &miden_stark::VerifierLimits::Recursive).unwrap();
     let domain = canonical_domain::<Felt>(
         *proof.log_trace_heights().iter().max().unwrap(),
         config.pcs().log_blowup(),
