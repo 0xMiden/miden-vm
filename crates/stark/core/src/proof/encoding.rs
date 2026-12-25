@@ -115,11 +115,7 @@ impl<'a> ProofHeader<'a> {
         num_traces: usize,
     ) -> Result<StarkProofData<Felt, C>, ProofDecodingError> {
         let mut input = self.body;
-        if let VerifierLimits::Native(bounds) = limits
-            && input.len() + self.params.header_size() > bounds.max_proof_bytes
-        {
-            return Err(ProofDecodingError::InvalidLength);
-        }
+        limits.check_size(input.len() + self.params.header_size())?;
         limits.check::<Felt>(&self.params)?;
         if !(1..=256).contains(&num_traces) || count(&mut input)? != num_traces {
             return Err(ProofDecodingError::InvalidLength);

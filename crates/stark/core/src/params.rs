@@ -158,7 +158,9 @@ impl VerifierLimits {
         let pcs = params.validate::<F>()?;
         let allowed = match self {
             Self::Exact(expected) => params == expected,
-            Self::Recursive => crate::recursive::advice::packed_proof_parameters(params).is_ok(),
+            Self::Recursive => {
+                crate::recursive::advice::validate_recursive_geometry(params).is_ok()
+            },
             Self::Native(bounds) => {
                 let extra = match params.mode {
                     ProofMode::Clear => 0,
@@ -178,6 +180,15 @@ impl VerifierLimits {
             },
         };
         allowed.then_some(pcs).ok_or(PcsParamsError::OutsideLimits)
+    }
+
+    pub(crate) fn check_size(&self, bytes: usize) -> Result<(), PcsParamsError> {
+        if let Self::Native(bounds) = self
+            && bytes > bounds.max_proof_bytes
+        {
+            return Err(PcsParamsError::OutsideLimits);
+        }
+        Ok(())
     }
 
     pub(crate) fn check_capacity(

@@ -217,6 +217,8 @@ where
     let config = instance.config();
     let statement = instance.statement();
     let preprocessed = instance.preprocessed_commitment();
+    // A caller may pass data decoded under a different policy or produced in memory.
+    limits.check_size(data.size_in_bytes())?;
     let params = limits.check::<F>(&data.params)?;
     let blinded = data.is_blinded();
     // `TraceShape::from_log_heights` validates the (untrusted) proof heights

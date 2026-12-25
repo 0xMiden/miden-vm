@@ -73,6 +73,10 @@ const RECURSIVE_LOG_FINAL_DEGREE: u8 = 7;
 /// Query counts accepted by the recursive verifier (`stark/constants.masm`).
 const RECURSIVE_QUERIES: core::ops::RangeInclusive<u32> = 7..=150;
 
+// At the smallest blowup, a trace can have 2^29 rows. Reducing it to 2^7 coefficients
+// takes (29 - 7) / 2 folds of arity four.
+const FOLD_SLOTS: usize = 11;
+
 /// Packs the proof parameters for the recursive verifier into two felts.
 ///
 /// Both layouts use four-way FRI folds and a log blowup in [`RECURSIVE_LOG_BLOWUPS`].
@@ -93,9 +97,6 @@ const RECURSIVE_QUERIES: core::ops::RangeInclusive<u32> = 7..=150;
 /// is unsupported, or [`AdviceError::UnsupportedGrinding`] if an explicit schedule has more
 /// than eleven entries.
 pub fn packed_proof_parameters(params: &crate::ProtocolParams) -> Result<[Felt; 2], AdviceError> {
-    // At the smallest blowup, a trace can have 2^29 rows. Reducing it to 2^7 coefficients
-    // takes (29 - 7) / 2 folds of arity four.
-    const FOLD_SLOTS: usize = 11;
     const SLOT_BITS: usize = 5;
 
     validate_recursive_geometry(params)?;
@@ -103,12 +104,6 @@ pub fn packed_proof_parameters(params: &crate::ProtocolParams) -> Result<[Felt; 
     params.validate::<Felt>().map_err(|_| AdviceError::UnsupportedParameters)?;
     let (tag, folds) = match grinding.folding.per_round_bits() {
         Some(entries) => {
-            if entries.len() > FOLD_SLOTS {
-                return Err(AdviceError::UnsupportedGrinding {
-                    provided: entries.len(),
-                    max: FOLD_SLOTS,
-                });
-            }
             let folds = entries
                 .iter()
                 .rev()
@@ -133,7 +128,14 @@ pub fn packed_proof_parameters(params: &crate::ProtocolParams) -> Result<[Felt; 
     Ok([Felt::new_unchecked(stark_params), Felt::new_unchecked(fri_grinding)])
 }
 
-fn validate_recursive_geometry(params: &crate::ProtocolParams) -> Result<(), AdviceError> {
+pub(crate) fn validate_recursive_geometry(
+    params: &crate::ProtocolParams,
+) -> Result<(), AdviceError> {
+    if let Some(entries) = params.grinding.folding.per_round_bits()
+        && entries.len() > FOLD_SLOTS
+    {
+        return Err(AdviceError::UnsupportedGrinding { provided: entries.len(), max: FOLD_SLOTS });
+    }
     let supported_geometry = RECURSIVE_LOG_BLOWUPS.contains(&params.log_blowup)
         && params.log_folding_arity == RECURSIVE_LOG_FOLDING_ARITY
         && params.log_final_degree == RECURSIVE_LOG_FINAL_DEGREE

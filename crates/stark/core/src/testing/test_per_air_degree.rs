@@ -417,6 +417,19 @@ fn ordinary_rejects_changed_heights_and_blinded_layout() {
     let (digest, verified) =
         verifier.verify(&output.proof, &crate::testing::params::test_limits()).unwrap();
     assert_eq!(verified.log_capacity(), 4);
+    let smaller = crate::VerifierLimits::Native(crate::NativeLimits {
+        max_proof_bytes: output.proof.size_in_bytes() - 1,
+        ..Default::default()
+    });
+    for err in [
+        verifier.verify(&output.proof, &smaller).err().unwrap(),
+        StarkProof::from_data(&verifier, &output.proof, &smaller).err().unwrap(),
+    ] {
+        assert!(matches!(
+            err,
+            crate::VerifierError::Parameters(crate::pcs::PcsParamsError::OutsideLimits)
+        ));
+    }
     let (_, replay) =
         StarkProof::from_data(&verifier, &output.proof, &crate::testing::params::test_limits())
             .unwrap();
