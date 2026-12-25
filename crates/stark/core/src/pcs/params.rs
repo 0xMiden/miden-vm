@@ -43,6 +43,10 @@ impl ProofMode {
 /// Invalid PCS parameters or challenge grinding settings.
 #[derive(Clone, Debug, Error)]
 pub enum PcsParamsError {
+    #[error("protocol geometry exceeds the field or host limits")]
+    InvalidGeometry,
+    #[error("protocol parameters exceed the verifier limits")]
+    OutsideLimits,
     #[error("invalid folding arity: log_arity {0} (must be 1, 2, or 3)")]
     InvalidFoldingArity(u8),
     #[error("log_blowup must be > 0")]

@@ -209,7 +209,7 @@ mod tests {
     #[test]
     fn proven_security_selects_the_stronger_complete_regime() {
         let mut parameters = security_parameters(
-            ProtocolParams::from_pcs(&config::pcs_params(), &config::grinding()),
+            config::default_params(),
             20,
             0,
             COMMITMENT_ALIGNMENT,
@@ -242,13 +242,8 @@ mod tests {
         for (hash_fn, expected_bits) in
             [(HashFunction::Eidos, 115.0), (HashFunction::Blake3_256, 117.0)]
         {
-            let mut parameters = security_parameters(
-                ProtocolParams::from_pcs(&config::pcs_params(), &config::grinding()),
-                20,
-                0,
-                COMMITMENT_ALIGNMENT,
-                hash_fn,
-            );
+            let mut parameters =
+                security_parameters(config::default_params(), 20, 0, COMMITMENT_ALIGNMENT, hash_fn);
             parameters.air_shape.num_composed_constraints = 1024;
             let report = parameters.proven_security_report();
             let composition =
@@ -268,7 +263,7 @@ mod tests {
     #[test]
     fn proven_security_counts_partial_and_absent_folding_rounds() {
         let mut parameters = security_parameters(
-            ProtocolParams::from_pcs(&config::pcs_params(), &config::grinding()),
+            config::default_params(),
             8,
             0,
             COMMITMENT_ALIGNMENT,
@@ -303,7 +298,7 @@ mod tests {
         use p3_security::{Regime, proximity::list_size_ldr_m};
 
         let mut parameters = security_parameters(
-            ProtocolParams::from_pcs(&config::pcs_params(), &config::grinding()),
+            config::default_params(),
             20,
             255,
             COMMITMENT_ALIGNMENT,
@@ -342,7 +337,7 @@ mod tests {
     #[test]
     fn proven_security_charges_the_list_size_to_the_lookup_round() {
         let mut parameters = security_parameters(
-            ProtocolParams::from_pcs(&config::pcs_params(), &config::grinding()),
+            config::default_params(),
             20,
             0,
             COMMITMENT_ALIGNMENT,
@@ -366,7 +361,7 @@ mod tests {
     fn proven_security_matches_plonky3_where_the_lookup_round_does_not_bind() {
         for log_max_height in [6, 8, 20, 29] {
             let parameters = security_parameters(
-                ProtocolParams::from_pcs(&config::pcs_params(), &config::grinding()),
+                config::default_params(),
                 log_max_height,
                 0,
                 COMMITMENT_ALIGNMENT,
@@ -452,7 +447,7 @@ mod tests {
     #[test]
     fn proven_security_falls_back_to_unique_decoding() {
         let parameters = security_parameters(
-            ProtocolParams::from_pcs(&config::pcs_params(), &config::grinding()),
+            config::default_params(),
             1,
             0,
             COMMITMENT_ALIGNMENT,
@@ -473,7 +468,7 @@ mod tests {
         let params = ProtocolParams {
             num_queries: 150,
             grinding: GrindingSchedule { query: 31, deep: 0, ..config::grinding() },
-            ..ProtocolParams::from_pcs(&config::pcs_params(), &config::grinding())
+            ..config::default_params()
         };
         let air = AirShape {
             num_composed_constraints: 1024,
@@ -526,15 +521,9 @@ mod tests {
 
     #[test]
     fn full_field_challengers_preserve_their_security_bounds() {
-        let params = ProtocolParams::from_pcs(&config::pcs_params(), &config::grinding());
+        let params = config::default_params();
         for hash_fn in [HashFunction::Blake3_256, HashFunction::Keccak] {
-            let parameters = security_parameters(
-                ProtocolParams::from_pcs(&config::pcs_params(), &config::grinding()),
-                20,
-                0,
-                8,
-                hash_fn,
-            );
+            let parameters = security_parameters(config::default_params(), 20, 0, 8, hash_fn);
             assert_eq!(parameters.hash_fn, hash_fn);
             assert_eq!(
                 parameters.instance_shape.collision_resistance,
@@ -701,7 +690,7 @@ mod tests {
             ),
         ];
 
-        let base = ProtocolParams::from_pcs(&config::pcs_params(), &config::grinding());
+        let base = config::default_params();
         for &(
             (num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits, log_height),
             rounds,
@@ -742,7 +731,7 @@ mod tests {
             report.terms().iter().find(|term| term.label == LOOKUP_LABEL).unwrap().bits
         };
 
-        let params = ProtocolParams::from_pcs(&config::pcs_params(), &config::grinding());
+        let params = config::default_params();
         let bare = lookup_bits(security_report(&params, 6, HashFunction::Eidos, 0));
         let full_kernel = lookup_bits(security_report(&params, 6, HashFunction::Eidos, 255));
         assert!(

@@ -17,9 +17,8 @@ use miden_crypto::field::BasedVectorSpace;
 
 use crate::{
     ProofMode,
-    grinding::GrindingSchedule,
     lmcs::{Lmcs, proof::BatchProofView},
-    pcs::{OpenedValues, PcsParams},
+    pcs::OpenedValues,
     proof::StarkProof,
 };
 
@@ -72,7 +71,7 @@ pub const RECURSIVE_LOG_FOLDING_ARITY: u8 = 2;
 /// Base-two logarithm of the maximum number of FRI remainder coefficients.
 const RECURSIVE_LOG_FINAL_DEGREE: u8 = 7;
 /// Query counts accepted by the recursive verifier (`stark/constants.masm`).
-const RECURSIVE_QUERIES: core::ops::RangeInclusive<usize> = 7..=150;
+const RECURSIVE_QUERIES: core::ops::RangeInclusive<u32> = 7..=150;
 
 /// Packs the proof parameters for the recursive verifier into two felts.
 ///
@@ -93,19 +92,15 @@ const RECURSIVE_QUERIES: core::ops::RangeInclusive<usize> = 7..=150;
 /// Returns [`AdviceError::UnsupportedParameters`] if the geometry, proof mode or query count
 /// is unsupported, or [`AdviceError::UnsupportedGrinding`] if an explicit schedule has more
 /// than eleven entries.
-pub fn packed_proof_parameters(
-    params: &PcsParams,
-    grinding: &GrindingSchedule,
-) -> Result<[Felt; 2], AdviceError> {
+pub fn packed_proof_parameters(params: &crate::ProtocolParams) -> Result<[Felt; 2], AdviceError> {
     // At the smallest blowup, a trace can have 2^29 rows. Reducing it to 2^7 coefficients
     // takes (29 - 7) / 2 folds of arity four.
     const FOLD_SLOTS: usize = 11;
     const SLOT_BITS: usize = 5;
 
-    validate_recursive_geometry(*params)?;
-    grinding
-        .validate_field::<Felt>()
-        .map_err(|_| AdviceError::UnsupportedParameters)?;
+    validate_recursive_geometry(params)?;
+    let grinding = &params.grinding;
+    params.validate::<Felt>().map_err(|_| AdviceError::UnsupportedParameters)?;
     let (tag, folds) = match grinding.folding.per_round_bits() {
         Some(entries) => {
             if entries.len() > FOLD_SLOTS {
@@ -122,9 +117,9 @@ pub fn packed_proof_parameters(
         },
         None => (0, grinding.folding.uniform_bits().expect("uniform schedule") as u64),
     };
-    let [queries_lo, queries_hi] = (params.num_queries() as u16).to_le_bytes();
+    let [queries_lo, queries_hi] = (params.num_queries as u16).to_le_bytes();
     let stark_params = u64::from_le_bytes([
-        params.log_blowup(),
+        params.log_blowup,
         queries_lo,
         queries_hi,
         grinding.auxiliary,
@@ -138,12 +133,12 @@ pub fn packed_proof_parameters(
     Ok([Felt::new_unchecked(stark_params), Felt::new_unchecked(fri_grinding)])
 }
 
-fn validate_recursive_geometry(params: PcsParams) -> Result<(), AdviceError> {
-    let supported_geometry = RECURSIVE_LOG_BLOWUPS.contains(&params.log_blowup())
-        && params.log_folding_arity() == RECURSIVE_LOG_FOLDING_ARITY
-        && params.log_final_degree() == RECURSIVE_LOG_FINAL_DEGREE
-        && RECURSIVE_QUERIES.contains(&params.num_queries());
-    if let ProofMode::Blinded { extra_final_coefficients, salt_width } = params.mode()
+fn validate_recursive_geometry(params: &crate::ProtocolParams) -> Result<(), AdviceError> {
+    let supported_geometry = RECURSIVE_LOG_BLOWUPS.contains(&params.log_blowup)
+        && params.log_folding_arity == RECURSIVE_LOG_FOLDING_ARITY
+        && params.log_final_degree == RECURSIVE_LOG_FINAL_DEGREE
+        && RECURSIVE_QUERIES.contains(&params.num_queries);
+    if let ProofMode::Blinded { extra_final_coefficients, salt_width } = params.mode
         && (extra_final_coefficients.get() != 16 || salt_width != 4)
     {
         return Err(AdviceError::UnsupportedParameters);
@@ -313,7 +308,11 @@ mod tests {
     /// rejected.
     #[test]
     fn packed_proof_parameters_encode_the_supplied_parameters() {
-        use crate::{grinding::FoldingGrinding, testing::params::blinded_mode};
+        use crate::{
+            grinding::{FoldingGrinding, GrindingSchedule},
+            pcs::PcsParams,
+            testing::params::blinded_mode,
+        };
 
         let params = PcsParams::new(3, 2, 7, 150).unwrap();
         let schedule = |folding| GrindingSchedule {
@@ -325,7 +324,7 @@ mod tests {
             query: 31,
         };
         let pack = |folding| {
-            packed_proof_parameters(&params, &schedule(folding))
+            packed_proof_parameters(&crate::ProtocolParams::from_pcs(&params, &schedule(folding)))
                 .map(|felts| felts.map(|felt| felt.as_canonical_u64()))
         };
         // Bytes from the lowest: log blowup, the query count, four difficulties, and the tag.
@@ -346,8 +345,11 @@ mod tests {
         for log_blowup in RECURSIVE_LOG_BLOWUPS {
             let params = PcsParams::new(log_blowup, 2, 7, 150).unwrap();
             assert_eq!(
-                packed_proof_parameters(&params, &schedule(FoldingGrinding::uniform(5)))
-                    .map(|felts| felts.map(|felt| felt.as_canonical_u64())),
+                packed_proof_parameters(&crate::ProtocolParams::from_pcs(
+                    &params,
+                    &schedule(FoldingGrinding::uniform(5))
+                ))
+                .map(|felts| felts.map(|felt| felt.as_canonical_u64())),
                 Ok([0x0004_0302_0100_9600 | u64::from(log_blowup), (31 << 55) | 5])
             );
         }
@@ -363,7 +365,10 @@ mod tests {
         ] {
             let params = PcsParams::new(log_blowup, log_arity, log_final_degree, queries).unwrap();
             assert_eq!(
-                packed_proof_parameters(&params, &schedule(FoldingGrinding::uniform(5))),
+                packed_proof_parameters(&crate::ProtocolParams::from_pcs(
+                    &params,
+                    &schedule(FoldingGrinding::uniform(5))
+                )),
                 Err(AdviceError::UnsupportedParameters)
             );
         }
@@ -372,15 +377,15 @@ mod tests {
         let grinding = schedule(FoldingGrinding::uniform(5));
         let blinded = params.with_mode(blinded_mode(16, 4)).unwrap();
         assert_eq!(
-            packed_proof_parameters(&blinded, &grinding),
-            packed_proof_parameters(&params, &grinding)
+            packed_proof_parameters(&crate::ProtocolParams::from_pcs(&blinded, &grinding)),
+            packed_proof_parameters(&crate::ProtocolParams::from_pcs(&params, &grinding))
         );
         // Matching the remainder length alone does not identify the transcript.
         for mode in [blinded_mode(15, 4), blinded_mode(16, 0), blinded_mode(16, 2)] {
             let unsupported = params.with_mode(mode).unwrap();
             assert_eq!(unsupported.coefficient_bound(16), blinded.coefficient_bound(16));
             assert_eq!(
-                packed_proof_parameters(&unsupported, &grinding),
+                packed_proof_parameters(&crate::ProtocolParams::from_pcs(&unsupported, &grinding)),
                 Err(AdviceError::UnsupportedParameters)
             );
         }

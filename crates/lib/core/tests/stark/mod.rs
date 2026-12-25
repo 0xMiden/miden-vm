@@ -65,8 +65,11 @@ const ADVICE_SUPPLIED_HEIGHTS: usize = MIDEN_AIR_COUNT - 1;
 
 /// Advice consumed by the shared parameter loader and the VM layout check.
 fn vm_security_header(params: PcsParams, layout: u64) -> Vec<u64> {
-    let header =
-        packed_proof_parameters(&params, &config::grinding()).expect("valid VM parameters");
+    let header = packed_proof_parameters(&miden_stark::ProtocolParams::from_pcs(
+        &params,
+        &config::grinding(),
+    ))
+    .expect("valid VM parameters");
     let mut advice = header.map(|felt| felt.as_canonical_u64()).to_vec();
     advice.push(layout);
     advice
@@ -971,9 +974,12 @@ fn vm_verifies_proofs_at_every_log_blowup(
 
     for other in RECURSIVE_LOG_BLOWUPS.filter(|other| *other != log_blowup) {
         let other_params = at_log_blowup(params, other);
-        let felts = packed_proof_parameters(&other_params, &grinding)
-            .expect("the parameters fit the recursive verifier")
-            .map(|felt| felt.as_canonical_u64());
+        let felts = packed_proof_parameters(&miden_stark::ProtocolParams::from_pcs(
+            &other_params,
+            &grinding,
+        ))
+        .expect("the parameters fit the recursive verifier")
+        .map(|felt| felt.as_canonical_u64());
         assert_proof_parameter_changes_are_rejected(&data, &[("log blowup", felts)]);
         assert!(
             inputs_at(other_params).is_err(),

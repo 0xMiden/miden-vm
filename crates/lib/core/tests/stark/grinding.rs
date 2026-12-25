@@ -191,8 +191,11 @@ fn both_request_adapters_preserve_the_schedule_length_error() {
 
     let folds = FoldingGrinding::per_round(&[0; 63]).unwrap();
     let grinding = GrindingSchedule { folding: folds, ..GrindingSchedule::NONE };
-    let error =
-        packed_proof_parameters(&miden_air::vm::config::pcs_params(), &grinding).unwrap_err();
+    let error = packed_proof_parameters(&miden_stark::ProtocolParams::from_pcs(
+        &miden_air::vm::config::pcs_params(),
+        &grinding,
+    ))
+    .unwrap_err();
     assert_eq!(RecursiveVerifierInputsError::from(error).to_string(), error.to_string());
     assert_eq!(PvmRecursiveVerifierInputsError::from(error).to_string(), error.to_string());
 }

@@ -32,7 +32,7 @@ pub fn conjectured_security_level(
             folding: FoldingGrinding::uniform(folding_pow_bits),
             ..GrindingSchedule::NONE
         },
-        ..ProtocolParams::from_pcs(&config::pcs_params(), &config::grinding())
+        ..config::default_params()
     };
     super::security_parameters(
         protocol,

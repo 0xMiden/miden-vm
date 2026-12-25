@@ -321,8 +321,11 @@ fn pvm_verifies_proofs_at_every_log_blowup(#[values(3, 4, 5, 6)] log_blowup: u8)
 
     for other in RECURSIVE_LOG_BLOWUPS.filter(|other| *other != log_blowup) {
         let other_params = at_log_blowup(params, other);
-        let felts = packed_proof_parameters(&other_params, &grinding)
-            .expect("the parameters fit the recursive verifier");
+        let felts = packed_proof_parameters(&miden_stark::ProtocolParams::from_pcs(
+            &other_params,
+            &grinding,
+        ))
+        .expect("the parameters fit the recursive verifier");
         let mut advice = inputs.advice().clone();
         mutate_proof_stream(&inputs, &mut advice, |stream| {
             stream[..PROOF_PARAMETER_COUNT].copy_from_slice(&felts);

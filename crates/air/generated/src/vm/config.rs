@@ -7,7 +7,9 @@ use core::num::NonZeroU32;
 
 use miden_core::Felt;
 use miden_stark::{ProofMode, grinding::FoldingGrinding};
-pub use miden_stark::{config::RelationDigest, grinding::GrindingSchedule, pcs::PcsParams};
+pub use miden_stark::{
+    ProtocolParams, config::RelationDigest, grinding::GrindingSchedule, pcs::PcsParams,
+};
 
 // PCS PARAMETERS
 // ================================================================================================
@@ -23,17 +25,26 @@ const FOLDING_POW_BITS: u8 = 4;
 /// Proof-of-work bits for DEEP composition polynomial.
 const DEEP_POW_BITS: u8 = 12;
 /// Number of FRI query repetitions.
-const NUM_QUERIES: usize = 27;
+const NUM_QUERIES: u32 = 27;
 /// Proof-of-work bits for the query phase. Together with 27 queries, this gives the query round
 /// exactly 96 conjectured bits; lowering either value drops the preset below that target.
 const QUERY_POW_BITS: u8 = 17;
 
-/// Default PCS geometry shared by all hash function configurations.
-///
-/// These are protocol constants. They must not depend on the process environment or benchmark
-/// settings because the same factory is used by production provers and verifiers.
-pub fn pcs_params() -> PcsParams {
-    params_with_queries(NUM_QUERIES)
+/// Default ordinary VM protocol for all commitment backends.
+pub const fn default_params() -> ProtocolParams {
+    ProtocolParams {
+        log_blowup: LOG_BLOWUP,
+        log_folding_arity: LOG_FOLDING_ARITY,
+        log_final_degree: LOG_FINAL_DEGREE,
+        num_queries: NUM_QUERIES,
+        mode: ProofMode::Clear,
+        grinding: GrindingSchedule {
+            deep: DEEP_POW_BITS,
+            folding: FoldingGrinding::uniform(FOLDING_POW_BITS),
+            query: QUERY_POW_BITS,
+            ..GrindingSchedule::NONE
+        },
+    }
 }
 
 /// Private leaves use four independent salt elements.
@@ -41,30 +52,30 @@ pub fn pcs_params() -> PcsParams {
 /// 64 ordinary coefficients, the prover adds eight for a total of 72.
 /// With 29 queries and three quadratic-extension openings, each private column needs
 /// 2 × 29 + 3 × 2 = 64 random base-field coefficients.
-pub fn zk_pcs_params() -> PcsParams {
-    params_with_queries(29)
-        .with_mode(ProofMode::Blinded {
+pub const fn zk_params() -> ProtocolParams {
+    ProtocolParams {
+        num_queries: 29,
+        mode: ProofMode::Blinded {
             extra_final_coefficients: NonZeroU32::new(16).unwrap(),
             salt_width: 4,
-        })
-        .expect("valid blinded VM remainder bound")
-}
-
-fn params_with_queries(queries: usize) -> PcsParams {
-    PcsParams::new(LOG_BLOWUP, LOG_FOLDING_ARITY, LOG_FINAL_DEGREE, queries)
-        .expect("invalid PCS parameters")
-}
-
-/// Default grinding schedule shared by all hash function configurations.
-///
-/// It grinds only before the PCS challenges, with one difficulty for every FRI fold.
-pub fn grinding() -> GrindingSchedule {
-    GrindingSchedule {
-        deep: DEEP_POW_BITS,
-        folding: FoldingGrinding::uniform(FOLDING_POW_BITS),
-        query: QUERY_POW_BITS,
-        ..GrindingSchedule::NONE
+        },
+        ..default_params()
     }
+}
+
+/// Checked PCS geometry for the default VM protocol.
+pub fn pcs_params() -> PcsParams {
+    default_params().validate::<Felt>().expect("valid VM preset")
+}
+
+/// Checked PCS geometry for the blinded VM protocol.
+pub fn zk_pcs_params() -> PcsParams {
+    zk_params().validate::<Felt>().expect("valid blinded VM preset")
+}
+
+/// Default VM grinding schedule.
+pub const fn grinding() -> GrindingSchedule {
+    default_params().grinding
 }
 
 /// Version of the VM external multi-AIR statement semantics.

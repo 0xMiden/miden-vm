@@ -749,7 +749,7 @@ fn init_seed_source(
         ",
         digest = masm_push_word(&Word::from(*relation_digest)),
     );
-    let advice = packed_proof_parameters(&params, grinding)
+    let advice = packed_proof_parameters(&miden_stark::ProtocolParams::from_pcs(&params, grinding))
         .unwrap()
         .map(|f| f.as_canonical_u64());
     let layout = if params.mode().is_blinded() { 2 } else { 0 };
@@ -828,7 +828,9 @@ fn init_seed_binds_the_proof_parameters_like_the_native_challenger(
             .unwrap()
             .with_mode(preset.mode())
             .unwrap();
-        let [stark_params, fri_grinding] = packed_proof_parameters(&params, &schedule).unwrap();
+        let [stark_params, fri_grinding] =
+            packed_proof_parameters(&miden_stark::ProtocolParams::from_pcs(&params, &schedule))
+                .unwrap();
         let config = eidos_config(params, schedule, relation.into());
         let mut native = miden_stark::config::protocol_challenger(&config);
         native.observe_slice(setup.as_slice());

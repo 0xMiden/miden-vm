@@ -42,7 +42,7 @@ fn security_parameters(
     num_lookup_boundary_terms: u32,
 ) -> ProofSecurityParameters {
     let mut parameters = security::security_parameters(
-        miden_stark::ProtocolParams::from_pcs(&config::pcs_params(), &config::grinding()),
+        config::default_params(),
         log_max_height,
         0,
         metadata::COMMITMENT_ALIGNMENT,
@@ -166,7 +166,7 @@ fn ood_and_composition_whole_bit_formulas_match_native_rounding() {
         report.terms().iter().find(|term| term.label == label).unwrap().bits
             >> FIXED_POINT_FRACTIONAL_BITS
     };
-    let base = miden_stark::ProtocolParams::from_pcs(&config::pcs_params(), &config::grinding());
+    let base = config::default_params();
     for degree in 0..=MAX_CONSTRAINT_DEGREE {
         let chunks = degree.saturating_sub(1).max(1).next_power_of_two();
         let k = u64::from(32 - (degree.max(1).max(chunks) + 1).leading_zeros());
@@ -244,7 +244,7 @@ fn deep_and_fri_grinding_only_raise_their_rounds() {
     let term_bits = |report: &SecurityReport, label| {
         report.terms().iter().find(|term| term.label == label).unwrap().bits
     };
-    let base = miden_stark::ProtocolParams::from_pcs(&config::pcs_params(), &config::grinding());
+    let base = config::default_params();
     let zero = security::testing::security_report(
         &ProtocolParams {
             grinding: GrindingSchedule {

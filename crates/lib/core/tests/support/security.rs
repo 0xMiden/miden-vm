@@ -56,7 +56,7 @@ pub(crate) fn at_log_blowup(preset: PcsParams, log_blowup: u8) -> PcsParams {
 
 /// Encodes the PCS parameters with the VM grinding schedule for `utils::load_proof_parameters`.
 pub(crate) fn vm_proof_parameter_advice(params: PcsParams) -> [u64; 2] {
-    packed_proof_parameters(&params, &config::grinding())
+    packed_proof_parameters(&miden_stark::ProtocolParams::from_pcs(&params, &config::grinding()))
         .expect("the MVM preset fits the recursive verifier at every accepted log blowup")
         .map(|felt| felt.as_canonical_u64())
 }

@@ -222,7 +222,7 @@ mod tests {
     /// VM does, so its lookup round overtakes the query phase at a much shorter trace.
     #[test]
     fn deployed_preset_grades_by_trace_height() {
-        let params = ProtocolParams::from_pcs(&precompile_pcs_params(), &precompile_grinding());
+        let params = miden_air::precompiles::policy::default_params();
 
         for (log_height, expected_level, expected_binding) in [
             (16, 96, QUERY_LABEL),
@@ -285,7 +285,7 @@ mod tests {
             ),
         ];
 
-        let base = ProtocolParams::from_pcs(&precompile_pcs_params(), &precompile_grinding());
+        let base = miden_air::precompiles::policy::default_params();
         for &(
             (num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits, log_height),
             rounds,
@@ -320,7 +320,7 @@ mod tests {
     /// Taller traces can never be more secure under the same parameters.
     #[test]
     fn security_is_monotone_in_trace_height() {
-        let params = ProtocolParams::from_pcs(&precompile_pcs_params(), &precompile_grinding());
+        let params = miden_air::precompiles::policy::default_params();
         let mut previous = u32::MAX;
         for log_height in 6..=30u32 {
             let level = security_report(&params, log_height).security_level();

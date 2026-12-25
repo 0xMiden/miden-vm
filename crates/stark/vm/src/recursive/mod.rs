@@ -220,12 +220,17 @@ fn build_from_proof_bytes(
     }
     // Custom parameters are known before parsing. The deployed preset depends on the proof layout.
     let (proof, params, proof_parameters) = if let Some(params) = params {
-        let packed = packed_proof_parameters(&params, &grinding)?;
+        let packed =
+            packed_proof_parameters(&miden_stark::ProtocolParams::from_pcs(&params, &grinding))?;
         (deserialize_proof(proof_bytes)?, params, packed)
     } else {
         let proof = deserialize_proof(proof_bytes)?;
         let params = pcs_params_for_layout(proof.layout());
-        (proof, params, packed_proof_parameters(&params, &grinding)?)
+        (
+            proof,
+            params,
+            packed_proof_parameters(&miden_stark::ProtocolParams::from_pcs(&params, &grinding))?,
+        )
     };
     if proof.is_blinded() && pub_inputs.deferred_root() != miden_core::deferred::TRUE_DIGEST {
         return Err(RecursiveVerifierInputsError::InvalidProofShape(

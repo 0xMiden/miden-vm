@@ -603,7 +603,7 @@ fn base_points(log_blowup: u64) -> [Option<ProtocolParams>; 3] {
             folding: FoldingGrinding::uniform(maximum),
             query: maximum,
         },
-        ..ProtocolParams::from_pcs(&config::pcs_params(), &config::grinding())
+        ..config::default_params()
     };
     let uniform = corner;
     corner.grinding.folding = FoldingGrinding::per_round(&[maximum; 11]).unwrap();

@@ -25,7 +25,7 @@ fn vm_lookup_round_matches_native_exhaustively() {
     let kernel_sizes = KernelDescriptor::MAX_NUM_PROCEDURES as u64 + 1;
     let cell = |height: u64, kernel_procedures: u64| {
         let mut parameters = miden_vm_stark::security::security_parameters(
-            miden_stark::ProtocolParams::from_pcs(&config::pcs_params(), &config::grinding()),
+            config::default_params(),
             (ESTIMATOR_LOG_HEIGHT_MIN + height) as u32,
             kernel_procedures as u32,
             vm_metadata::COMMITMENT_ALIGNMENT,
@@ -207,7 +207,7 @@ impl SecurityDescriptor {
                 ood: self.ood_pow_bits.try_into().unwrap(),
                 folding: self.folds,
             },
-            ..ProtocolParams::from_pcs(&config::pcs_params(), &config::grinding())
+            ..config::default_params()
         }
     }
 

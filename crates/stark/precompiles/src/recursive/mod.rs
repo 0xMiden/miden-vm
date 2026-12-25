@@ -198,7 +198,8 @@ fn build_verifier_advice(
         .ok_or(AdviceError::UnsupportedParameters)?;
     // Reject unsupported recursive parameters before deserializing proof bytes or parsing the
     // transcript.
-    let proof_parameters = packed_proof_parameters(&params, &grinding)?;
+    let proof_parameters =
+        packed_proof_parameters(&miden_stark::ProtocolParams::from_pcs(&params, &grinding))?;
 
     let config =
         eidos_config(params, grinding, ace_constants::PVM_RELATION_DIGEST.map(Felt::new_unchecked));

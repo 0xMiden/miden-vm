@@ -58,7 +58,8 @@ fn transcript_source(params: PcsParams, grinding: &GrindingSchedule) -> (String,
     let relation = masm_push_word(&Word::new(pvm_word("RELATION_DIGEST").map(Felt::new_unchecked)));
     let preprocessed =
         masm_push_word(&Word::new(PVM_PREPROCESSED_COMMITMENT.map(Felt::new_unchecked)));
-    let parameters = packed_proof_parameters(&params, grinding).unwrap();
+    let parameters =
+        packed_proof_parameters(&miden_stark::ProtocolParams::from_pcs(&params, grinding)).unwrap();
     let log_height = HEIGHTS.iter().max().unwrap();
     let source = format!(
         r#"
