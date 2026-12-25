@@ -256,7 +256,7 @@ fn sha3_512_shares_the_sponge_with_shake256_and_keccak() {
     );
     for (slot, col) in [
         (8, sponge::COL_PAD_LO),
-        (0, sponge::COL_IS_SHA3),
+        (0, sponge::COL_IS_SHA3_512),
         (31, sponge::COL_IS_LAST_BLOCK),
     ] {
         let mut bad = main.clone();
@@ -308,7 +308,7 @@ fn sha3_512_full_block_cannot_consume_a_tenth_lane() {
 }
 
 #[test]
-fn sha3_512_enforces_the_rate_digest_length_and_mode_across_blocks() {
+fn sha3_512_enforces_the_rate_digest_length_and_operation_across_blocks() {
     // Retag the last SHAKE256 block, adjusting the suffix and byte counter to SHA3-512.
     for (input_len, output_len, accepted) in [
         (64, 64, true),
@@ -330,7 +330,7 @@ fn sha3_512_enforces_the_rate_digest_length_and_mode_across_blocks() {
         let block = &mut rows[start..start + sponge::SPONGE_PERIOD];
         let remaining = block[9][sponge::COL_BYTES_LEFT];
         for (slot, row) in block.iter_mut().enumerate() {
-            row[sponge::COL_IS_SHA3] = Felt::ONE;
+            row[sponge::COL_IS_SHA3_512] = Felt::ONE;
             if slot >= 9 {
                 row[sponge::COL_BYTES_LEFT] = remaining;
             }

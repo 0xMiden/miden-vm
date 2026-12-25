@@ -39,7 +39,11 @@ use miden_stark::{
 };
 
 use crate::precompiles::{
-    hash::{chunk::ChunkChainMsg, keccak::sponge::KeccakSpongeMsg, memory64::Memory64Msg},
+    hash::{
+        chunk::ChunkChainMsg,
+        keccak::sponge::{KeccakSpongeMsg, SpongeOp},
+        memory64::Memory64Msg,
+    },
     logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS, frac_col},
     primitives::byte_pair_lut::{BytePairLutMsg, Range16Msg},
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
@@ -156,7 +160,7 @@ pub const NUM_AUX_COLS: usize = 10;
 pub(crate) const COLUMN_SHAPE: [usize; NUM_AUX_COLS] = [1, 2, 2, 2, 2, 2, 2, 2, 2, 2];
 
 /// Bytes absorbed by one Keccak-256 sponge permutation.
-pub const SPONGE_RATE_BYTES: u32 = 136;
+pub const SPONGE_RATE_BYTES: u32 = (SpongeOp::Keccak256.rate_lanes() * size_of::<u64>()) as u32;
 
 /// Largest `n_sponge_perms` the range check on `n_sponge_perms - 1` admits.
 pub const MAX_SPONGE_PERMS: u32 = 1 << 16;
@@ -420,7 +424,7 @@ where
                     sponge_seq_id: local[COL_SPONGE_SEQ_ID_HEAD].into(),
                     chunk_ptr: chunk_ptr_head,
                     len_bytes: len_bytes.clone(),
-                    fips_op: LB::Expr::ZERO,
+                    op: LB::Expr::from_u32(SpongeOp::Keccak256.code()),
                     output_chunk_ptr: LB::Expr::ZERO,
                     output_len: LB::Expr::ZERO,
                     output_end: LB::Expr::ZERO,

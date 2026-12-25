@@ -32,7 +32,7 @@ use crate::precompiles::{
         chunk_node_sponge::fips202,
         keccak::{
             node,
-            sponge::{self, KeccakSpongeMsg},
+            sponge::{self, KeccakSpongeMsg, SpongeOp},
         },
         memory64::{CHUNK_ADDR_BASE, Memory64Msg},
     },
@@ -351,7 +351,7 @@ fn emit_node<B: LookupBatch, V: Copy + Into<B::Expr>>(
                     sponge_seq_id: v(COL_SPONGE_HEAD),
                     chunk_ptr: v(COL_CHUNK_HEAD) * B::Expr::from_u8(4),
                     len_bytes: v(COL_LEN),
-                    fips_op: B::Expr::ZERO,
+                    op: B::Expr::from_u32(SpongeOp::Keccak256.code()),
                     output_chunk_ptr: B::Expr::ZERO,
                     output_len: B::Expr::ZERO,
                     output_end: B::Expr::ZERO,

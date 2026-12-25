@@ -4,7 +4,7 @@
 //! round and byte lookups for those states. Keccak-256 reads a fixed digest from the final state.
 //! SHAKE256 and SHA3-512 bind the requested bytes to a separate output segment.
 //!
-//! All three modes share the same sequence of sponge rows. The Keccak node layer handles
+//! All three operations share the same sequence of sponge rows. The Keccak node layer handles
 //! duplicate Keccak-256 requests before allocating rows.
 
 use alloc::vec::Vec;
@@ -18,20 +18,16 @@ use crate::prover::{
         chunk::trace::{ChunkRequires, ChunkSeqId, Invocation as ChunkInvocation},
         keccak::{
             digest::KeccakDigest,
-            node::SPONGE_RATE_BYTES,
             reference::{KECCAK_RC, keccak_round},
             round::{NUM_ROUNDS, RoundRequires},
             sponge::{
                 CHUNK_BYTES_RANGE, COL_ACT, COL_BYTES_LEFT, COL_CHUNK_PTR, COL_IS_CHUNK_AVAIL,
                 COL_IS_FIPS, COL_IS_FIRST_BLOCK_OF_INVOCATION, COL_IS_LAST_BLOCK, COL_IS_OUTPUT,
-                COL_IS_PAD_BLOCK, COL_IS_SHA3, COL_IS_ZERO, COL_OFFSET_PRODUCT, COL_OUTPUT_END,
+                COL_IS_PAD_BLOCK, COL_IS_SHA3_512, COL_IS_ZERO, COL_OFFSET_PRODUCT, COL_OUTPUT_END,
                 COL_OUTPUT_LEN, COL_OUTPUT_PTR, COL_PAD_LO, COL_SPONGE_SEQ_ID, COL_STATE_OUT_LO,
-                KECCAK256_SUFFIX, NUM_MAIN_COLS, OFFSET_BITS_RANGE, SHA3_512_SUFFIX,
-                SHAKE256_SUFFIX, SPONGE_PERIOD, STATE_NEW_BYTES_RANGE, STATE_PREV_BYTES_RANGE,
-                program::{
-                    EXTRA_BLOCK_BEGIN, FINAL_BIT_SLOT, NOP_SLACK_BEGIN, RATE_BLOCK_LEN,
-                    SHA3_512_RATE_LANES,
-                },
+                NUM_MAIN_COLS, OFFSET_BITS_RANGE, PAD_CONST_BYTES, SPONGE_PERIOD,
+                STATE_NEW_BYTES_RANGE, STATE_PREV_BYTES_RANGE, SpongeOp,
+                program::{EXTRA_BLOCK_BEGIN, FINAL_BIT_SLOT, NOP_SLACK_BEGIN, RATE_BLOCK_LEN},
             },
         },
     },
@@ -43,13 +39,12 @@ use crate::prover::{
     utils::split_u64,
 };
 
-const _: () = assert!(SPONGE_RATE_BYTES as usize == RATE_BLOCK_LEN * size_of::<u64>());
 /// Chunk granularity in bytes (one Eidos message block = 256 bits).
 const CHUNK_BYTES: usize = 32;
 /// Chunk granularity in lanes.
 const CHUNK_LANES: usize = CHUNK_BYTES / 8;
 /// The high bit of the last rate lane terminates the padding.
-const PAD_CONST: u64 = 0x8000_0000_0000_0000;
+const PAD_CONST: u64 = u64::from_le_bytes(PAD_CONST_BYTES);
 
 /// Counts the permutations of a FIPS 202 request, including any SHAKE256 squeeze permutations.
 pub(crate) fn fips202_permutations(request: Fips202Request) -> u32 {
@@ -57,20 +52,18 @@ pub(crate) fn fips202_permutations(request: Fips202Request) -> u32 {
     u32::try_from(layout.permutations()).expect("FIPS 202 permutation count fits in u32")
 }
 
-/// Raw input bytes. The selected hash mode determines the delimited suffix and output length.
+/// Raw input bytes. The selected operation determines the delimited suffix and output length.
 #[derive(Debug, Clone)]
 pub struct Invocation {
     pub input: Vec<u8>,
 }
 
-/// Rate, suffix, block counts and tape length of one invocation, computed from its input and
+/// Block counts and tape layout of one invocation, computed from its operation and its input and
 /// output lengths.
 #[derive(Debug, Clone)]
 struct InvocationLayout {
-    /// Lanes absorbed per block.
-    rate_lanes: usize,
-    /// Byte that follows the message.
-    suffix: u64,
+    /// Operation, which fixes the rate and the suffix.
+    op: SpongeOp,
     /// Absorption permutations, including the one that absorbs the padding.
     absorb_blocks: usize,
     /// Permutations after the padded block. Only SHAKE256 needs them, for output beyond
@@ -87,23 +80,18 @@ struct InvocationLayout {
 
 impl InvocationLayout {
     fn keccak256(input_len: usize) -> Self {
-        Self::new(input_len, 0, RATE_BLOCK_LEN, KECCAK256_SUFFIX)
+        Self::new(SpongeOp::Keccak256, input_len, 0)
     }
 
     fn fips202(request: Fips202Request) -> Self {
-        let (rate_lanes, suffix) = match request {
-            Fips202Request::Shake256 { .. } => (RATE_BLOCK_LEN, SHAKE256_SUFFIX),
-            Fips202Request::Sha3_512 { .. } => (SHA3_512_RATE_LANES, SHA3_512_SUFFIX),
-        };
-        Self::new(request.input_len() as usize, request.output_len() as usize, rate_lanes, suffix)
+        Self::new(request.into(), request.input_len() as usize, request.output_len() as usize)
     }
 
-    fn new(input_len: usize, output_len: usize, rate_lanes: usize, suffix: u8) -> Self {
-        let rate_bytes = rate_lanes * size_of::<u64>();
+    fn new(op: SpongeOp, input_len: usize, output_len: usize) -> Self {
+        let rate_bytes = op.rate_lanes() * size_of::<u64>();
         let bytes_in_last_block = input_len % rate_bytes;
         Self {
-            rate_lanes,
-            suffix: suffix.into(),
+            op,
             absorb_blocks: input_len / rate_bytes + 1,
             // The padded block supplies the first output block.
             squeeze_blocks: output_len.div_ceil(rate_bytes).saturating_sub(1),
@@ -325,7 +313,7 @@ fn compute_block_snapshots(
     round_req: &mut RoundRequires,
     bpl_req: &mut BytePairLutRequires,
 ) -> Vec<BlockSnapshot> {
-    let final_lane = layout.rate_lanes - 1;
+    let final_lane = layout.op.rate_lanes() - 1;
     let mut state = [0u64; 25];
     let mut tape = pack_chunk_tape(&inv.input, layout.chunk_lanes);
 
@@ -337,7 +325,7 @@ fn compute_block_snapshots(
             for (k, lane) in state.iter_mut().enumerate().take(RATE_BLOCK_LEN) {
                 // On full SHA3-512 blocks, slots 9..=16 XOR zero into the state.
                 // The next input lane belongs to the next block.
-                let chunk_lane = if k < layout.rate_lanes {
+                let chunk_lane = if k < layout.op.rate_lanes() {
                     tape.next().unwrap_or(0)
                 } else {
                     0
@@ -347,7 +335,8 @@ fn compute_block_snapshots(
                 if is_verbatim {
                     *lane = require_logic64(bpl_req, BytePairOp::Xor, *lane, chunk_lane);
                 } else if is_pad_row {
-                    let padded = chunk_lane | (layout.suffix * padding_mask(layout.byte_offset));
+                    let padded = chunk_lane
+                        | (u64::from(layout.op.suffix()) * padding_mask(layout.byte_offset));
                     *lane = require_logic64(bpl_req, BytePairOp::Xor, *lane, padded);
                 }
             }
@@ -406,8 +395,8 @@ pub(crate) fn generate_trace_padded_to(
         chunk_ptr = record.chunk_head.ptr() as u64;
 
         let layout = &record.layout;
-        let final_lane = layout.rate_lanes - 1;
-        let is_sha3 = matches!(record.request, Some(Fips202Request::Sha3_512 { .. }));
+        let final_lane = layout.op.rate_lanes() - 1;
+        let [is_fips, is_sha3_512] = layout.op.flags();
         let output_len = record.request.map_or(0, Fips202Request::output_len);
         let mut tape = pack_chunk_tape(&record.input, layout.chunk_lanes);
         let mut chunks_consumed_in_inv = 0usize;
@@ -420,7 +409,7 @@ pub(crate) fn generate_trace_padded_to(
             } else if is_pad_block {
                 layout.chunk_lanes - chunks_consumed_in_inv
             } else {
-                layout.rate_lanes
+                layout.op.rate_lanes()
             };
             // The padded block can finish the input chunk in any of the 17 reserved
             // slots, including those past the SHA3-512 rate.
@@ -436,10 +425,9 @@ pub(crate) fn generate_trace_padded_to(
                 r[COL_IS_FIRST_BLOCK_OF_INVOCATION] =
                     if block_n == 0 { Felt::ONE } else { Felt::ZERO };
                 r[COL_CHUNK_PTR] = Felt::new(chunk_ptr).expect("chunk_ptr fits");
-                r[COL_IS_FIPS] = Felt::from(record.request.is_some() as u8);
-                r[COL_IS_SHA3] = Felt::from(is_sha3 as u8);
-                r[COL_IS_OUTPUT] =
-                    Felt::from((record.request.is_some() && (is_pad_block || is_squeeze)) as u8);
+                r[COL_IS_FIPS] = Felt::from(is_fips as u8);
+                r[COL_IS_SHA3_512] = Felt::from(is_sha3_512 as u8);
+                r[COL_IS_OUTPUT] = Felt::from((is_fips && (is_pad_block || is_squeeze)) as u8);
                 r[COL_IS_LAST_BLOCK] = Felt::from((block_n + 1 == record.blocks.len()) as u8);
                 r[COL_OUTPUT_PTR] = Felt::from(record.output_ptr);
                 r[COL_OUTPUT_END] = Felt::from(record.output_end);
@@ -466,7 +454,7 @@ pub(crate) fn generate_trace_padded_to(
                         r[OFFSET_BITS_RANGE.start] * r[OFFSET_BITS_RANGE.start + 1];
                 }
                 let suffix_mask = if is_pad_block && slot == layout.pad_lane_idx {
-                    layout.suffix * padding_mask(layout.byte_offset)
+                    u64::from(layout.op.suffix()) * padding_mask(layout.byte_offset)
                 } else {
                     0
                 };
@@ -483,7 +471,7 @@ pub(crate) fn generate_trace_padded_to(
                     chunk_ptr += 1;
                     chunks_consumed_in_inv += 1;
                 }
-                if slot < layout.rate_lanes {
+                if slot < layout.op.rate_lanes() {
                     bytes_left -= eight;
                 }
                 row += 1;

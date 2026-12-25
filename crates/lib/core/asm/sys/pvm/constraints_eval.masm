@@ -46,10 +46,10 @@ const QUOTIENT_FIRST_WEIGHT = 2704820172613542122
 
 # Eidos digest of the ACE circuit stream this relation accepts. One circuit serves
 # every proof order, so it is the advice-map key and the value the loader pins.
-const ACE_CIRCUIT_DIGEST_0 = 8524330285084546360
-const ACE_CIRCUIT_DIGEST_1 = 1822669083191946896
-const ACE_CIRCUIT_DIGEST_2 = 3817788167610244746
-const ACE_CIRCUIT_DIGEST_3 = 349348415780808462
+const ACE_CIRCUIT_DIGEST_0 = 121788572059997938
+const ACE_CIRCUIT_DIGEST_1 = 2619303657690984667
+const ACE_CIRCUIT_DIGEST_2 = 4449176572105679452
+const ACE_CIRCUIT_DIGEST_3 = 1816482580575003795
 
 # ERRORS
 # =================================================================================================

@@ -16,6 +16,8 @@ use alloc::{vec, vec::Vec};
 
 use miden_core::Felt;
 
+use super::SpongeOp;
+
 /// Length of one sponge period (= 32 rows / 1 Keccak permutation).
 pub const SPONGE_PERIOD: usize = 32;
 
@@ -48,7 +50,7 @@ pub const COL_RC_LO: usize = 8;
 pub const COL_RC_HI: usize = 9;
 /// One on slots 26 through 28, which can consume the last few lanes of a padded chunk.
 pub const COL_EXTRA: usize = 10;
-/// Lanes 9 through 16 belong to the rate for Keccak-256 and SHAKE256 and to capacity for SHA3-512.
+/// One on the rate-block slots outside the SHA3-512 rate, which SHA3-512 treats as capacity.
 pub const COL_RATE_TAIL: usize = 11;
 
 // SLOT LAYOUT
@@ -57,9 +59,13 @@ pub const COL_RATE_TAIL: usize = 11;
 /// First slot reserved for input lanes.
 pub const RATE_BLOCK_BEGIN: usize = 0;
 /// Number of input slots, equal to the Keccak-256 and SHAKE256 rate in 64-bit lanes.
-pub const RATE_BLOCK_LEN: usize = 17;
-/// SHA3-512 absorbs nine 64-bit lanes per permutation.
-pub const SHA3_512_RATE_LANES: usize = 9;
+pub const RATE_BLOCK_LEN: usize = SpongeOp::Keccak256.rate_lanes();
+// The AIR supports two rates: the full rate block, for Keccak-256 and SHAKE256, and the shorter
+// SHA3-512 rate. The rate-tail column marks the slots between them.
+const _: () = assert!(
+    SpongeOp::Shake256.rate_lanes() == RATE_BLOCK_LEN
+        && SpongeOp::Sha3_512.rate_lanes() < RATE_BLOCK_LEN
+);
 /// First slot of the capacity block (inclusive).
 pub const CAPACITY_BLOCK_BEGIN: usize = RATE_BLOCK_BEGIN + RATE_BLOCK_LEN;
 /// Length of the capacity block (= Keccak-256 capacity in 64-bit lanes).
@@ -133,7 +139,7 @@ pub fn sponge_program() -> [Vec<Felt>; NUM_PERIODIC_COLS] {
         cols[COL_LAST][slot] = Felt::from((slot == SPONGE_PERIOD - 1) as u8);
         cols[COL_RATE_BLOCK][slot] = Felt::from((slot < CAPACITY_BLOCK_BEGIN) as u8);
         cols[COL_RATE_TAIL][slot] =
-            Felt::from(((SHA3_512_RATE_LANES..RATE_BLOCK_LEN).contains(&slot)) as u8);
+            Felt::from(((SpongeOp::Sha3_512.rate_lanes()..RATE_BLOCK_LEN).contains(&slot)) as u8);
         cols[COL_CAPACITY][slot] =
             Felt::from(((CAPACITY_BLOCK_BEGIN..FINAL_BIT_SLOT).contains(&slot)) as u8);
         cols[COL_RC_ACTIVE][slot] = Felt::from((slot < NUM_RC) as u8);

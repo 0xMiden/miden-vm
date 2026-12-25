@@ -163,9 +163,10 @@ fn deferred_session_shares_one_sha3_512_claim_between_two_and_nodes() {
         .filter(|row| row[sponge::COL_ACT] == Felt::ONE)
         .collect();
     assert_eq!(first_rows.len(), 2);
-    assert_eq!(first_rows.iter().filter(|row| row[sponge::COL_IS_SHA3] == Felt::ONE).count(), 1);
+    let is_sha3_512 = |row: &[Felt]| row[sponge::COL_IS_SHA3_512] == Felt::ONE;
+    assert_eq!(first_rows.iter().filter(|row| is_sha3_512(row)).count(), 1);
     for row in first_rows {
-        let consumers = if row[sponge::COL_IS_SHA3] == Felt::ONE { 2 } else { 1 };
+        let consumers = if is_sha3_512(row) { 2 } else { 1 };
         assert_eq!(row[fips202::COL_OFFSET + fips202::COL_MULT], Felt::from_u8(consumers));
     }
 }

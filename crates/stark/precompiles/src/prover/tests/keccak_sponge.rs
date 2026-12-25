@@ -70,7 +70,7 @@ fn sponge_request_encoding_binds_the_bus_and_fields_in_order() {
             sponge_seq_id: payload[0],
             chunk_ptr: payload[1],
             len_bytes: payload[2],
-            fips_op: payload[3],
+            op: payload[3],
             output_chunk_ptr: payload[4],
             output_len: payload[5],
             output_end: payload[6],

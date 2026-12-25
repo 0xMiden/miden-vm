@@ -8,6 +8,7 @@
 //! lanes 9 through 16 unchanged into the permutation.
 
 pub mod message;
+pub mod op;
 pub mod program;
 
 use alloc::{borrow::Cow, vec::Vec};
@@ -27,6 +28,8 @@ use miden_stark::{
     },
 };
 use miden_utils_sync::LazyLock;
+pub use op::SpongeOp;
+use op::per_op;
 pub use program::{NUM_PERIODIC_COLS, SPONGE_PERIOD, sponge_program};
 
 use crate::precompiles::{
@@ -40,7 +43,7 @@ use crate::precompiles::{
 // MAIN COLUMN LAYOUT
 // ================================================================================================
 //
-// The absorption columns are followed by hash-mode and output-control columns:
+// The absorption columns are followed by operation and output-control columns:
 //
 // - Structural (5):    sponge_seq_id, act, bytes_left, is_first_block_of_invocation, chunk_ptr.
 // - Padding state (9): is_zero, is_chunk_avail, pad block, three offset bits, their low-bit
@@ -48,8 +51,8 @@ use crate::precompiles::{
 // - Squeeze value (2): state_out as u32 lo/hi.
 // - Byte lanes (24): chunk, state_prev, state_new, each an 8-byte little-endian decomposition.
 //   Their u32 halves are reconstructed linearly where needed.
-// - Output control (7): two mode flags, output phase, last block, output start, byte length, and
-//   end.
+// - Output control (7): two operation flags, output phase, last block, output start, byte length,
+//   and end.
 //
 // Structural columns.
 // --------------------------------------------------------------------
@@ -107,7 +110,9 @@ pub const CHUNK_BYTES_RANGE: Range<usize> = 16..24;
 pub const STATE_PREV_BYTES_RANGE: Range<usize> = 24..32;
 pub const STATE_NEW_BYTES_RANGE: Range<usize> = 32..40;
 
-/// One for SHAKE256 and SHA3-512, constant throughout each invocation.
+/// First operation flag, one for SHAKE256 and SHA3-512. These serve FIPS 202 claims, which bind
+/// their output to a separate segment. Keccak-256 serves Keccak nodes, which read the digest from
+/// the final state. Constant throughout each invocation.
 pub const COL_IS_FIPS: usize = 40;
 /// One on the padded FIPS 202 absorption block and any subsequent squeeze blocks.
 pub const COL_IS_OUTPUT: usize = 41;
@@ -119,8 +124,8 @@ pub const COL_OUTPUT_PTR: usize = 43;
 pub const COL_OUTPUT_LEN: usize = 44;
 /// Exclusive end of the padded FIPS 202 output segment in 64-bit lanes.
 pub const COL_OUTPUT_END: usize = 45;
-/// Selects the SHA3-512 rate and suffix within FIPS 202.
-pub const COL_IS_SHA3: usize = 46;
+/// Second operation flag, one for SHA3-512. Constant throughout each invocation.
+pub const COL_IS_SHA3_512: usize = 46;
 pub const NUM_MAIN_COLS: usize = 47;
 
 // AUX / PUBLIC LAYOUT
@@ -158,16 +163,6 @@ pub struct KeccakSpongeAir;
 
 /// The final padding bit in the high byte of the last rate lane.
 pub const PAD_CONST_BYTES: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 0x80];
-
-// Each suffix is the byte that follows the message. From its least significant bit, it holds
-// the domain separation bits and then the first padding bit.
-
-/// Keccak-256 has no domain separation bits, so its suffix is the first padding bit alone.
-pub const KECCAK256_SUFFIX: u8 = 0x01;
-/// SHAKE256 appends the domain separation bits 1111.
-pub const SHAKE256_SUFFIX: u8 = 0x1f;
-/// SHA3-512 appends the domain separation bits 01.
-pub const SHA3_512_SUFFIX: u8 = 0x06;
 
 /// For boolean bits and `product = b0 * b1`, returns one-hot offset selectors of degree two.
 fn offset_selectors<E: Algebra<Felt>>([b0, b1, b2]: [E; 3], product: E) -> [E; 8] {
@@ -287,7 +282,8 @@ fn eval_main_inner<AB: LiftedAirBuilder<F = Felt>>(
     let is_first_block: AB::Expr = local[COL_IS_FIRST_BLOCK_OF_INVOCATION].into();
     let is_first_block_next: AB::Expr = next[COL_IS_FIRST_BLOCK_OF_INVOCATION].into();
     let fips: AB::Expr = local[COL_IS_FIPS].into();
-    let sha3: AB::Expr = local[COL_IS_SHA3].into();
+    let sha3_512: AB::Expr = local[COL_IS_SHA3_512].into();
+    let flags = [fips.clone(), sha3_512.clone()];
     let squeeze = AB::Expr::from(local[COL_IS_OUTPUT]) - fips.clone() * local[COL_IS_PAD_BLOCK];
     let last_block: AB::Expr = local[COL_IS_LAST_BLOCK].into();
     let is_zero: AB::Expr = local[COL_IS_ZERO].into();
@@ -316,10 +312,7 @@ fn eval_main_inner<AB: LiftedAirBuilder<F = Felt>>(
     // The padded bytes contain only the suffix at and after the selected offset. The two
     // suffix limbs are subtracted for the input read, leaving canonical zero input padding.
     let pad_row = p_rate_block.clone() * (is_zero_next.clone() - is_zero.clone());
-    // Keccak-256 sets neither flag, SHAKE256 sets fips and SHA3-512 sets both.
-    let suffix = AB::Expr::from_u8(KECCAK256_SUFFIX)
-        + AB::Expr::from_u8(SHAKE256_SUFFIX - KECCAK256_SUFFIX) * fips.clone()
-        - AB::Expr::from_u8(SHAKE256_SUFFIX - SHA3_512_SUFFIX) * sha3.clone();
+    let suffix = per_op(flags.clone(), |op| op.suffix().into());
     // Linear expansion of 256^(b0 + 2*b1). The witnessed product keeps suffix ties at degree five.
     let shift = AB::Expr::ONE
         + AB::Expr::from(Felt::from(255u8)) * bits[0].clone()
@@ -377,7 +370,7 @@ fn eval_main_inner<AB: LiftedAirBuilder<F = Felt>>(
     // SHA3-512. For example, a 71-byte SHA3-512 input occupies three chunks, or 12 lanes.
     // Slots 0 through 8 absorb the message and the suffix. Slots 9 through 11 consume the
     // zero lanes that complete the third chunk without absorbing them.
-    let sha3_capacity = p_rate_tail * sha3.clone();
+    let sha3_capacity = p_rate_tail * sha3_512.clone();
     let rate_lane = p_rate_block.clone() - sha3_capacity.clone();
 
     // Only rate lanes advance the byte counter. A new request supplies its own length.
@@ -491,27 +484,28 @@ fn eval_main_inner<AB: LiftedAirBuilder<F = Felt>>(
     builder
         .when_last_row()
         .assert_zero(act.clone() * (AB::Expr::ONE - last_block.clone()));
-    for col in [COL_IS_FIPS, COL_IS_SHA3, COL_IS_OUTPUT, COL_IS_LAST_BLOCK] {
+    for col in [COL_IS_FIPS, COL_IS_SHA3_512, COL_IS_OUTPUT, COL_IS_LAST_BLOCK] {
         builder.assert_bool(local[col]);
         builder.assert_zero((AB::Expr::ONE - act.clone()) * local[col]);
         builder.assert_zero((AB::Expr::ONE - p_last.clone()) * (next[col] - local[col]));
     }
-    // The operation is fixed for the whole invocation. SHA3-512 returns eight lanes
-    // from the permutation that absorbs the padding.
-    builder.assert_zero(sha3.clone() * (AB::Expr::ONE - fips.clone()));
-    builder.assert_zero(sha3.clone() * (last_block.clone() - pad_block.clone()));
+    // In the unary encoding, SHA3-512 implies FIPS 202. A SHA3-512 digest has 64 bytes.
+    builder.assert_zero(sha3_512.clone() * (AB::Expr::ONE - fips.clone()));
     let digest_bytes = AB::Expr::from_u32(miden_precompiles::fips202::SHA3_512_DIGEST_BYTES);
-    builder.assert_zero(sha3 * (local[COL_OUTPUT_LEN] - digest_bytes));
+    builder.assert_zero(sha3_512 * (local[COL_OUTPUT_LEN] - digest_bytes));
 
     // Subtracting the padded absorption phase leaves exactly the squeeze-block flag.
     builder.assert_bool(squeeze.clone());
-    builder.assert_zero(squeeze.clone() * (AB::Expr::ONE - fips.clone()));
     builder.assert_zero(squeeze.clone() * is_chunk_avail);
     builder.assert_zero(squeeze.clone() * pad_block.clone());
     builder.assert_zero(is_first_block.clone() * squeeze.clone());
-    builder.assert_zero((AB::Expr::ONE - fips.clone()) * (last_block.clone() - pad_block.clone()));
     builder.assert_zero(last_block.clone() * (AB::Expr::ONE - pad_block.clone() - squeeze.clone()));
-    // Keccak-256 invocations occupy the first spans on the shared chunk tape.
+    // An operation with a fixed output length ends at its padded block and never squeezes.
+    let fixed_output = per_op(flags, |op| (!op.is_extendable()).into());
+    builder.assert_zero(fixed_output.clone() * (last_block.clone() - pad_block.clone()));
+    builder.assert_zero(fixed_output * squeeze.clone());
+    // Keccak-256 invocations come first. The node table computes the first sponge row of each
+    // node's invocation by counting 32 rows for every earlier Keccak-256 permutation from row 0.
     builder
         .when_transition()
         .assert_zero(fips * next[COL_ACT] * (AB::Expr::ONE - next[COL_IS_FIPS]));
@@ -528,7 +522,7 @@ fn eval_main_inner<AB: LiftedAirBuilder<F = Felt>>(
     builder
         .when_transition()
         .assert_zero(p_last * next[COL_ACT] * (is_first_block_next - last_block));
-    for col in [COL_IS_FIPS, COL_IS_SHA3, COL_OUTPUT_PTR, COL_OUTPUT_LEN, COL_OUTPUT_END] {
+    for col in [COL_IS_FIPS, COL_IS_SHA3_512, COL_OUTPUT_PTR, COL_OUTPUT_LEN, COL_OUTPUT_END] {
         builder.when_transition().assert_zero(
             next[COL_ACT]
                 * (AB::Expr::ONE - enters_new_invocation.clone())
@@ -645,11 +639,9 @@ where
     // Slot 25 revisits the last rate lane to XOR the final padding bit. Subtract the
     // slot offset to recover the permutation base, then select the last lane of the
     // operation's rate.
-    let last_rate_block_lane = program::RATE_BLOCK_LEN - 1;
-    let sha3_capacity_lanes = program::RATE_BLOCK_LEN - program::SHA3_512_RATE_LANES;
+    let flags: [LB::Expr; 2] = [local[COL_IS_FIPS].into(), local[COL_IS_SHA3_512].into()];
     let addr_final_bit = hundred_seq - LB::Expr::from_u32(100 * program::FINAL_BIT_SLOT as u32)
-        + LB::Expr::from_usize(last_rate_block_lane)
-        - LB::Expr::from_usize(sha3_capacity_lanes) * local[COL_IS_SHA3];
+        + per_op(flags.clone(), |op| op.rate_lanes() as u32 - 1);
     let chunk_addr_base =
         Felt::new(CHUNK_ADDR_BASE).expect("CHUNK_ADDR_BASE fits in canonical Goldilocks");
     let addr_chunk = LB::Expr::from(chunk_addr_base) + chunk_ptr.clone();
@@ -664,7 +656,7 @@ where
     // Each round output has multiplicity two. A continuation reads one copy and a Keccak digest
     // reads one copy of its first four lanes. FIPS 202 output bytes use these locally bound limbs.
     let mult_squeeze = (act.clone() + last_block.clone()) * p_state_lane.clone()
-        - last_block * (LB::Expr::ONE - fips.clone()) * (p_state_lane.clone() - p_squeeze_active);
+        - last_block * (LB::Expr::ONE - fips) * (p_state_lane.clone() - p_squeeze_active);
     let mult_final_bit_consume: LB::Expr =
         LB::Expr::from(Felt::from(2u8)) * act.clone() * pad_block.clone();
     let mult_final_bit_provide: LB::Expr =
@@ -804,7 +796,7 @@ where
                 sponge_seq_id: sponge_seq_id.clone(),
                 chunk_ptr: chunk_ptr.clone(),
                 len_bytes: bytes_left.clone(),
-                fips_op: fips + local[COL_IS_SHA3],
+                op: per_op(flags, SpongeOp::code),
                 output_chunk_ptr: local[COL_OUTPUT_PTR].into(),
                 output_len: local[COL_OUTPUT_LEN].into(),
                 output_end: local[COL_OUTPUT_END].into(),

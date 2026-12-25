@@ -4,7 +4,6 @@ use core::array;
 
 use miden_core::{Felt, program::domain::Fips202PrecompileDomain};
 use miden_crypto::hash::eidos::EidosDomain;
-use miden_precompiles::fips202::{SHA3_512_OP, SHAKE256_OP};
 use miden_stark::{
     air::LiftedAirBuilder,
     lookup::{Deg, LookupBatch, LookupBuilder, LookupColumn, LookupGroup},
@@ -17,7 +16,7 @@ use crate::precompiles::{
         chunk_node,
         keccak::{
             output,
-            sponge::{self, KeccakSpongeMsg},
+            sponge::{self, KeccakSpongeMsg, SpongeOp, op::per_op},
         },
     },
     logup::frac_col,
@@ -86,8 +85,7 @@ pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(builder: &mut LB) {
     let act = claim_start(first, &sponge);
     // Use the same operation code in the sponge request and the Eidos frame. A 64-byte
     // output is valid for both hashes, so the lengths alone cannot identify them.
-    const _: () = assert!(SHAKE256_OP == 1 && SHA3_512_OP == 2);
-    let op = LB::Expr::from_u32(SHAKE256_OP) + s(sponge::COL_IS_SHA3);
+    let op = per_op([s(sponge::COL_IS_FIPS), s(sponge::COL_IS_SHA3_512)], SpongeOp::code);
     let one = LB::Expr::ONE;
     let input = chunks_between(s(sponge::COL_CHUNK_PTR), s(sponge::COL_OUTPUT_PTR));
     let output = chunks_between(s(sponge::COL_OUTPUT_PTR), s(sponge::COL_OUTPUT_END));
@@ -111,7 +109,7 @@ pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(builder: &mut LB) {
                 sponge_seq_id: s(sponge::COL_SPONGE_SEQ_ID),
                 chunk_ptr: chunk.clone() * LB::Expr::from_u8(4),
                 len_bytes: input_len.clone(),
-                fips_op: op.clone(),
+                op: op.clone(),
                 output_chunk_ptr: s(sponge::COL_OUTPUT_PTR),
                 output_len: output_len.clone(),
                 output_end: s(sponge::COL_OUTPUT_END),

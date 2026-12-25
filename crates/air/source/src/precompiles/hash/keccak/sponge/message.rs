@@ -18,8 +18,8 @@ pub struct KeccakSpongeMsg<E> {
     pub chunk_ptr: E,
     /// Input length in bytes before padding.
     pub len_bytes: E,
-    /// Zero for Keccak-256, 1 for SHAKE256 and 2 for SHA3-512.
-    pub fips_op: E,
+    /// Operation code, as returned by [`SpongeOp::code`](super::SpongeOp::code).
+    pub op: E,
     /// Lane index of the first FIPS 202 output chunk.
     pub output_chunk_ptr: E,
     /// Number of FIPS 202 output bytes requested.
@@ -40,7 +40,7 @@ where
                 self.sponge_seq_id.clone(),
                 self.chunk_ptr.clone(),
                 self.len_bytes.clone(),
-                self.fips_op.clone(),
+                self.op.clone(),
                 self.output_chunk_ptr.clone(),
                 self.output_len.clone(),
                 self.output_end.clone(),
