@@ -69,7 +69,7 @@ use crate::{
     domain::{Coset, DomainError},
     pcs::prover::open_with_channel,
     preprocessed::{Preprocessed, PreprocessedValidationError, validate_preprocessed},
-    proof::{Commitment, ProofLayout, StarkDigest, StarkOutput, StarkProofData},
+    proof::{Commitment, StarkDigest, StarkOutput, StarkProofData},
     shape::{AirDomain, ProofShape},
     transcript::{Channel, ProverChannel, ProverTranscript},
 };
@@ -416,11 +416,7 @@ where
 
     let (digest, transcript) = channel.finalize();
     let proof = StarkProofData {
-        layout: if blinding.is_some() {
-            ProofLayout::Blinded
-        } else {
-            ProofLayout::Ordinary
-        },
+        params: crate::ProtocolParams::from_pcs(config.pcs(), config.grinding()),
         log_trace_heights: shape.trace_shape.into_log_heights(),
         transcript,
     };

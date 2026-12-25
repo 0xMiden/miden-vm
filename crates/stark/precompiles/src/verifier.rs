@@ -2,28 +2,22 @@
 
 use alloc::{vec, vec::Vec};
 
-use miden_air::precompiles::{
-    ChipletAir, ChipletMultiAir,
-    policy::{precompile_grinding, precompile_pcs_params},
-    protocol,
-};
+use miden_air::precompiles::{ChipletAir, ChipletMultiAir, policy, protocol};
 use miden_core::{
     Felt,
     deferred::DeferredRoot,
     field::QuadFelt,
     proof::{HashFunction, MAX_STARK_PROOF_BYTES, StarkProof},
 };
-use miden_serde_utils::deserialize_schema_exact;
 use miden_stark::{
-    PreprocessedValidationError, StarkConfig, VerifierError, VerifierInstance,
+    PreprocessedValidationError, StarkConfig, VerifierError, VerifierInstance, VerifierLimits,
     air::Statement,
     config::{blake3_256_config, keccak_config},
     lmcs::Lmcs as LmcsTrait,
-    proof::StarkProofData,
+    proof::{ProofDecodingError, ProofHeader},
     security::ProofSecurityParameters,
 };
 use serde::de::DeserializeOwned;
-use serde_wincode::SerdeCompat;
 
 use crate::setup::{
     config::{PRECOMPILE_RELATION_DIGEST, eidos_config},
@@ -40,6 +34,19 @@ pub fn verify_deferred(
     proof: &StarkProof,
     public_root: DeferredRoot,
 ) -> Result<ProofSecurityParameters, VerifyError> {
+    verify_deferred_with_limits(
+        proof,
+        public_root,
+        &VerifierLimits::Exact(policy::default_params()),
+    )
+}
+
+/// Verify under explicit resource limits. The caller must check the returned security level.
+pub fn verify_deferred_with_limits(
+    proof: &StarkProof,
+    public_root: DeferredRoot,
+    limits: &VerifierLimits,
+) -> Result<ProofSecurityParameters, VerifyError> {
     if proof.bytes().len() > MAX_STARK_PROOF_BYTES {
         return Err(VerifyError::ProofTooLarge {
             size: proof.bytes().len(),
@@ -47,36 +54,51 @@ pub fn verify_deferred(
         });
     }
 
-    let params = precompile_pcs_params();
+    let header = ProofHeader::read(proof.bytes())?;
+    let protocol = *header.params();
+    if protocol.mode.is_blinded() {
+        return Err(VerifierError::from(miden_stark::ShapeError::UnsupportedBlinding).into());
+    }
+    let params = limits.check::<Felt>(&protocol).map_err(VerifierError::from)?;
+    if proof.hash_fn() != HashFunction::Eidos
+        && (protocol.log_blowup != policy::LOG_BLOWUP
+            || matches!(limits, VerifierLimits::Recursive))
+    {
+        return Err(VerifyError::UnsupportedProtocol);
+    }
     match proof.hash_fn() {
         HashFunction::Blake3_256 => {
-            let config =
-                blake3_256_config(params, precompile_grinding(), PRECOMPILE_RELATION_DIGEST);
+            let config = blake3_256_config(params, protocol.grinding, PRECOMPILE_RELATION_DIGEST);
             verify_stark_with_config(
                 &config,
                 proof.hash_fn(),
                 protocol::PVM_BLAKE3_PREPROCESSED_COMMITMENT.into(),
-                proof.bytes(),
+                header,
+                limits,
                 public_root,
             )
         },
         HashFunction::Keccak => {
-            let config = keccak_config(params, precompile_grinding(), PRECOMPILE_RELATION_DIGEST);
+            let config = keccak_config(params, protocol.grinding, PRECOMPILE_RELATION_DIGEST);
             verify_stark_with_config(
                 &config,
                 proof.hash_fn(),
                 protocol::PVM_KECCAK_PREPROCESSED_COMMITMENT.into(),
-                proof.bytes(),
+                header,
+                limits,
                 public_root,
             )
         },
         HashFunction::Eidos => {
-            let config = eidos_config(params, precompile_grinding(), PRECOMPILE_RELATION_DIGEST);
+            let config = eidos_config(params, protocol.grinding, PRECOMPILE_RELATION_DIGEST);
             verify_stark_with_config(
                 &config,
                 proof.hash_fn(),
-                protocol::PVM_PREPROCESSED_COMMITMENT.into(),
-                proof.bytes(),
+                protocol::eidos_preprocessed_commitment(protocol.log_blowup)
+                    .ok_or(VerifyError::UnsupportedProtocol)?
+                    .into(),
+                header,
+                limits,
                 public_root,
             )
         },
@@ -90,20 +112,14 @@ fn verify_stark_with_config<SC>(
     config: &SC,
     hash_fn: HashFunction,
     preprocessed_commitment: PreprocessedCommitment<SC>,
-    proof_bytes: &[u8],
+    header: ProofHeader<'_>,
+    limits: &VerifierLimits,
     public_root: DeferredRoot,
 ) -> Result<ProofSecurityParameters, VerifyError>
 where
     SC: StarkConfig<Felt, QuadFelt>,
     <SC::Lmcs as LmcsTrait>::Commitment: DeserializeOwned,
 {
-    let proof_encoding_config = wincode::config::Configuration::default()
-        .with_preallocation_size_limit::<MAX_STARK_PROOF_BYTES>();
-    let proof = deserialize_schema_exact::<SerdeCompat<StarkProofData<Felt, _>>, _>(
-        proof_bytes,
-        proof_encoding_config,
-    )?;
-
     let statement = Statement::new(
         ChipletMultiAir::new(),
         vec![(ChipletAir::TRANSCRIPT_EVAL_INDEX, public_root.as_elements().to_vec())],
@@ -111,11 +127,9 @@ where
     )
     .expect("chiplet statement inputs are valid");
 
-    if proof.is_blinded() {
-        return Err(VerifyError::Verifier(miden_stark::ShapeError::UnsupportedBlinding.into()));
-    }
-
-    let verifier = VerifierInstance::new(config, &statement, Some(preprocessed_commitment))?;
+    let proof = header.decode(limits, statement.airs().len())?;
+    let verifier = VerifierInstance::new(config, &statement, Some(preprocessed_commitment))?
+        .with_limits(*limits);
     let (_, verified) = verifier.verify(&proof)?;
 
     Ok(security::proof_security_parameters(
@@ -128,9 +142,11 @@ where
 /// Why precompile STARK verification rejected a proof.
 #[derive(Debug, thiserror::Error)]
 pub enum VerifyError {
+    #[error("unsupported precompile STARK protocol or preprocessing commitment")]
+    UnsupportedProtocol,
     /// The serialized STARK proof bytes could not be decoded for the selected hash function.
     #[error("failed to deserialize STARK proof: {0}")]
-    Deserialization(#[from] wincode::error::ReadError),
+    Deserialization(#[from] ProofDecodingError),
     /// The serialized STARK proof exceeds the verifier's byte size limit.
     #[error("STARK proof is too large: {size} bytes exceeds the {max} byte limit")]
     ProofTooLarge { size: usize, max: usize },

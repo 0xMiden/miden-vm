@@ -27,7 +27,6 @@ miden-air.workspace = true
 miden-air-definitions.workspace = true
 miden-core.workspace = true
 miden-stark.workspace = true
-miden-serde-utils.workspace = true
 rand = { workspace = true, optional = true }
 serde.workspace = true
 serde-wincode.workspace = true

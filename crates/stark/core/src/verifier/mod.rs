@@ -105,6 +105,7 @@ where
     MA: MultiAir<F, EF>,
     SC: StarkConfig<F, EF>,
 {
+    limits: crate::VerifierLimits,
     config: &'a SC,
     statement: &'a Statement<F, EF, MA>,
     preprocessed_commitment: Option<<SC::Lmcs as Lmcs>::Commitment>,
@@ -133,6 +134,10 @@ where
             return Err(PreprocessedValidationError::PresenceMismatch { expected, actual });
         }
         Ok(Self {
+            limits: crate::VerifierLimits::Exact(ProtocolParams::from_pcs(
+                config.pcs(),
+                config.grinding(),
+            )),
             config,
             statement,
             preprocessed_commitment,
@@ -145,6 +150,16 @@ where
         proof: &StarkProofData<F, Commitment<F, EF, SC>>,
     ) -> Result<(StarkDigest<F, EF, SC>, VerifierParams), VerifierError> {
         verify(self, proof)
+    }
+
+    /// Enforce additional resource limits during verification and structured replay.
+    pub fn with_limits(mut self, limits: crate::VerifierLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    pub(crate) fn limits(&self) -> &crate::VerifierLimits {
+        &self.limits
     }
 
     /// Borrow the STARK configuration.
@@ -390,7 +405,7 @@ where
     // Finalization rejects trailing data. Only release parameters after every check passes.
     let digest = channel.finalize()?;
     let verified = VerifierParams {
-        protocol: ProtocolParams::from_pcs(config.pcs(), config.grinding()),
+        protocol: *proof.params(),
         log_capacity: row_domain.log_trace_height(),
     };
     Ok((digest, verified))

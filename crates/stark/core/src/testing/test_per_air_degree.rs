@@ -17,7 +17,7 @@ use crate::{
         ProverStatement, Statement, WindowAccess,
     },
     domain::log_quotient_degree,
-    proof::{ProofLayout, StarkProof},
+    proof::StarkProof,
     testing::{
         configs::goldilocks_poseidon2::{Felt, QuadFelt, TestConfig, prove_and_verify_statement},
         params::blinded_mode,
@@ -342,7 +342,7 @@ fn blinded_mixed_height_proof_verifies_and_replays() {
             relabeled.log_trace_heights[1] = 5;
             assert!(verifier.verify(&relabeled).is_err());
             relabeled.log_trace_heights[1] = 4;
-            relabeled.layout = ProofLayout::Ordinary;
+            relabeled.params.mode = crate::ProofMode::Clear;
             assert!(matches!(
                 verifier.verify(&relabeled),
                 Err(crate::VerifierError::Shape(crate::ShapeError::UnsupportedBlinding))
@@ -415,7 +415,7 @@ fn ordinary_rejects_changed_heights_and_blinded_layout() {
         assert!(verifier.verify(&malformed).is_err());
     }
     malformed.log_trace_heights.copy_from_slice(&[3, 4]);
-    malformed.layout = ProofLayout::Blinded;
+    malformed.params.mode = blinded_mode(1, 4);
     assert!(matches!(
         StarkProof::from_data(&verifier, &malformed),
         Err(crate::VerifierError::Shape(crate::ShapeError::UnsupportedBlinding))

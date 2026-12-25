@@ -103,3 +103,99 @@ impl ProtocolParams {
             .chain(suffix.into_iter().take(suffix_len))
     }
 }
+
+/// Accepted proof choices. Applications accepting variable parameters must also
+/// require a security level for each verified STARK.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerifierLimits {
+    /// Accept only this protocol, including unused grinding entries.
+    Exact(ProtocolParams),
+    /// Use the geometry, schedule and capacity bounds supported by MASM.
+    Recursive,
+    /// Apply caller-supplied native resource bounds.
+    Native(NativeLimits),
+}
+
+/// Upper bounds for native verification, in addition to field, AIR and setup constraints.
+/// Defaults cover the deployed presets and the recursive range, with up to 63 explicit folds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeLimits {
+    pub max_proof_bytes: usize,
+    pub max_num_queries: u32,
+    pub max_log_lde_height: u8,
+    pub max_log_blowup: u8,
+    pub max_log_folding_arity: u8,
+    pub max_log_final_degree: u8,
+    pub max_grinding_bits: u8,
+    pub max_grinding_entries: u8,
+    pub max_extra_final_coefficients: u32,
+    pub max_salt_width: u8,
+}
+
+impl Default for NativeLimits {
+    fn default() -> Self {
+        Self {
+            max_proof_bytes: miden_core::proof::MAX_STARK_PROOF_BYTES,
+            max_num_queries: 150,
+            max_log_lde_height: 32,
+            max_log_blowup: 6,
+            max_log_folding_arity: 3,
+            max_log_final_degree: 7,
+            max_grinding_bits: 31,
+            max_grinding_entries: 63,
+            max_extra_final_coefficients: 16,
+            max_salt_width: 4,
+        }
+    }
+}
+
+impl VerifierLimits {
+    /// Check protocol fields before precomputation or decoding the body.
+    pub fn check<F: p3_field::TwoAdicField>(
+        &self,
+        params: &ProtocolParams,
+    ) -> Result<PcsParams, PcsParamsError> {
+        let pcs = params.validate::<F>()?;
+        let allowed = match self {
+            Self::Exact(expected) => params == expected,
+            Self::Recursive => crate::recursive::advice::packed_proof_parameters(params).is_ok(),
+            Self::Native(bounds) => {
+                let extra = match params.mode {
+                    ProofMode::Clear => 0,
+                    ProofMode::Blinded { extra_final_coefficients, .. } => {
+                        extra_final_coefficients.get()
+                    },
+                };
+                params.grinding.check_max_bits(bounds.max_grinding_bits.into())?;
+                params.num_queries <= bounds.max_num_queries
+                    && params.log_blowup <= bounds.max_log_blowup
+                    && params.log_folding_arity <= bounds.max_log_folding_arity
+                    && params.log_final_degree <= bounds.max_log_final_degree
+                    && params.grinding.folding.per_round_bits().unwrap_or_default().len()
+                        <= usize::from(bounds.max_grinding_entries)
+                    && extra <= bounds.max_extra_final_coefficients
+                    && params.mode.salt_width() <= bounds.max_salt_width
+            },
+        };
+        allowed.then_some(pcs).ok_or(PcsParamsError::OutsideLimits)
+    }
+
+    pub(crate) fn check_capacity(
+        &self,
+        params: &ProtocolParams,
+        log_capacity: u8,
+    ) -> Result<(), PcsParamsError> {
+        let max_lde = match self {
+            Self::Exact(_) => return Ok(()),
+            Self::Recursive if params.mode.is_blinded() && log_capacity > 28 => {
+                return Err(PcsParamsError::OutsideLimits);
+            },
+            Self::Recursive => 32,
+            Self::Native(bounds) => bounds.max_log_lde_height,
+        };
+        if log_capacity.checked_add(params.log_blowup).is_none_or(|lde| lde > max_lde) {
+            return Err(PcsParamsError::OutsideLimits);
+        }
+        Ok(())
+    }
+}

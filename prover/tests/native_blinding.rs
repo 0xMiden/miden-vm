@@ -40,7 +40,7 @@ fn native_eidos_blinded_execution() {
     let WitnessOutput { claim, witness: first, .. } = witness(7);
     let mut rng = StdRng::seed_from_u64(5);
     let proof = prover.prove_zk(first, &mut rng).unwrap();
-    assert_eq!(proof.vm().proof.bytes()[0], 2);
+    assert_eq!(proof.vm().proof.bytes()[..2], [3, 2]);
     let outcome = verifier.verify(&claim, &proof).unwrap();
     let params = outcome.vm_security_parameters();
     assert!(outcome.is_complete());
@@ -61,15 +61,16 @@ fn native_eidos_blinded_execution() {
     };
     assert!(verifier.verify(&claim, &altered(vec![])).is_err());
     let mut bytes = proof.vm().proof.bytes().to_vec();
-    for tag in [0, 1, 0xff] {
+    for tag in [0, 1, 2, 0xff] {
         bytes[0] = tag;
         assert!(verifier.verify(&claim, &altered(bytes.clone())).is_err());
     }
 
-    // The layout byte is followed by the height count and the four original log heights.
+    // The blinded protocol header is followed by the height count and the four original log
+    // heights.
     let mut bytes = proof.vm().proof.bytes().to_vec();
-    assert_eq!(&bytes[1..9], &4u64.to_le_bytes());
-    bytes[9] += 1;
+    assert_eq!(&bytes[20..28], &4u64.to_le_bytes());
+    bytes[28] += 1;
     assert!(verifier.verify(&claim, &altered(bytes)).is_err());
 
     let preflight = |budget| {

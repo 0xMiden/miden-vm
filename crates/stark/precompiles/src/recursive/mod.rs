@@ -33,19 +33,17 @@ use miden_core::{
         HashFunction, MAX_STARK_PROOF_BYTES, PrecompileProof, StarkProof as SerializedStarkProof,
     },
 };
-use miden_serde_utils::deserialize_schema_exact;
 use miden_stark::{
     StarkConfig, VerifierInstance,
     air::Statement,
     grinding::GrindingSchedule,
     pcs::PcsParams,
-    proof::{StarkProof, StarkProofData},
+    proof::{ProofHeader, StarkProof},
     recursive::advice::{
         AdviceError, MerkleAdvice, append_proof_payload, build_merkle_advice, package_for_request,
         packed_proof_parameters,
     },
 };
-use serde_wincode::SerdeCompat;
 
 use self::ace::shared_pvm_recursive_circuit;
 use crate::setup::config::{EidosConfig, eidos_config};
@@ -203,13 +201,9 @@ fn build_verifier_advice(
 
     let config =
         eidos_config(params, grinding, ace_constants::PVM_RELATION_DIGEST.map(Felt::new_unchecked));
-    let proof_encoding_config = wincode::config::Configuration::default()
-        .with_preallocation_size_limit::<MAX_STARK_PROOF_BYTES>();
-    let proof_data = deserialize_schema_exact::<SerdeCompat<StarkProofData<Felt, _>>, _>(
-        proof.bytes(),
-        proof_encoding_config,
-    )
-    .map_err(|err| PvmRecursiveVerifierInputsError::ProofDeserialization(err.to_string()))?;
+    let proof_data = ProofHeader::read(proof.bytes())
+        .and_then(|header| header.decode(&miden_stark::VerifierLimits::Recursive, NUM_CHIPLETS))
+        .map_err(|err| PvmRecursiveVerifierInputsError::ProofDeserialization(err.to_string()))?;
 
     if proof_data.is_blinded() {
         return Err(PvmRecursiveVerifierInputsError::InvalidProofShape(

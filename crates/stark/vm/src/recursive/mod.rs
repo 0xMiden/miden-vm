@@ -36,7 +36,6 @@ use miden_core::{
     program::ExecutionClaim,
     proof::{ExecutionProof, HashFunction, MAX_STARK_PROOF_BYTES},
 };
-use miden_serde_utils::deserialize_schema_exact;
 use miden_stark::{
     PreprocessedValidationError, StarkConfig, VerifierInstance,
     air::Statement,
@@ -49,7 +48,6 @@ use miden_stark::{
     },
     verifier::VerifierError as CryptoVerifierError,
 };
-use serde_wincode::{SerdeCompat, wincode};
 
 use crate::setup::config::{eidos_config, pcs_params_for_layout};
 
@@ -261,9 +259,8 @@ fn build_from_proof_bytes(
 fn deserialize_proof(
     proof_bytes: &[u8],
 ) -> Result<RecursiveProofData, RecursiveVerifierInputsError> {
-    let encoding_config = wincode::config::Configuration::default()
-        .with_preallocation_size_limit::<MAX_STARK_PROOF_BYTES>();
-    deserialize_schema_exact::<SerdeCompat<RecursiveProofData>, _>(proof_bytes, encoding_config)
+    miden_stark::proof::ProofHeader::read(proof_bytes)
+        .and_then(|header| header.decode(&miden_stark::VerifierLimits::Recursive, MIDEN_AIR_COUNT))
         .map_err(|e| RecursiveVerifierInputsError::ProofDeserialization(e.to_string()))
 }
 
@@ -402,7 +399,7 @@ mod tests {
             VmProof::read_from_bytes(include_bytes!("../../tests/fixtures/vm_eidos_v1_0.bin"))
                 .unwrap();
         let mut bytes = proof.proof.bytes().to_vec();
-        for tag in [1, 3, u8::MAX] {
+        for tag in [0, 1, 2, u8::MAX] {
             bytes[0] = tag;
             assert!(matches!(
                 deserialize_proof(&bytes),

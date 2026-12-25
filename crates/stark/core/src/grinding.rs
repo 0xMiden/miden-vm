@@ -62,11 +62,15 @@ impl GrindingSchedule {
     }
 
     fn validate_field_bits(&self, field_bits: usize) -> Result<(), PcsParamsError> {
+        self.check_max_bits((field_bits - 1).min(usize::from(MAX_GRINDING_BITS)))
+    }
+
+    pub(crate) fn check_max_bits(&self, max: usize) -> Result<(), PcsParamsError> {
         check_max(
             [self.auxiliary, self.composition, self.ood, self.deep, self.query]
                 .into_iter()
                 .chain(self.folding.difficulties().iter().copied()),
-            (field_bits - 1).min(usize::from(MAX_GRINDING_BITS)),
+            max,
         )
     }
 }

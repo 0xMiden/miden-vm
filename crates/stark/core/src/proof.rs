@@ -14,8 +14,10 @@
 
 extern crate alloc;
 
+mod encoding;
 use alloc::{vec, vec::Vec};
 
+pub use encoding::{ProofDecodingError, ProofHeader};
 use p3_challenger::{CanFinalizeDigest, CanObserve};
 use p3_field::{ExtensionField, Field, TwoAdicField};
 use serde::{Deserialize, Serialize};
@@ -38,7 +40,7 @@ use crate::{
 /// Commitment type alias for convenience.
 pub(crate) type Commitment<F, EF, SC> = <<SC as StarkConfig<F, EF>>::Lmcs as Lmcs>::Commitment;
 
-/// First byte of a native STARK proof and the layout tag used in recursive advice.
+/// Mode tag in a versioned proof and in recursive advice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u8)]
 #[serde(try_from = "u8", into = "u8")]
@@ -67,7 +69,7 @@ impl From<ProofLayout> for u8 {
     }
 }
 
-/// STARK proof in wire order: layout tag, original log trace heights in instance order
+/// STARK proof in wire order: protocol parameters, original log trace heights in instance order
 /// and transcript data.
 ///
 /// Both sides derive the encoded heights from the AIRs, original heights and PCS parameters.
@@ -77,9 +79,9 @@ impl From<ProofLayout> for u8 {
 ///
 /// Verification checks the supplied heights against the AIRs and binds them into the
 /// Fiat-Shamir transcript.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug)]
 pub struct StarkProofData<F, C> {
-    pub(crate) layout: ProofLayout,
+    pub(crate) params: crate::ProtocolParams,
     /// Per-AIR log₂ trace heights, in instance order. Matches
     /// [`crate::air::Statement::airs`] position-for-position.
     pub(crate) log_trace_heights: Vec<u8>,
@@ -89,12 +91,21 @@ pub struct StarkProofData<F, C> {
 impl<F, C> StarkProofData<F, C> {
     /// The proof's layout tag. Verification authenticates this choice.
     pub fn layout(&self) -> ProofLayout {
-        self.layout
+        if self.is_blinded() {
+            ProofLayout::Blinded
+        } else {
+            ProofLayout::Ordinary
+        }
     }
 
     /// Whether the proof uses blinded commitments.
     pub fn is_blinded(&self) -> bool {
-        self.layout == ProofLayout::Blinded
+        self.params.mode.is_blinded()
+    }
+
+    /// Unauthenticated until verification succeeds.
+    pub fn params(&self) -> &crate::ProtocolParams {
+        &self.params
     }
 
     /// Number of traces (instances) the proof was produced for.
@@ -121,9 +132,12 @@ impl<F, C> StarkProofData<F, C> {
         self.transcript.commitments().len()
     }
 
-    /// Size of the proof payload in bytes, excluding serialization framing.
+    /// Size including the Miden header and three vector lengths, excluding outer framing.
     pub fn size_in_bytes(&self) -> usize {
-        1 + self.log_trace_heights.len() + self.transcript.size_in_bytes()
+        self.params.header_size()
+            + 24
+            + self.log_trace_heights.len()
+            + self.transcript.size_in_bytes()
     }
 }
 
@@ -220,6 +234,12 @@ where
     let grinding = config.grinding();
     config.pcs().validate_domain(pcs, grinding)?;
     grinding.validate_field::<F>()?;
+    let limits = instance.limits();
+    limits.check::<F>(&data.params)?;
+    limits.check_capacity(&data.params, pcs.log_trace_height())?;
+    if data.params != crate::ProtocolParams::from_pcs(config.pcs(), grinding) {
+        return Err(crate::pcs::PcsParamsError::OutsideLimits.into());
+    }
 
     let airs: Vec<_> = shape
         .commitment_order

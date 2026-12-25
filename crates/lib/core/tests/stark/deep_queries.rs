@@ -1,21 +1,19 @@
 use miden_core::{
     Felt,
     field::{BasedVectorSpace, PrimeCharacteristicRing, QuadFelt},
-    proof::{MAX_STARK_PROOF_BYTES, PrecompileProof},
+    proof::PrecompileProof,
 };
 use miden_crypto::hash::eidos::BLOCK_LEN as EIDOS_RATE;
 use miden_processor::{ProcessorError, operation::OperationError};
-use miden_serde_utils::deserialize_schema_exact;
 use miden_stark::{
     StarkConfig, VerifierInstance,
     air::{MultiAir, Statement},
     config::EidosConfig,
     lmcs::proof::BatchProofView,
-    proof::{StarkProof, StarkProofData},
+    proof::{ProofHeader, StarkProof},
     testing::{Coset, canonical_domain},
 };
 use rstest::rstest;
-use serde_wincode::{SerdeCompat, wincode};
 
 use crate::helpers::{masm_push_felts, masm_store_felts, read_memory_felt, stark_constant};
 
@@ -35,12 +33,10 @@ fn native_queries<MA: MultiAir<Felt, QuadFelt>>(
     statement: &Statement<Felt, QuadFelt, MA>,
     preprocessed: [u64; 4],
 ) -> Vec<[Felt; 4]> {
-    let data = deserialize_schema_exact::<SerdeCompat<StarkProofData<Felt, _>>, _>(
-        bytes,
-        wincode::config::Configuration::default()
-            .with_preallocation_size_limit::<MAX_STARK_PROOF_BYTES>(),
-    )
-    .unwrap();
+    let data = ProofHeader::read(bytes)
+        .unwrap()
+        .decode(&miden_stark::VerifierLimits::Recursive, statement.airs().len())
+        .unwrap();
     let verifier = VerifierInstance::new(config, statement, Some(preprocessed.into())).unwrap();
     verifier.verify(&data).expect("native STARK verification must pass");
     let (proof, _) = StarkProof::from_data(&verifier, &data).unwrap();

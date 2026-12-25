@@ -22,10 +22,8 @@ use miden_stark::{
     grinding::GrindingSchedule,
     lmcs::Lmcs as LmcsTrait,
     pcs::PcsParams,
-    proof::StarkProofData,
 };
 use serde::Serialize;
-use serde_wincode::SerdeCompat;
 
 use super::SessionTraces;
 #[cfg(test)]
@@ -108,10 +106,7 @@ impl SessionTraces {
         let (output, _statement) =
             miden_stark::prove(config, prover_statement, Some(&preprocessed))?;
 
-        let proof_encoding_config = wincode::config::Configuration::default();
-        let proof_bytes = <SerdeCompat<StarkProofData<Felt, _>> as wincode::config::Serialize<
-            _,
-        >>::serialize(&output.proof, proof_encoding_config)?;
+        let proof_bytes = output.proof.to_bytes()?;
         Ok(StarkProof::new(proof_bytes, hash_fn))
     }
 }

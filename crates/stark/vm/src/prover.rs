@@ -15,10 +15,9 @@ use miden_stark::{
     grinding::GrindingSchedule,
     lmcs::Lmcs,
     pcs::PcsParams,
-    proof::StarkProofData,
 };
 use rand::CryptoRng;
-use serde_wincode::{SerdeCompat, wincode};
+use serde_wincode::wincode;
 use tracing::instrument;
 
 use crate::setup::{config::eidos_config, preprocessed};
@@ -196,10 +195,7 @@ where
         },
         None => miden_stark::prove(config, witness, setup),
     }?;
-    let bytes = <SerdeCompat<StarkProofData<Felt, _>> as wincode::config::Serialize<_>>::serialize(
-        &output.proof,
-        wincode::config::Configuration::default(),
-    )?;
+    let bytes = output.proof.to_bytes()?;
     Ok(bytes)
 }
 
