@@ -276,7 +276,7 @@ mod tests {
         let verify = |config: &_| {
             VerifierInstance::new(config, &statement, None).unwrap().verify(&output.proof)
         };
-        assert_eq!(verify(&original).unwrap(), output.digest);
+        assert_eq!(verify(&original).unwrap().0, output.digest);
         assert!(verify(&config(8)).is_err());
     }
 

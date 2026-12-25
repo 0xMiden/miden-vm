@@ -830,9 +830,8 @@ fn check_grinding_proof(
     params: PcsParams,
     grinding: &GrindingSchedule,
 ) -> miden_vm_stark::security::ProofSecurityParameters {
-    let parameters = miden_vm_stark::security::proof_security_parameters(
-        &params,
-        grinding,
+    let parameters = miden_vm_stark::security::security_parameters(
+        miden_stark::security::protocol_params(&params, grinding),
         vm_log_max_height(data) as u32,
         0,
         miden_air::vm::security::COMMITMENT_ALIGNMENT,

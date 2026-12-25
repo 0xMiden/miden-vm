@@ -61,9 +61,32 @@ use crate::{
     pcs::verifier::{PcsError, verify_aligned},
     preprocessed::PreprocessedValidationError,
     proof::{Commitment, StarkDigest, StarkProofData},
+    security::{ProtocolParams, protocol_params},
     transcript::TranscriptError,
     util::packing::row_to_packed_ext,
 };
+
+/// Protocol and capacity authenticated by [`VerifierInstance::verify`].
+///
+/// Structured transcript replay alone cannot produce this result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VerifierParams {
+    protocol: ProtocolParams,
+    log_capacity: u8,
+}
+
+impl VerifierParams {
+    /// The protocol bound into the verified transcript.
+    pub fn protocol(&self) -> &ProtocolParams {
+        &self.protocol
+    }
+
+    /// Log₂ of the largest encoded height before LDE expansion. Blinding can require
+    /// repetition, so this can exceed every original log height in the proof.
+    pub fn log_capacity(&self) -> u8 {
+        self.log_capacity
+    }
+}
 
 // ============================================================================
 // VerifierInstance
@@ -117,21 +140,11 @@ where
         })
     }
 
-    /// Verify a proof against this instance and return its transcript digest.
+    /// Verify the proof and return the transcript digest and authenticated estimator inputs.
     pub fn verify(
         &self,
         proof: &StarkProofData<F, Commitment<F, EF, SC>>,
-    ) -> Result<StarkDigest<F, EF, SC>, VerifierError> {
-        self.verify_with_log_capacity(proof).map(|(digest, _)| digest)
-    }
-
-    /// Verify as in [`Self::verify`] and return the digest and log₂ of the encoded height
-    /// before LDE expansion. Security estimates use this height, which can exceed every
-    /// original trace height when blinding requires repetition.
-    pub fn verify_with_log_capacity(
-        &self,
-        proof: &StarkProofData<F, Commitment<F, EF, SC>>,
-    ) -> Result<(StarkDigest<F, EF, SC>, u8), VerifierError> {
+    ) -> Result<(StarkDigest<F, EF, SC>, VerifierParams), VerifierError> {
         verify(self, proof)
     }
 
@@ -224,7 +237,7 @@ pub enum VerifierError {
 fn verify<F, EF, MA, SC>(
     instance: &VerifierInstance<'_, F, EF, MA, SC>,
     proof: &StarkProofData<F, Commitment<F, EF, SC>>,
-) -> Result<(StarkDigest<F, EF, SC>, u8), VerifierError>
+) -> Result<(StarkDigest<F, EF, SC>, VerifierParams), VerifierError>
 where
     F: TwoAdicField,
     EF: ExtensionField<F>,
@@ -375,6 +388,11 @@ where
         return Err(VerifierError::ConstraintMismatch);
     }
 
-    // 13. Finalize transcript: check emptiness and return digest
-    Ok((channel.finalize()?, row_domain.log_trace_height()))
+    // Finalization rejects trailing data. Only release parameters after every check passes.
+    let digest = channel.finalize()?;
+    let verified = VerifierParams {
+        protocol: protocol_params(config.pcs(), config.grinding()),
+        log_capacity: row_domain.log_trace_height(),
+    };
+    Ok((digest, verified))
 }

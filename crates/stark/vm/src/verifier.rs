@@ -133,14 +133,11 @@ where
         proof_encoding_config,
     )?;
 
-    let (_, log_capacity) =
-        VerifierInstance::new(config, statement, Some(preprocessed_commitment))?
-            .verify_with_log_capacity(&proof)?;
+    let (_, verified) =
+        VerifierInstance::new(config, statement, Some(preprocessed_commitment))?.verify(&proof)?;
 
     Ok(security::proof_security_parameters(
-        config.pcs(),
-        config.grinding(),
-        u32::from(log_capacity),
+        &verified,
         num_kernel_procedures,
         config.lmcs().alignment(),
         hash_fn,

@@ -18,9 +18,11 @@ const PRESET_LOG_BLOWUP: u64 = config::LOG_BLOWUP as u64;
 /// The native security parameters of an MVM proof at `log_blowup` and `height`, with the preset's
 /// other PCS parameters and its grinding.
 fn vm_parameters(log_blowup: u64, height: u32) -> security::ProofSecurityParameters {
-    security::proof_security_parameters(
-        &at_log_blowup(config::pcs_params(), log_blowup as u8),
-        &config::grinding(),
+    security::security_parameters(
+        miden_stark::security::protocol_params(
+            &at_log_blowup(config::pcs_params(), log_blowup as u8),
+            &config::grinding(),
+        ),
         height,
         0,
         COMMITMENT_ALIGNMENT,
@@ -50,9 +52,14 @@ fn deployed_preset_selects_the_complete_list_decoding_bound() {
 /// The native security parameters of a PVM proof at `log_blowup` and `height`, with the preset's
 /// other PCS parameters and its grinding.
 fn pvm_parameters(log_blowup: u64, height: u32) -> security::ProofSecurityParameters {
-    miden_precompiles_stark::setup::security::proof_security_parameters(
-        &at_log_blowup(miden_air::precompiles::policy::precompile_pcs_params(), log_blowup as u8),
-        &miden_air::precompiles::policy::precompile_grinding(),
+    miden_precompiles_stark::setup::security::security_parameters(
+        miden_stark::security::protocol_params(
+            &at_log_blowup(
+                miden_air::precompiles::policy::precompile_pcs_params(),
+                log_blowup as u8,
+            ),
+            &miden_air::precompiles::policy::precompile_grinding(),
+        ),
         height,
         COMMITMENT_ALIGNMENT,
         HashFunction::Eidos,

@@ -10,15 +10,15 @@ Protocol-level overview lives in `miden-stark/README.md`.
 
 | Item | Purpose |
 |------|---------|
-| `VerifierInstance::verify` | Verify a proof against a `Statement` |
-| `VerifierInstance::verify_with_log_capacity` | Also return the verified log₂ of the largest encoded height for security reporting |
+| `VerifierInstance::verify` | Verify a proof against a `Statement` and return the transcript digest and `VerifierParams` |
+| `VerifierParams` | Authenticated protocol settings and log₂ of the largest encoded height for security reporting |
 | `Statement` | A `MultiAir` plus the per-proof inputs (`air_inputs`, optional `aux_inputs`) |
 | `MultiAir` | Trusted statement definition: AIR instances, cross-AIR assertions, and a Fiat-Shamir `observe` hook |
 | `StarkProofData` | Proof layout, log trace heights and raw transcript data |
 
 ```text
 let verifier = VerifierInstance::new(config, &statement, preprocessed_commitment)?;
-verifier.verify(&proof)
+let (digest, verified) = verifier.verify(&proof)?;
 ```
 
 The `statement` carries its `MultiAir` (the AIRs and the cross-AIR assertions

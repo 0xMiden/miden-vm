@@ -254,10 +254,11 @@ impl EcStackTraces {
         let (output, statement) =
             miden_stark::prove(&config, prover_statement, Some(&preprocessed)).expect("prove");
 
-        let digest = VerifierInstance::new(&config, &statement, Some(preprocessed.commitment()))
-            .expect("preprocessed commitment matches the declared columns")
-            .verify(&output.proof)
-            .expect("the arithmetic + EC subset must verify");
+        let (digest, _) =
+            VerifierInstance::new(&config, &statement, Some(preprocessed.commitment()))
+                .expect("preprocessed commitment matches the declared columns")
+                .verify(&output.proof)
+                .expect("the arithmetic + EC subset must verify");
         assert_eq!(digest, output.digest, "prover/verifier digests must agree");
     }
 }

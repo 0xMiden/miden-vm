@@ -21,9 +21,8 @@ fn vm_lookup_round_matches_native_exhaustively() {
     let heights = LOG_HEIGHT_MAX - ESTIMATOR_LOG_HEIGHT_MIN + 1;
     let kernel_sizes = KernelDescriptor::MAX_NUM_PROCEDURES as u64 + 1;
     let cell = |height: u64, kernel_procedures: u64| {
-        let mut parameters = miden_vm_stark::security::proof_security_parameters(
-            &config::pcs_params(),
-            &config::grinding(),
+        let mut parameters = miden_vm_stark::security::security_parameters(
+            miden_stark::security::protocol_params(&config::pcs_params(), &config::grinding()),
             (ESTIMATOR_LOG_HEIGHT_MIN + height) as u32,
             kernel_procedures as u32,
             vm_metadata::COMMITMENT_ALIGNMENT,
@@ -262,9 +261,8 @@ fn native_parameters(descriptor: &SecurityDescriptor) -> ProofSecurityParameters
     use miden_air::vm::config;
     use miden_vm_stark::security;
 
-    let mut params = security::proof_security_parameters(
-        &config::pcs_params(),
-        &config::grinding(),
+    let mut params = security::security_parameters(
+        miden_stark::security::protocol_params(&config::pcs_params(), &config::grinding()),
         descriptor.log_max_height as u32,
         0,
         vm_metadata::COMMITMENT_ALIGNMENT,
@@ -1308,17 +1306,21 @@ fn proven_security_estimator_cycles_and_caller_state() {
 /// Hardcoded MASM coefficients must be revisited when either recursive protocol changes.
 #[test]
 fn proven_estimator_protocol_assumptions_match_both_verifiers() {
-    let vm = miden_vm_stark::security::proof_security_parameters(
-        &miden_air::vm::config::pcs_params(),
-        &miden_air::vm::config::grinding(),
+    let vm = miden_vm_stark::security::security_parameters(
+        miden_stark::security::protocol_params(
+            &miden_air::vm::config::pcs_params(),
+            &miden_air::vm::config::grinding(),
+        ),
         20,
         0,
         vm_metadata::COMMITMENT_ALIGNMENT,
         miden_core::proof::HashFunction::Eidos,
     );
-    let pvm = miden_precompiles_stark::setup::security::proof_security_parameters(
-        &miden_air::precompiles::policy::precompile_pcs_params(),
-        &miden_air::precompiles::policy::precompile_grinding(),
+    let pvm = miden_precompiles_stark::setup::security::security_parameters(
+        miden_stark::security::protocol_params(
+            &miden_air::precompiles::policy::precompile_pcs_params(),
+            &miden_air::precompiles::policy::precompile_grinding(),
+        ),
         20,
         vm_metadata::COMMITMENT_ALIGNMENT,
         miden_core::proof::HashFunction::Eidos,

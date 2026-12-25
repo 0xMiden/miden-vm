@@ -697,9 +697,8 @@ fn assert_pvm_verifies_with(
     use miden_precompiles_stark::setup::security;
 
     let log_max_height = pvm_log_max_height(inputs);
-    let native = security::proof_security_parameters(
-        &params,
-        grinding,
+    let native = security::security_parameters(
+        miden_stark::security::protocol_params(&params, grinding),
         log_max_height as u32,
         miden_air::vm::security::COMMITMENT_ALIGNMENT,
         HashFunction::Eidos,

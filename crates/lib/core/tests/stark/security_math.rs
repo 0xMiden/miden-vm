@@ -41,9 +41,8 @@ fn security_parameters(
     air_shape: AirShape,
     num_lookup_boundary_terms: u32,
 ) -> ProofSecurityParameters {
-    let mut parameters = security::proof_security_parameters(
-        &config::pcs_params(),
-        &config::grinding(),
+    let mut parameters = security::security_parameters(
+        miden_stark::security::protocol_params(&config::pcs_params(), &config::grinding()),
         log_max_height,
         0,
         metadata::COMMITMENT_ALIGNMENT,

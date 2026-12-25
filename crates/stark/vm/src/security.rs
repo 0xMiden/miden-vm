@@ -11,9 +11,11 @@ use miden_air::vm::{
 use miden_air_definitions::compiler::vm::derive_air_shape;
 use miden_air_definitions::shared::geometry::NUM_OOD_POINTS;
 use miden_core::proof::HashFunction;
-use miden_stark::security::{CHALLENGE_FIELD_BITS, protocol_params};
+#[cfg(test)]
+use miden_stark::security::protocol_params;
 #[cfg(test)]
 use miden_stark::security::{COLLISION_RESISTANCE, security_report_with_hash};
+use miden_stark::{VerifierParams, security::CHALLENGE_FIELD_BITS};
 pub use miden_stark::{
     grinding::GrindingSchedule,
     pcs::PcsParams,
@@ -53,28 +55,24 @@ pub(crate) fn num_deep_terms(alignment: usize) -> u32 {
     )
 }
 
-/// Builds MVM security parameters from values obtained during proof verification.
-///
-/// Use the verified trace height and the verifier's PCS, grinding, commitment alignment,
-/// and hash settings. Take `num_kernel_procedures` from the authenticated execution claim.
+/// Combines authenticated protocol settings and capacity with trusted relation metadata.
 pub fn proof_security_parameters(
-    pcs_params: &PcsParams,
-    grinding: &GrindingSchedule,
-    log_max_height: u32,
+    verified: &VerifierParams,
     num_kernel_procedures: u32,
     alignment: usize,
     hash_fn: HashFunction,
 ) -> ProofSecurityParameters {
-    mvm_security_parameters_from_protocol(
-        protocol_params(pcs_params, grinding),
-        log_max_height,
+    security_parameters(
+        *verified.protocol(),
+        u32::from(verified.log_capacity()),
         num_kernel_procedures,
         alignment,
         hash_fn,
     )
 }
 
-fn mvm_security_parameters_from_protocol(
+/// Estimates a hypothetical configuration. Use [`proof_security_parameters`] after verification.
+pub fn security_parameters(
     protocol_params: ProtocolParams,
     log_max_height: u32,
     num_kernel_procedures: u32,
@@ -149,9 +147,8 @@ mod tests {
             [(16u8, 10, 69), (17, 10, 138), (16, 9, 69), (17, 9, 137)]
         {
             let params = |pcs: &PcsParams| {
-                proof_security_parameters(
-                    pcs,
-                    &config::grinding(),
+                security_parameters(
+                    protocol_params(pcs, &config::grinding()),
                     u32::from(log_rows),
                     0,
                     COMMITMENT_ALIGNMENT,
@@ -213,9 +210,8 @@ mod tests {
     /// Selecting a regime must use the complete bound, including DEEP column batching.
     #[test]
     fn proven_security_selects_the_stronger_complete_regime() {
-        let mut parameters = proof_security_parameters(
-            &config::pcs_params(),
-            &config::grinding(),
+        let mut parameters = security_parameters(
+            protocol_params(&config::pcs_params(), &config::grinding()),
             20,
             0,
             COMMITMENT_ALIGNMENT,
@@ -248,9 +244,8 @@ mod tests {
         for (hash_fn, expected_bits) in
             [(HashFunction::Eidos, 115.0), (HashFunction::Blake3_256, 117.0)]
         {
-            let mut parameters = proof_security_parameters(
-                &config::pcs_params(),
-                &config::grinding(),
+            let mut parameters = security_parameters(
+                protocol_params(&config::pcs_params(), &config::grinding()),
                 20,
                 0,
                 COMMITMENT_ALIGNMENT,
@@ -274,9 +269,8 @@ mod tests {
     /// the configured log arity. At the final degree itself there is no folding challenge.
     #[test]
     fn proven_security_counts_partial_and_absent_folding_rounds() {
-        let mut parameters = proof_security_parameters(
-            &config::pcs_params(),
-            &config::grinding(),
+        let mut parameters = security_parameters(
+            protocol_params(&config::pcs_params(), &config::grinding()),
             8,
             0,
             COMMITMENT_ALIGNMENT,
@@ -310,9 +304,8 @@ mod tests {
     fn proven_security_includes_lookup_boundary_terms_in_both_regimes() {
         use p3_security::{Regime, proximity::list_size_ldr_m};
 
-        let mut parameters = proof_security_parameters(
-            &config::pcs_params(),
-            &config::grinding(),
+        let mut parameters = security_parameters(
+            protocol_params(&config::pcs_params(), &config::grinding()),
             20,
             255,
             COMMITMENT_ALIGNMENT,
@@ -350,9 +343,8 @@ mod tests {
     /// parameter and lowers the level that Plonky3's unscaled composition reports.
     #[test]
     fn proven_security_charges_the_list_size_to_the_lookup_round() {
-        let mut parameters = proof_security_parameters(
-            &config::pcs_params(),
-            &config::grinding(),
+        let mut parameters = security_parameters(
+            protocol_params(&config::pcs_params(), &config::grinding()),
             20,
             0,
             COMMITMENT_ALIGNMENT,
@@ -375,9 +367,8 @@ mod tests {
     #[test]
     fn proven_security_matches_plonky3_where_the_lookup_round_does_not_bind() {
         for log_max_height in [6, 8, 20, 29] {
-            let parameters = proof_security_parameters(
-                &config::pcs_params(),
-                &config::grinding(),
+            let parameters = security_parameters(
+                protocol_params(&config::pcs_params(), &config::grinding()),
                 log_max_height,
                 0,
                 COMMITMENT_ALIGNMENT,
@@ -462,9 +453,8 @@ mod tests {
     /// A trace too short to admit a list-decoding proximity parameter still has a UDR report.
     #[test]
     fn proven_security_falls_back_to_unique_decoding() {
-        let parameters = proof_security_parameters(
-            &config::pcs_params(),
-            &config::grinding(),
+        let parameters = security_parameters(
+            protocol_params(&config::pcs_params(), &config::grinding()),
             1,
             0,
             COMMITMENT_ALIGNMENT,
@@ -541,9 +531,8 @@ mod tests {
     fn full_field_challengers_preserve_their_security_bounds() {
         let params = protocol_params(&config::pcs_params(), &config::grinding());
         for hash_fn in [HashFunction::Blake3_256, HashFunction::Keccak] {
-            let parameters = proof_security_parameters(
-                &config::pcs_params(),
-                &config::grinding(),
+            let parameters = security_parameters(
+                protocol_params(&config::pcs_params(), &config::grinding()),
                 20,
                 0,
                 8,
@@ -595,9 +584,8 @@ mod tests {
     fn proof_security_parameters_match_mvm_security_report() {
         for pcs in [config::pcs_params(), config::zk_pcs_params()] {
             let expected = protocol_params(&pcs, &config::grinding());
-            let params = proof_security_parameters(
-                &pcs,
-                &config::grinding(),
+            let params = security_parameters(
+                protocol_params(&pcs, &config::grinding()),
                 22,
                 255,
                 COMMITMENT_ALIGNMENT,
@@ -623,9 +611,8 @@ mod tests {
             (config::zk_pcs_params(), 28, 18, 97, 58),
         ] {
             for log_height in 16..=max_height {
-                let params = proof_security_parameters(
-                    &pcs,
-                    &config::grinding(),
+                let params = security_parameters(
+                    protocol_params(&pcs, &config::grinding()),
                     log_height,
                     0,
                     COMMITMENT_ALIGNMENT,

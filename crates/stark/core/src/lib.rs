@@ -100,7 +100,7 @@ pub use order::{ShapeError, TraceShape};
 pub use pcs::ProofMode;
 pub use preprocessed::{Preprocessed, PreprocessedValidationError};
 pub use prover::{ProverError, prove, prove_zk};
-pub use verifier::{VerifierError, VerifierInstance};
+pub use verifier::{VerifierError, VerifierInstance, VerifierParams};
 
 // ============================================================================
 // Namespaced re-exports from upstream crates

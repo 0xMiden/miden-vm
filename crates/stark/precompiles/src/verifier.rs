@@ -116,12 +116,10 @@ where
     }
 
     let verifier = VerifierInstance::new(config, &statement, Some(preprocessed_commitment))?;
-    let (_, log_capacity) = verifier.verify_with_log_capacity(&proof)?;
+    let (_, verified) = verifier.verify(&proof)?;
 
     Ok(security::proof_security_parameters(
-        config.pcs(),
-        config.grinding(),
-        u32::from(log_capacity),
+        &verified,
         config.lmcs().alignment(),
         hash_fn,
     ))

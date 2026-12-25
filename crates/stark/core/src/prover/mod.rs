@@ -21,7 +21,8 @@
 //! ```ignore
 //! let (output, statement) = prove(&config, prover_statement, None)?;
 //! let verifier = VerifierInstance::new(&config, &statement, None)?;
-//! assert_eq!(output.digest, verifier.verify(&output.proof)?);
+//! let (digest, verified) = verifier.verify(&output.proof)?;
+//! assert_eq!(output.digest, digest);
 //! ```
 //!
 //! ## Multi-AIR binding example

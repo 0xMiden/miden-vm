@@ -105,7 +105,7 @@ impl<F, C> StarkProofData<F, C> {
     /// Per-AIR log₂ trace heights, in instance order.
     ///
     /// Verification binds these original heights to the transcript. For security estimates,
-    /// [`VerifierInstance::verify_with_log_capacity`] returns log₂ of the largest encoded
+    /// [`VerifierInstance::verify`] returns the log₂ of the largest encoded
     /// height, including any repetition needed for blinding.
     pub fn log_trace_heights(&self) -> &[u8] {
         &self.log_trace_heights

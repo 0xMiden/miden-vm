@@ -167,7 +167,7 @@ where
 
     let verifier_instance =
         crate::VerifierInstance::new(&config, &statement, None).expect("no preprocessed columns");
-    let verifier_digest =
+    let (verifier_digest, _) =
         verifier_instance.verify(&output.proof).expect("verification should succeed");
     assert_eq!(output.digest, verifier_digest);
 

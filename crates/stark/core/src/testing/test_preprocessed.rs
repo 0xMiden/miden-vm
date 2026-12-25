@@ -335,15 +335,13 @@ where
     let verifier_instance =
         VerifierInstance::new(config, statement, Some(preprocessed.commitment()))
             .expect("valid preprocessed setup");
-    let (digest, log_capacity) = verifier_instance
-        .verify_with_log_capacity(&output.proof)
-        .expect("verify succeeds");
+    let (digest, verified) = verifier_instance.verify(&output.proof).expect("verify succeeds");
     assert_eq!(output.digest, digest);
 
     let (parsed, reparse_digest) = StarkProof::from_data(&verifier_instance, &output.proof)
         .expect("preprocessed transcript re-parse should succeed");
     assert_eq!(output.digest, reparse_digest);
-    (log_capacity, parsed)
+    (verified.log_capacity(), parsed)
 }
 
 fn prove_verify_reparse<MA>(ps: ProverStatement<Felt, QuadFelt, MA>)

@@ -12,7 +12,9 @@
 use miden_core::proof::HashFunction;
 #[cfg(test)]
 use miden_stark::security::COMMITMENT_ALIGNMENT;
-use miden_stark::security::{CHALLENGE_FIELD_BITS, protocol_params};
+#[cfg(test)]
+use miden_stark::security::protocol_params;
+use miden_stark::{VerifierParams, security::CHALLENGE_FIELD_BITS};
 pub use miden_stark::{
     grinding::GrindingSchedule,
     pcs::PcsParams,
@@ -55,19 +57,29 @@ pub(crate) const FIXED_BOUNDARY_LOOKUP_TERMS: u32 =
 /// Number of lookup fractions contributed by the fixed boundary messages.
 pub const FIXED_LOOKUP_ERROR_TERMS: u32 = FIXED_BOUNDARY_LOOKUP_TERMS;
 
-/// Builds PVM security parameters from values obtained during proof verification.
-///
-/// Use the verified trace height and the verifier's PCS, grinding, commitment alignment,
-/// and hash settings.
+/// Combines authenticated protocol settings and capacity with trusted relation metadata.
 pub fn proof_security_parameters(
-    pcs_params: &PcsParams,
-    grinding: &GrindingSchedule,
+    verified: &VerifierParams,
+    alignment: usize,
+    hash_fn: HashFunction,
+) -> ProofSecurityParameters {
+    security_parameters(
+        *verified.protocol(),
+        u32::from(verified.log_capacity()),
+        alignment,
+        hash_fn,
+    )
+}
+
+/// Estimates a hypothetical configuration. Use [`proof_security_parameters`] after verification.
+pub fn security_parameters(
+    protocol_params: ProtocolParams,
     log_max_height: u32,
     alignment: usize,
     hash_fn: HashFunction,
 ) -> ProofSecurityParameters {
     ProofSecurityParameters {
-        protocol_params: protocol_params(pcs_params, grinding),
+        protocol_params,
         instance_shape: InstanceShape {
             log_max_height,
             field_bits: CHALLENGE_FIELD_BITS,
@@ -156,9 +168,8 @@ mod tests {
     fn proof_security_parameters_match_pvm_security_report() {
         let pcs_params = precompile_pcs_params();
         let expected_protocol_params = protocol_params(&pcs_params, &precompile_grinding());
-        let security_parameters = proof_security_parameters(
-            &pcs_params,
-            &precompile_grinding(),
+        let security_parameters = security_parameters(
+            protocol_params(&pcs_params, &precompile_grinding()),
             19,
             COMMITMENT_ALIGNMENT,
             HashFunction::Eidos,
@@ -180,9 +191,8 @@ mod tests {
     #[test]
     fn proven_security_uses_the_precompile_air_shape() {
         let pcs_params = precompile_pcs_params();
-        let pvm = proof_security_parameters(
-            &pcs_params,
-            &precompile_grinding(),
+        let pvm = security_parameters(
+            protocol_params(&pcs_params, &precompile_grinding()),
             19,
             COMMITMENT_ALIGNMENT,
             HashFunction::Eidos,

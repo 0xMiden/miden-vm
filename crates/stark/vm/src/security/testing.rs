@@ -11,7 +11,7 @@ use miden_stark::security::{
 
 /// Computes a reference level for a synthetic MVM descriptor using Eidos, zero auxiliary,
 /// composition, and OOD difficulties, and one difficulty for all FRI folds. Tests compare this
-/// result with the MASM estimator on such descriptors; [`super::proof_security_parameters`]
+/// result with the MASM estimator on such descriptors; [`super::security_parameters`]
 /// covers other grinding schedules.
 pub fn conjectured_security_level(
     num_queries: u32,
@@ -28,7 +28,7 @@ pub fn conjectured_security_level(
         folding_grinding: miden_stark::grinding::FoldingGrinding::uniform(folding_pow_bits),
         ..protocol_params(&config::pcs_params(), &config::grinding())
     };
-    super::mvm_security_parameters_from_protocol(
+    super::security_parameters(
         protocol,
         log_max_height,
         num_kernel_procedures,

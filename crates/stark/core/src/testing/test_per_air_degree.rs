@@ -325,7 +325,9 @@ fn blinded_mixed_height_proof_verifies_and_replays() {
                 crate::prove_zk(&config, make_witness(), None, &mut rng).unwrap();
             assert_eq!(output.proof.log_trace_heights(), &[3, 4]);
             let verifier = VerifierInstance::new(&config, &statement, None).unwrap();
-            let digest = verifier.verify(&output.proof).unwrap();
+            let (digest, verified) = verifier.verify(&output.proof).unwrap();
+            assert_eq!(verified.protocol().mode, config.pcs.mode());
+            assert!(verified.log_capacity() > 4);
             assert_eq!(digest, output.digest);
             let (proof, replay) = StarkProof::from_data(&verifier, &output.proof).unwrap();
             assert_eq!(digest, replay);
@@ -402,8 +404,8 @@ fn ordinary_rejects_changed_heights_and_blinded_layout() {
     .unwrap();
     let (output, statement) = crate::prove(&config, witness, None).unwrap();
     let verifier = VerifierInstance::new(&config, &statement, None).unwrap();
-    let (digest, log_capacity) = verifier.verify_with_log_capacity(&output.proof).unwrap();
-    assert_eq!(log_capacity, 4);
+    let (digest, verified) = verifier.verify(&output.proof).unwrap();
+    assert_eq!(verified.log_capacity(), 4);
     let (_, replay) = StarkProof::from_data(&verifier, &output.proof).unwrap();
     assert_eq!(digest, replay);
     let mut malformed = output.proof;

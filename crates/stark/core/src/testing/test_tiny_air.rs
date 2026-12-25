@@ -391,7 +391,12 @@ fn grinding_roundtrips_and_rejects_changed_settings() {
         .unwrap();
         let (output, statement) = crate::prove(&config, input, None).unwrap();
         let instance = VerifierInstance::new(&config, &statement, None).unwrap();
-        assert_eq!(instance.verify(&output.proof).unwrap(), output.digest);
+        let (digest, verified) = instance.verify(&output.proof).unwrap();
+        assert_eq!(digest, output.digest);
+        assert_eq!(
+            verified.protocol(),
+            &crate::security::protocol_params(&config.pcs, &config.grinding)
+        );
         let (_, digest) = StarkProof::from_data(&instance, &output.proof).unwrap();
         assert_eq!(digest, output.digest);
 
@@ -579,7 +584,7 @@ fn air_order_reflects_caller_order() {
     crate::debug::check_constraints(&prover_statement, test_challenger());
     let (output, statement) = crate::prove(&config, prover_statement, None).unwrap();
     let verifier = VerifierInstance::new(&config, &statement, None).unwrap();
-    let digest = verifier.verify(&output.proof).unwrap();
+    let (digest, _) = verifier.verify(&output.proof).unwrap();
     assert_eq!(digest, output.digest);
     let explicit_inputs = statement.air_inputs().iter().cloned().enumerate().collect();
     let explicit_statement =
@@ -588,7 +593,8 @@ fn air_order_reflects_caller_order() {
         VerifierInstance::new(&config, &explicit_statement, None)
             .unwrap()
             .verify(&output.proof)
-            .unwrap(),
+            .unwrap()
+            .0,
         digest
     );
     let (proof, replay) = crate::proof::StarkProof::from_data(&verifier, &output.proof).unwrap();
@@ -679,7 +685,7 @@ fn block_hashing_preserves_proof_transcript() {
         crate::prover::prove_with_block_hashing(&config, prover_statement(), None).unwrap();
     assert_eq!(blocks.proof.transcript.as_slices(), eager.proof.transcript.as_slices());
     assert_eq!(blocks.digest, eager.digest);
-    let digest = VerifierInstance::new(&config, &statement, None)
+    let (digest, _) = VerifierInstance::new(&config, &statement, None)
         .unwrap()
         .verify(&blocks.proof)
         .unwrap();

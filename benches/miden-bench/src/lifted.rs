@@ -139,7 +139,7 @@ where
 
     if !cli.no_verify {
         trace_span!(target: "miden::bench", "verify").in_scope(|| {
-            let digest = VerifierInstance::new(config, &statement, None)
+            let (digest, _) = VerifierInstance::new(config, &statement, None)
                 .expect("no preprocessed columns")
                 .verify(&output.proof)
                 .expect("verification failed");
