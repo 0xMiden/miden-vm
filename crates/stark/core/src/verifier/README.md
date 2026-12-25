@@ -14,11 +14,11 @@ Protocol-level overview lives in `miden-stark/README.md`.
 | `VerifierParams` | Authenticated protocol settings and log₂ of the largest encoded height for security reporting |
 | `Statement` | A `MultiAir` plus the per-proof inputs (`air_inputs`, optional `aux_inputs`) |
 | `MultiAir` | Trusted statement definition: AIR instances, cross-AIR assertions, and a Fiat-Shamir `observe` hook |
-| `StarkProofData` | Proof layout, log trace heights and raw transcript data |
+| `StarkProofData` | Untrusted protocol, original log heights and raw transcript data |
 
 ```text
 let verifier = VerifierInstance::new(config, &statement, preprocessed_commitment)?;
-let (digest, verified) = verifier.verify(&proof)?;
+let (digest, verified) = verifier.verify(&proof, &limits)?;
 ```
 
 The `statement` carries its `MultiAir` (the AIRs and the cross-AIR assertions
@@ -27,6 +27,14 @@ from `eval_external`) plus the statement-owned `air_inputs` and (if any)
 [liftability assumption](../../README.md#liftable-air-assumption), including for
 a single AIR when blinding requires repetition. AIR authors must justify this property
 for their constraints and public auxiliary claims.
+
+Supply `VerifierLimits::Exact(params)` to pin one protocol, `VerifierLimits::Recursive`
+to enforce recursive geometry, or `VerifierLimits::Native(bounds)` for explicit bounds.
+The relation adapter selects the backend and trusted setup. For variable protocols the
+application must also evaluate security using `verified.protocol()` and
+`verified.log_capacity()`. Structured replay through
+`StarkProof::from_data(&verifier, &proof, &limits)` checks the same bounds and returns
+a parsed proof and transcript digest. Only full verification returns `VerifierParams`.
 
 ## Fiat-Shamir / statement binding
 

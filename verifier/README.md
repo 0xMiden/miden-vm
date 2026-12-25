@@ -35,7 +35,31 @@ This per-STARK minimum is not an end-to-end security guarantee. For example, a p
 96-bit STARKs provides about 95 bits under the union bound. Callers that require 96 bits for the
 complete proof need extra margin.
 
-By default, no minimum is enforced. Successful results always retain the actual authenticated
+### Accepting variable protocols
+
+By default the verifier accepts only the deployed presets and imposes no additional
+minimum. To accept other protocols, select both resource limits and a security floor.
+
+```rust,ignore
+use miden_verifier::{SecurityRequirement, Verifier, VerifierLimits};
+
+let verifier = Verifier::new().with_stark_policy(
+    VerifierLimits::Recursive,
+    SecurityRequirement::Conjectured(96),
+);
+let outcome = verifier.verify(&claim, &proof)?;
+let vm = outcome.vm_security_parameters();
+let protocol = vm.protocol();
+let log_capacity = vm.log_capacity();
+```
+
+`Recursive` selects the Eidos protocol range supported by the recursive verifiers.
+Use `VerifierLimits::Native(bounds)` for custom upper bounds, or `VerifierLimits::Exact(params)`
+to pin one protocol. Both VM and precompile proofs must satisfy the selected policy.
+`SecurityRequirement::Proven(bits)` selects the proven estimator. A zero estimate
+fails the security check even when the requested floor is zero.
+
+Successful results always retain the actual authenticated
 parameters, so callers can estimate the corresponding security levels themselves. Use
 `parameters.conjectured_security_level()` or `parameters.proven_security_level()` for a whole-bit
 level. `parameters.proven_security_report()` exposes both unique- and list-decoding bounds and
@@ -43,7 +67,7 @@ selects the stronger complete bound, including DEEP batching and lookup soundnes
 retain the hash and Fiat-Shamir assumptions, including Eidos pseudorandomness. Recursive consumers
 can pass the verified descriptor to `stark::security::compute_proven_security_level` and compare its
 conservative whole-bit bound with their own threshold. `miden_core_lib::proven_security_estimator_root()`
-exposes that procedure's root. The built-in native minimum policy uses conjectured security.
+exposes that procedure's root.
 Deferred verification exposes the authenticated obligation through
 `outstanding_precompile_root()`; complete verification returns no outstanding root. See the
 [deferred-proof semantics](../docs/src/design/deferred/semantics.md) for the full proof policy.

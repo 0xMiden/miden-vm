@@ -18,9 +18,13 @@ Protocol-level overview lives in the [crate README](../../README.md).
 | `MultiAir` | Trusted statement definition: AIR instances, cross-AIR assertions, and a Fiat-Shamir `observe` hook |
 
 ```text
-prove(&config, witness, setup)
-prove_zk(&config, witness, setup, &mut rng)
+prove(&config, &params, witness, setup)
+prove_zk(&config, &params, witness, setup, &mut rng)
 ```
+
+The prover takes `ProtocolParams` separately from the backend. Build the trusted tables
+with `Preprocessed::build(&multi_air, &config, params.log_blowup)`. The cache keys each
+setup by type and blowup, so both proof modes can reuse it at the same blowup.
 
 A `MultiAir` impl exposes its AIRs via `type Air` + `fn airs() -> &[Self::Air]`
 and optionally overrides `max_aux_inputs()`, `eval_external(...)`, and

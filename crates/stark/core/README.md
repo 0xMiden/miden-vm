@@ -66,21 +66,42 @@ shows how block extraction works for the VM AIRs.
 
 ## Proving modes
 
-`PcsParams::new` selects `ProofMode::Clear`. Call
-`miden_stark::prove(&config, witness, setup)` for an ordinary proof.
-For a blinded proof, use `PcsParams::with_mode` with
-`ProofMode::Blinded { extra_final_coefficients, salt_width }`. The count is a `NonZeroU32`.
-The width is a `u8` counting independent base-field elements per private leaf. A width of
-zero keeps polynomial masking and skips leaf salting. The VM preset uses four elements.
+The prover chooses a `ProtocolParams` value. Use `ProofMode::Clear` with
+`miden_stark::prove(&config, &params, witness, setup)`. For blinded proving, set
+`params.mode` to `ProofMode::Blinded { extra_final_coefficients, salt_width }` and
+call `miden_stark::prove_zk(&config, &params, witness, setup, &mut rng)`. The extra
+count is a `NonZeroU32`. The width counts independent base-field elements per private
+leaf. A width of zero keeps polynomial masking and skips leaf salting. The blinded
+VM preset uses four elements.
 
-Call `miden_stark::prove_zk(&config, witness, setup, &mut rng)`. The prover derives the
-per-column mask budget from the configured query count and the extension degree.
-It uses the original trace matrices to construct auxiliary rows in both modes.
+The prover derives the mask budget from the query count and extension degree.
+Both modes use the original trace matrices to construct auxiliary rows.
 
-The payload starts with a layout tag (0 for ordinary, 2 for blinded), followed by
-the original log heights in instance order and the transcript. The verifier derives
-the largest encoded height and private commitment order from these heights, the
-AIRs and the PCS parameters.
+### Miden proof encoding
+
+The versioned payload lets a verifier recover the protocol without a separate copy
+of the prover settings. The outer execution proof still uses transport format 2.
+Regenerate proofs with legacy inner layout tags 0 and 2, including standalone
+precompile proofs. Both decoders reject those versions.
+
+| Bytes in wire order | Contents |
+| --- | --- |
+| 0–4 | Inner version 3, mode (0 ordinary or 2 blinded), log blowup, log folding arity, log final degree |
+| 5–8 | Query count as a little-endian `u32` |
+| 9–13 | Auxiliary, composition, OOD, DEEP and query difficulties |
+| 14 | Uniform fold difficulty in `0..=31` or `0x80 + n` for an explicit schedule |
+| Next `n` bytes for explicit folding | All fold difficulties in order, including unused entries and trailing zeroes |
+| Next 5 bytes for blinded mode | Extra coefficients as a little-endian `u32` and one byte of salt width |
+| Body | Original log heights in instance order, field elements and commitments, each vector prefixed by a little-endian `u64` count |
+
+`ProofHeader::read` reads the bounded prefix without allocating the body. Its fields
+are untrusted. Select the preprocessing commitment from the trusted relation, hash
+and blowup. `ProofHeader::decode` checks the policy, expected AIR count, vector lengths
+and exact byte consumption. `VerifierInstance::verify` authenticates the protocol and
+derives the largest encoded height and commitment order from the AIRs and original heights.
+The proof carries neither a preprocessing root nor a separate capacity.
+
+### Blinded polynomial bounds
 
 Let `C = 2^log_final_degree` be the ordinary remainder cap and
 `E` the configured extra coefficient count at that cap. For a repeated trace of height
@@ -270,12 +291,13 @@ at `y_j`, and the opened trace values already correspond to `p_j(y_j)`.
 | `MultiAir` | Trusted statement definition: AIR instances, cross-AIR assertions, and statement observation hooks |
 | `VerifierInstance::verify` | Verify a multi-trace proof and return its digest and authenticated parameters |
 | `ProtocolParams` | PCS geometry, mode, query count and complete grinding schedule |
+| `VerifierLimits` | Exact protocol, recursive bounds or caller-supplied native limits |
 | `VerifierParams` | Verified protocol settings and log capacity |
 | `MultiAir::eval_external` | Cross-AIR assertion hook: returns assertion expression values to be checked for zero (default: no assertions) |
 | `Statement::air_inputs` | Public-input vectors in AIR instance order; only AIRs with no public inputs may be omitted |
 | `Statement::new` | Accepts per-AIR public inputs and auxiliary public inputs for cross-AIR assertions |
 | `StarkProof` | Structured parse-only view of the proof; `log_trace_heights()` exposes instance-order heights and `air_order()` exposes the derived proof-order mapping |
-| `StarkConfig` | PCS geometry, grinding schedule, LMCS, DFT, and challenger |
+| `StarkConfig` | LMCS, DFT and relation-seeded challenger |
 | `pcs` | Structured PCS sub-proof types (DEEP / FRI) for inspection and error matching |
 
 ## Modules
