@@ -377,6 +377,35 @@ fn recursive_type_alias_cycle_is_diagnosed() -> TestResult {
     Ok(())
 }
 
+fn type_alias_chain(len: usize) -> String {
+    // Resolve the longest chain first, before the linker can cache its suffixes.
+    let mut source = String::new();
+    for i in (1..len).rev() {
+        writeln!(source, "type T{i} = T{}", i - 1).unwrap();
+    }
+    source.push_str("type T0 = felt\n");
+    writeln!(source, "proc p(v: T{}) nop end\nbegin exec.p end", len - 1).unwrap();
+    source
+}
+
+#[test]
+fn type_alias_chain_at_limit_resolves() -> TestResult {
+    let context = TestContext::new();
+    context.assemble(type_alias_chain(128))?;
+    Ok(())
+}
+
+#[test]
+fn type_alias_chain_over_limit_is_diagnosed() -> TestResult {
+    for len in [129, 1_600] {
+        let context = TestContext::new();
+        let module = context.parse_module(source_file!(&context, type_alias_chain(len)))?;
+        let err = context.assemble(module).expect_err("expected a depth diagnostic");
+        assert_diagnostic!(&err, "alias expansion depth exceeded");
+    }
+    Ok(())
+}
+
 #[test]
 fn imported_type_bodies_resolve_in_their_defining_module() -> TestResult {
     use crate::ast::types::Type;
