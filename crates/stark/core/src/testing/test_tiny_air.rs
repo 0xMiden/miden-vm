@@ -655,7 +655,7 @@ fn periodic_columns_three_traces() {
 
 #[test]
 fn block_hashing_preserves_proof_transcript() {
-    let mut config = test_config();
+    let config = test_config();
     let prover_statement = || {
         tiny_prover_statement(
             vec![TinyAir::new([4]), TinyAir::new([2])],
@@ -664,14 +664,16 @@ fn block_hashing_preserves_proof_transcript() {
         )
         .unwrap()
     };
-    let prove =
-        |config: &_| crate::prove(config, prover_statement(), None, test_challenger()).unwrap();
-    let (eager, _) = prove(&config);
-    config.hash_lde_blocks = true;
-    let (blocks, statement) = prove(&config);
+    let (eager, _) = crate::prove(&config, prover_statement(), None, test_challenger()).unwrap();
+    let (blocks, statement) = crate::prover::prove_with_block_hashing(
+        &config,
+        prover_statement(),
+        None,
+        test_challenger(),
+    )
+    .unwrap();
     assert_eq!(blocks.proof.transcript.as_slices(), eager.proof.transcript.as_slices());
     assert_eq!(blocks.digest, eager.digest);
-    config.hash_lde_blocks = false;
     let digest = VerifierInstance::new(&config, &statement, None)
         .unwrap()
         .verify(&blocks.proof, test_challenger())

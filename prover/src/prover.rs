@@ -237,7 +237,7 @@ impl Prover {
         match rng {
             Some(rng) => {
                 let trace = witness.build_trace(&self.zk_trace_budget())?;
-                miden_vm_stark::prover::prove_zk(trace, self.hash_fn, self.hash_lde_blocks, rng)
+                miden_vm_stark::prover::prove_zk(trace, self.hash_fn, rng)
             },
             None => {
                 let trace = witness.build_trace(&self.trace_budget())?;

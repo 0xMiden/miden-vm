@@ -64,17 +64,9 @@ pub fn prove(
 pub fn prove_zk(
     trace: VmTrace,
     hash_fn: HashFunction,
-    hash_lde_blocks: bool,
     rng: &mut dyn CryptoRng,
 ) -> Result<VmProof, ProvingError> {
-    prove_vm(
-        trace,
-        hash_fn,
-        hash_lde_blocks,
-        config::zk_pcs_params(),
-        config::grinding(),
-        Some(rng),
-    )
+    prove_vm(trace, hash_fn, false, config::zk_pcs_params(), config::grinding(), Some(rng))
 }
 
 /// Proves a completed VM trace with Eidos commitments and the supplied PCS parameters and
@@ -154,19 +146,16 @@ fn prove_vm(
 
     let proof_bytes = match hash_fn {
         HashFunction::Blake3_256 => {
-            let mut config = blake3_256_config(params, grinding, config::RELATION_DIGEST);
-            config.hash_lde_blocks = hash_lde_blocks;
-            prove_stark(&config, witness, rng)
+            let config = blake3_256_config(params, grinding, config::RELATION_DIGEST);
+            prove_stark(&config, witness, hash_lde_blocks, rng)
         },
         HashFunction::Keccak => {
-            let mut config = keccak_config(params, grinding, config::RELATION_DIGEST);
-            config.hash_lde_blocks = hash_lde_blocks;
-            prove_stark(&config, witness, rng)
+            let config = keccak_config(params, grinding, config::RELATION_DIGEST);
+            prove_stark(&config, witness, hash_lde_blocks, rng)
         },
         HashFunction::Eidos => {
-            let mut config = eidos_config(params, grinding, config::RELATION_DIGEST);
-            config.hash_lde_blocks = hash_lde_blocks;
-            prove_stark(&config, witness, rng)
+            let config = eidos_config(params, grinding, config::RELATION_DIGEST);
+            prove_stark(&config, witness, hash_lde_blocks, rng)
         },
     }?;
 
@@ -188,6 +177,7 @@ fn prove_vm(
 fn prove_stark<SC>(
     config: &SC,
     witness: ProverStatement<Felt, QuadFelt, MidenMultiAir>,
+    hash_lde_blocks: bool,
     rng: Option<&mut dyn CryptoRng>,
 ) -> Result<Vec<u8>, ProvingError>
 where
@@ -203,6 +193,9 @@ where
 
     let (output, _) = match rng {
         Some(rng) => miden_stark::prove_zk(config, witness, setup, challenger, rng),
+        None if hash_lde_blocks => {
+            miden_stark::prover::prove_with_block_hashing(config, witness, setup, challenger)
+        },
         None => miden_stark::prove(config, witness, setup, challenger),
     }?;
     let bytes = <SerdeCompat<StarkProofData<Felt, _>> as wincode::config::Serialize<_>>::serialize(
@@ -272,7 +265,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let error = prove_stark(&config, witness, None)
+        let error = prove_stark(&config, witness, false, None)
             .expect_err("the LDE of the core trace exceeds the field's two-adicity");
 
         let expected = DomainError::LdeOrderTooLarge { log_lde_order: bound + 2, bound };

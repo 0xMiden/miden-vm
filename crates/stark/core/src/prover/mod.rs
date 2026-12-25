@@ -164,7 +164,27 @@ where
     MA: MultiAir<F, EF>,
     <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
 {
-    prove_inner(config, witness, preprocessed, challenger, None)
+    prove_inner(config, witness, preprocessed, challenger, false, None)
+}
+
+/// Like [`prove`], but hash the final trace's LDE in blocks as the DFT produces them.
+///
+/// This changes scheduling only. LMCS implementations without block support fall back to
+/// eager hashing. Blinded proofs need the mask coefficients and always use eager hashing.
+pub fn prove_with_block_hashing<F, EF, MA, SC>(
+    config: &SC,
+    witness: ProverStatement<F, EF, MA>,
+    preprocessed: Option<&Preprocessed<F, SC::Lmcs>>,
+    challenger: SC::Challenger,
+) -> ProveResult<F, EF, MA, SC>
+where
+    F: TwoAdicField,
+    EF: ExtensionField<F>,
+    SC: StarkConfig<F, EF>,
+    MA: MultiAir<F, EF>,
+    <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
+{
+    prove_inner(config, witness, preprocessed, challenger, true, None)
 }
 
 /// Prove with fresh private randomness for trace masks, quotient masks and optional leaf salts.
@@ -198,7 +218,7 @@ where
         .pcs()
         .mask_coefficients(EF::DIMENSION)
         .ok_or(ProverError::BlindingCapacity)?;
-    prove_inner(config, witness, preprocessed, challenger, Some(Blinding::new(rng, h)))
+    prove_inner(config, witness, preprocessed, challenger, false, Some(Blinding::new(rng, h)))
 }
 
 #[instrument(target = "miden::vm::prove", level = "trace", name = "prove", skip_all)]
@@ -207,6 +227,7 @@ fn prove_inner<F, EF, MA, SC>(
     witness: ProverStatement<F, EF, MA>,
     preprocessed: Option<&Preprocessed<F, SC::Lmcs>>,
     mut challenger: SC::Challenger,
+    hash_lde_blocks: bool,
     mut blinding: Option<Blinding<'_, F>>,
 ) -> ProveResult<F, EF, MA, SC>
 where
@@ -257,8 +278,10 @@ where
         .iter()
         .map(|&i| traces[i as usize].clone())
         .collect();
-    let mut main = trace_span!(target: "miden::vm::prove", "commit to main traces")
-        .in_scope(|| commit_traces(config, &shape.airs, ordered, blinding.as_mut()))?;
+    let mut main =
+        trace_span!(target: "miden::vm::prove", "commit to main traces").in_scope(|| {
+            commit_traces(config, &shape.airs, ordered, hash_lde_blocks, blinding.as_mut())
+        })?;
     channel.send_commitment(main.committed.root());
 
     // 2. Sample randomness, build aux traces, and commit them
@@ -339,8 +362,10 @@ where
         })
         .collect();
 
-    let mut aux = trace_span!(target: "miden::vm::prove", "commit to aux traces")
-        .in_scope(|| commit_traces(config, &shape.airs, aux_traces, blinding.as_mut()))?;
+    let mut aux =
+        trace_span!(target: "miden::vm::prove", "commit to aux traces").in_scope(|| {
+            commit_traces(config, &shape.airs, aux_traces, hash_lde_blocks, blinding.as_mut())
+        })?;
     channel.send_commitment(aux.committed.root());
     // Observe aux values into the transcript (binds to Fiat-Shamir state).
     // When no AIR has aux values, each entry is empty so nothing is sent.

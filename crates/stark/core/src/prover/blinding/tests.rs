@@ -35,6 +35,7 @@ fn repeated_trace_and_scratch_match_polynomial_evaluation() {
             &config,
             &[air],
             vec![RowMajorMatrix::new(trace.clone(), 2)],
+            false,
             Some(&mut blinding),
         )
         .unwrap();
