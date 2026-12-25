@@ -41,21 +41,57 @@ fn event_metadata_covers_builtin_custom_and_unknown_events() {
 
 #[test]
 #[cfg(feature = "std")]
-fn events_order_by_name_with_unknown_values_last() {
-    let custom = Event::from(EventName::new("test::custom"));
-    let earlier = Event::from(EventName::new("test::alpha"));
-    assert!(earlier < custom);
-    assert!(custom > earlier);
-    assert_eq!(custom.cmp(&custom), core::cmp::Ordering::Equal);
+fn unknown_event_hashes_by_id() {
     let unknown = Event::Unknown(EventId::from_u64(1));
-    assert!(Event::FrameStart < unknown);
-    assert!(custom < unknown);
     assert_eq!(unknown, Event::Unknown(EventId::from_u64(1)));
-    assert!(unknown > Event::FrameEnd);
 
     let mut first = DefaultHasher::new();
     unknown.hash(&mut first);
     let mut second = DefaultHasher::new();
     Event::Unknown(EventId::from_u64(1)).hash(&mut second);
     assert_eq!(first.finish(), second.finish());
+}
+
+#[test]
+fn named_event_and_its_unknown_form_order_transitively() {
+    let name = EventName::new("test::a");
+    let a = Event::from(name.clone());
+    let c = Event::from(name.to_event_id());
+    let b = Event::from(EventName::new("test::b"));
+
+    assert_eq!(a.cmp(&c), core::cmp::Ordering::Equal);
+    assert_eq!(a.cmp(&b), c.cmp(&b));
+    assert_eq!(b.cmp(&a), b.cmp(&c));
+}
+
+#[test]
+fn event_order_is_total_and_agrees_with_eq() {
+    let alpha = EventName::new("test::alpha");
+    let custom = EventName::new("test::custom");
+    let events = [
+        Event::FrameStart,
+        Event::FrameEnd,
+        Event::PrintLn,
+        Event::from(PRINTLN_EVENT.to_event_id()),
+        Event::from(alpha.clone()),
+        Event::from(alpha.to_event_id()),
+        Event::from(custom.clone()),
+        Event::from(custom.to_event_id()),
+        Event::Unknown(EventId::from_u64(0)),
+        Event::Unknown(EventId::from_u64(1)),
+        Event::Unknown(EventId::from_u64(u64::MAX)),
+    ];
+
+    for x in &events {
+        for y in &events {
+            assert_eq!(x.cmp(y) == core::cmp::Ordering::Equal, x == y, "{x} vs {y}");
+            assert_eq!(x.cmp(y), y.cmp(x).reverse(), "{x} vs {y}");
+            assert_eq!(x.partial_cmp(y), Some(x.cmp(y)));
+            for z in &events {
+                if x <= y && y <= z {
+                    assert!(x <= z, "{x} <= {y} <= {z}");
+                }
+            }
+        }
+    }
 }

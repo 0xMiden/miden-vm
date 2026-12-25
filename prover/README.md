@@ -89,9 +89,14 @@ explains the claim list, ordered root fold, and host request.
 
 ### VM trace construction
 
-`Prover::prove` and `Prover::prove_full` consume an `ExecutionWitness` and build the VM trace
-under the configured prover memory limit. The processor replays the core fragments and chiplets
-after execution and checks the padded AIR heights before allocating the final matrices.
+`Prover::prove`, `Prover::prove_full` and `Prover::prove_zk` consume an `ExecutionWitness` and
+build the VM trace under the configured prover memory limit. The processor replays the core
+fragments and chiplets after execution and checks the padded AIR heights before allocating
+the final matrices.
+
+To check the same limit with `VmWitness::build_trace`, pass `&prover.trace_budget()` for
+ordinary proofs or `&prover.zk_trace_budget()` for blinded proofs. The latter includes the
+additional memory needed for trace repetition, masking and leaf salts.
 
 ## STARK Backend
 

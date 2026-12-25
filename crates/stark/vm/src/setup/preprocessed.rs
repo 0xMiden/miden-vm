@@ -4,7 +4,7 @@ use core::any::{Any, TypeId};
 
 use miden_air::vm::MidenMultiAir;
 use miden_core::{Felt, field::QuadFelt};
-use miden_stark::{Preprocessed, StarkConfig, air::Statement};
+use miden_stark::{Preprocessed, StarkConfig};
 
 type PreprocessedSetup<SC> = Preprocessed<Felt, <SC as StarkConfig<Felt, QuadFelt>>::Lmcs>;
 type SetupCell<SC> = std::sync::OnceLock<Option<std::sync::Arc<PreprocessedSetup<SC>>>>;
@@ -20,7 +20,6 @@ static PREPROCESSED_SETUPS: std::sync::OnceLock<std::sync::Mutex<PreprocessedCac
 /// cached per `(TypeId, log_blowup)` across proves.
 #[cfg(feature = "std")]
 pub(crate) fn cached_preprocessed_setup<SC>(
-    statement: &Statement<Felt, QuadFelt, MidenMultiAir>,
     config: &SC,
 ) -> Option<std::sync::Arc<PreprocessedSetup<SC>>>
 where
@@ -43,17 +42,15 @@ where
             .clone()
     };
 
-    cell.get_or_init(|| Preprocessed::build(statement, config).map(std::sync::Arc::new))
+    cell.get_or_init(|| Preprocessed::build(&MidenMultiAir::new(), config).map(std::sync::Arc::new))
         .clone()
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
     use std::sync::Arc;
 
     use miden_air::vm::config as air_config;
-    use miden_air_definitions::vm::NUM_PUBLIC_VALUES;
     use miden_stark::pcs::PcsParams;
 
     use super::*;
@@ -61,17 +58,11 @@ mod tests {
 
     #[test]
     fn concurrent_calls_share_setup_but_distinct_blowups_do_not() {
-        let statement = Statement::new(
-            MidenMultiAir::new(),
-            vec![(0, vec![Felt::ZERO; NUM_PUBLIC_VALUES])],
-            vec![],
-        )
-        .unwrap();
         let params = air_config::pcs_params();
         let config = eidos_config(params, air_config::grinding(), air_config::RELATION_DIGEST);
         let cached = std::thread::scope(|scope| {
             let handles = core::array::from_fn::<_, 4, _>(|_| {
-                scope.spawn(|| cached_preprocessed_setup(&statement, &config).unwrap())
+                scope.spawn(|| cached_preprocessed_setup(&config).unwrap())
             });
             let setups = handles.map(|handle| handle.join().unwrap());
             assert!(setups.iter().all(|setup| Arc::ptr_eq(setup, &setups[0])));
@@ -91,7 +82,7 @@ mod tests {
         .unwrap();
         let larger_config =
             eidos_config(larger_params, air_config::grinding(), air_config::RELATION_DIGEST);
-        let larger = cached_preprocessed_setup(&statement, &larger_config).unwrap();
+        let larger = cached_preprocessed_setup(&larger_config).unwrap();
         assert!(!Arc::ptr_eq(&cached, &larger));
         assert_ne!(cached.commitment(), larger.commitment());
     }

@@ -427,9 +427,13 @@ fn generated_logup_stage_matches_rust_for_every_air_count() {
              use {{PROOF_ORDER_IDS_PTR, RANDOM_COIN_CV_PTR, RANDOM_COIN_INPUT_BUF_PTR,\n\
              RANDOM_COIN_INPUT_LENGTH_PTR, RANDOM_COIN_OUTPUT_LENGTH_PTR,\n\
              RANDOM_COIN_OUTPUT_WORD_PTR, RANDOM_COIN_COUNTER_PTR}} from miden::core::stark::constants\n\
-             {maps}\nbegin\n{}\nexec.stage_proof_order_maps\n",
+             {maps}\nbegin\n{}\n",
             setup_masm(&EQUAL_EIDOS_BYTE_PAIR_HEIGHTS),
         );
+        if n == 4 {
+            source.push_str("padw mem_loadw_le.LOG_AIR_TRACE_LENGTHS_PTR\n");
+        }
+        source.push_str("exec.stage_proof_order_maps\n");
         for address in guards {
             writeln!(source, "push.777 mem_store.{address}").unwrap();
         }

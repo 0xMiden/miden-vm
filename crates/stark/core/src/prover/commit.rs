@@ -3,7 +3,8 @@
 //! This module provides types and functions for committing traces with lifting support:
 //!
 //! - [`commit_traces`]: Commit traces with lifting support (LDE → LMCS)
-//! - [`Committed`]: Wrapper around LMCS tree with domain metadata
+//! - [`Committed`]: Wrapper around the LMCS tree with quotient domain views
+//! - [`TraceCommitment`]: Committed traces and private polynomial data for quotient evaluation
 
 use alloc::vec::Vec;
 
@@ -16,10 +17,15 @@ use p3_matrix::{
 };
 use tracing::trace_span;
 
+use super::{
+    AirDomain, ProverError,
+    blinding::{Blinding, salt_matrix},
+    lde::{coefficient_lde, scratch_evals},
+};
 use crate::{
     StarkConfig,
-    domain::{Coset, EvaluationDomain, LiftedDomain},
-    lmcs::{BlockConsumerFactory, Lmcs, LmcsTree},
+    domain::{Coset, EvaluationDomain},
+    lmcs::{Lmcs, LmcsTree},
 };
 
 // ============================================================================
@@ -110,104 +116,136 @@ where
 // commit_traces
 // ============================================================================
 
+/// Private matrices and their quotient data in commitment order.
+pub(super) struct TraceCommitment<F: TwoAdicField, L: Lmcs<F = F>> {
+    pub committed: Committed<F, RowMajorMatrix<F>, L>,
+    /// In blinded proofs, each matrix may need extra current and next evaluations.
+    pub scratch: Vec<Option<RowMajorMatrix<F>>>,
+    /// Coefficients at degrees m and above, in row-major order for each blinded matrix.
+    pub tails: Vec<Vec<F>>,
+}
+
 /// Commit multiple trace matrices with lifting: LDE → LMCS tree.
 ///
-/// Traces must be sorted by height in ascending order. Each trace is lifted to
+/// Traces must be sorted by native height in ascending order. Each trace is lifted to
 /// the max LDE domain using the appropriate nested coset shift.
 ///
-/// The DFT output is wrapped in `BitReversedMatrixView` (zero-cost view) and
-/// passed directly to the LMCS — no materialization needed.
+/// Only the bit-reversed LDEs enter the tree. Scratch rows and high coefficients
+/// stay with the prover for quotient evaluation and OOD openings.
 ///
-/// Returns a [`Committed`] wrapper providing:
+/// Returns a [`TraceCommitment`] whose [`Committed`] wrapper provides:
 /// - Commitment root via [`Committed::root()`]
 /// - Underlying LMCS tree via [`Committed::tree()`]
 /// - Quotient domain views via [`Committed::evals_on_quotient_domain()`]
 ///
+/// Lifting note: for a trace of native height `n` embedded into a max height `n_max`, let
+/// `r = n_max / n`. The commitment should behave as if it contains evaluations of the
+/// lifted polynomial `f_lift(X) = f(Xʳ)` on the max LDE coset. This is achieved by
+/// evaluating the native trace on a *nested* coset with shift gʳ: the map
+/// `(g·ω)ʳ = gʳ·ωʳ` sends the max domain down to the smaller one.
+///
 /// # Arguments
 /// - `config`: STARK configuration containing PCS params, LMCS, and DFT
-/// - `domains`: One pre-validated [`LiftedDomain`] per trace, in the same order as `traces`. The
-///   last entry is the batch's max-trace domain (heights are sorted ascending).
-/// - `traces`: Trace matrices, in the same order as `domains`. Each must have height matching its
-///   paired `domains[i].trace_height()`.
+/// - `domains`: One pre-validated [`AirDomain`] per trace, in the same order as `traces`. The last
+///   entry is the batch's max-trace domain (heights are sorted ascending).
+/// - `traces`: Trace matrices in the same order as `domains`. Each input must have the original
+///   height `domains[i].domain.trace_height() >> domains[i].log_repeat`.
+/// - `blinding`: Private randomness for masks and leaf salts. Blinded proofs can repeat the input
+///   before masking.
 ///
 /// # Panics
 /// - If `domains` and `traces` have different lengths
-/// - If any trace's height doesn't match its paired domain's `trace_height()`
-///
-/// Lifting note: for a trace of height `n` embedded into a max height `n_max`, let
-/// `r = n_max / n`. The commitment should behave as if it contains evaluations of the
-/// lifted polynomial `f_lift(X) = f(Xʳ)` on the max LDE coset. This is achieved by
-/// evaluating the original trace on a *nested* coset with shift gʳ: the map
-/// `(g·ω)ʳ = gʳ·ωʳ` sends the max domain down to the smaller one.
+/// - If the batch is empty
 pub(super) fn commit_traces<F, EF, SC>(
     config: &SC,
-    domains: &[LiftedDomain<F>],
+    domains: &[AirDomain<F>],
     mut traces: Vec<RowMajorMatrix<F>>,
-) -> Committed<F, RowMajorMatrix<F>, SC::Lmcs>
+    mut blinding: Option<&mut Blinding<'_, F>>,
+) -> Result<TraceCommitment<F, SC::Lmcs>, ProverError>
 where
     F: TwoAdicField,
     EF: ExtensionField<F>,
     SC: StarkConfig<F, EF>,
 {
-    assert_eq!(domains.len(), traces.len(), "domains and traces must have matching lengths");
-    assert!(!traces.is_empty(), "at least one trace required");
+    assert_eq!(domains.len(), traces.len());
+    let height = domains.last().expect("at least one trace required").domain.lde_height();
+    let mut scratch = Vec::new();
+    let mut tails = Vec::new();
 
-    let log_blowup = config.pcs().log_blowup();
-
-    let last = config.hash_lde_blocks().then(|| traces.pop().unwrap());
-    let evaluate = |idx: usize,
-                    trace: RowMajorMatrix<F>,
-                    make_consumer: Option<BlockConsumerFactory<'_, F>>| {
-        let domain = &domains[idx];
+    // With block hashing, the LMCS consumes the last trace's LDE blocks as the DFT
+    // produces them. Blinded proofs also need the mask coefficients.
+    let last = (blinding.is_none() && config.hash_lde_blocks()).then(|| traces.pop().unwrap());
+    let mut ldes = Vec::with_capacity(domains.len());
+    for (idx, (trace, air)) in traces.into_iter().zip(domains).enumerate() {
+        let domain = air.domain;
         let width = trace.width();
-        assert_eq!(
-            trace.height(),
-            domain.trace_height(),
-            "trace {idx} height does not match its domain"
-        );
-        let log_trace_height = domain.log_trace_height();
-        let coset_shift = domain.lde_shift();
-        // This span includes synchronous leaf hashing when block hashing is enabled.
-        trace_span!(target: "miden::vm::prove", "LDE", trace = idx, log_height = log_trace_height, width).in_scope(|| {
-            if let Some(make_consumer) = make_consumer {
-                config
-                    .dft()
-                    .coset_lde_batch_with_blocks(
-                        trace,
-                        log_blowup.into(),
-                        coset_shift,
-                        |_, _| {},
-                        make_consumer,
-                    )
-                    .bit_reverse_rows()
-            } else {
-                config
-                    .dft()
-                    .coset_lde_batch(trace, log_blowup.into(), coset_shift)
-                    .bit_reverse_rows()
+        let log_height = domain.log_trace_height();
+        let _span = trace_span!(target: "miden::vm::prove", "LDE", trace = idx, log_height, width)
+            .entered();
+        let len = domain.lde_height().checked_mul(width).ok_or(ProverError::BlindingCapacity)?;
+        core::alloc::Layout::array::<F>(len).map_err(|_| ProverError::BlindingCapacity)?;
+        let m = domain.trace_height();
+        debug_assert_eq!(trace.height(), m >> air.log_repeat);
+        let mut low = config.dft().idft_batch(trace);
+        if let Some(blinding) = blinding.as_deref_mut() {
+            debug_assert!(blinding.h <= m);
+
+            // Repeating n rows to height m maps T(X) to T(X^(m/n)).
+            if air.log_repeat > 0 {
+                let repeat = 1usize << air.log_repeat;
+                let mut spaced = F::zero_vec(m * width);
+                for (src, dst) in
+                    low.values.chunks_exact(width).zip(spaced.chunks_mut(repeat * width))
+                {
+                    dst[..width].copy_from_slice(src);
+                }
+                low.values = spaced;
             }
-        })
-    };
-    let ldes: Vec<_> = traces
-        .into_iter()
-        .enumerate()
-        .map(|(idx, trace)| evaluate(idx, trace, None))
-        .collect();
+
+            // Add (X^m - 1) rho(X), preserving every repeated trace row.
+            let high: Vec<_> = (0..blinding.h * width).map(|_| blinding.draw()).collect();
+            for (coeff, mask) in low.values.iter_mut().zip(&high) {
+                *coeff -= *mask;
+            }
+            scratch
+                .push(air.needs_scratch().then(|| scratch_evals(&low, &high, domain, air.samples)));
+            ldes.push(coefficient_lde(low, &high, domain));
+            tails.push(high);
+        } else {
+            ldes.push(coefficient_lde(low, &[], domain));
+        }
+    }
     let tree = if let Some(trace) = last {
         let idx = ldes.len();
-        let dimensions = Dimensions {
-            height: domains[idx].lde_height(),
-            width: trace.width(),
-        };
-        config.lmcs().build_aligned_tree_with_blocks(ldes, dimensions, |make_consumer| {
-            evaluate(idx, trace, make_consumer)
+        let dimensions = Dimensions { height, width: trace.width() };
+        config.lmcs().build_aligned_tree_with_blocks(ldes, dimensions, |consumer| {
+            let domain = domains[idx].domain;
+            let Some(consumer) = consumer else {
+                return coefficient_lde(config.dft().idft_batch(trace), &[], domain);
+            };
+            config
+                .dft()
+                .coset_lde_batch_with_blocks(
+                    trace,
+                    domain.log_blowup().into(),
+                    domain.lde_shift(),
+                    |_, _| {},
+                    consumer,
+                )
+                .bit_reverse_rows()
         })
     } else {
-        config.lmcs().build_aligned_tree(
-            ldes.into_iter().map(BitReversibleMatrix::bit_reverse_rows).collect(),
-        )
+        let salt = match blinding {
+            Some(rng) => salt_matrix(config.pcs().mode().salt_width(), height, rng)?,
+            None => None,
+        };
+        config.lmcs().build_aligned_with_optional_salt(ldes, salt)
     };
-    Committed::new(tree)
+    Ok(TraceCommitment {
+        committed: Committed::new(tree),
+        scratch,
+        tails,
+    })
 }
 
 // ============================================================================

@@ -1,0 +1,25 @@
+#! Absorbs the four-felt salt as a separate zero-padded block, outside the Horner reduction.
+#! Inputs:  [scratch(8), cv(4), ...]
+#! Outputs: [salt(4), zeros(4), cv'(4), ...]
+proc absorb_salt(state: types::EidosState) -> types::EidosState
+    dropw padw swapw adv_loadw
+    exec.eidos::compress
+end
+
+#! The quotient leaf ends with a padded extension-field mask followed by its salt.
+#! Store the mask for the DEEP evaluation and hash both blocks without advancing the row pointer.
+#! Inputs:  [scratch(8), cv(4), ...]
+#! Outputs: [salt(4), zeros(4), cv'(4), ...]
+proc absorb_mask_and_salt(state: types::EidosState) -> types::EidosState
+    adv_loadw swapw adv_loadw swapw
+    # => [mask0, mask1, padding(6), cv(4), ...]
+    mem_storew_le.DEEP_MASK_PTR
+    exec.eidos::compress
+    drop drop
+    repeat.6
+        assertz.err="nonzero DEEP mask padding"
+    end
+    # => [cv'(4), ...]
+    padw padw adv_loadw
+    exec.eidos::compress
+end

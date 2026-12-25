@@ -119,6 +119,9 @@ impl FoldRelation {
             source += &format!("    push.{FOLD_SENTINEL} push.{addr} mem_store\n");
         }
         let stack = FOLD_STACK_SENTINELS;
+        if num_airs == 4 {
+            source.push_str("    padw mem_loadw_le.LOG_AIR_TRACE_LENGTHS_PTR\n");
+        }
         source += &format!(
             "    exec.ood_frames::stage_proof_order_maps\n    \
              push.{s3}.{s2}.{s1}.{s0}\n    \

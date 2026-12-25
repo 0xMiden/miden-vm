@@ -22,8 +22,7 @@ pub fn precompile_pcs_params() -> PcsParams {
 
 /// Canonical grinding schedule of the precompile relation.
 ///
-/// It grinds only before the PCS challenges, with one difficulty for every FRI fold, which is the
-/// schedule the recursive verifier supports.
+/// It grinds only before the PCS challenges, with one difficulty for every FRI fold.
 pub fn precompile_grinding() -> GrindingSchedule {
     let pcs = PcsGrinding::new(
         12, // deep_pow_bits

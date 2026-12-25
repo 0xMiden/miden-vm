@@ -7,10 +7,11 @@ use alloc::vec::Vec;
 
 use miden_core::{
     WORD_SIZE,
-    field::ExtensionField,
+    field::{ExtensionField, PrimeCharacteristicRing},
     program::{KernelDescriptor, NUM_CLAIM_ELEMENTS},
 };
 use miden_stark::{
+    TraceShape,
     air::{LiftedAir, ReductionError},
     lookup::Challenges,
 };
@@ -46,7 +47,6 @@ pub fn observe<C: CanObserve<Felt>>(
     challenger: &mut C,
     air_inputs: &[Vec<Felt>],
     aux_inputs: &[Felt],
-    _log_trace_heights: &[u8],
 ) {
     let core_inputs = &air_inputs[0];
     assert_eq!(core_inputs.len(), NUM_PUBLIC_VALUES, "unexpected public-value count");
@@ -75,14 +75,14 @@ pub fn observe<C: CanObserve<Felt>>(
 /// Cross-AIR LogUp closure: each AIR commits `sigma_prime_i = sigma_i / n_i`, so the
 /// trace-length-weighted sum `sum_i(n_i * sigma_prime_i)` plus the per-trace boundary
 /// corrections must vanish. Boundary corrections are added once and are not trace-length
-/// scaled. `aux_values` and `log_trace_heights` are parallel in instance order. `aux_inputs`
+/// scaled. `aux_values` and `shape` use the same instance order. `aux_inputs`
 /// carries the program hash and deferred root followed by kernel digests.
 pub fn eval_external<EF: ExtensionField<Felt>>(
     challenges: &[EF],
     air_inputs: &[Vec<Felt>],
     aux_inputs: &[Felt],
     aux_values: &[&[EF]],
-    log_trace_heights: &[u8],
+    shape: &TraceShape,
 ) -> Result<Vec<EF>, ReductionError> {
     if aux_values.len() != AIRS.len() {
         return Err(format!(
@@ -92,11 +92,11 @@ pub fn eval_external<EF: ExtensionField<Felt>>(
         )
         .into());
     }
-    if log_trace_heights.len() != AIRS.len() {
+    if shape.num_airs() != AIRS.len() {
         return Err(format!(
             "expected log heights for {} AIRs, got {}",
             AIRS.len(),
-            log_trace_heights.len()
+            shape.num_airs()
         )
         .into());
     }
@@ -135,9 +135,7 @@ pub fn eval_external<EF: ExtensionField<Felt>>(
 
     let mut weighted_aux_sum = EF::ZERO;
     let mut boundary_correction = EF::ZERO;
-    for ((air, values), &log_height) in
-        AIRS.iter().copied().zip(aux_values.iter()).zip(log_trace_heights)
-    {
+    for (index, (air, values)) in AIRS.iter().copied().zip(aux_values).enumerate() {
         boundary_correction += air.boundary_correction(&challenges, aux_inputs)?;
         let expected = <MidenAir as LiftedAir<Felt, EF>>::num_aux_values(&air);
         if values.len() != expected {
@@ -149,13 +147,8 @@ pub fn eval_external<EF: ExtensionField<Felt>>(
             .into());
         }
 
-        let trace_length = 1_u64.checked_shl(u32::from(log_height)).ok_or_else(|| {
-            ReductionError::from(format!(
-                "{} log trace height {log_height} does not fit in u64",
-                air.name()
-            ))
-        })?;
-        weighted_aux_sum += values.iter().copied().sum::<EF>() * Felt::new_unchecked(trace_length);
+        weighted_aux_sum +=
+            values.iter().copied().sum::<EF>() * Felt::from_usize(shape.height(index));
     }
 
     Ok(vec![weighted_aux_sum + boundary_correction])

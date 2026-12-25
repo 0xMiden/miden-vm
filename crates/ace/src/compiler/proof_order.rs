@@ -2,20 +2,6 @@
 
 use crate::MAX_ORDER_AIRS;
 
-/// Packed proof-order key stride: `key = PROOF_ORDER_KEY_STRIDE * log_height + instance_index`.
-///
-/// Sorting these keys ascending is exactly the stable sort by `(log_height, instance_index)` the
-/// proof order is defined as, provided every instance index is below the stride. Keys are compared
-/// as `u32`s, so the log height must also stay below `2^32 / PROOF_ORDER_KEY_STRIDE`; production
-/// verifiers bound it below 30 before any key is formed.
-pub(crate) const PROOF_ORDER_KEY_STRIDE: usize = 16;
-const _: () = assert!(MAX_ORDER_AIRS <= PROOF_ORDER_KEY_STRIDE, "keys must separate every AIR");
-// The generated pass unpacks the instance index with `u32and.(PROOF_ORDER_KEY_STRIDE - 1)`.
-const _: () = assert!(
-    PROOF_ORDER_KEY_STRIDE.is_power_of_two(),
-    "the key stride must be a power of two"
-);
-
 /// One compare-exchange of a sorting network, as the pair of key positions `(lo, hi)` it touches
 /// (`lo < hi`). After the exchange the smaller key sits at position `lo` and the larger at `hi`.
 pub(crate) type Comparator = (usize, usize);
@@ -152,17 +138,16 @@ mod tests {
         };
         for num_inputs in 1..=MAX_ORDER_AIRS {
             let network = sorting_network(num_inputs);
+            let stride = num_inputs.next_power_of_two() as u64;
             for _ in 0..200 {
                 // Heights come from a small range so ties are common.
                 let heights: Vec<u64> = (0..num_inputs).map(|_| 6 + next() % 6).collect();
                 let mut expected: Vec<usize> = (0..num_inputs).collect();
                 expected.sort_by_key(|&i| (heights[i], i));
-                let mut keys: Vec<u64> = (0..num_inputs)
-                    .map(|i| heights[i] * PROOF_ORDER_KEY_STRIDE as u64 + i as u64)
-                    .collect();
+                let mut keys: Vec<u64> =
+                    (0..num_inputs).map(|i| heights[i] * stride + i as u64).collect();
                 apply_sorting_network(&network, &mut keys);
-                let order: Vec<usize> =
-                    keys.iter().map(|key| (key % PROOF_ORDER_KEY_STRIDE as u64) as usize).collect();
+                let order: Vec<usize> = keys.iter().map(|key| (key % stride) as usize).collect();
                 assert_eq!(order, expected, "heights {heights:?}");
             }
         }

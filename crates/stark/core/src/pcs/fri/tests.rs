@@ -24,7 +24,7 @@ use crate::{
             Challenger, Felt, Lmcs as BaseLmcs, QuadFelt, TestDigest, TestTranscriptData,
             prover_channel, random_lde_matrix, test_challenger, test_lmcs, verifier_channel,
         },
-        params::{FRI_FOLD_ARITY_2, FRI_FOLD_ARITY_4, FRI_FOLD_ARITY_8},
+        params::{FRI_FOLD_ARITY_2, FRI_FOLD_ARITY_4, FRI_FOLD_ARITY_8, blinded_mode},
     },
     transcript::VerifierTranscript,
 };
@@ -152,6 +152,7 @@ fn run_roundtrip_case(case: &FriRoundtripCase, seed: u64) -> Result<(), FriError
     let lmcs = test_lmcs();
 
     let params = FriParams {
+        mode: ProofMode::Clear,
         fold: case.fold,
         log_final_degree: case.log_final_degree,
     };
@@ -211,6 +212,47 @@ fn test_fri_roundtrip_cases() {
     }
 }
 
+/// Exercise the final permitted monomial on both terminal domains. For log_rows 8
+/// and 9 the ordinary schedule performs exactly one four-way fold.
+#[test]
+fn extra_coefficients_roundtrip_non_power_of_two_final_lengths() {
+    let lmcs = test_lmcs();
+    let pcs = crate::pcs::PcsParams::new(3, 2, 7, 3)
+        .unwrap()
+        .with_mode(blinded_mode(9, 4))
+        .unwrap();
+    let folding = FoldingGrinding::uniform(0);
+    for (log_rows, expected) in [(8, 69), (9, 137)] {
+        let domain = canonical_domain::<Felt>(log_rows, pcs.log_blowup());
+        let len = domain.lde_height();
+        let count = pcs.coefficient_bound(log_rows).unwrap();
+        assert_eq!(count, expected * 4);
+        let mut coeffs = vec![QuadFelt::ZERO; len];
+        coeffs[count - 1] = QuadFelt::ONE;
+        let mut evals = Radix2DFTSmallBatch::<Felt>::default().dft_algebra(coeffs);
+        p3_util::reverse_slice_index_bits(&mut evals);
+        let indices = TreeIndices::new([0, 13, len - 1], domain.log_lde_height()).unwrap();
+        let initial = build_initial_evals(&evals, &indices);
+        let (digest, transcript) =
+            prove_queries(pcs.fri, &folding, &lmcs, &domain, evals, indices.clone());
+        let parsed = FriProof::<Felt, QuadFelt, _>::read_from_channel(
+            pcs.fri,
+            &folding,
+            &domain,
+            &mut verifier_channel(&transcript),
+        )
+        .unwrap();
+        assert_eq!(parsed.rounds.len(), 1);
+        assert_eq!(parsed.final_poly.len(), expected);
+        assert_ne!(parsed.final_poly[0], QuadFelt::ZERO);
+        assert_eq!(
+            digest,
+            verify_queries(pcs.fri, &folding, &lmcs, &transcript, &domain, &initial, indices, None)
+                .unwrap()
+        );
+    }
+}
+
 /// Test that verification fails with wrong initial evaluation.
 #[test]
 fn test_fri_verify_wrong_eval() {
@@ -221,7 +263,11 @@ fn test_fri_verify_wrong_eval() {
     let log_blowup: u8 = 2;
     let log_final_degree: u8 = 2;
 
-    let params = FriParams { fold: FRI_FOLD_ARITY_2, log_final_degree };
+    let params = FriParams {
+        mode: ProofMode::Clear,
+        fold: FRI_FOLD_ARITY_2,
+        log_final_degree,
+    };
     let folding = FoldingGrinding::uniform(1);
 
     let evals =
@@ -275,7 +321,11 @@ fn test_fri_verify_wrong_beta() {
     let log_blowup: u8 = 2;
     let log_final_degree: u8 = 2;
 
-    let params = FriParams { fold: FRI_FOLD_ARITY_2, log_final_degree };
+    let params = FriParams {
+        mode: ProofMode::Clear,
+        fold: FRI_FOLD_ARITY_2,
+        log_final_degree,
+    };
     let folding = FoldingGrinding::uniform(0);
 
     // Create two independent provers with different evaluations.
@@ -345,7 +395,11 @@ fn test_fri_zero_rounds_final_poly_only() {
     let log_blowup: u8 = 0;
     let log_final_degree: u8 = log_poly_degree; // final degree >= domain size => zero rounds
 
-    let params = FriParams { fold: FRI_FOLD_ARITY_2, log_final_degree };
+    let params = FriParams {
+        mode: ProofMode::Clear,
+        fold: FRI_FOLD_ARITY_2,
+        log_final_degree,
+    };
     let folding = FoldingGrinding::uniform(0);
 
     let evals =
@@ -396,7 +450,11 @@ fn test_final_polynomial_correctness() {
     let log_blowup: u8 = 2;
     let log_final_degree: u8 = 3;
 
-    let params = FriParams { fold: FRI_FOLD_ARITY_2, log_final_degree };
+    let params = FriParams {
+        mode: ProofMode::Clear,
+        fold: FRI_FOLD_ARITY_2,
+        log_final_degree,
+    };
     let folding = FoldingGrinding::uniform(0);
 
     let poly_degree = 1usize << log_poly_degree;

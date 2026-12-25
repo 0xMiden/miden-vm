@@ -1,0 +1,21 @@
+#! Verifies a query through all FRI layers, then checks it against a remainder containing
+#! N = {{coefficients}} extension coefficients.
+#!
+#! Input:  [poe, p, e0, e1, layer_ptr, rem_ptr, ...]
+#! Output: [scratch(12), ...]
+#!
+#! Here poe = g^p for the initial domain generator g, and (e0, e1) is the initial-layer value at p.
+#! Word-aligned layer records occupy [layer_ptr, rem_ptr) in eight-felt steps; equal pointers mean
+#! no layers. The remainder at rem_ptr contains extension coefficients in descending degree order.
+#!
+#! TMP1_PTR must hold [rem_ptr, TMP2_PTR, 0, 0]. TMP2_PTR is overwritten with the evaluation
+#! point. Neither scratch word may overlap the remainder.
+pub proc verify_query_{{variant}}(
+    query: types::FriQuery,
+    layer_ptr: types::Address,
+    rem_ptr: types::Address,
+) -> (word, word, word)
+    # A standalone query supplies its own scratch space. The loop reuses its two words.
+    dup.5 dup.5 padw padw swapdw
+    exec.verify_frame_{{variant}}
+end

@@ -7,7 +7,7 @@ use miden_core::{
     field::{PrimeCharacteristicRing, QuadFelt},
     program::{KernelDescriptor, MIN_STACK_DEPTH, ProgramInfo, StackInputs, StackOutputs},
 };
-use miden_stark::lookup::Challenges;
+use miden_stark::{TraceShape, lookup::Challenges};
 use p3_challenger::CanObserve;
 
 use super::{
@@ -48,6 +48,10 @@ fn and8_lookup_shape_and_degree_match_design() {
     assert_eq!(miden_stark::log_quotient_degree::<Felt, QuadFelt, _>(&air), 1);
 }
 
+fn trace_shape(log_heights: [u8; MIDEN_AIR_COUNT]) -> TraceShape {
+    TraceShape::from_log_heights::<Felt, QuadFelt, _>(&AIRS, log_heights.to_vec()).unwrap()
+}
+
 #[test]
 fn eval_external_weights_normalized_sums_by_trace_length() {
     let raw_challenges = [QuadFelt::from_u32(7), QuadFelt::from_u32(11)];
@@ -83,7 +87,7 @@ fn eval_external_weights_normalized_sums_by_trace_length() {
         &air_inputs,
         &aux_inputs,
         &aux_values,
-        &log_trace_heights,
+        &trace_shape(log_trace_heights),
     )
     .unwrap();
 
@@ -119,7 +123,7 @@ fn eval_external_rejects_partial_kernel_digest() {
         &air_inputs,
         &aux_inputs,
         &aux_values,
-        &[8, 8, 8, 16],
+        &trace_shape([8, 8, 8, 16]),
     )
     .unwrap_err();
 
@@ -151,7 +155,7 @@ fn eval_external_rejects_too_many_kernel_digests() {
         &air_inputs,
         &aux_inputs,
         &aux_values,
-        &[8, 8, 8, 16],
+        &trace_shape([8, 8, 8, 16]),
     )
     .unwrap_err();
 
@@ -238,7 +242,7 @@ fn observe_matches_execution_claim_commitment() {
     aux_inputs.extend(Word::words_as_elements(kernel.proc_hashes()));
 
     let mut sink = FeltSink::default();
-    statement::observe(&mut sink, &air_inputs, &aux_inputs, &[10, 10, 10, 16]);
+    statement::observe(&mut sink, &air_inputs, &aux_inputs);
 
     let mut expected: Vec<Felt> = claim.commitment().as_elements().to_vec();
     expected.extend(deferred_root.as_elements());
@@ -262,5 +266,5 @@ fn observe_rejects_short_aux_inputs() {
     let mut challenger = FeltSink::default();
     let air_inputs = [vec![Felt::ZERO; NUM_PUBLIC_VALUES], vec![], vec![], vec![]];
 
-    statement::observe(&mut challenger, &air_inputs, &[], &[8, 8, 8, 16]);
+    statement::observe(&mut challenger, &air_inputs, &[]);
 }

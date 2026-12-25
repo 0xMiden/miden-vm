@@ -71,7 +71,7 @@ pub(crate) const FOLDING_COEFFICIENT: u64 = fixed::ceil_log2(2 * ((1 << LOG_FOLD
 /// Lookup grinding applied before the lookup challenges are sampled.
 ///
 /// The deployed preset does not grind before the auxiliary challenges, which include the lookup
-/// challenges, and the recursive verifier accepts only zero difficulty there.
+/// challenges.
 pub const LOOKUP_POW_BITS: u32 = 0;
 
 /// The Eidos challenge-support bound less the lookup round's coefficient, in fixed point.
@@ -147,9 +147,10 @@ fn apply_fixed_boundary_correction(report: SecurityReport, log_max_height: u32) 
 /// term includes the additional fractions added by the fixed `UintVal` and `EcGroup`
 /// boundary messages.
 ///
-/// The recursive verifier admits only 7..=150 queries, 0..=31 query/DEEP/folding grinding bits,
-/// fixed zero lookup grinding, and a maximum log trace height in `16..=29`. This native function
-/// also accepts configurations outside that domain; such inputs are not part of the recursive
+/// `params` can carry grinding before every challenge and an explicit fold schedule, as the
+/// recursive verifier accepts. The verifier admits 7..=150 queries, difficulties of at most 31
+/// bits, explicit schedules that cover every fold, and a maximum log trace height in `16..=29`.
+/// This native function also accepts values outside that domain, which are not part of the MASM
 /// estimator's contract.
 pub fn security_report(params: &ProtocolParams, log_max_height: u32) -> SecurityReport {
     let instance = deployed_instance(log_max_height);

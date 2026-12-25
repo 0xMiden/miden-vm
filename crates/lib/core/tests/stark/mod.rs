@@ -5,21 +5,31 @@ use miden_assembly::{Assembler, testing::source_file};
 use miden_core::{
     Felt, WORD_SIZE, Word,
     program::{ExecutionClaim, KernelDescriptor, NUM_CLAIM_ELEMENTS},
-    proof::{ExecutionProof, HashFunction},
+    proof::{ExecutionProof, HashFunction, PrecompileStatus},
 };
 use miden_mast_package::Package;
-use miden_processor::{DefaultHost, Processor, Program, WitnessOutput};
+use miden_processor::{
+    DefaultHost, ExecutionError, Processor, ProcessorError, Program, WitnessOutput,
+    operation::OperationError,
+};
+use miden_stark::{
+    grinding::GrindingSchedule, pcs::PcsParams, recursive::advice::packed_proof_parameters,
+};
 use miden_utils_testing::{
     Prover, Test,
-    recursive_verifier::{VerifierData, generate_advice_inputs},
+    recursive_verifier::{VerifierData, direct_verifier_data, generate_advice_inputs},
     stack_inputs_from_ints,
 };
+use miden_vm_stark::recursive::RecursiveVerifierInputs;
 use rstest::rstest;
+
+use crate::support::security::{logup_grinding, nonuniform_grinding};
 
 mod ace_circuit;
 mod ace_read_check;
 mod batch_query_gen;
 mod deep_queries;
+mod grinding;
 mod isolation;
 mod proof_order_maps;
 mod pvm_aux_trace;
@@ -40,6 +50,22 @@ mod vm_scatter_bench;
 mod vm_sigma_scatter;
 
 use verifier_stack::{CALLER_WORD, VERIFIER_RETURN, VerifierStack};
+
+// The VM proof stream starts with two proof-parameter felts, the layout tag, the deferred
+// root and the execution-dependent heights. And8Lookup has a fixed setup height.
+const PROOF_LAYOUT_OFFSET: usize = 2;
+const DEFERRED_ROOT_OFFSET: usize = PROOF_LAYOUT_OFFSET + 1;
+const FIRST_LOG_HEIGHT: usize = DEFERRED_ROOT_OFFSET + WORD_SIZE;
+const ADVICE_SUPPLIED_HEIGHTS: usize = MIDEN_AIR_COUNT - 1;
+
+/// Advice consumed by the shared parameter loader and the VM layout check.
+fn vm_security_header(params: PcsParams, layout: u64) -> Vec<u64> {
+    let header =
+        packed_proof_parameters(&params, &config::grinding()).expect("valid VM parameters");
+    let mut advice = header.map(|felt| felt.as_canonical_u64()).to_vec();
+    advice.push(layout);
+    advice
+}
 
 pub(crate) fn pvm_layout_const(name: &str) -> u32 {
     let source = include_str!("../../asm/sys/pvm/layout.masm");
@@ -87,6 +113,81 @@ fn stark_verifier_e2f4_small() {
 }
 
 #[test]
+fn stark_verifier_e2f4_blinded() {
+    use miden_crypto::hash::eidos::BLOCK_LEN;
+    use rand::{SeedableRng, rngs::StdRng};
+
+    let WitnessOutput { claim, witness, .. } =
+        recursive_witness(EXAMPLE_FIB_SMALL, fib_stack_inputs(), None);
+    let proof = Prover::new().prove_zk(witness, &mut StdRng::seed_from_u64(5)).unwrap();
+    let honest = generate_advice_inputs(vm_verify_proof_root(), &proof, &claim).unwrap();
+    assert_eq!(honest.proof_stream[PROOF_LAYOUT_OFFSET], 2);
+
+    let native = miden_verifier::Verifier::new().verify(&claim, &proof).unwrap();
+    let parameters = native.vm_security_parameters();
+    let expected_bits = parameters.conjectured_security_level();
+    let proven_bits = parameters.proven_security_level();
+    assert_eq!(proven_bits, 58);
+    let consumer = format!(
+        "
+        use miden::core::sys
+        use miden::core::sys::vm
+        use miden::core::stark::security
+        const VERIFIER_RETURN = event(\"{VERIFIER_RETURN}\")
+
+        begin
+            exec.vm::verify_proof
+            trace.VERIFIER_RETURN
+            # Give each estimator a copy of the three descriptor words above D.
+            dupw.2 dupw.2 dupw.2
+            exec.security::compute_proven_security_level
+            mem_store.0
+            exec.security::compute_conjectured_security_level
+            exec.sys::truncate_stack
+        end
+        "
+    );
+    let (test, verifier_stack) = traced_verifier_test(&honest, &consumer);
+    let (output, _) = test.execute_for_output().expect("valid blinded proof must verify and grade");
+    let mut expected = security::descriptor(parameters).to_vec();
+    expected.extend([0; WORD_SIZE]);
+    verifier_stack.assert_outputs_and_caller(&expected);
+    assert_eq!(crate::helpers::read_memory_felt(&output, 0), Felt::from_u32(proven_bits));
+    assert_eq!(output.stack[0], Felt::from_u32(expected_bits));
+    assert_eq!(output.stack.get_num_elements(5)[1..], [Felt::ZERO; WORD_SIZE]);
+    assert_eq!(output.stack.get_num_elements(9)[5..], CALLER_WORD.map(Felt::new_unchecked));
+
+    // The three salted groups have distinct opening widths. A quotient opening carries
+    // one extra block for the padded mask immediately before the four-felt salt.
+    for (blocks, mask_len, message) in [
+        ("MAIN_ROW_DOUBLE_WORDS", 0, "main query leaf hash mismatch"),
+        ("AUX_ROW_DOUBLE_WORDS", 0, "aux query leaf hash mismatch"),
+        ("QUOTIENT_ROW_DOUBLE_WORDS", BLOCK_LEN, "quotient query leaf hash mismatch"),
+    ] {
+        let source_len = vm_layout_const(blocks) as usize * BLOCK_LEN;
+        let salt_start = source_len + mask_len;
+        let corrupt = |offset: usize| {
+            let mut forged = honest.clone();
+            let (_, row) = forged
+                .advice_map
+                .iter_mut()
+                .find(|(_, row)| row.len() == salt_start + WORD_SIZE)
+                .expect("an authenticated query opening of this width");
+            row[offset] += Felt::ONE;
+            verifier_test(forged)
+        };
+        let test = corrupt(salt_start);
+        expect_assert_error_code_from_msg!(test, message);
+        if mask_len != 0 {
+            let test = corrupt(source_len);
+            expect_assert_error_code_from_msg!(test, message);
+            let test = corrupt(source_len + 2);
+            expect_assert_error_code_from_msg!(test, "nonzero DEEP mask padding");
+        }
+    }
+}
+
+#[test]
 fn stark_verifier_e2f4_large() {
     deep_queries::check_vm_queries(EXAMPLE_FIB_LARGE);
 }
@@ -96,57 +197,31 @@ fn stark_verifier_e2f4_large() {
 #[case::odd(KERNEL_ODD_NUM_PROC)]
 #[case::single(KERNEL_SINGLE_PROC)]
 fn stark_verifier_e2f4_with_kernel(#[case] kernel: &str) {
-    let data = generate_recursive_verifier_data(
-        EXAMPLE_FIB_KERNEL_SMALL,
-        fib_stack_inputs(),
-        Some(kernel),
-    );
-    run_recursive_verifier(&data);
+    check_vm_execution(EXAMPLE_FIB_KERNEL_SMALL, fib_stack_inputs(), Some(kernel));
 }
 
 #[test]
 fn stark_verifier_e2f4_with_max_kernel() {
     let kernel = max_kernel_source();
-    let data = generate_recursive_verifier_data(
-        EXAMPLE_FIB_KERNEL_SMALL,
-        fib_stack_inputs(),
-        Some(&kernel),
-    );
-    run_recursive_verifier(&data);
+    check_vm_execution(EXAMPLE_FIB_KERNEL_SMALL, fib_stack_inputs(), Some(&kernel));
 }
 
 #[test]
 fn stark_verifier_e2f4_with_deferred_root() {
-    let data =
-        generate_recursive_verifier_data(EXAMPLE_LOG_DEFERRED, log_deferred_stack_inputs(), None);
-    run_recursive_verifier(&data);
+    check_vm_execution(EXAMPLE_LOG_DEFERRED, log_deferred_stack_inputs(), None);
 }
 
 #[test]
 fn stark_verifier_e2f4_with_kernel_flipped_order() {
-    let inputs = fib_stack_inputs();
-    let data = generate_recursive_verifier_data(
-        EXAMPLE_FIB_KERNEL_LARGE,
-        inputs,
-        Some(KERNEL_SINGLE_PROC),
-    );
-    let order = run_recursive_verifier(&data);
-    let expected = expected_order_from_shape(&data);
-
-    assert_eq!(order, expected);
+    let order =
+        check_vm_execution(EXAMPLE_FIB_KERNEL_LARGE, fib_stack_inputs(), Some(KERNEL_SINGLE_PROC));
     assert_ne!(order, (0..MIDEN_AIR_COUNT).collect::<Vec<_>>());
 }
 
 #[test]
 fn stark_verifier_e2f4_derives_the_shape_proof_order_for_small_proofs() {
-    let equal_height = generate_recursive_verifier_data(EXAMPLE_EQUAL_HEIGHTS, vec![], None);
-    let core_heavy = generate_recursive_verifier_data(EXAMPLE_FIB_LARGE, fib_stack_inputs(), None);
-
-    let equal_height_order = run_recursive_verifier(&equal_height);
-    let core_heavy_order = run_recursive_verifier(&core_heavy);
-
-    assert_eq!(equal_height_order, expected_order_from_shape(&equal_height));
-    assert_eq!(core_heavy_order, expected_order_from_shape(&core_heavy));
+    check_vm_execution(EXAMPLE_EQUAL_HEIGHTS, vec![], None);
+    check_vm_execution(EXAMPLE_FIB_LARGE, fib_stack_inputs(), None);
 }
 
 #[test]
@@ -182,12 +257,6 @@ fn stark_verifier_e2f4_rejects_corrupted_ace_circuit_stream() {
 /// exactly the case a verifier that took the heights on trust would scatter wrongly for.
 #[test]
 fn each_air_log_height_is_transcript_bound() {
-    /// Proof-stream index of the first advice-supplied log height: 4 security parameters and the
-    /// 4-felt deferred root precede it.
-    const FIRST_LOG_HEIGHT: usize = 8;
-    /// The And8Lookup height is verifier-fixed setup, so only the others come from the proof.
-    const ADVICE_SUPPLIED_HEIGHTS: usize = MIDEN_AIR_COUNT - 1;
-
     let base = generate_recursive_verifier_data(EXAMPLE_FIB_LARGE, fib_stack_inputs(), None);
     let honest_order = expected_order_from_shape(&base);
     let mut reordering_forgeries = 0usize;
@@ -300,7 +369,8 @@ fn verifier_rejects_a_non_identity_order_when_scatter_destinations_are_swapped()
             push.CLAIM_COMMITMENT_PTR mem_storew_le
             push.CLAIM_PTR exec.claim::materialize_claim
 
-            exec.utils::load_security_params
+            exec.utils::load_proof_parameters
+            exec.vm::load_proof_layout
             exec.materialize_kernel_witness
             exec.public_inputs::stage_boundary_inputs
             exec.vm::load_air_context
@@ -370,11 +440,40 @@ pub fn generate_recursive_verifier_data(
     generate_advice_inputs(vm_verify_proof_root(), &proof, &claim).unwrap()
 }
 
+/// Proves the kernel-free Fibonacci program with the supplied grinding schedule.
+/// Providing randomness selects the blinded layout.
+fn generate_grinding_verifier_data(
+    grinding: GrindingSchedule,
+    rng: Option<&mut dyn rand::CryptoRng>,
+) -> VerifierData {
+    let WitnessOutput { claim, witness, .. } =
+        recursive_witness(EXAMPLE_FIB_SMALL, fib_stack_inputs(), None);
+    let (vm_witness, precompile_witness) = witness.into_parts();
+    assert!(precompile_witness.is_none());
+    let trace = vm_witness.build_trace(&miden_vm_stark::memory::default_budget()).unwrap();
+    let vm = miden_vm_stark::prover::prove_with_grinding(trace, grinding, rng).unwrap();
+    let proof = ExecutionProof::new(vm, PrecompileStatus::Empty);
+    let inputs = RecursiveVerifierInputs::for_request_with_grinding(
+        vm_verify_proof_root(),
+        &proof,
+        &claim,
+        grinding,
+    )
+    .unwrap();
+    direct_verifier_data(vm_verify_proof_root(), inputs, &claim)
+}
+
 fn generate_recursive_proof(
     source: &str,
     stack_inputs: Vec<u64>,
     kernel: Option<&str>,
 ) -> (ExecutionProof, ExecutionClaim) {
+    let WitnessOutput { claim, witness, .. } = recursive_witness(source, stack_inputs, kernel);
+    let proof = Prover::new().with_hash_fn(HashFunction::Eidos).prove(witness).unwrap();
+    (proof, claim)
+}
+
+fn recursive_witness(source: &str, stack_inputs: Vec<u64>, kernel: Option<&str>) -> WitnessOutput {
     let (program, kernel_lib) = {
         match kernel {
             Some(kernel) => {
@@ -405,14 +504,11 @@ fn generate_recursive_proof(
         host.load_library(kernel_lib.mast_forest()).unwrap();
     }
 
-    let WitnessOutput { claim, witness, .. } = Processor::new(&program)
+    Processor::new(&program)
         .with_stack_inputs(stack_inputs)
         .record_witness()
         .run_sync(&mut host)
-        .unwrap();
-    let proof = Prover::new().with_hash_fn(HashFunction::Eidos).prove(witness).unwrap();
-
-    (proof, claim)
+        .unwrap()
 }
 
 /// Returns the MAST root used to identify `sys::vm::verify_proof` in proof-request keys.
@@ -621,90 +717,279 @@ fn vm_verify_proof_program() -> String {
     )
 }
 
-fn run_recursive_verifier(data: &VerifierData) -> Vec<usize> {
-    use miden_air::vm::security;
+fn check_vm_execution(source: &str, stack_inputs: Vec<u64>, kernel: Option<&str>) -> Vec<usize> {
+    let (proof, claim) = generate_recursive_proof(source, stack_inputs, kernel);
+    let data = generate_advice_inputs(vm_verify_proof_root(), &proof, &claim).unwrap();
+    run_recursive_verifier(&data, &proof, &claim)
+}
 
-    let source = vm_verify_proof_program();
+fn traced_verifier_test(data: &VerifierData, source: &str) -> (Test, VerifierStack) {
     let mut initial_stack = data.initial_stack().to_vec();
     initial_stack.extend(CALLER_WORD);
     let verifier_stack = VerifierStack::default();
     let test = build_test!(
-        source.as_str(),
+        source,
         &initial_stack,
         data.advice_stack(),
         data.store.clone(),
         data.advice_map.clone()
     )
     .with_trace_handler(VERIFIER_RETURN, verifier_stack.clone());
+    (test, verifier_stack)
+}
+
+fn run_recursive_verifier(
+    data: &VerifierData,
+    proof: &ExecutionProof,
+    claim: &ExecutionClaim,
+) -> Vec<usize> {
+    let parameters = miden_vm_stark::verifier::verify(claim, proof.vm())
+        .expect("native VM verifier rejected a valid proof");
+    check_vm_descriptor(data, &parameters)
+}
+
+fn check_vm_descriptor(
+    data: &VerifierData,
+    parameters: &miden_vm_stark::security::ProofSecurityParameters,
+) -> Vec<usize> {
+    let (test, verifier_stack) = traced_verifier_test(data, &vm_verify_proof_program());
     let order = ace_read_check::execute_and_check(&test, &data.proof_stream, &data.claim_advice);
+    assert_eq!(order, expected_order_from_shape(data));
 
-    // Pin the full common descriptor and deferred root so any value or ordering drift is caught
-    // across every end-to-end configuration.
-    let params = config::pcs_params();
-    let grinding = config::grinding();
-    let height_start = 4 + WORD_SIZE;
-    let log_max_height = data.proof_stream[height_start..height_start + MIDEN_AIR_COUNT - 1]
-        .iter()
-        .copied()
-        .chain([u64::from(AND8_LOOKUP_LOG_HEIGHT)])
-        .max()
-        .expect("the MVM relation has AIR instances");
-    let kernel_commitment = claim_kernel_commitment(data);
-    let num_kernel_procedures = data
-        .advice_map
-        .iter()
-        .find(|(key, _)| *key == kernel_commitment)
-        .map(|(_, values)| values.len() / WORD_SIZE)
-        .expect("the authenticated kernel witness must be present");
-
-    let mut expected = vec![
-        u64::from(security::LOOKUP_POW_BITS),
-        u64::from(security::AIR_SHAPE.num_composed_constraints),
-        u64::from(security::AIR_SHAPE.max_constraint_degree),
-        u64::from(security::AIR_SHAPE.num_deep_terms.unwrap()),
-        u64::from(security::LOOKUP_SHAPE.max_message_width),
-        u64::from(security::FIXED_LOOKUP_ERROR_TERMS) + num_kernel_procedures as u64,
-        u64::from(security::LOOKUP_SHAPE.fractions_per_row),
-        log_max_height,
-        params.num_queries() as u64,
-        grinding.pcs().query() as u64,
-        grinding.pcs().deep() as u64,
-        grinding.pcs().folding().uniform_bits().expect("uniform FRI grinding") as u64,
-    ];
-    expected.extend_from_slice(&data.proof_stream[4..4 + WORD_SIZE]);
-    verifier_stack.assert_outputs_and_caller(&expected);
+    assert_vm_outputs(data, &verifier_stack, parameters);
     order
 }
 
+fn assert_vm_outputs(
+    data: &VerifierData,
+    verifier_stack: &VerifierStack,
+    parameters: &miden_vm_stark::security::ProofSecurityParameters,
+) {
+    let descriptor = security::descriptor(parameters);
+    security::assert_estimates_match_native(&descriptor, parameters);
+    let mut expected = descriptor.to_vec();
+    expected.extend_from_slice(&data.proof_stream[DEFERRED_ROOT_OFFSET..FIRST_LOG_HEIGHT]);
+    verifier_stack.assert_outputs_and_caller(&expected);
+}
+
 /// Derives the expected proof order from the log heights carried in the proof stream.
-///
-/// Proof-stream layout: 4 security parameters, the 4-felt deferred root, then the three
-/// execution-dependent log heights (the And8Lookup height is verifier-fixed).
 fn expected_order_from_shape(data: &VerifierData) -> Vec<usize> {
     vm_scatter_bench::proof_order(&[
-        data.proof_stream[8],
-        data.proof_stream[9],
-        data.proof_stream[10],
+        data.proof_stream[FIRST_LOG_HEIGHT],
+        data.proof_stream[FIRST_LOG_HEIGHT + 1],
+        data.proof_stream[FIRST_LOG_HEIGHT + 2],
         u64::from(AND8_LOOKUP_LOG_HEIGHT),
     ])
 }
 
-/// Each of the four security parameters (num_queries, query_pow_bits, deep_pow_bits,
-/// folding_pow_bits) is absorbed into the Fiat-Shamir transcript, so forging any one of them in
-/// the proof stream diverges the transcript and fails verification. They are the first four
-/// advice values `vm::verify_proof` reads, i.e. `proof_stream[0..4]`.
 #[test]
-fn each_security_parameter_is_transcript_bound() {
+fn vm_verify_proof_rejects_unsupported_layouts() {
     let base = generate_recursive_verifier_data(EXAMPLE_FIB_SMALL, fib_stack_inputs(), None);
-    for param in 0usize..4 {
+    for layout in [1, 3, 1u64 << 32] {
         let mut data = base.clone();
-        // Forge the parameter downward. In particular, the proof's original PoW nonces satisfy
-        // the weaker targets, so rejection cannot be explained solely by demanding more work;
-        // the changed transcript/verification schedule must invalidate the proof.
-        data.proof_stream[param] -= 1;
+        data.proof_stream[PROOF_LAYOUT_OFFSET] = layout;
         let test = verifier_test(data);
-        expect_assert_error_message!(test);
+        expect_assert_error_code_from_msg!(test, "unsupported VM proof layout");
     }
+}
+
+#[test]
+fn blinded_layout_requires_empty_deferred_root() {
+    let mut data = generate_recursive_verifier_data(EXAMPLE_FIB_SMALL, fib_stack_inputs(), None);
+    data.proof_stream[PROOF_LAYOUT_OFFSET] = 2;
+    data.proof_stream[DEFERRED_ROOT_OFFSET] = 1;
+    let test = verifier_test(data);
+    expect_assert_error_code_from_msg!(test, "blinded proofs require an empty deferred root");
+}
+
+/// Compare the descriptor and both estimates with the native parameters for this proof.
+fn check_grinding_proof(
+    data: &VerifierData,
+    params: PcsParams,
+    grinding: &GrindingSchedule,
+) -> miden_vm_stark::security::ProofSecurityParameters {
+    let parameters = miden_vm_stark::security::proof_security_parameters(
+        &params,
+        grinding,
+        vm_log_max_height(data) as u32,
+        0,
+        miden_air::vm::security::COMMITMENT_ALIGNMENT,
+        HashFunction::Eidos,
+    );
+    if params.mode().is_blinded() {
+        // Blinding changes the commitment order, so the ordinary ACE row offsets do not apply.
+        let (test, stack) = traced_verifier_test(data, &vm_verify_proof_program());
+        test.execute_for_output()
+            .expect("blinded proof with explicit grinding must verify");
+        assert_vm_outputs(data, &stack, &parameters);
+    } else {
+        check_vm_descriptor(data, &parameters);
+    }
+    parameters
+}
+
+/// Every field of the two proof-parameter felts, `proof_stream[0..2]`, is absorbed into the
+/// Fiat-Shamir transcript, so forging any one of them diverges the transcript and fails
+/// verification.
+#[test]
+fn each_proof_parameter_is_transcript_bound() {
+    let base = generate_recursive_verifier_data(EXAMPLE_FIB_SMALL, fib_stack_inputs(), None);
+    let [stark_params, fri_grinding] = [base.proof_stream[0], base.proof_stream[1]];
+    // The preset's uniform difficulty as an explicit schedule for every fold of this proof. The
+    // same nonces satisfy both schedules, so only the transcript binding can reject it.
+    let folds = vm_num_folds(&base);
+    let uniform = fri_grinding & 31;
+    let explicit_slots = (0..folds).fold(0, |slots, _| (slots << 5) | uniform);
+    let explicit = [stark_params | ((folds + 1) << 56), (fri_grinding & !31) | explicit_slots];
+    assert_proof_parameter_changes_are_rejected(
+        &base,
+        &[
+            // Lowering the query count or a difficulty keeps the proof's nonces valid, so
+            // rejection must come from the changed transcript.
+            ("query count", [stark_params - (1 << 8), fri_grinding]),
+            ("DEEP difficulty", [stark_params - (1 << 48), fri_grinding]),
+            ("query difficulty", [stark_params, fri_grinding - (1 << 55)]),
+            ("fold difficulty", [stark_params, fri_grinding - 1]),
+            ("explicit schedule", explicit),
+        ],
+    );
+
+    // Every difficulty of the nonuniform schedule is zero or at least eight bits, so lowering a
+    // nonzero one keeps its nonce valid. Entries past the proof's folds have no witness, so only
+    // the transcript can reject a change to one, or a shorter schedule that still covers the folds.
+    let base = generate_grinding_verifier_data(nonuniform_grinding(), None);
+    let [stark_params, fri_grinding] = [base.proof_stream[0], base.proof_stream[1]];
+    let folds = vm_num_folds(&base);
+    assert!(
+        (3..10).contains(&folds),
+        "the fixture must have a later fold and unused entries"
+    );
+    assert_proof_parameter_changes_are_rejected(
+        &base,
+        &[
+            ("auxiliary difficulty", [stark_params - (1 << 24), fri_grinding]),
+            ("composition difficulty", [stark_params - (1 << 32), fri_grinding]),
+            ("OOD difficulty", [stark_params - (1 << 40), fri_grinding]),
+            ("later fold difficulty", [stark_params, fri_grinding - (1 << 10)]),
+            ("first unused schedule entry", [stark_params, fri_grinding + (1 << (5 * folds))]),
+            ("last schedule entry", [stark_params, fri_grinding + (1 << 50)]),
+            ("shorter schedule", [stark_params - (1 << 56), fri_grinding]),
+        ],
+    );
+}
+
+fn assert_proof_parameter_changes_are_rejected(base: &VerifierData, changes: &[(&str, [u64; 2])]) {
+    for (name, felts) in changes {
+        let mut data = base.clone();
+        data.proof_stream[..2].copy_from_slice(felts);
+        let error = verifier_test(data)
+            .execute()
+            .expect_err(&format!("a proof verified with a changed {name}"));
+        assert!(
+            matches!(
+                error.kind(),
+                ProcessorError::Operation(OperationError::FailedAssertion { .. })
+            ),
+            "a changed {name} must fail an assertion: {error:?}"
+        );
+    }
+}
+
+/// The number of full folds of an MVM proof, from the log heights in its proof stream.
+fn vm_num_folds(data: &VerifierData) -> u64 {
+    grinding::num_folds(config::pcs_params(), vm_log_max_height(data) as usize) as u64
+}
+
+fn vm_log_max_height(data: &VerifierData) -> u64 {
+    data.proof_stream[FIRST_LOG_HEIGHT..FIRST_LOG_HEIGHT + ADVICE_SUPPLIED_HEIGHTS]
+        .iter()
+        .copied()
+        .chain([u64::from(AND8_LOOKUP_LOG_HEIGHT)])
+        .max()
+        .expect("the MVM relation has AIR instances")
+}
+
+/// Both layouts must bind the full schedule, including entries beyond the last fold.
+#[rstest]
+#[case::ordinary(config::pcs_params())]
+#[case::blinded(config::zk_pcs_params())]
+fn vm_verifies_grinding_before_every_challenge(#[case] params: PcsParams) {
+    use rand::{SeedableRng, rngs::StdRng};
+
+    let mut rng = StdRng::seed_from_u64(7);
+    let grinding = nonuniform_grinding();
+    let data =
+        generate_grinding_verifier_data(grinding, params.mode().is_blinded().then_some(&mut rng));
+    check_grinding_proof(&data, params, &grinding);
+}
+
+/// LogUp grinding lifts the Fibonacci proof, whose lookup round binds at height 16, from 99 to 100
+/// conjectured bits. The runner requires both MASM estimates to match the native one.
+#[test]
+fn vm_reaches_100_conjectured_bits_with_logup_grinding() {
+    for (logup_bits, expected_level) in [(0, 99), (1, 100)] {
+        let grinding = logup_grinding(logup_bits);
+        let data = generate_grinding_verifier_data(grinding, None);
+        assert_eq!(vm_log_max_height(&data), 16);
+        let native = check_grinding_proof(&data, config::pcs_params(), &grinding);
+        assert_eq!(
+            native.conjectured_security_level(),
+            expected_level,
+            "LogUp grinding bits: {logup_bits}"
+        );
+    }
+}
+
+/// `vm::verify_proof` checks each grinding witness immediately before its challenge: before the
+/// auxiliary, composition, OOD, and DEEP challenges, before each fold at that fold's difficulty,
+/// and before the query positions. Where the difficulty is zero, which the preset uses at the
+/// first three sites, the witness must be zero.
+#[test]
+fn vm_checks_each_grinding_witness_before_its_challenge() {
+    let preset = generate_recursive_verifier_data(EXAMPLE_FIB_SMALL, fib_stack_inputs(), None);
+    let sites: Vec<_> = vm_grinding_sites(&preset, &config::grinding())
+        .into_iter()
+        .filter(|site| !site.fold)
+        .collect();
+    assert_eq!(
+        sites.iter().filter(|site| site.difficulty == 0).count(),
+        3,
+        "the preset grinds only in the PCS"
+    );
+    grinding::assert_grinding_witnesses_are_checked(&preset.proof_stream, &sites, |stream| {
+        verify_vm_stream(&preset, stream)
+    });
+
+    let schedule = nonuniform_grinding();
+    let data = generate_grinding_verifier_data(schedule, None);
+    let sites = vm_grinding_sites(&data, &schedule);
+    assert!(sites.iter().any(|site| site.fold && site.difficulty == 0));
+    grinding::assert_grinding_witnesses_are_checked(&data.proof_stream, &sites, |stream| {
+        verify_vm_stream(&data, stream)
+    });
+}
+
+/// Grinding witnesses follow the proof header and the three execution-dependent heights.
+/// Each AIR contributes one auxiliary extension element.
+fn vm_grinding_sites(
+    data: &VerifierData,
+    schedule: &GrindingSchedule,
+) -> Vec<grinding::GrindingSite> {
+    const MAIN_OFFSET: usize = FIRST_LOG_HEIGHT + ADVICE_SUPPLIED_HEIGHTS;
+    grinding::grinding_sites(
+        data.proof_stream.len(),
+        MAIN_OFFSET,
+        2 * MIDEN_AIR_COUNT,
+        vm_log_max_height(data) as usize,
+        config::pcs_params(),
+        schedule,
+    )
+}
+
+fn verify_vm_stream(data: &VerifierData, proof_stream: Vec<u64>) -> Result<(), ExecutionError> {
+    let mut data = data.clone();
+    data.proof_stream = proof_stream;
+    verifier_test(data).execute_for_output().map(|_| ())
 }
 
 /// The fetched kernel digests must hash to the claim's K before the outer-LogUp fold uses them.

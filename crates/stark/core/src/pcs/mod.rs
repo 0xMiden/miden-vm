@@ -44,6 +44,6 @@ pub use fri::{
     proof::{FriProof, FriRoundProof},
     verifier::FriError,
 };
-pub use params::{PcsParams, PcsParamsError};
+pub use params::{PcsParams, PcsParamsError, ProofMode};
 pub use proof::PcsProof;
 pub use verifier::PcsError;

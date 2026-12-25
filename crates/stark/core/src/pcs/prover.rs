@@ -2,6 +2,8 @@
 //!
 //! Opens committed matrices at out-of-domain evaluation points.
 
+use alloc::vec::Vec;
+
 use p3_field::{ExtensionField, TwoAdicField};
 use p3_matrix::Matrix;
 use tracing::{instrument, trace_span};
@@ -15,6 +17,10 @@ use crate::{
 };
 
 /// Open committed matrices at N evaluation points, writing to a prover channel.
+///
+/// Pass `None` for ordinary openings. Blinded openings use `Some(tails)` for the
+/// private matrices in commitment order, excluding the query-only DEEP mask.
+/// `Some(&[])` selects dense interpolation when the coefficients are unavailable.
 ///
 /// # Preconditions
 /// - `eval_points` must lie outside both the trace-domain subgroup `H` and the LDE evaluation coset
@@ -41,6 +47,7 @@ pub fn open_with_channel<F, EF, L, M, Ch, const N: usize>(
     domain: &LiftedDomain<F>,
     eval_points: [EF; N],
     trace_trees: &[&L::Tree<M>],
+    tails: Option<&[Vec<F>]>,
     channel: &mut Ch,
 ) where
     F: TwoAdicField,
@@ -60,10 +67,12 @@ pub fn open_with_channel<F, EF, L, M, Ch, const N: usize>(
     // ─────────────────────────────────────────────────────────────────────────
     let deep_poly = trace_span!(target: "miden::vm::prove", "DEEP quotient").in_scope(|| {
         DeepPoly::from_trees::<L, M, N, Ch>(
+            params,
             grinding.deep(),
             domain,
             trace_trees,
             eval_points,
+            tails,
             channel,
         )
     });

@@ -9,10 +9,12 @@ use p3_matrix::dense::RowMajorMatrixView;
 use p3_util::{log2_strict_usize, reverse_bits_len};
 
 /// Two logical row blocks: rows `i_start` and `i_start + step` (mod height), packed like
-/// `Matrix::vertically_packed_row_pair`.
+/// `Matrix::vertically_packed_row_pair` for `stride = 1`. Each lane advances both indices
+/// by `stride` so each successor stays `step` rows ahead of its own current row.
 pub(super) fn collect_vertically_packed_row_pair_bitrev_into<F: Copy, P: PackedValue<Value = F>>(
     matrix: &RowMajorMatrixView<'_, F>,
     i_start: usize,
+    stride: usize,
     step: usize,
     out: &mut Vec<P>,
 ) {
@@ -24,14 +26,15 @@ pub(super) fn collect_vertically_packed_row_pair_bitrev_into<F: Copy, P: PackedV
 
     const MAX_WIDTH: usize = 16;
     const {
-        debug_assert!(P::WIDTH <= MAX_WIDTH);
+        assert!(P::WIDTH <= MAX_WIDTH);
     }
 
     let mut cur_off = [0usize; MAX_WIDTH];
     let mut nxt_off = [0usize; MAX_WIDTH];
     for lane in 0..P::WIDTH {
-        cur_off[lane] = reverse_bits_len((i_start + lane) % height, log_h) * width;
-        nxt_off[lane] = reverse_bits_len((i_start + step + lane) % height, log_h) * width;
+        cur_off[lane] = reverse_bits_len((i_start + stride * lane) & (height - 1), log_h) * width;
+        nxt_off[lane] =
+            reverse_bits_len((i_start + step + stride * lane) & (height - 1), log_h) * width;
     }
 
     out.clear();

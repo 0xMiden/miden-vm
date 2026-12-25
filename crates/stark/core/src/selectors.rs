@@ -1,9 +1,9 @@
 //! Selector container for constraint folding.
 //!
 //! The [`Selectors`] struct is a plain container holding selector values.
-//! Computation is done via [`LiftedDomain`](crate::domain::LiftedDomain) methods:
-//! - [`LiftedDomain::selectors`](crate::domain::LiftedDomain::selectors) for coset evaluation
-//!   (prover)
+//! The domain determines where the selectors are evaluated.
+//! - [`EvaluationDomain::selectors`](crate::domain::EvaluationDomain::selectors) for coset
+//!   evaluation (prover)
 //! - [`LiftedDomain::selectors_at`](crate::domain::LiftedDomain::selectors_at) for lifted OOD point
 //!   evaluation (verifier)
 

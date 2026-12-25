@@ -10,7 +10,7 @@ use alloc::{boxed::Box, sync::Arc};
 #[cfg(test)]
 use miden_air::vm::{MidenMultiAir, config};
 #[cfg(test)]
-use miden_core::{Felt, field::QuadFelt};
+use miden_core::Felt;
 // RE-EXPORTS
 // ================================================================================================
 pub use miden_core::{
@@ -27,8 +27,6 @@ use miden_core::{
     deferred::{MAX_PRECOMPILE_ROOTS, PrecompileRegistry, TRUE_DIGEST},
     proof::{CURRENT_PVM_VERIFIER_ROOT, CURRENT_VM_VERIFIER_ROOT, MAX_STARK_PROOF_BYTES},
 };
-#[cfg(test)]
-use miden_stark::air::Statement;
 pub use miden_stark::security::{ProofSecurityParameters, ProvenSecurityReport, SecurityReport};
 #[cfg(test)]
 use miden_vm_stark::setup::config::eidos_config;
@@ -730,14 +728,7 @@ mod tests {
     fn eidos_preprocessed_commitment_matches_fixed_table() {
         let config =
             eidos_config(config::pcs_params(), config::grinding(), config::RELATION_DIGEST);
-        let statement = Statement::<Felt, QuadFelt, MidenMultiAir>::new(
-            MidenMultiAir::new(),
-            vec![(0, vec![Felt::ZERO; miden_air::vm::NUM_PUBLIC_VALUES])],
-            Vec::new(),
-        )
-        .unwrap();
-
-        let commitment = miden_stark::Preprocessed::build(&statement, &config)
+        let commitment = miden_stark::Preprocessed::build(&MidenMultiAir::new(), &config)
             .map(|preprocessed| preprocessed.commitment());
 
         assert_eq!(commitment, Some(config::EIDOS_PREPROCESSED_COMMITMENT.into()));

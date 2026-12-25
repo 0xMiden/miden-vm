@@ -1,33 +1,28 @@
 use {
-    DEEP_POW_BITS_PTR,
-    FOLDING_POW_BITS_PTR,
+    FOLD_SCHEDULE_PTR,
     HOOK_COMPUTE_DEEP_COMPOSITION_POLYNOMIAL_QUERIES_PTR,
     HOOK_EXECUTE_CONSTRAINT_EVALUATION_CHECK_PTR,
     HOOK_OBSERVE_AUX_TRACE_PTR,
     HOOK_PROCESS_PUBLIC_INPUTS_PTR,
     HOOK_PROCESS_ROW_OOD_EVALUATIONS_PTR,
-    NUM_QUERIES_PTR,
-    NUM_QUERIES_MAX,
-    QUERY_POW_BITS_PTR,
+    NUM_QUERIES_MIN,
+    OOD_POW_BITS_PTR,
+    PROOF_FRI_GRINDING_PTR,
+    PROOF_STARK_PARAMS_PTR,
     ROOT_UNITY,
 } from miden::core::stark::constants
+use miden::core::stark::proof_parameters
 use miden::core::stark::types
 
-# Accepted transcript-bound security-parameter envelope for the recursive verifier. These bounds
-# also define the domain over which its returned descriptor may be passed to the common estimator.
-const NUM_QUERIES_MIN = 7
-const POW_BITS_MAX = 31
-
-#! Loads the proof's security parameters from advice into the generic verifier context.
+#! Loads the proof's two packed proof-parameter felts from advice into the generic verifier
+#! context. The generic verifier validates and decodes them with `validate_inputs`.
 #!
-#! Advice order: [num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits].
+#! Advice order: [stark_params, fri_grinding].
 #! Inputs:  [...]
 #! Outputs: [...]
-pub proc load_security_params()
-    adv_push mem_store.NUM_QUERIES_PTR
-    adv_push mem_store.QUERY_POW_BITS_PTR
-    adv_push mem_store.DEEP_POW_BITS_PTR
-    adv_push mem_store.FOLDING_POW_BITS_PTR
+pub proc load_proof_parameters()
+    adv_push mem_store.PROOF_STARK_PARAMS_PTR
+    adv_push mem_store.PROOF_FRI_GRINDING_PTR
 end
 
 #! Compute the LDE domain generator from the log2 of its size.
@@ -66,28 +61,28 @@ pub proc compute_lde_shift(log_domain_size: u8) -> felt
     # => [domain_shift, ..]
 end
 
-#! Validates generic security parameters for the recursive verifier.
+#! Validates the proof parameters for the recursive verifier and stores their decoded values.
 #!
-#! The instance-specific wrapper validates shape and stores these parameters before calling the
-#! generic verifier.
+#! `proof_parameters::decode` checks the encoding of the two proof-parameter felts that the
+#! instance-specific wrapper loaded with `load_proof_parameters`. Verification also requires at
+#! least `NUM_QUERIES_MIN` queries.
+#!
+#! Stores the eight felts that `decode` returns as two words at `FOLD_SCHEDULE_PTR` and
+#! `OOD_POW_BITS_PTR`. They give the query count, the fold schedule and its tag, and the
+#! difficulty before each other challenge.
 #!
 #! Input: [...]
 #! Output: [...]
 pub proc validate_inputs()
-    # The query upper bound is a soft restriction imposed by the current verifier memory layout.
-    mem_load.NUM_QUERIES_PTR
-    dup u32lte.NUM_QUERIES_MAX assert.err="num_queries must be at most 150"
-    u32gte.NUM_QUERIES_MIN assert.err="num_queries must be at least 7"
+    mem_load.PROOF_FRI_GRINDING_PTR mem_load.PROOF_STARK_PARAMS_PTR
+    exec.proof_parameters::decode
+    # => [fold_slots, query_pow, deep_pow, tag, ood_pow, composition_pow, auxiliary_pow,
+    #     num_queries, ...]
+    dup.7 u32gte.NUM_QUERIES_MIN assert.err="query count below verifier minimum"
 
-    # PoW bit counts must fit in the verifier's u32 bit masking.
-    mem_load.QUERY_POW_BITS_PTR
-    u32lte.POW_BITS_MAX assert.err="query_pow_bits must be less than 32"
-
-    mem_load.DEEP_POW_BITS_PTR
-    u32lte.POW_BITS_MAX assert.err="deep_pow_bits must be less than 32"
-
-    mem_load.FOLDING_POW_BITS_PTR
-    u32lte.POW_BITS_MAX assert.err="folding_pow_bits must be less than 32"
+    # Both output words are stored as they are; see the constants for their layout.
+    mem_storew_le.FOLD_SCHEDULE_PTR dropw
+    mem_storew_le.OOD_POW_BITS_PTR dropw
 end
 
 #! Executes the constraints evaluation check.
