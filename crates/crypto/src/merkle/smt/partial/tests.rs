@@ -10,14 +10,16 @@ use proptest::prelude::*;
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 
-use super::{PartialSmt, SMT_DEPTH, serialization::property_tests::arbitrary_valid_word};
+use super::{
+    PartialSmt, SMT_DEPTH, UniqueNodes, serialization::property_tests::arbitrary_valid_word,
+};
 use crate::{
     EMPTY_WORD, Felt, ONE, Word, ZERO,
     merkle::{
         EmptySubtreeRoots, MerkleError, NodeIndex, SparseMerklePath,
         smt::{LeafIndex, Smt, SmtLeaf},
     },
-    utils::{Deserializable, Serializable},
+    utils::{Deserializable, DeserializationError, Serializable},
 };
 // Note: Word's Arbitrary implementation is in word/mod.rs, gated by cfg(any(test, feature =
 // "testing"))
@@ -799,6 +801,41 @@ fn partial_smt_deserialize_leaves_count_larger() {
 
 // UNIQUE NODES TESTS
 // ================================================================================================
+
+#[test]
+fn unique_nodes_roundtrips_at_frontier_depth_limits() {
+    // Opening position 0 leaves siblings at depths 1 and 63 on the frontier.
+    let key = Word::from([1, 2, 3, 0u32]);
+    let near = Word::from([1, 2, 3, 2u32]);
+    let far = Word::from([ZERO, ZERO, ZERO, Felt::new_unchecked(1 << 63)]);
+    let value = Word::from([ONE; 4]);
+    let full = Smt::with_entries([(key, value), (near, value), (far, value)]).unwrap();
+    let partial = PartialSmt::from_proofs([full.open(&key)]).unwrap();
+    let unique = partial.to_unique_nodes();
+
+    assert!(unique.nodes.contains_key(&NodeIndex::make(1, 1)));
+    assert!(unique.nodes.contains_key(&NodeIndex::make(SMT_DEPTH - 1, 1)));
+    assert_eq!(PartialSmt::read_from_bytes(&unique.to_bytes()).unwrap(), partial);
+    assert_eq!(PartialSmt::from_unique_nodes(unique), Ok(partial));
+}
+
+#[test]
+fn unique_nodes_rejects_root_and_leaf_frontier_depths() {
+    for index in [NodeIndex::root(), NodeIndex::make(SMT_DEPTH, 0)] {
+        let mut unique = UniqueNodes::empty();
+        unique.nodes.insert(index, Word::from([ONE; 4]));
+        let bytes = unique.to_bytes();
+
+        assert_matches!(
+            PartialSmt::from_unique_nodes(unique),
+            Err(DeserializationError::InvalidValue(_))
+        );
+        assert_matches!(
+            PartialSmt::read_from_bytes(&bytes),
+            Err(DeserializationError::InvalidValue(_))
+        );
+    }
+}
 
 #[test]
 fn unique_nodes_roundtrips() {
