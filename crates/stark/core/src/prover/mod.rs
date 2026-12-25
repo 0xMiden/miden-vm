@@ -88,10 +88,18 @@ use crate::{
     domain::{Coset, DomainError},
     pcs::prover::open_with_channel,
     preprocessed::{Preprocessed, PreprocessedValidationError, validate_preprocessed},
-    proof::{ProofLayout, StarkOutput, StarkProofData},
+    proof::{Commitment, ProofLayout, StarkDigest, StarkOutput, StarkProofData},
     shape::{AirDomain, ProofShape},
     transcript::{Channel, ProverChannel, ProverTranscript},
 };
+
+type ProveResult<F, EF, MA, SC> = Result<
+    (
+        StarkOutput<F, Commitment<F, EF, SC>, StarkDigest<F, EF, SC>>,
+        Statement<F, EF, MA>,
+    ),
+    ProverError,
+>;
 
 /// Consume the witness and return an ordinary proof, its digest and the public statement.
 ///
@@ -148,7 +156,7 @@ pub fn prove<F, EF, MA, SC>(
     witness: ProverStatement<F, EF, MA>,
     preprocessed: Option<&Preprocessed<F, SC::Lmcs>>,
     challenger: SC::Challenger,
-) -> Result<(StarkOutput<F, EF, SC>, Statement<F, EF, MA>), ProverError>
+) -> ProveResult<F, EF, MA, SC>
 where
     F: TwoAdicField,
     EF: ExtensionField<F>,
@@ -177,7 +185,7 @@ pub fn prove_zk<F, EF, MA, SC>(
     preprocessed: Option<&Preprocessed<F, SC::Lmcs>>,
     challenger: SC::Challenger,
     rng: &mut dyn CryptoRng,
-) -> Result<(StarkOutput<F, EF, SC>, Statement<F, EF, MA>), ProverError>
+) -> ProveResult<F, EF, MA, SC>
 where
     F: TwoAdicField + PrimeField64,
     StandardUniform: Distribution<F>,
@@ -200,7 +208,7 @@ fn prove_inner<F, EF, MA, SC>(
     preprocessed: Option<&Preprocessed<F, SC::Lmcs>>,
     mut challenger: SC::Challenger,
     mut blinding: Option<Blinding<'_, F>>,
-) -> Result<(StarkOutput<F, EF, SC>, Statement<F, EF, MA>), ProverError>
+) -> ProveResult<F, EF, MA, SC>
 where
     F: TwoAdicField,
     EF: ExtensionField<F>,

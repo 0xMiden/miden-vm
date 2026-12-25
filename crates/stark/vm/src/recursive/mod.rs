@@ -60,7 +60,8 @@ use crate::setup::config::{eidos_config, pcs_params_for_layout};
 type Challenge = QuadFelt;
 type RecursiveConfig = miden_stark::config::EidosConfig;
 type RecursiveLmcs = <RecursiveConfig as StarkConfig<Felt, Challenge>>::Lmcs;
-type RecursiveProofData = StarkProofData<Felt, Challenge, RecursiveConfig>;
+type RecursiveProofData =
+    StarkProofData<Felt, <RecursiveLmcs as miden_stark::lmcs::Lmcs>::Commitment>;
 
 /// The And8 lookup trace is the verifier-fixed full byte-pair table.
 const AND8_LOOKUP_LOG_HEIGHT: u8 = 16;

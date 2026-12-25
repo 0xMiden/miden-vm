@@ -99,7 +99,7 @@ where
 {
     let proof_encoding_config = wincode::config::Configuration::default()
         .with_preallocation_size_limit::<MAX_STARK_PROOF_BYTES>();
-    let proof = deserialize_schema_exact::<SerdeCompat<StarkProofData<Felt, QuadFelt, SC>>, _>(
+    let proof = deserialize_schema_exact::<SerdeCompat<StarkProofData<Felt, _>>, _>(
         proof_bytes,
         proof_encoding_config,
     )?;

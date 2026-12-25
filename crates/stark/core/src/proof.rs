@@ -36,7 +36,7 @@ use crate::{
 };
 
 /// Commitment type alias for convenience.
-type Commitment<F, EF, SC> = <<SC as StarkConfig<F, EF>>::Lmcs as Lmcs>::Commitment;
+pub(crate) type Commitment<F, EF, SC> = <<SC as StarkConfig<F, EF>>::Lmcs as Lmcs>::Commitment;
 
 /// First byte of a native STARK proof and the layout tag used in recursive advice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,40 +77,16 @@ impl From<ProofLayout> for u8 {
 ///
 /// Verification checks the supplied heights against the AIRs and binds them into the
 /// Fiat-Shamir transcript.
-// Bounds target `Commitment` directly; `SC` itself isn't `Serialize`/`Debug`.
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(bound(serialize = "TranscriptData<F, Commitment<F, EF, SC>>: Serialize"))]
-#[serde(bound(deserialize = "TranscriptData<F, Commitment<F, EF, SC>>: Deserialize<'de>"))]
-pub struct StarkProofData<F: TwoAdicField, EF: ExtensionField<F>, SC: StarkConfig<F, EF>> {
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StarkProofData<F, C> {
     pub(crate) layout: ProofLayout,
     /// Per-AIR log₂ trace heights, in instance order. Matches
     /// [`crate::air::Statement::airs`] position-for-position.
     pub(crate) log_trace_heights: Vec<u8>,
-    pub(crate) transcript: TranscriptData<F, Commitment<F, EF, SC>>,
+    pub(crate) transcript: TranscriptData<F, C>,
 }
 
-impl<F, EF, SC> core::fmt::Debug for StarkProofData<F, EF, SC>
-where
-    F: TwoAdicField + core::fmt::Debug,
-    EF: ExtensionField<F>,
-    SC: StarkConfig<F, EF>,
-    Commitment<F, EF, SC>: core::fmt::Debug,
-{
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("StarkProofData")
-            .field("layout", &self.layout)
-            .field("log_trace_heights", &self.log_trace_heights)
-            .field("transcript", &self.transcript)
-            .finish()
-    }
-}
-
-impl<F, EF, SC> StarkProofData<F, EF, SC>
-where
-    F: TwoAdicField,
-    EF: ExtensionField<F>,
-    SC: StarkConfig<F, EF>,
-{
+impl<F, C> StarkProofData<F, C> {
     /// The proof's layout tag. Verification authenticates this choice.
     pub fn layout(&self) -> ProofLayout {
         self.layout
@@ -159,27 +135,12 @@ pub type StarkDigest<F, EF, SC> =
 
 /// Output of [`prove`](crate::prove): the proof
 /// data and its transcript digest.
-pub struct StarkOutput<F: TwoAdicField, EF: ExtensionField<F>, SC: StarkConfig<F, EF>> {
+#[derive(Debug)]
+pub struct StarkOutput<F, C, D> {
     /// Transcript digest committing to the entire prover–verifier interaction.
-    pub digest: StarkDigest<F, EF, SC>,
+    pub digest: D,
     /// Proof data consumed by the verifier.
-    pub proof: StarkProofData<F, EF, SC>,
-}
-
-impl<F, EF, SC> core::fmt::Debug for StarkOutput<F, EF, SC>
-where
-    F: TwoAdicField + core::fmt::Debug,
-    EF: ExtensionField<F>,
-    SC: StarkConfig<F, EF>,
-    StarkDigest<F, EF, SC>: core::fmt::Debug,
-    Commitment<F, EF, SC>: core::fmt::Debug,
-{
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("StarkOutput")
-            .field("digest", &self.digest)
-            .field("proof", &self.proof)
-            .finish()
-    }
+    pub proof: StarkProofData<F, C>,
 }
 
 pub(crate) struct StarkHeader<F, EF, C> {
@@ -200,7 +161,7 @@ pub(crate) struct StarkHeader<F, EF, C> {
 #[allow(clippy::type_complexity)]
 pub(crate) fn read_header<'p, F, EF, MA, SC>(
     instance: &VerifierInstance<'_, F, EF, MA, SC>,
-    data: &'p StarkProofData<F, EF, SC>,
+    data: &'p StarkProofData<F, Commitment<F, EF, SC>>,
     mut challenger: SC::Challenger,
 ) -> Result<
     (
@@ -440,7 +401,7 @@ where
     #[allow(clippy::type_complexity)]
     pub fn from_data<MA, SC>(
         instance: &VerifierInstance<'_, L::F, EF, MA, SC>,
-        data: &StarkProofData<L::F, EF, SC>,
+        data: &StarkProofData<L::F, L::Commitment>,
         challenger: SC::Challenger,
     ) -> Result<(Self, StarkDigest<L::F, EF, SC>), VerifierError>
     where

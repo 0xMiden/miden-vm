@@ -21,11 +21,11 @@ use crate::{
     },
     check_constraints,
     pcs::params::PcsParams,
-    proof::{StarkOutput, StarkProof},
+    proof::{StarkDigest, StarkOutput, StarkProof},
     testing::{
         configs::goldilocks_poseidon2::{
-            Felt, Lmcs, PackedFelt, PackedQuadFelt, QuadFelt, TestConfig, test_challenger,
-            test_config,
+            Commitment, Felt, Lmcs, PackedFelt, PackedQuadFelt, QuadFelt, TestConfig,
+            test_challenger, test_config,
         },
         params::blinded_mode,
     },
@@ -305,7 +305,7 @@ fn row_counter_statement(
     prover_statement(airs, traces)
 }
 
-type TestOutput = StarkOutput<Felt, QuadFelt, TestConfig>;
+type TestOutput = StarkOutput<Felt, Commitment, StarkDigest<Felt, QuadFelt, TestConfig>>;
 type TestPreprocessed = Preprocessed<Felt, Lmcs>;
 
 fn prove_with_preprocessed<MA>(

@@ -205,12 +205,11 @@ fn build_verifier_advice(
         eidos_config(params, grinding, ace_constants::PVM_RELATION_DIGEST.map(Felt::new_unchecked));
     let proof_encoding_config = wincode::config::Configuration::default()
         .with_preallocation_size_limit::<MAX_STARK_PROOF_BYTES>();
-    let proof_data: StarkProofData<Felt, Challenge, EidosConfig> =
-        deserialize_schema_exact::<SerdeCompat<StarkProofData<Felt, Challenge, EidosConfig>>, _>(
-            proof.bytes(),
-            proof_encoding_config,
-        )
-        .map_err(|err| PvmRecursiveVerifierInputsError::ProofDeserialization(err.to_string()))?;
+    let proof_data = deserialize_schema_exact::<SerdeCompat<StarkProofData<Felt, _>>, _>(
+        proof.bytes(),
+        proof_encoding_config,
+    )
+    .map_err(|err| PvmRecursiveVerifierInputsError::ProofDeserialization(err.to_string()))?;
 
     if proof_data.is_blinded() {
         return Err(PvmRecursiveVerifierInputsError::InvalidProofShape(

@@ -66,7 +66,7 @@ use crate::{
     order::ShapeError,
     pcs::verifier::{PcsError, verify_aligned},
     preprocessed::PreprocessedValidationError,
-    proof::{StarkDigest, StarkProofData},
+    proof::{Commitment, StarkDigest, StarkProofData},
     transcript::TranscriptError,
     util::packing::row_to_packed_ext,
 };
@@ -130,7 +130,7 @@ where
     /// config.
     pub fn verify(
         &self,
-        proof: &StarkProofData<F, EF, SC>,
+        proof: &StarkProofData<F, Commitment<F, EF, SC>>,
         challenger: SC::Challenger,
     ) -> Result<StarkDigest<F, EF, SC>, VerifierError> {
         self.verify_with_log_capacity(proof, challenger).map(|(digest, _)| digest)
@@ -141,7 +141,7 @@ where
     /// original trace height when blinding requires repetition.
     pub fn verify_with_log_capacity(
         &self,
-        proof: &StarkProofData<F, EF, SC>,
+        proof: &StarkProofData<F, Commitment<F, EF, SC>>,
         challenger: SC::Challenger,
     ) -> Result<(StarkDigest<F, EF, SC>, u8), VerifierError> {
         verify(self, proof, challenger)
@@ -235,7 +235,7 @@ pub enum VerifierError {
 /// - [Liftability](LiftedAir#liftability) of each AIR, including its auxiliary claims
 fn verify<F, EF, MA, SC>(
     instance: &VerifierInstance<'_, F, EF, MA, SC>,
-    proof: &StarkProofData<F, EF, SC>,
+    proof: &StarkProofData<F, Commitment<F, EF, SC>>,
     challenger: SC::Challenger,
 ) -> Result<(StarkDigest<F, EF, SC>, u8), VerifierError>
 where

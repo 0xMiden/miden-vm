@@ -205,9 +205,10 @@ where
         Some(rng) => miden_stark::prove_zk(config, witness, setup, challenger, rng),
         None => miden_stark::prove(config, witness, setup, challenger),
     }?;
-    let bytes = <SerdeCompat<StarkProofData<Felt, QuadFelt, SC>> as wincode::config::Serialize<
-        _,
-    >>::serialize(&output.proof, wincode::config::Configuration::default())?;
+    let bytes = <SerdeCompat<StarkProofData<Felt, _>> as wincode::config::Serialize<_>>::serialize(
+        &output.proof,
+        wincode::config::Configuration::default(),
+    )?;
     Ok(bytes)
 }
 

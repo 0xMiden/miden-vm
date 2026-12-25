@@ -35,13 +35,12 @@ fn native_queries<MA: MultiAir<Felt, QuadFelt>>(
     statement: &Statement<Felt, QuadFelt, MA>,
     preprocessed: [u64; 4],
 ) -> Vec<[Felt; 4]> {
-    let data =
-        deserialize_schema_exact::<SerdeCompat<StarkProofData<Felt, QuadFelt, EidosConfig>>, _>(
-            bytes,
-            wincode::config::Configuration::default()
-                .with_preallocation_size_limit::<MAX_STARK_PROOF_BYTES>(),
-        )
-        .unwrap();
+    let data = deserialize_schema_exact::<SerdeCompat<StarkProofData<Felt, _>>, _>(
+        bytes,
+        wincode::config::Configuration::default()
+            .with_preallocation_size_limit::<MAX_STARK_PROOF_BYTES>(),
+    )
+    .unwrap();
     let verifier = VerifierInstance::new(config, statement, Some(preprocessed.into())).unwrap();
     let challenger = protocol_challenger(config);
     verifier
