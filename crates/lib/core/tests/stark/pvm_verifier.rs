@@ -563,16 +563,11 @@ fn prove_keccak_claim_with_parameters(
     params: PcsParams,
     grinding: GrindingSchedule,
 ) -> PrecompileProof {
-    testing::import_with_parameters(
-        vec![keccak_claim_witness(input)],
-        &default_verification_precompile_limits(),
-        params,
-        grinding,
-    )
-    .expect("the fixture must fit the verification limits")
-    .build_trace()
-    .prove()
-    .expect("fixture must produce a PVM STARK proof")
+    miden_utils_testing::Prover::new()
+        .with_precompile_params(miden_stark::ProtocolParams::from_pcs(&params, &grinding))
+        .unwrap()
+        .prove_precompiles(vec![keccak_claim_witness(input)])
+        .expect("fixture must produce a PVM STARK proof")
 }
 
 /// The portable witness for the claim that `input` hashes to its Keccak-256 digest.

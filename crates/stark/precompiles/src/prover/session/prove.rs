@@ -2,10 +2,7 @@
 
 use alloc::{vec, vec::Vec};
 
-use miden_air::precompiles::{
-    ChipletAir, ChipletMultiAir,
-    policy::{precompile_grinding, precompile_pcs_params},
-};
+use miden_air::precompiles::{ChipletAir, ChipletMultiAir};
 #[cfg(test)]
 use miden_core::utils::RowMajorMatrix;
 use miden_core::{
@@ -55,18 +52,19 @@ impl SessionTraces {
         check_constraints(&statement, test_challenger());
     }
 
-    /// Proves the whole chiplet stack with the requested hash function.
+    #[cfg(test)]
+    pub(crate) fn prove_stark(self, hash_fn: HashFunction) -> Result<StarkProof, ProveError> {
+        use miden_air::precompiles::policy::{precompile_grinding, precompile_pcs_params};
+        self.prove_stark_with_parameters(hash_fn, precompile_pcs_params(), precompile_grinding())
+    }
+
+    /// Proves all chiplets with the supplied PCS parameters and grinding schedule.
     #[tracing::instrument(
         target = "miden::vm::prove",
         level = "trace",
         name = "prove_stark",
         skip_all
     )]
-    pub(crate) fn prove_stark(self, hash_fn: HashFunction) -> Result<StarkProof, ProveError> {
-        self.prove_stark_with_parameters(hash_fn, precompile_pcs_params(), precompile_grinding())
-    }
-
-    /// Proves all chiplets with the supplied PCS parameters and grinding schedule.
     pub(crate) fn prove_stark_with_parameters(
         self,
         hash_fn: HashFunction,

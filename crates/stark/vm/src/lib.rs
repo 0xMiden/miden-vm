@@ -14,6 +14,7 @@ pub mod security;
 pub mod setup;
 pub mod verifier;
 
+pub use miden_air::vm::config::{default_params, zk_params};
 pub use miden_air_definitions::vm::VmTrace;
 pub use miden_core::{
     Word,

@@ -22,10 +22,7 @@ use miden_utils_testing::{
     recursive_verifier::{VerifierData, direct_verifier_data, generate_advice_inputs},
     stack_inputs_from_ints,
 };
-use miden_vm_stark::{
-    memory::{DEFAULT_MAX_PROVER_MEMORY_BYTES, ProvingBudget, memory_model},
-    recursive::RecursiveVerifierInputs,
-};
+use miden_vm_stark::recursive::RecursiveVerifierInputs;
 use rstest::rstest;
 
 use crate::support::security::{at_log_blowup, logup_grinding, nonuniform_grinding};
@@ -457,22 +454,15 @@ fn prove_fibonacci(
 
     let WitnessOutput { claim, witness, .. } =
         recursive_witness(EXAMPLE_FIB_SMALL, fib_stack_inputs(), None);
-    let (vm_witness, precompile_witness) = witness.into_parts();
-    assert!(precompile_witness.is_none());
-    let budget = ProvingBudget::new(
-        memory_model(&params).expect("the VM memory model fits"),
-        DEFAULT_MAX_PROVER_MEMORY_BYTES,
-    );
-    let trace = vm_witness.build_trace(&budget).unwrap();
-    let mut rng = StdRng::seed_from_u64(7);
-    let vm = miden_vm_stark::prover::prove_with_parameters(
-        trace,
-        params,
-        grinding,
-        params.mode().is_blinded().then_some(&mut rng),
-    )
+    let protocol = miden_stark::ProtocolParams::from_pcs(&params, &grinding);
+    let prover = Prover::new().with_vm_params(protocol).unwrap();
+    let proof = if protocol.mode.is_blinded() {
+        prover.prove_zk(witness, &mut StdRng::seed_from_u64(7))
+    } else {
+        prover.prove(witness)
+    }
     .unwrap();
-    (ExecutionProof::new(vm, PrecompileStatus::Empty), claim)
+    (proof, claim)
 }
 
 fn generate_grinding_verifier_data(params: PcsParams, grinding: GrindingSchedule) -> VerifierData {

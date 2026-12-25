@@ -8,6 +8,7 @@ pub use deferred::session::{SessionInputError, WitnessLocation};
 use miden_core::deferred::{PrecompileLimits, PrecompileWitness};
 pub use miden_core::proof::{HashFunction, PrecompileProof, StarkProof};
 use miden_precompiles::default_verification_precompile_limits;
+use miden_stark::{ProtocolParams, pcs::PcsParams};
 
 pub(crate) mod ec;
 pub(crate) mod hash;
@@ -74,20 +75,63 @@ pub fn prove_precompiles_with_limits_and_budget(
     verification_limits: &PrecompileLimits,
     max_prover_memory_bytes: u64,
 ) -> Result<PrecompileProof, PrecompileProvingError> {
-    deferred::session::prove(witnesses, hash_fn, verification_limits, None, max_prover_memory_bytes)
+    prove_with_parameters(
+        witnesses,
+        hash_fn,
+        &crate::default_params(),
+        verification_limits,
+        max_prover_memory_bytes,
+    )
+}
+
+/// Check the ordinary precompile protocol and trusted preprocessing selection.
+pub fn validate_params(
+    protocol: &ProtocolParams,
+    hash: HashFunction,
+) -> Result<PcsParams, PrecompileProvingError> {
+    use miden_air::precompiles::{policy::LOG_BLOWUP, protocol::eidos_preprocessed_commitment};
+
+    let pcs = protocol.validate::<miden_core::Felt>()?;
+    if protocol.mode.is_blinded()
+        || eidos_preprocessed_commitment(protocol.log_blowup).is_none()
+        || (hash != HashFunction::Eidos && protocol.log_blowup != LOG_BLOWUP)
+    {
+        return Err(PrecompileProvingError::UnsupportedProtocol);
+    }
+    Ok(pcs)
+}
+
+/// Prove a batch under the specified protocol and per-witness and batch memory limits.
+pub fn prove_with_parameters(
+    witnesses: Vec<PrecompileWitness>,
+    hash_fn: HashFunction,
+    protocol: &ProtocolParams,
+    verification_limits: &PrecompileLimits,
+    max_prover_memory_bytes: u64,
+) -> Result<PrecompileProof, PrecompileProvingError> {
+    deferred::session::prove(
+        witnesses,
+        hash_fn,
+        protocol,
+        verification_limits,
+        None,
+        max_prover_memory_bytes,
+    )
 }
 
 /// Proves one witness after binding its prepared root to the execution-established root.
-pub fn prove_precompile_for_root_with_limits_and_budget(
+pub fn prove_for_root(
     witness: PrecompileWitness,
     expected_root: miden_core::Word,
     hash_fn: HashFunction,
+    protocol: &ProtocolParams,
     verification_limits: &PrecompileLimits,
     max_prover_memory_bytes: u64,
 ) -> Result<PrecompileProof, PrecompileProvingError> {
     deferred::session::prove(
         alloc::vec![witness],
         hash_fn,
+        protocol,
         verification_limits,
         Some(core::slice::from_ref(&expected_root)),
         max_prover_memory_bytes,
@@ -97,6 +141,10 @@ pub fn prove_precompile_for_root_with_limits_and_budget(
 /// Errors produced while importing and proving portable precompile claims.
 #[derive(Debug, thiserror::Error)]
 pub enum PrecompileProvingError {
+    #[error(transparent)]
+    Parameters(#[from] miden_stark::pcs::PcsParamsError),
+    #[error("unsupported precompile STARK protocol or trusted setup")]
+    UnsupportedProtocol,
     #[error(transparent)]
     Input(#[from] SessionInputError),
     /// The requested batch exceeds the shared proof-root capacity, before witness preparation.

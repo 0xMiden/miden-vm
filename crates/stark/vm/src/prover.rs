@@ -9,10 +9,9 @@ use miden_core::{
     proof::{HashFunction, VmProof},
 };
 use miden_stark::{
-    Preprocessed, ProverError, StarkConfig,
+    Preprocessed, ProtocolParams, ProverError, StarkConfig,
     air::{ProverStatement, Statement},
     config::{blake3_256_config, keccak_config},
-    grinding::GrindingSchedule,
     lmcs::Lmcs,
     pcs::PcsParams,
 };
@@ -29,12 +28,14 @@ pub enum ProvingError {
     Prover(#[from] ProverError),
     #[error("failed to serialize VM STARK proof: {0}")]
     Serialization(#[from] wincode::error::WriteError),
-    #[cfg(feature = "testing")]
+    #[error(transparent)]
+    Parameters(#[from] miden_stark::pcs::PcsParamsError),
+    #[error("unsupported VM STARK hash and blowup combination")]
+    UnsupportedSetup,
+    #[error("proof mode does not match the selected proving method")]
+    ModeMismatch,
     #[error("VM prover memory estimate overflow")]
     MemoryEstimateOverflow,
-    #[cfg(feature = "testing")]
-    #[error("estimated VM prover memory of {bytes} bytes exceeds the limit of {limit} bytes")]
-    MemoryBudgetExceeded { bytes: u64, limit: u64 },
 }
 
 /// Proves a completed VM trace with the selected commitment hash and the deployed PCS parameters
@@ -47,7 +48,7 @@ pub fn prove(
     hash_fn: HashFunction,
     hash_lde_blocks: bool,
 ) -> Result<VmProof, ProvingError> {
-    prove_vm(trace, hash_fn, hash_lde_blocks, config::pcs_params(), config::grinding(), None)
+    prove_with_parameters(trace, hash_fn, hash_lde_blocks, &config::default_params(), None)
 }
 
 /// Proves a completed VM trace using fresh private randomness for masks and leaf salts.
@@ -65,55 +66,38 @@ pub fn prove_zk(
     hash_fn: HashFunction,
     rng: &mut dyn CryptoRng,
 ) -> Result<VmProof, ProvingError> {
-    prove_vm(trace, hash_fn, false, config::zk_pcs_params(), config::grinding(), Some(rng))
+    prove_with_parameters(trace, hash_fn, false, &config::zk_params(), Some(rng))
 }
 
-/// Proves a completed VM trace with Eidos commitments and the supplied PCS parameters and
-/// grinding schedule. Supply a fresh, securely seeded RNG for blinded proofs and `None` for
-/// ordinary proofs.
-///
-/// # Errors
-///
-/// Returns an error if the estimated peak memory at `params` exceeds
-/// [the default VM budget](crate::memory::DEFAULT_MAX_PROVER_MEMORY_BYTES), the estimate
-/// overflows, or proving fails.
-#[cfg(feature = "testing")]
-pub fn prove_with_parameters(
-    trace: VmTrace,
-    params: PcsParams,
-    grinding: GrindingSchedule,
-    rng: Option<&mut dyn CryptoRng>,
-) -> Result<VmProof, ProvingError> {
-    check_proving_budget(&trace.trace_len_summary().padded_heights(), params)?;
-    prove_vm(trace, HashFunction::Eidos, false, params, grinding, rng)
-}
-
-#[cfg(feature = "testing")]
-fn check_proving_budget(
-    heights: &[usize; miden_air::vm::MIDEN_AIR_COUNT],
-    params: PcsParams,
-) -> Result<(), ProvingError> {
-    use crate::memory::{DEFAULT_MAX_PROVER_MEMORY_BYTES, prover_peak_bytes};
-
-    let bytes = prover_peak_bytes(heights, &params).ok_or(ProvingError::MemoryEstimateOverflow)?;
-    if bytes > DEFAULT_MAX_PROVER_MEMORY_BYTES {
-        return Err(ProvingError::MemoryBudgetExceeded {
-            bytes,
-            limit: DEFAULT_MAX_PROVER_MEMORY_BYTES,
-        });
+/// Check protocol geometry and the availability of trusted setup before building traces.
+pub fn validate_params(
+    protocol: &ProtocolParams,
+    hash: HashFunction,
+) -> Result<PcsParams, ProvingError> {
+    let pcs = protocol.validate::<Felt>()?;
+    if config::eidos_preprocessed_commitment(protocol.log_blowup).is_none()
+        || (hash != HashFunction::Eidos && protocol.log_blowup != config::LOG_BLOWUP)
+    {
+        return Err(ProvingError::UnsupportedSetup);
     }
-    Ok(())
+    Ok(pcs)
 }
 
+/// Prove a completed trace with explicit protocol choices. The caller admits the trace
+/// against its memory budget. Supply fresh private randomness exactly for blinded mode.
 #[instrument(target = "miden::vm::prove", level = "trace", skip_all)]
-fn prove_vm(
+pub fn prove_with_parameters(
     trace: VmTrace,
     hash_fn: HashFunction,
     hash_lde_blocks: bool,
-    params: PcsParams,
-    grinding: GrindingSchedule,
+    protocol: &ProtocolParams,
     rng: Option<&mut dyn CryptoRng>,
 ) -> Result<VmProof, ProvingError> {
+    let params = validate_params(protocol, hash_fn)?;
+    if protocol.mode.is_blinded() != rng.is_some() {
+        return Err(ProvingError::ModeMismatch);
+    }
+    let grinding = protocol.grinding;
     let trace_len_summary = trace.trace_len_summary();
     tracing::event!(
         target: "miden::vm::prove",
@@ -209,19 +193,6 @@ mod tests {
     use miden_stark::{DomainError, air::BaseAir};
 
     use super::*;
-
-    #[cfg(feature = "testing")]
-    #[test]
-    fn proving_budget_uses_the_selected_blowup() {
-        let params = |log_blowup| PcsParams::new(log_blowup, 2, 7, 27).unwrap();
-        // The same padded traces fit at blowup 8 but exceed 64 GiB at blowup 64.
-        let heights = [1 << 18, 1 << 17, 1 << 19, 1 << 16];
-        check_proving_budget(&heights, params(3)).unwrap();
-        let error = check_proving_budget(&heights, params(6)).unwrap_err();
-        assert!(matches!(error, ProvingError::MemoryBudgetExceeded { .. }));
-        let error = check_proving_budget(&heights, params(u64::BITS as u8)).unwrap_err();
-        assert!(matches!(error, ProvingError::MemoryEstimateOverflow));
-    }
 
     #[test]
     fn trace_lde_order_is_checked_before_the_setup() {

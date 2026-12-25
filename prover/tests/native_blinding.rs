@@ -107,7 +107,7 @@ fn native_eidos_blinded_execution() {
     assert_eq!(heights, blinded.trace_len_summary().padded_heights());
     assert_eq!(ordinary.into_air_matrices(), blinded.into_air_matrices());
     let ordinary_proof = ordinary_prover.prove(witness(7).witness).unwrap();
-    assert_eq!(ordinary_proof.vm().proof.bytes()[0], 0);
+    assert_eq!(ordinary_proof.vm().proof.bytes()[..2], [3, 0]);
 
     // At one byte below each peak, diagnostics and proving must report the same shortfall.
     for (blinded, peak) in [(false, ordinary_peak), (true, zk_peak)] {
@@ -199,5 +199,109 @@ fn blinded_vm_keeps_deferred_precompile_obligations() {
     assert!(matches!(
         verifier.verify(&claim, &stripped),
         Err(miden_verifier::VerificationError::MissingPrecompileProof)
+    ));
+}
+
+#[test]
+fn independent_protocols_survive_complete_and_standalone_verification() {
+    use miden_prover::{
+        FoldingGrinding, default_precompile_params, default_vm_params, zk_vm_params,
+    };
+    use miden_verifier::NativeLimits;
+
+    let program = Assembler::default()
+        .assemble_program("two_protocols", "begin log_deferred end")
+        .unwrap()
+        .unwrap_program();
+    let record = || {
+        Processor::new(&program)
+            .record_witness()
+            .run_sync(&mut DefaultHost::default())
+            .unwrap()
+    };
+    let mut vm = default_vm_params();
+    vm.log_blowup = 4;
+    vm.grinding.auxiliary = 1;
+    let mut pvm = default_precompile_params();
+    pvm.num_queries += 1;
+    pvm.grinding.folding = FoldingGrinding::per_round(&[4; 63]).unwrap();
+
+    let prover = Prover::new().with_vm_params(vm).unwrap().with_precompile_params(pvm).unwrap();
+    let WitnessOutput { claim, witness, .. } = record();
+    let proof = prover.prove_full(witness).unwrap();
+    let PrecompileStatus::Proven(precompile) = proof.precompile() else {
+        panic!("missing precompile proof")
+    };
+    let root = proof.vm().precompile_root;
+    assert!(Verifier::new().verify(&claim, &proof).is_err());
+    assert!(Verifier::new().verify_precompile(precompile, root).is_err());
+
+    let policy = |bounds, bits| {
+        Verifier::new().with_stark_policy(
+            VerifierLimits::Native(bounds),
+            SecurityRequirement::Conjectured(bits),
+        )
+    };
+    let verifier = policy(NativeLimits::default(), 90);
+    let verified = verifier.verify(&claim, &proof).unwrap();
+    assert!(verified.is_complete());
+    assert_eq!(verified.vm_security_parameters().protocol(), &vm);
+    let params = verifier.verify_precompile(precompile, root).unwrap();
+    assert_eq!(verified.precompile_security_parameters(), Some(&params));
+    assert_eq!(params.protocol(), &pvm);
+    let level = params.conjectured_security_level();
+    assert!(
+        matches!(policy(NativeLimits::default(), level+1).verify_precompile(precompile, root),
+        Err(VerificationError::InsufficientSecurityLevel { actual, .. }) if actual == level)
+    );
+    assert!(
+        policy(
+            NativeLimits {
+                max_log_lde_height: 19,
+                ..Default::default()
+            },
+            90
+        )
+        .verify(&claim, &proof)
+        .is_err()
+    );
+    assert!(
+        policy(
+            NativeLimits {
+                max_grinding_entries: 62,
+                ..Default::default()
+            },
+            90
+        )
+        .verify_precompile(precompile, root)
+        .is_err()
+    );
+    assert!(
+        Verifier::new()
+            .with_stark_policy(VerifierLimits::Recursive, SecurityRequirement::Conjectured(90))
+            .verify_precompile(precompile, root)
+            .is_err()
+    );
+
+    // Unused explicit entries are part of the transcript too.
+    let mut altered = precompile.clone();
+    let mut bytes = altered.proof.bytes().to_vec();
+    bytes[15 + 62] ^= 1;
+    altered.proof = StarkProof::new(bytes, HashFunction::Eidos);
+    assert!(verifier.verify_precompile(&altered, root).is_err());
+
+    let wrong_mode = Prover::new().with_vm_params(zk_vm_params()).unwrap();
+    assert!(matches!(
+        wrong_mode.prove(record().witness),
+        Err(ProverError::VmProofGeneration(miden_prover::VmProvingError::ModeMismatch))
+    ));
+    assert!(matches!(
+        prover.prove_zk(record().witness, &mut StdRng::seed_from_u64(3)),
+        Err(ProverError::VmProofGeneration(miden_prover::VmProvingError::ModeMismatch))
+    ));
+    let unsupported = prover.with_hash_fn(HashFunction::Keccak);
+    assert!(matches!(
+        unsupported.prove(record().witness),
+        Err(ProverError::VmProofGeneration(miden_prover::VmProvingError::UnsupportedSetup))
     ));
 }
