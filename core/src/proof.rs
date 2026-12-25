@@ -94,16 +94,24 @@ impl TryFrom<u8> for HashFunction {
     }
 }
 
-impl TryFrom<&str> for HashFunction {
-    type Error = InvalidHashFunctionError;
+impl core::str::FromStr for HashFunction {
+    type Err = InvalidHashFunctionError;
 
-    fn try_from(hash_fn_str: &str) -> Result<Self, Self::Error> {
+    fn from_str(hash_fn_str: &str) -> Result<Self, Self::Err> {
         match hash_fn_str {
             "blake3-256" => Ok(Self::Blake3_256),
             "keccak" => Ok(Self::Keccak),
             "eidos" => Ok(Self::Eidos),
             _ => Err(InvalidHashFunctionError { hash_function: hash_fn_str.to_string() }),
         }
+    }
+}
+
+impl TryFrom<&str> for HashFunction {
+    type Error = InvalidHashFunctionError;
+
+    fn try_from(hash_fn_str: &str) -> Result<Self, Self::Error> {
+        hash_fn_str.parse()
     }
 }
 

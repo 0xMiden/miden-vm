@@ -1,6 +1,7 @@
 use core::{
     future::Future,
     ops::ControlFlow,
+    pin::pin,
     task::{Context, Poll, Waker},
 };
 use std::sync::Arc;
@@ -388,12 +389,12 @@ async fn cancelled_async_execution_cannot_be_resumed_or_completed() {
         let mut context = Context::from_waker(Waker::noop());
 
         if cancel_drain {
-            let mut future = Box::pin(session.run_until_halt(&mut host));
+            let mut future = pin!(session.run_until_halt(&mut host));
             assert!(future.as_mut().poll(&mut context).is_pending());
         } else {
             let mut cancelled = false;
             for _ in 0..64 {
-                let mut step = Box::pin(session.step(&mut host));
+                let mut step = pin!(session.step(&mut host));
                 match step.as_mut().poll(&mut context) {
                     Poll::Pending => {
                         cancelled = true;
