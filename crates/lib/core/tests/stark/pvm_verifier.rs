@@ -317,7 +317,7 @@ fn pvm_verifies_proofs_at_every_log_blowup(#[values(3, 4, 5, 6)] log_blowup: u8)
     };
     let inputs = inputs_at(params).expect("host adapter must parse the proof");
     let native = assert_pvm_verifies_with(&inputs, params, &grinding);
-    assert_eq!(native.protocol_params.log_blowup, u32::from(log_blowup));
+    assert_eq!(native.protocol_params.log_blowup, log_blowup);
 
     for other in RECURSIVE_LOG_BLOWUPS.filter(|other| *other != log_blowup) {
         let other_params = at_log_blowup(params, other);
@@ -698,7 +698,7 @@ fn assert_pvm_verifies_with(
 
     let log_max_height = pvm_log_max_height(inputs);
     let native = security::security_parameters(
-        miden_stark::security::protocol_params(&params, grinding),
+        miden_stark::ProtocolParams::from_pcs(&params, grinding),
         log_max_height as u32,
         miden_air::vm::security::COMMITMENT_ALIGNMENT,
         HashFunction::Eidos,

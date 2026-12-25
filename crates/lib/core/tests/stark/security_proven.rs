@@ -2,14 +2,17 @@
 
 use miden_air::vm::{config, security::COMMITMENT_ALIGNMENT};
 use miden_core::proof::HashFunction;
-use miden_stark::grinding::FoldingGrinding;
+use miden_stark::{
+    ProtocolParams,
+    grinding::{FoldingGrinding, GrindingSchedule},
+};
 use miden_vm_stark::security;
 
 use super::security::{CONJECTURED, PROVEN, descriptor, estimator_grid};
 use crate::support::security::{
     ESTIMATOR_LOG_HEIGHT_MIN, LOG_BLOWUPS, LOG_HEIGHT_MAX, MAX_COMPOSED_CONSTRAINTS,
     MAX_CONSTRAINT_DEGREE, MAX_DEEP_TERMS, NUM_QUERIES_MAX, POW_BITS_MAX, PVM_LOG_HEIGHT_MIN,
-    ProofParameters, at_log_blowup, log_height_max,
+    at_log_blowup, log_height_max,
 };
 
 /// The log blowup of both deployed presets.
@@ -19,7 +22,7 @@ const PRESET_LOG_BLOWUP: u64 = config::LOG_BLOWUP as u64;
 /// other PCS parameters and its grinding.
 fn vm_parameters(log_blowup: u64, height: u32) -> security::ProofSecurityParameters {
     security::security_parameters(
-        miden_stark::security::protocol_params(
+        miden_stark::ProtocolParams::from_pcs(
             &at_log_blowup(config::pcs_params(), log_blowup as u8),
             &config::grinding(),
         ),
@@ -32,7 +35,7 @@ fn vm_parameters(log_blowup: u64, height: u32) -> security::ProofSecurityParamet
 
 fn blinded_parameters(log_blowup: u64, height: u32) -> security::ProofSecurityParameters {
     security::ProofSecurityParameters {
-        protocol_params: miden_stark::security::protocol_params(
+        protocol_params: miden_stark::ProtocolParams::from_pcs(
             &at_log_blowup(config::zk_pcs_params(), log_blowup as u8),
             &config::grinding(),
         ),
@@ -53,7 +56,7 @@ fn deployed_preset_selects_the_complete_list_decoding_bound() {
 /// other PCS parameters and its grinding.
 fn pvm_parameters(log_blowup: u64, height: u32) -> security::ProofSecurityParameters {
     miden_precompiles_stark::setup::security::security_parameters(
-        miden_stark::security::protocol_params(
+        miden_stark::ProtocolParams::from_pcs(
             &at_log_blowup(
                 miden_air::precompiles::policy::precompile_pcs_params(),
                 log_blowup as u8,
@@ -99,7 +102,7 @@ fn run_estimator(estimator: &str, parameters: &[security::ProofSecurityParameter
 }
 
 fn cycle_budget(estimator: &str, params: &security::ProtocolParams) -> u64 {
-    let explicit = params.folding_grinding.per_round_bits().is_some();
+    let explicit = params.grinding.folding.per_round_bits().is_some();
     // The matrix includes all four blowups. Explicit schedules require a scan of the active
     // folds for the conjectured estimate and a second scan for proven list decoding.
     match (estimator, explicit) {
@@ -108,9 +111,9 @@ fn cycle_budget(estimator: &str, params: &security::ProtocolParams) -> u64 {
         (PROVEN, false) => {
             // The blinded layout also corrects the query rate for its larger remainder.
             // Grinding before the PCS rounds requires the full conjectured estimator.
-            if params.lookup_pow_bits == 0
-                && params.composition_pow_bits == 0
-                && params.ood_pow_bits == 0
+            if params.grinding.auxiliary == 0
+                && params.grinding.composition == 0
+                && params.grinding.ood == 0
             {
                 2_700
             } else {
@@ -195,7 +198,7 @@ fn exhaustive_level(parameters: &security::ProofSecurityParameters) -> u64 {
     let protocol = &parameters.protocol_params;
     let air = &parameters.air_shape;
     let h = parameters.instance_shape.log_max_height;
-    let b = protocol.log_blowup;
+    let b = u32::from(protocol.log_blowup);
     let height = (1u64 << h) as f64;
     let blowup = (1u64 << b) as f64;
     let n = air.num_deep_terms.unwrap() + u32::from(protocol.mode.is_blinded());
@@ -207,23 +210,23 @@ fn exhaustive_level(parameters: &security::ProofSecurityParameters) -> u64 {
     };
     let expanded = dimension + 2.0;
     let cap = i64::from(parameters.conjectured_security_level()) * ONE;
-    let batch_pow = i64::from(protocol.deep_pow_bits) * ONE;
-    let query_pow = i64::from(protocol.query_pow_bits) * ONE;
+    let batch_pow = i64::from(protocol.grinding.deep) * ONE;
+    let query_pow = i64::from(protocol.grinding.query) * ONE;
     let queries = i64::from(protocol.num_queries);
     // Each active fold's layer log height and difficulty. Fold count depends only on trace height,
     // arity, and final degree, so the preset PCS parameters apply at every log blowup.
     let folds: Vec<(f64, i64)> = (0..super::grinding::num_folds(config::pcs_params(), h as usize))
         .map(|fold| {
-            let bits = protocol.folding_grinding.bits(fold).expect("the schedule covers its folds");
+            let bits = protocol.grinding.folding.bits(fold).expect("the schedule covers its folds");
             (f64::from(h) - 2.0 * fold as f64, bits as i64 * ONE)
         })
         .collect();
     // The descriptor has no quotient-chunk count; the recursive estimator allows all eight.
     let degree = f64::from(air.max_constraint_degree.max(1));
     let factor = (degree * (expanded - 1.0) + height - 1.0).max(8.0 * height + expanded - 1.0);
-    let composition = 125 * ONE + i64::from(protocol.composition_pow_bits) * ONE
+    let composition = 125 * ONE + i64::from(protocol.grinding.composition) * ONE
         - upper_log(f64::from(air.num_composed_constraints));
-    let ood = 125 * ONE + i64::from(protocol.ood_pow_bits) * ONE - upper_log(factor);
+    let ood = 125 * ONE + i64::from(protocol.grinding.ood) * ONE - upper_log(factor);
     // The lookup round's Q16 bound carries its own grinding. List decoding charges it the list
     // size, as it does the composition and OOD rounds.
     let lookup = parameters
@@ -318,9 +321,9 @@ fn deployed_shapes_are_conservative_and_track_exhaustive_search() {
                 {
                     let mut parameters = base;
                     parameters.protocol_params.num_queries = queries;
-                    parameters.protocol_params.query_pow_bits = query_pow;
-                    parameters.protocol_params.deep_pow_bits = deep_pow;
-                    parameters.protocol_params.folding_grinding =
+                    parameters.protocol_params.grinding.query = query_pow;
+                    parameters.protocol_params.grinding.deep = deep_pow;
+                    parameters.protocol_params.grinding.folding =
                         FoldingGrinding::uniform(folding_pow as u8);
                     cases.push(parameters);
                 }
@@ -372,9 +375,9 @@ fn deep_term_count_boundaries_remain_conservative() {
                 });
                 parameters.num_lookup_boundary_terms = 0;
                 parameters.protocol_params.num_queries = 67;
-                parameters.protocol_params.query_pow_bits = 12;
-                parameters.protocol_params.deep_pow_bits = 0;
-                parameters.protocol_params.folding_grinding = FoldingGrinding::uniform(0);
+                parameters.protocol_params.grinding.query = 12;
+                parameters.protocol_params.grinding.deep = 0;
+                parameters.protocol_params.grinding.folding = FoldingGrinding::uniform(0);
                 cases.push(parameters);
             }
         }
@@ -462,13 +465,13 @@ fn grinding_schedules_match_native_estimates() {
                 {
                     let mut parameters = base;
                     let protocol = &mut parameters.protocol_params;
-                    protocol.lookup_pow_bits = auxiliary;
-                    protocol.composition_pow_bits = composition;
-                    protocol.ood_pow_bits = ood;
+                    protocol.grinding.auxiliary = auxiliary;
+                    protocol.grinding.composition = composition;
+                    protocol.grinding.ood = ood;
                     protocol.num_queries = queries;
-                    protocol.query_pow_bits = query_pow;
-                    protocol.deep_pow_bits = deep_pow;
-                    protocol.folding_grinding = folding_grinding;
+                    protocol.grinding.query = query_pow;
+                    protocol.grinding.deep = deep_pow;
+                    protocol.grinding.folding = folding_grinding;
                     cases.push(parameters);
                 }
             }
@@ -485,11 +488,15 @@ fn grinding_schedules_match_native_estimates() {
     // uniform 31-bit schedule.
     let mut later_low = vm_parameters(PRESET_LOG_BLOWUP, 10);
     let protocol = &mut later_low.protocol_params;
-    (protocol.lookup_pow_bits, protocol.composition_pow_bits, protocol.ood_pow_bits) = (31, 31, 31);
-    (protocol.num_queries, protocol.query_pow_bits, protocol.deep_pow_bits) = (150, 31, 31);
+    (
+        protocol.grinding.auxiliary,
+        protocol.grinding.composition,
+        protocol.grinding.ood,
+    ) = (31, 31, 31);
+    (protocol.num_queries, protocol.grinding.query, protocol.grinding.deep) = (150, 31, 31);
     let mut uniform = later_low;
-    later_low.protocol_params.folding_grinding = FoldingGrinding::per_round(&[31, 0]).unwrap();
-    uniform.protocol_params.folding_grinding = FoldingGrinding::uniform(31);
+    later_low.protocol_params.grinding.folding = FoldingGrinding::per_round(&[31, 0]).unwrap();
+    uniform.protocol_params.grinding.folding = FoldingGrinding::uniform(31);
     let pair = [later_low, uniform];
     let (conjectured, proven) = run_both_estimators(&pair);
     assert_eq!([conjectured[0], proven[0]], [112, 112], "later low-difficulty fold");
@@ -560,20 +567,21 @@ impl Swept {
     fn set(self, protocol: &mut security::ProtocolParams, value: u32) {
         match self {
             Self::Queries => protocol.num_queries = value,
-            Self::QueryPow => protocol.query_pow_bits = value,
-            Self::DeepPow => protocol.deep_pow_bits = value,
-            Self::AuxiliaryPow => protocol.lookup_pow_bits = value,
-            Self::CompositionPow => protocol.composition_pow_bits = value,
-            Self::OodPow => protocol.ood_pow_bits = value,
-            Self::UniformFold => protocol.folding_grinding = FoldingGrinding::uniform(value as u8),
+            Self::QueryPow => protocol.grinding.query = value as u8,
+            Self::DeepPow => protocol.grinding.deep = value as u8,
+            Self::AuxiliaryPow => protocol.grinding.auxiliary = value as u8,
+            Self::CompositionPow => protocol.grinding.composition = value as u8,
+            Self::OodPow => protocol.grinding.ood = value as u8,
+            Self::UniformFold => protocol.grinding.folding = FoldingGrinding::uniform(value as u8),
             Self::Fold(index) => {
                 let mut entries = protocol
-                    .folding_grinding
+                    .grinding
+                    .folding
                     .per_round_bits()
                     .expect("an entry is swept in an explicit schedule")
                     .to_vec();
                 entries[index] = value as u8;
-                protocol.folding_grinding = FoldingGrinding::per_round(&entries).unwrap();
+                protocol.grinding.folding = FoldingGrinding::per_round(&entries).unwrap();
             },
         }
     }
@@ -582,26 +590,24 @@ impl Swept {
 /// The base points of [`line_sweeps_match_native_estimates`] at `log_blowup`: a relation's
 /// deployed preset (`None`), and the upper corner of the parameter space with a uniform and with
 /// an explicit schedule.
-fn base_points(log_blowup: u64) -> [Option<ProofParameters>; 3] {
-    let maximum = POW_BITS_MAX as u32;
-    let corner = ProofParameters {
-        log_blowup: log_blowup as u32,
+fn base_points(log_blowup: u64) -> [Option<ProtocolParams>; 3] {
+    let maximum = POW_BITS_MAX as u8;
+    let mut corner = ProtocolParams {
+        log_blowup: log_blowup as u8,
         num_queries: NUM_QUERIES_MAX as u32,
-        query_pow_bits: maximum,
-        deep_pow_bits: maximum,
-        auxiliary_pow_bits: maximum,
-        composition_pow_bits: maximum,
-        ood_pow_bits: maximum,
-        folds: FoldingGrinding::uniform(maximum as u8),
+        grinding: GrindingSchedule {
+            auxiliary: maximum,
+            composition: maximum,
+            ood: maximum,
+            deep: maximum,
+            folding: FoldingGrinding::uniform(maximum),
+            query: maximum,
+        },
+        ..ProtocolParams::from_pcs(&config::pcs_params(), &config::grinding())
     };
-    [
-        None,
-        Some(corner),
-        Some(ProofParameters {
-            folds: FoldingGrinding::per_round(&[maximum as u8; 11]).unwrap(),
-            ..corner
-        }),
-    ]
+    let uniform = corner;
+    corner.grinding.folding = FoldingGrinding::per_round(&[maximum; 11]).unwrap();
+    [None, Some(uniform), Some(corner)]
 }
 
 /// Moves one proof parameter at a time through its whole range at each tested descriptor height,
@@ -625,14 +631,15 @@ fn line_sweeps_match_native_estimates(
     let base = |height: u64| {
         let mut parameters = relation.parameters(log_blowup, height);
         if let Some(point) = point {
-            point.apply(&mut parameters.protocol_params);
+            parameters.protocol_params = *point;
         }
         parameters
     };
     let relation_heights = relation.heights(log_blowup);
     let schedule_len = base(*relation_heights.start())
         .protocol_params
-        .folding_grinding
+        .grinding
+        .folding
         .per_round_bits()
         .map(<[u8]>::len);
     let mut lines = vec![
@@ -713,8 +720,8 @@ fn explicit_schedules_are_graded_at_the_fold_count_and_rejected_below_it() {
                 let folds = super::grinding::num_folds(config::pcs_params(), height as usize);
                 let with_entries = |len: usize| {
                     let mut parameters = relation.parameters(log_blowup, height);
-                    corner.apply(&mut parameters.protocol_params);
-                    parameters.protocol_params.folding_grinding =
+                    parameters.protocol_params = corner;
+                    parameters.protocol_params.grinding.folding =
                         FoldingGrinding::per_round(&ENTRIES[..len]).unwrap();
                     parameters
                 };
@@ -755,9 +762,9 @@ fn explicit_schedules_are_graded_at_the_fold_count_and_rejected_below_it() {
 fn composition_round_is_graded_wherever_it_can_bind(#[values(3, 4, 5, 6)] log_blowup: u64) {
     let corner = base_points(log_blowup)[1].expect("the uniform corner");
     let at_corner = |mut parameters: security::ProofSecurityParameters| {
-        corner.apply(&mut parameters.protocol_params);
-        parameters.protocol_params.composition_pow_bits = 0;
-        parameters.protocol_params.ood_pow_bits = 0;
+        parameters.protocol_params = corner;
+        parameters.protocol_params.grinding.composition = 0;
+        parameters.protocol_params.grinding.ood = 0;
         parameters
     };
     let mut shapes = Vec::new();
@@ -780,8 +787,8 @@ fn composition_round_is_graded_wherever_it_can_bind(#[values(3, 4, 5, 6)] log_bl
     for shape in shapes {
         let cell = |composition: u64, ood: u64| {
             let mut parameters = shape;
-            parameters.protocol_params.composition_pow_bits = composition as u32;
-            parameters.protocol_params.ood_pow_bits = ood as u32;
+            parameters.protocol_params.grinding.composition = composition as u8;
+            parameters.protocol_params.grinding.ood = ood as u8;
             parameters
         };
         let pairs = POW_BITS_MAX + 1;
@@ -819,7 +826,8 @@ fn proven_estimate_is_capped_at_the_conjectured_level() {
     let corner = base_points(log_blowup)[1].expect("the uniform corner");
     let mut parameters = vm_parameters(log_blowup, LOG_HEIGHT_MAX as u32);
     parameters.air_shape.num_deep_terms = Some(1);
-    ProofParameters { deep_pow_bits: 0, ..corner }.apply(&mut parameters.protocol_params);
+    parameters.protocol_params = corner;
+    parameters.protocol_params.grinding.deep = 0;
 
     let conjectured = u64::from(parameters.conjectured_security_level());
     assert!(
@@ -882,26 +890,24 @@ fn synthetic_shapes_stay_conservative() {
             parameters.num_lookup_boundary_terms =
                 rng.random_range(0..=boundary_terms.min(4096) as u32);
 
-            let bits = |rng: &mut ChaCha20Rng| pick(rng, &[0, 31], 0..=31);
+            let bits = |rng: &mut ChaCha20Rng| pick(rng, &[0, 31], 0..=31) as u8;
             let folds = super::grinding::num_folds(config::pcs_params(), height as usize);
             let schedule = if rng.random_bool(0.5) {
-                FoldingGrinding::uniform(bits(&mut rng) as u8)
+                FoldingGrinding::uniform(bits(&mut rng))
             } else {
                 let entries: Vec<u8> =
-                    (0..rng.random_range(folds..=11)).map(|_| bits(&mut rng) as u8).collect();
+                    (0..rng.random_range(folds..=11)).map(|_| bits(&mut rng)).collect();
                 FoldingGrinding::per_round(&entries).unwrap()
             };
-            ProofParameters {
-                log_blowup: log_blowup as u32,
-                num_queries: pick(&mut rng, &[0, 7, 150], 0..=150),
-                query_pow_bits: bits(&mut rng),
-                deep_pow_bits: bits(&mut rng),
-                auxiliary_pow_bits: bits(&mut rng),
-                composition_pow_bits: bits(&mut rng),
-                ood_pow_bits: bits(&mut rng),
-                folds: schedule,
-            }
-            .apply(&mut parameters.protocol_params);
+            parameters.protocol_params.num_queries = pick(&mut rng, &[0, 7, 150], 0..=150);
+            parameters.protocol_params.grinding = GrindingSchedule {
+                query: bits(&mut rng),
+                deep: bits(&mut rng),
+                auxiliary: bits(&mut rng),
+                composition: bits(&mut rng),
+                ood: bits(&mut rng),
+                folding: schedule,
+            };
             parameters
         })
         .collect();

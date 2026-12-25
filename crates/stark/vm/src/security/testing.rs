@@ -4,9 +4,12 @@ use miden_air::vm::{
     security::{AIR_SHAPE, COMMITMENT_ALIGNMENT, FIXED_LOOKUP_ERROR_TERMS, LOOKUP_SHAPE},
 };
 use miden_core::proof::HashFunction;
-use miden_stark::security::{
-    CHALLENGE_FIELD_BITS, InstanceShape, ProtocolParams, SecurityReport, apply_lookup_correction,
-    lookup_boundary_correction, protocol_params, security_report_with_hash,
+use miden_stark::{
+    grinding::{FoldingGrinding, GrindingSchedule},
+    security::{
+        CHALLENGE_FIELD_BITS, InstanceShape, ProtocolParams, SecurityReport,
+        apply_lookup_correction, lookup_boundary_correction, security_report_with_hash,
+    },
 };
 
 /// Computes a reference level for a synthetic MVM descriptor using Eidos, zero auxiliary,
@@ -15,18 +18,21 @@ use miden_stark::security::{
 /// covers other grinding schedules.
 pub fn conjectured_security_level(
     num_queries: u32,
-    query_pow_bits: u32,
-    deep_pow_bits: u32,
+    query_pow_bits: u8,
+    deep_pow_bits: u8,
     folding_pow_bits: u8,
     log_max_height: u32,
     num_kernel_procedures: u32,
 ) -> u32 {
     let protocol = ProtocolParams {
         num_queries,
-        query_pow_bits,
-        deep_pow_bits,
-        folding_grinding: miden_stark::grinding::FoldingGrinding::uniform(folding_pow_bits),
-        ..protocol_params(&config::pcs_params(), &config::grinding())
+        grinding: GrindingSchedule {
+            query: query_pow_bits,
+            deep: deep_pow_bits,
+            folding: FoldingGrinding::uniform(folding_pow_bits),
+            ..GrindingSchedule::NONE
+        },
+        ..ProtocolParams::from_pcs(&config::pcs_params(), &config::grinding())
     };
     super::security_parameters(
         protocol,

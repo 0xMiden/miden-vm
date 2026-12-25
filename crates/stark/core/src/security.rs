@@ -18,94 +18,15 @@ use p3_security::{
     fri::FriRegime,
 };
 
-use crate::{
-    ProofMode,
-    grinding::{FoldingGrinding, GrindingSchedule},
-    pcs::{
-        PcsParams, PcsParamsError,
-        fri::{FriParams, fold::FriFold},
-    },
+pub use crate::ProtocolParams;
+use crate::pcs::{
+    PcsParamsError,
+    fri::{FriParams, fold::FriFold},
 };
 
-/// Protocol parameters bound by the transcript and used to grade a verified proof.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProtocolParams {
-    /// Log2 of the LDE blowup factor.
-    pub log_blowup: u32,
-    /// Log2 of the fixed FRI folding arity.
-    pub log_folding_arity: u32,
-    /// Log2 of the ordinary final polynomial coefficient cap.
-    pub log_final_degree: u32,
-    /// Proof mode, including the extra coefficient count and salt width for blinded proofs.
-    pub mode: ProofMode,
-    /// Number of FRI query repetitions.
-    pub num_queries: u32,
-    /// Grinding before sampling query positions.
-    pub query_pow_bits: u32,
-    /// Grinding before the auxiliary challenge vector used by LogUp.
-    pub lookup_pow_bits: u32,
-    /// Grinding shared by constraint folding and cross-AIR accumulation.
-    pub composition_pow_bits: u32,
-    /// Grinding before the OOD point.
-    pub ood_pow_bits: u32,
-    /// Grinding shared by DEEP column and opening-point batching.
-    pub deep_pow_bits: u32,
-    /// Grinding before each FRI folding challenge, starting with the first fold.
-    pub folding_grinding: FoldingGrinding,
-}
-
 impl ProtocolParams {
-    /// Encodes the protocol parameters in Fiat-Shamir order for every challenger.
-    ///
-    /// The twelve-felt header binds the PCS geometry and grinding settings. An explicit
-    /// schedule sets the uniform difficulty to zero and appends all configured entries,
-    /// including unused rounds. Its flag distinguishes an empty schedule from uniform grinding.
-    ///
-    /// Ordinary proofs end after the schedule. Blinded proofs append the extra coefficient
-    /// count at the full cap and the private salt width, then pad to an eight-felt Eidos block.
-    pub(crate) fn transcript_words(&self) -> impl Iterator<Item = u32> + '_ {
-        use miden_crypto::hash::eidos::BLOCK_LEN;
-
-        let explicit = self.folding_grinding.per_round_bits();
-        let entries = explicit.unwrap_or_default();
-        let header = [
-            self.num_queries,
-            self.query_pow_bits,
-            self.deep_pow_bits,
-            self.folding_grinding.uniform_bits().unwrap_or(0) as u32,
-            self.log_blowup,
-            self.log_final_degree,
-            1 << self.log_folding_arity,
-            u32::from(explicit.is_some()),
-            self.lookup_pow_bits,
-            self.composition_pow_bits,
-            self.ood_pow_bits,
-            entries.len() as u32,
-        ];
-        // With one slot left in the current block, the salt width starts a new block.
-        let mut suffix = [0; BLOCK_LEN + 1];
-        let suffix_len =
-            if let ProofMode::Blinded { extra_final_coefficients, salt_width } = self.mode {
-                suffix[0] = extra_final_coefficients.get();
-                suffix[1] = u32::from(salt_width);
-                let prefix_len = header.len() + entries.len();
-                (prefix_len + 2).next_multiple_of(BLOCK_LEN) - prefix_len
-            } else {
-                0
-            };
-        header
-            .into_iter()
-            .chain(entries.iter().copied().map(u32::from))
-            .chain(suffix.into_iter().take(suffix_len))
-    }
-
     fn fri_params(&self) -> Option<FriParams> {
-        FriParams::new(
-            self.log_folding_arity.try_into().ok()?,
-            self.log_final_degree.try_into().ok()?,
-            self.mode,
-        )
-        .ok()
+        FriParams::new(self.log_folding_arity, self.log_final_degree, self.mode).ok()
     }
 
     fn num_rounds(&self, log_height: u32) -> Option<usize> {
@@ -118,13 +39,13 @@ impl ProtocolParams {
 
     fn budget_params(&self, folding_pow_bits: u32) -> p3_security::budget::ProtocolParams {
         p3_security::budget::ProtocolParams {
-            log_blowup: self.log_blowup,
-            log_folding_arity: self.log_folding_arity,
+            log_blowup: u32::from(self.log_blowup),
+            log_folding_arity: u32::from(self.log_folding_arity),
             num_queries: self.num_queries,
-            query_pow_bits: self.query_pow_bits,
-            lookup_pow_bits: self.lookup_pow_bits,
-            ood_pow_bits: self.ood_pow_bits,
-            deep_pow_bits: self.deep_pow_bits,
+            query_pow_bits: u32::from(self.grinding.query),
+            lookup_pow_bits: u32::from(self.grinding.auxiliary),
+            ood_pow_bits: u32::from(self.grinding.ood),
+            deep_pow_bits: u32::from(self.grinding.deep),
             folding_pow_bits,
         }
     }
@@ -325,7 +246,7 @@ pub fn security_report_with_hash(
         },
         ..*instance
     };
-    let budget = params.budget_params(params.folding_grinding.bits(0).unwrap_or(0) as u32);
+    let budget = params.budget_params(params.grinding.folding.bits(0).unwrap_or(0) as u32);
     let mut air = *air;
     if params.mode.is_blinded() {
         // S = R + gamma * d introduces one further degree-one batching challenge.
@@ -339,7 +260,7 @@ pub fn security_report_with_hash(
     // d(K - H) and the second by K - H (the selector and vanishing degrees still use H).
     // Both therefore grow by at most K/H. Round up the loss in bits.
     let (ood_loss, per_query) = if !params.mode.is_blinded() || cap == 0 {
-        (0, fixed::bits_per_query(params.log_blowup, instance.field_bits))
+        (0, fixed::bits_per_query(u32::from(params.log_blowup), instance.field_bits))
     } else {
         let log_rows = instance.log_max_height;
         // The last fold can undershoot the cap. Charge every coefficient admitted by
@@ -353,7 +274,7 @@ pub fn security_report_with_hash(
         let loss = fixed::ceil_log2(k) - fixed::from_bits(log_rows);
         // Plonky3's random-words bound uses b = log2(|LDE| / K). Round b down for
         // the positive term and up inside the subtracted log2(1 + (log2(e) + b)/field_bits).
-        let log_lde = fixed::from_bits(log_rows + params.log_blowup);
+        let log_lde = fixed::from_bits(log_rows + u32::from(params.log_blowup));
         let lower = log_lde.saturating_sub(fixed::ceil_log2(k));
         let upper = log_lde.saturating_sub(fixed::floor_log2(k));
         let field = instance.field_bits;
@@ -362,25 +283,30 @@ pub fn security_report_with_hash(
     };
     let query_bits = u64::from(params.num_queries)
         .saturating_mul(per_query)
-        .saturating_add(fixed::from_bits(params.query_pow_bits));
-    SecurityReport::new((*report.terms()).map(|term| match term.label {
-        QUERY_LABEL => SecurityTerm::new(QUERY_LABEL, query_bits.min(cap)),
-        COLLISION_LABEL => SecurityTerm::new(COLLISION_LABEL, cap),
-        COMPOSITION_LABEL if air.num_composed_constraints > 0 => SecurityTerm::new(
-            COMPOSITION_LABEL,
-            term.bits.saturating_add(fixed::from_bits(params.composition_pow_bits)).min(cap),
-        ),
-        FOLDING_LABEL => SecurityTerm::new(
-            FOLDING_LABEL,
-            conjectured_folding_bits(params, &sampling_instance, &air, term.bits, cap),
-        ),
-        // OOD rejection removes only base-field points. At most 2^63 of the 2^126 Eidos candidates
-        // are in the base field; one Q16 unit conservatively covers this conditioning.
-        OUT_OF_DOMAIN_LABEL => SecurityTerm::new(
-            OUT_OF_DOMAIN_LABEL,
-            term.bits.saturating_sub(ood_loss + u64::from(hash_fn == HashFunction::Eidos)),
-        ),
-        _ => term,
+        .saturating_add(fixed::from_bits(u32::from(params.grinding.query)));
+    SecurityReport::new((*report.terms()).map(|term| {
+        match term.label {
+            QUERY_LABEL => SecurityTerm::new(QUERY_LABEL, query_bits.min(cap)),
+            COLLISION_LABEL => SecurityTerm::new(COLLISION_LABEL, cap),
+            COMPOSITION_LABEL if air.num_composed_constraints > 0 => SecurityTerm::new(
+                COMPOSITION_LABEL,
+                term.bits
+                    .saturating_add(fixed::from_bits(u32::from(params.grinding.composition)))
+                    .min(cap),
+            ),
+            FOLDING_LABEL => SecurityTerm::new(
+                FOLDING_LABEL,
+                conjectured_folding_bits(params, &sampling_instance, &air, term.bits, cap),
+            ),
+            // OOD rejection removes only base-field points. At most 2^63 of the 2^126 Eidos
+            // candidates are in the base field; one Q16 unit conservatively covers this
+            // conditioning.
+            OUT_OF_DOMAIN_LABEL => SecurityTerm::new(
+                OUT_OF_DOMAIN_LABEL,
+                term.bits.saturating_sub(ood_loss + u64::from(hash_fn == HashFunction::Eidos)),
+            ),
+            _ => term,
+        }
     }))
 }
 
@@ -411,7 +337,7 @@ fn conjectured_folding_bits(
     if rounds == 0 {
         return cap;
     }
-    let Some(schedule) = params.folding_grinding.per_round_bits() else {
+    let Some(schedule) = params.grinding.folding.per_round_bits() else {
         return first_fold;
     };
     let Some(active) = schedule.get(..rounds) else {
@@ -425,7 +351,8 @@ fn conjectured_folding_bits(
         }
         lowest = bits;
         let layer = InstanceShape {
-            log_max_height: instance.log_max_height - round as u32 * params.log_folding_arity,
+            log_max_height: instance.log_max_height
+                - round as u32 * u32::from(params.log_folding_arity),
             ..*instance
         };
         let budget = params.budget_params(u32::from(bits));
@@ -438,23 +365,6 @@ fn conjectured_folding_bits(
         bound = bound.min(fold.bits);
     }
     bound
-}
-
-/// Builds security metadata from the PCS geometry and grinding schedule used to verify the proof.
-pub fn protocol_params(params: &PcsParams, grinding: &GrindingSchedule) -> ProtocolParams {
-    ProtocolParams {
-        log_blowup: u32::from(params.log_blowup()),
-        log_folding_arity: u32::from(params.log_folding_arity()),
-        log_final_degree: u32::from(params.log_final_degree()),
-        mode: params.mode(),
-        num_queries: params.num_queries,
-        query_pow_bits: u32::from(grinding.query),
-        lookup_pow_bits: u32::from(grinding.auxiliary),
-        composition_pow_bits: u32::from(grinding.composition),
-        ood_pow_bits: u32::from(grinding.ood),
-        deep_pow_bits: u32::from(grinding.deep),
-        folding_grinding: grinding.folding,
-    }
 }
 
 /// Upper bound on `log2(1 + boundary / (fractions_per_row · 2^log_max_height))`, in fixed point,
@@ -556,7 +466,7 @@ impl ProofSecurityParameters {
         let Some(num_rounds) = self.protocol_params.num_rounds(log_height) else {
             return ProvenSecurityReport::zero();
         };
-        let active_folds = match self.protocol_params.folding_grinding.per_round_bits() {
+        let active_folds = match self.protocol_params.grinding.folding.per_round_bits() {
             Some(schedule) if schedule.len() < num_rounds => {
                 return ProvenSecurityReport::zero();
             },
@@ -617,7 +527,7 @@ impl ProofSecurityParameters {
         let composition_bits = if air.num_constraints == 0 || shape.modulus_bits == 0 {
             0
         } else {
-            self.protocol_params.composition_pow_bits as usize
+            self.protocol_params.grinding.composition as usize
         };
         let udr = RegimeReport::with_composition_grinding(
             proven_security_report(
@@ -688,8 +598,8 @@ impl ProofSecurityParameters {
             // fewer coefficients than the configured remainder cap.
             log_final_poly_len: log_height - num_rounds * log_arity + log_blowup,
             max_log_arity: if num_rounds == 0 { 0 } else { log_arity },
-            commit_pow_bits: params.folding_grinding.uniform_bits().unwrap_or(0),
-            query_pow_bits: params.query_pow_bits as usize,
+            commit_pow_bits: params.grinding.folding.uniform_bits().unwrap_or(0),
+            query_pow_bits: params.grinding.query as usize,
         };
         let sampling_bits = match self.hash_fn {
             HashFunction::Eidos => fixed::to_bits(EIDOS_CHALLENGE_SAMPLE_BITS) - 1,
@@ -720,8 +630,8 @@ impl ProofSecurityParameters {
             .copied()
             .expect("the round budget includes the lookup term");
         let grinding = GrindingSites {
-            out_of_domain: params.ood_pow_bits as usize,
-            batch_combination: params.deep_pow_bits as usize,
+            out_of_domain: params.grinding.ood as usize,
+            batch_combination: params.grinding.deep as usize,
             ..GrindingSites::NONE
         };
         ProvenInputs {
@@ -812,11 +722,15 @@ mod tests {
     use alloc::vec;
 
     use super::*;
-    use crate::testing::params::blinded_mode;
+    use crate::{
+        grinding::{FoldingGrinding, GrindingSchedule},
+        pcs::PcsParams,
+        testing::params::blinded_mode,
+    };
 
     fn parameters() -> ProofSecurityParameters {
         ProofSecurityParameters {
-            protocol_params: protocol_params(
+            protocol_params: ProtocolParams::from_pcs(
                 &PcsParams::new(3, 2, 7, 150).unwrap(),
                 &GrindingSchedule {
                     auxiliary: 31,
@@ -895,7 +809,9 @@ mod tests {
             let mut expected = [29, 13, 11, 0, 3, 7, 4, 1, 0, 0, 0, entries.len() as u32].to_vec();
             expected.extend(entries.iter().copied().map(u32::from));
             let elements = |params: &PcsParams| {
-                protocol_params(params, &grinding).transcript_words().collect::<Vec<_>>()
+                ProtocolParams::from_pcs(params, &grinding)
+                    .transcript_words()
+                    .collect::<Vec<_>>()
             };
             assert_eq!(elements(&pcs), expected);
 
@@ -923,7 +839,7 @@ mod tests {
 
         let pcs = PcsParams::new(3, 3, 1, 20).unwrap();
         let mut parameters = parameters();
-        parameters.protocol_params = protocol_params(&pcs, &GrindingSchedule::NONE);
+        parameters.protocol_params = ProtocolParams::from_pcs(&pcs, &GrindingSchedule::NONE);
 
         // At height 256, full folds reduce the coefficient bound to 32 and then 4.
         // Neither fits the two-coefficient cap, and another arity-eight fold exceeds the bound.
@@ -953,7 +869,7 @@ mod tests {
         let proven_uniform = parameters.proven_security_report();
         let mut extended = vec![20; 11];
         extended.extend([0, 31]);
-        parameters.protocol_params.folding_grinding =
+        parameters.protocol_params.grinding.folding =
             FoldingGrinding::per_round(&extended).unwrap();
         assert_eq!(parameters.conjectured_security_report(), uniform);
         let explicit = parameters.proven_security_report();
@@ -964,19 +880,19 @@ mod tests {
         };
         let mut schedule = vec![20; 11];
         schedule[1] = 0;
-        parameters.protocol_params.folding_grinding =
+        parameters.protocol_params.grinding.folding =
             FoldingGrinding::per_round(&schedule).unwrap();
         let mixed = parameters.proven_security_level();
-        parameters.protocol_params.folding_grinding = FoldingGrinding::uniform(0);
+        parameters.protocol_params.grinding.folding = FoldingGrinding::uniform(0);
         assert!(parameters.proven_security_level() < mixed);
         assert!(f64::from(mixed) < proven_uniform.security_bits());
 
-        parameters.protocol_params.folding_grinding =
+        parameters.protocol_params.grinding.folding =
             FoldingGrinding::per_round(&[20; 10]).unwrap();
         assert_eq!(folding_bits(parameters.conjectured_security_report()), 0);
         assert_eq!(parameters.proven_security_level(), 0);
         parameters.protocol_params.log_final_degree = 29;
-        parameters.protocol_params.folding_grinding = FoldingGrinding::per_round(&[]).unwrap();
+        parameters.protocol_params.grinding.folding = FoldingGrinding::per_round(&[]).unwrap();
         assert_eq!(
             folding_bits(parameters.conjectured_security_report()),
             parameters.instance_shape.cap()
@@ -1002,7 +918,7 @@ mod tests {
             for (round, &log_height) in parents.iter().enumerate() {
                 let mut schedule = vec![31; parents.len()];
                 schedule[round] = 0;
-                params.protocol_params.folding_grinding =
+                params.protocol_params.grinding.folding =
                     FoldingGrinding::per_round(&schedule).unwrap();
                 let layer = InstanceShape {
                     log_max_height: log_height,
@@ -1047,9 +963,9 @@ mod tests {
     #[test]
     fn outer_grinding_is_credited_to_its_own_term() {
         let mut parameters = parameters();
-        parameters.protocol_params.lookup_pow_bits = 0;
-        parameters.protocol_params.composition_pow_bits = 0;
-        parameters.protocol_params.ood_pow_bits = 0;
+        parameters.protocol_params.grinding.auxiliary = 0;
+        parameters.protocol_params.grinding.composition = 0;
+        parameters.protocol_params.grinding.ood = 0;
         let baseline = parameters.conjectured_security_report();
         let proven = parameters.proven_security_report();
         for (label, proven_label) in [
@@ -1059,9 +975,9 @@ mod tests {
         ] {
             let mut changed = parameters;
             match label {
-                LOOKUP_LABEL => changed.protocol_params.lookup_pow_bits = 3,
-                COMPOSITION_LABEL => changed.protocol_params.composition_pow_bits = 3,
-                OUT_OF_DOMAIN_LABEL => changed.protocol_params.ood_pow_bits = 3,
+                LOOKUP_LABEL => changed.protocol_params.grinding.auxiliary = 3,
+                COMPOSITION_LABEL => changed.protocol_params.grinding.composition = 3,
+                OUT_OF_DOMAIN_LABEL => changed.protocol_params.grinding.ood = 3,
                 _ => unreachable!(),
             }
             let report = changed.conjectured_security_report();
@@ -1080,7 +996,7 @@ mod tests {
             }
         }
         parameters.air_shape.num_composed_constraints = 0;
-        parameters.protocol_params.composition_pow_bits = 3;
+        parameters.protocol_params.grinding.composition = 3;
         assert_eq!(parameters.conjectured_security_level(), 0);
         assert_eq!(parameters.proven_security_level(), 0);
     }
@@ -1139,7 +1055,7 @@ mod tests {
     fn composition_grinding_can_change_the_winning_multiplicity() {
         let ldr = |composition: u8| {
             let mut parameters = parameters();
-            parameters.protocol_params = protocol_params(
+            parameters.protocol_params = ProtocolParams::from_pcs(
                 &PcsParams::new(3, 2, 7, 60).unwrap(),
                 &GrindingSchedule {
                     composition,

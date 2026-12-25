@@ -831,7 +831,7 @@ fn check_grinding_proof(
     grinding: &GrindingSchedule,
 ) -> miden_vm_stark::security::ProofSecurityParameters {
     let parameters = miden_vm_stark::security::security_parameters(
-        miden_stark::security::protocol_params(&params, grinding),
+        miden_stark::ProtocolParams::from_pcs(&params, grinding),
         vm_log_max_height(data) as u32,
         0,
         miden_air::vm::security::COMMITMENT_ALIGNMENT,
@@ -967,7 +967,7 @@ fn vm_verifies_proofs_at_every_log_blowup(
     let inputs = inputs_at(params).expect("the host adapter must parse the proof");
     let data = direct_verifier_data(vm_verify_proof_root(), inputs, &claim);
     let native = check_grinding_proof(&data, params, &grinding);
-    assert_eq!(native.protocol_params.log_blowup, u32::from(log_blowup));
+    assert_eq!(native.protocol_params.log_blowup, log_blowup);
 
     for other in RECURSIVE_LOG_BLOWUPS.filter(|other| *other != log_blowup) {
         let other_params = at_log_blowup(params, other);

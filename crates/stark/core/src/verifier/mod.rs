@@ -53,7 +53,7 @@ use periodic::PeriodicPolys;
 use thiserror::Error;
 
 use crate::{
-    StarkConfig,
+    ProtocolParams, StarkConfig,
     air::{BaseAir, InstanceError, LiftedAir, MultiAir, ReductionError, RowWindow, Statement},
     domain::{Coset, DomainError},
     lmcs::Lmcs,
@@ -61,7 +61,6 @@ use crate::{
     pcs::verifier::{PcsError, verify_aligned},
     preprocessed::PreprocessedValidationError,
     proof::{Commitment, StarkDigest, StarkProofData},
-    security::{ProtocolParams, protocol_params},
     transcript::TranscriptError,
     util::packing::row_to_packed_ext,
 };
@@ -391,7 +390,7 @@ where
     // Finalization rejects trailing data. Only release parameters after every check passes.
     let digest = channel.finalize()?;
     let verified = VerifierParams {
-        protocol: protocol_params(config.pcs(), config.grinding()),
+        protocol: ProtocolParams::from_pcs(config.pcs(), config.grinding()),
         log_capacity: row_domain.log_trace_height(),
     };
     Ok((digest, verified))

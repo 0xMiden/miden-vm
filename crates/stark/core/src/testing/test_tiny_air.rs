@@ -395,7 +395,7 @@ fn grinding_roundtrips_and_rejects_changed_settings() {
         assert_eq!(digest, output.digest);
         assert_eq!(
             verified.protocol(),
-            &crate::security::protocol_params(&config.pcs, &config.grinding)
+            &crate::ProtocolParams::from_pcs(&config.pcs, &config.grinding)
         );
         let (_, digest) = StarkProof::from_data(&instance, &output.proof).unwrap();
         assert_eq!(digest, output.digest);

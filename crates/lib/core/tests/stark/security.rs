@@ -1,13 +1,16 @@
 //! Tests for the common MVM/PVM recursive security estimator.
 
 use miden_air::vm::security as vm_metadata;
-use miden_stark::grinding::FoldingGrinding;
+use miden_stark::{
+    ProtocolParams,
+    grinding::{FoldingGrinding, GrindingSchedule},
+};
 use miden_vm_stark::security::ProofSecurityParameters;
 
 use crate::support::security::{
     ESTIMATOR_LOG_HEIGHT_MIN, LOG_BLOWUPS, LOG_HEIGHT_MAX, LOG_LDE_SIZE_MAX,
     MAX_COMPOSED_CONSTRAINTS, MAX_CONSTRAINT_DEGREE, MAX_DEEP_TERMS, MVM_LOG_HEIGHT_MIN,
-    NUM_QUERIES_MAX, POW_BITS_MAX, PVM_LOG_HEIGHT_MIN, ProofParameters, log_height_max,
+    NUM_QUERIES_MAX, POW_BITS_MAX, PVM_LOG_HEIGHT_MIN, log_height_max, pack_unchecked,
 };
 
 /// Check the MVM lookup formula at every height the estimator accepts and every kernel size.
@@ -22,7 +25,7 @@ fn vm_lookup_round_matches_native_exhaustively() {
     let kernel_sizes = KernelDescriptor::MAX_NUM_PROCEDURES as u64 + 1;
     let cell = |height: u64, kernel_procedures: u64| {
         let mut parameters = miden_vm_stark::security::security_parameters(
-            miden_stark::security::protocol_params(&config::pcs_params(), &config::grinding()),
+            miden_stark::ProtocolParams::from_pcs(&config::pcs_params(), &config::grinding()),
             (ESTIMATOR_LOG_HEIGHT_MIN + height) as u32,
             kernel_procedures as u32,
             vm_metadata::COMMITMENT_ALIGNMENT,
@@ -30,9 +33,9 @@ fn vm_lookup_round_matches_native_exhaustively() {
         );
         let protocol = &mut parameters.protocol_params;
         protocol.num_queries = NUM_QUERIES_MAX as u32;
-        protocol.query_pow_bits = POW_BITS_MAX as u32;
-        protocol.deep_pow_bits = POW_BITS_MAX as u32;
-        protocol.folding_grinding = FoldingGrinding::uniform(0);
+        protocol.grinding.query = POW_BITS_MAX as u8;
+        protocol.grinding.deep = POW_BITS_MAX as u8;
+        protocol.grinding.folding = FoldingGrinding::uniform(0);
         parameters
     };
     for (parameters, level) in estimator_grid(CONJECTURED, heights, kernel_sizes, &cell) {
@@ -191,21 +194,25 @@ struct SecurityDescriptor {
 }
 
 impl SecurityDescriptor {
-    fn proof_parameters(&self) -> ProofParameters {
-        ProofParameters {
-            log_blowup: self.log_blowup as u32,
-            num_queries: self.num_queries as u32,
-            query_pow_bits: self.query_pow_bits as u32,
-            deep_pow_bits: self.deep_pow_bits as u32,
-            auxiliary_pow_bits: self.auxiliary_pow_bits as u32,
-            composition_pow_bits: self.composition_pow_bits as u32,
-            ood_pow_bits: self.ood_pow_bits as u32,
-            folds: self.folds,
+    fn protocol(&self) -> ProtocolParams {
+        use miden_air::vm::config;
+        ProtocolParams {
+            log_blowup: self.log_blowup.try_into().unwrap(),
+            num_queries: self.num_queries.try_into().unwrap(),
+            grinding: GrindingSchedule {
+                query: self.query_pow_bits.try_into().unwrap(),
+                deep: self.deep_pow_bits.try_into().unwrap(),
+                auxiliary: self.auxiliary_pow_bits.try_into().unwrap(),
+                composition: self.composition_pow_bits.try_into().unwrap(),
+                ood: self.ood_pow_bits.try_into().unwrap(),
+                folding: self.folds,
+            },
+            ..ProtocolParams::from_pcs(&config::pcs_params(), &config::grinding())
         }
     }
 
     fn into_stack(self) -> [u64; 12] {
-        let [stark_params, fri_grinding] = self.proof_parameters().pack();
+        let [stark_params, fri_grinding] = pack_unchecked(&self.protocol());
         [
             stark_params,
             fri_grinding,
@@ -258,17 +265,15 @@ fn vm_security_descriptor(
 /// The MVM constructor supplies the shared PCS, field, and commitment settings. Every value carried
 /// by the descriptor is then replaced with the synthetic test value.
 fn native_parameters(descriptor: &SecurityDescriptor) -> ProofSecurityParameters {
-    use miden_air::vm::config;
     use miden_vm_stark::security;
 
     let mut params = security::security_parameters(
-        miden_stark::security::protocol_params(&config::pcs_params(), &config::grinding()),
+        descriptor.protocol(),
         descriptor.log_max_height as u32,
         0,
         vm_metadata::COMMITMENT_ALIGNMENT,
         miden_core::proof::HashFunction::Eidos,
     );
-    descriptor.proof_parameters().apply(&mut params.protocol_params);
     params.air_shape.num_composed_constraints = descriptor.num_composed_constraints as u32;
     params.air_shape.max_constraint_degree = descriptor.max_constraint_degree as u32;
     // The descriptor omits the quotient-chunk count; a relation of this degree has this many.
@@ -298,7 +303,7 @@ pub(super) fn descriptor(parameters: &ProofSecurityParameters) -> [u64; 12] {
     let protocol = &parameters.protocol_params;
     let air = &parameters.air_shape;
     let lookup = air.lookup.unwrap();
-    let [stark_params, fri_grinding] = ProofParameters::of(protocol).pack();
+    let [stark_params, fri_grinding] = pack_unchecked(protocol);
     [
         stark_params,
         fri_grinding,
@@ -1307,7 +1312,7 @@ fn proven_security_estimator_cycles_and_caller_state() {
 #[test]
 fn proven_estimator_protocol_assumptions_match_both_verifiers() {
     let vm = miden_vm_stark::security::security_parameters(
-        miden_stark::security::protocol_params(
+        miden_stark::ProtocolParams::from_pcs(
             &miden_air::vm::config::pcs_params(),
             &miden_air::vm::config::grinding(),
         ),
@@ -1317,7 +1322,7 @@ fn proven_estimator_protocol_assumptions_match_both_verifiers() {
         miden_core::proof::HashFunction::Eidos,
     );
     let pvm = miden_precompiles_stark::setup::security::security_parameters(
-        miden_stark::security::protocol_params(
+        miden_stark::ProtocolParams::from_pcs(
             &miden_air::precompiles::policy::precompile_pcs_params(),
             &miden_air::precompiles::policy::precompile_grinding(),
         ),

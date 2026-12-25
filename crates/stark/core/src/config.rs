@@ -72,7 +72,7 @@ where
     SC: StarkConfig<F, EF>,
 {
     let mut challenger = config.challenger();
-    let params = crate::security::protocol_params(config.pcs(), config.grinding());
+    let params = crate::ProtocolParams::from_pcs(config.pcs(), config.grinding());
     // A word occupies one element in Goldilocks. Smaller prime fields need fixed-width
     // limbs so distinct query counts or masking parameters cannot alias under reduction.
     let bits = (F::PrimeSubfield::bits() - 1).min(32);
