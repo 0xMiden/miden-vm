@@ -18,6 +18,29 @@ use core::{
 /// See <https://github.com/matklad/once_cell/blob/v1.19.0/src/race.rs#L294>.
 ///
 /// Performs lazy evaluation and can be used for statics.
+///
+/// # Thread safety
+///
+/// Because multiple threads may invoke the initializer concurrently when racing to populate the
+/// lock, [`RacyLock<T, F>`] implements [`Sync`] only when both `T` and `F` are `Send + Sync`.
+/// A non-[`Sync`] initializer (for example, one capturing a [`core::cell::Cell`]) cannot be
+/// shared across threads:
+///
+/// ```compile_fail,E0277
+/// use core::cell::Cell;
+///
+/// use miden_utils_sync::racy_lock::RacyLock;
+///
+/// fn assert_sync<T: Sync>(_: &T) {}
+///
+/// let cell = Cell::new(0usize);
+/// let lock = RacyLock::new(move || {
+///     let v = cell.get();
+///     cell.set(v + 1);
+///     v
+/// });
+/// assert_sync(&lock);
+/// ```
 pub struct RacyLock<T, F = fn() -> T> {
     inner: AtomicPtr<T>,
     f: F,
@@ -219,7 +242,7 @@ unsafe impl<T: Send, F: Send> Send for RacyLock<T, F> {}
 
 // `Sync` requires that shared access through `&self` is safe, which implies
 // both the stored `T` and the initializer `F` can be shared across threads.
-unsafe impl<T: Send + Sync, F: Send> Sync for RacyLock<T, F> {}
+unsafe impl<T: Send + Sync, F: Send + Sync> Sync for RacyLock<T, F> {}
 
 #[cfg(test)]
 mod tests {
@@ -283,5 +306,17 @@ mod tests {
     fn is_sync() {
         fn assert_sync<T: Sync>() {}
         assert_sync::<RacyLock<i32>>();
+    }
+
+    #[test]
+    fn is_sync_with_sync_closure() {
+        use core::sync::atomic::AtomicUsize;
+
+        fn assert_send_sync<T: Send + Sync>(_: &T) {}
+
+        let counter = AtomicUsize::new(0);
+        let lock = RacyLock::new(move || counter.fetch_add(1, Ordering::Relaxed));
+        assert_send_sync(&lock);
+        assert_eq!(*lock, 0);
     }
 }
