@@ -32,9 +32,11 @@ pub(crate) const SESSION_BYTES: u64 =
 // Allow for eval/commitment caches and the uint/EC records of a fixed-size operation, including
 // collection slack. Variable hash and MSM recording demand is charged in addition to this.
 pub(crate) const IMPORT_BYTES_PER_NODE: u64 = 64 << 10;
-// Each Keccak permutation records 24 states of 200 bytes plus sponge, chunk and Eidos data.
-// Growing the state vector can briefly retain both buffers. SHA-256 and SHA-512 need less
-// space per input byte.
+// Keccak-256 records one 200-byte round input and three 200-byte sponge states for each 136-byte
+// block, 128 bytes of chunk and Eidos records for each 32-byte chunk, and a copy of the input:
+// about 11 bytes per input byte. Growing a record vector can briefly hold the old and new
+// buffers, and 192 covers even that doubling with a wide margin. SHA-256 and SHA-512 record less
+// per input byte.
 const IMPORT_BYTES_PER_HASH_BYTE: u64 = 192;
 // A permutation records the same data whatever its rate, and whether it absorbs or squeezes.
 const IMPORT_BYTES_PER_KECCAK_PERMUTATION: u64 =

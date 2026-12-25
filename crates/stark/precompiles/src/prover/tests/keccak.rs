@@ -50,14 +50,11 @@ fn fractions_at(
 // TESTS
 // ================================================================================================
 
-/// The round ledger for `states`: the production generator seeds each permutation from its
-/// round-0 state and derives the later rounds itself, so the remaining entries are unused.
+/// Returns the round ledger that records one permutation per input state.
 fn round_requires(states: &[[u64; 25]]) -> RoundRequires {
     let mut requires = RoundRequires::new();
-    for state in states {
-        for round in 0..NUM_ROUNDS {
-            requires.require_round(if round == 0 { *state } else { [0u64; 25] });
-        }
+    for &state in states {
+        requires.require_permutation(state);
     }
     requires
 }

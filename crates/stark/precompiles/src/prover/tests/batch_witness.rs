@@ -656,8 +656,8 @@ fn import_capacity_reserves_hash_expansion_before_evaluation() {
         .unwrap();
     let witness = fixture.open(claim);
     // Every fixed allowance fits, but recording this hash's input would exceed the budget. It
-    // must be rejected before evaluating the deliberately false assertion and retaining its
-    // round states.
+    // must be rejected before evaluating the deliberately false assertion and recording its
+    // permutations.
     let budget = fixed_import_bytes(&witness);
     let error = crate::prover::prove_precompiles_with_budget(
         vec![witness],

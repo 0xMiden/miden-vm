@@ -18,8 +18,7 @@ use crate::prover::{
         chunk::trace::{ChunkRequires, ChunkSeqId, Invocation as ChunkInvocation},
         keccak::{
             digest::KeccakDigest,
-            reference::{KECCAK_RC, keccak_round},
-            round::{NUM_ROUNDS, RoundRequires},
+            round::RoundRequires,
             sponge::{
                 CHUNK_BYTES_RANGE, COL_ACT, COL_BYTES_LEFT, COL_CHUNK_PTR, COL_IS_CHUNK_AVAIL,
                 COL_IS_FIPS, COL_IS_FIRST_BLOCK_OF_INVOCATION, COL_IS_LAST_BLOCK, COL_IS_OUTPUT,
@@ -240,15 +239,10 @@ impl SpongeRequires {
             let output_len = request.output_len();
             for _ in 0..layout.squeeze_blocks {
                 let state_at_block_start = blocks.last().expect("absorption block").perm_out;
-                let mut state = state_at_block_start;
-                for &rc in &KECCAK_RC[..NUM_ROUNDS] {
-                    round_req.require_round(state);
-                    keccak_round(&mut state, rc);
-                }
                 blocks.push(BlockSnapshot {
                     state_at_block_start,
                     post_xorin: state_at_block_start,
-                    perm_out: state,
+                    perm_out: round_req.require_permutation(state_at_block_start),
                 });
             }
             // The padded absorption block supplies the first rate block of output.
@@ -347,18 +341,12 @@ fn compute_block_snapshots(
                     require_logic64(bpl_req, BytePairOp::Xor, state[final_lane], PAD_CONST);
             }
 
-            // Record the input state of every round. The round trace reads only the first
-            // state of each permutation and recomputes the others.
-            for &rc in &KECCAK_RC[..NUM_ROUNDS] {
-                round_req.require_round(state);
-                keccak_round(&mut state, rc);
-            }
-            let perm_out = state;
+            state = round_req.require_permutation(state);
 
             BlockSnapshot {
                 state_at_block_start,
                 post_xorin,
-                perm_out,
+                perm_out: state,
             }
         })
         .collect()

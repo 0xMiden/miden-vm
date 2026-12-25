@@ -7,7 +7,7 @@ use miden_core::{Felt, utils::RowMajorMatrix};
 
 use super::*;
 use crate::prover::{
-    hash::keccak::reference::KECCAK_RC,
+    hash::keccak::reference::{KECCAK_RC, keccak_f1600},
     primitives::byte_pair_lut::{BytePairLutRequires, BytePairOp, require_logic64},
 };
 
@@ -128,20 +128,16 @@ fn push_row(
 // REQUIRES LEDGER
 // ================================================================================================
 
-/// Deferred-tracegen ledger for the round chiplet. The sponge appends
-/// 24 `state_in`s per Keccak permutation via
-/// [`Self::require_round`] — one per round, in `(perm, round)` lex
-/// order — and [`generate_trace`] lays out the trace, inserting the
-/// dead 25th round-period of each perm cycle automatically.
+/// Deferred-tracegen ledger for the round chiplet. The sponge records the input state of each
+/// Keccak permutation with [`Self::require_permutation`], in permutation order.
+/// [`generate_trace`] recomputes the round states and adds the dead 25th round period of each
+/// permutation cycle.
 ///
-/// Round is bus-bound to sponge at fixed IP-space addresses
-/// (`sponge_seq_id = 32·perm_idx`), so there's no autonomous
-/// perm-index allocation — the implicit `perm_idx = idx / 24`
-/// matches sponge's expectation by construction. Position in
-/// `rounds` carries the index.
+/// The round chiplet is bus-bound to the sponge at fixed addresses, with `sponge_seq_id` equal to
+/// `32 * perm_idx`. A permutation's position in the ledger is therefore its index.
 #[derive(Debug, Default, Clone)]
 pub struct RoundRequires {
-    rounds: Vec<[u64; 25]>,
+    inputs: Vec<[u64; 25]>,
 }
 
 impl RoundRequires {
@@ -162,23 +158,15 @@ impl RoundRequires {
             .map(|height| height.max(2))
     }
 
-    /// Append one round's `state_in`. The sponge submits these in
-    /// `(perm, round)` lex order — 24 per permutation — using
-    /// [`keccak_round`](crate::prover::hash::keccak::reference::keccak_round)
-    /// to evolve state between submissions. Round 0 seeds the permutation's memory reads; the
-    /// remaining input states are derived from the preceding rounds.
-    pub fn require_round(&mut self, state_in: [u64; 25]) {
-        self.rounds.push(state_in);
+    /// Records the input state of the next permutation and returns its output.
+    pub fn require_permutation(&mut self, state: [u64; 25]) -> [u64; 25] {
+        self.inputs.push(state);
+        keccak_f1600(state)
     }
 
-    /// Total rounds submitted.
-    pub fn total_rounds(&self) -> u32 {
-        self.rounds.len() as u32
-    }
-
-    /// Total full perms (= `total_rounds / 24`).
+    /// Returns the number of recorded permutations.
     pub fn total_perms(&self) -> u32 {
-        self.total_rounds() / NUM_ROUNDS as u32
+        self.inputs.len().try_into().expect("permutation count fits in u32")
     }
 }
 
@@ -195,11 +183,6 @@ pub fn generate_trace(
     requires: RoundRequires,
     bpl_req: &mut BytePairLutRequires,
 ) -> RowMajorMatrix<Felt> {
-    assert!(
-        requires.rounds.len().is_multiple_of(NUM_ROUNDS),
-        "RoundRequires must hold a multiple of {NUM_ROUNDS} rounds (got {})",
-        requires.rounds.len(),
-    );
     let num_perms = requires.total_perms() as usize;
     let active_rows_per_cycle = NUM_ROUNDS * ROUND_PERIOD;
     // Whole permutations split across lanes in contiguous blocks; the busiest
@@ -217,10 +200,9 @@ pub fn generate_trace(
     let mem_size = IP_BOUNDARY as usize + NUM_LANES * perms_per_lane * PERM_CYCLE + 1;
     let mut memory = vec![0u64; mem_size];
 
-    for n in 0..num_perms {
+    for (n, input) in requires.inputs.iter().enumerate() {
         let perm_base = (n * PERM_CYCLE) as u64;
-        let round0_state = &requires.rounds[n * NUM_ROUNDS];
-        for (idx, &lane) in round0_state.iter().enumerate() {
+        for (idx, &lane) in input.iter().enumerate() {
             memory[(perm_base + idx as u64) as usize] = lane;
         }
         for r in 0..NUM_ROUNDS {
