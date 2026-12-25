@@ -11,7 +11,7 @@ use miden_core::{
 use miden_processor::{DefaultHost, Processor, TraceGenerationError, WitnessOutput};
 use miden_prover::{AdviceInputs, Prover, ProverError};
 use miden_stark::ProofMode;
-use miden_verifier::Verifier;
+use miden_verifier::{SecurityRequirement, VerificationError, Verifier, VerifierLimits};
 use miden_vm_stark::recursive::{RecursiveVerifierInputs, RecursiveVerifierInputsError};
 use rand::{SeedableRng, rngs::StdRng};
 
@@ -49,6 +49,16 @@ fn native_eidos_blinded_execution() {
     assert_eq!(params.instance_shape.log_max_height, 16);
     assert!(params.conjectured_security_level() >= 96);
     assert_eq!(params.proven_security_level(), 58);
+    assert_eq!(params.log_capacity(), 16);
+    let policy = |bits| {
+        Verifier::new()
+            .with_stark_policy(VerifierLimits::Recursive, SecurityRequirement::Proven(bits))
+    };
+    assert!(policy(58).verify(&claim, &proof).unwrap().is_complete());
+    assert!(matches!(
+        policy(59).verify(&claim, &proof),
+        Err(VerificationError::InsufficientSecurityLevel { actual: 58, required: 59 })
+    ));
 
     let altered = |bytes| {
         ExecutionProof::new(
@@ -153,6 +163,10 @@ fn native_blinding_with_byte_hashes() {
         assert_eq!(params.instance_shape.log_max_height, 16);
         assert!(params.conjectured_security_level() >= 96);
         assert_eq!(params.proven_security_level(), 58);
+        assert_eq!(params.log_capacity(), 16);
+        let recursive = Verifier::new()
+            .with_stark_policy(VerifierLimits::Recursive, SecurityRequirement::Proven(58));
+        assert!(recursive.verify(&claim, &proof).is_err());
     }
 }
 

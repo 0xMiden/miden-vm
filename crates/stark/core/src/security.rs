@@ -408,6 +408,16 @@ pub fn apply_lookup_correction(report: SecurityReport, correction: u64) -> Secur
 }
 
 impl ProofSecurityParameters {
+    /// Protocol choices used for this estimate.
+    pub fn protocol(&self) -> &ProtocolParams {
+        &self.protocol_params
+    }
+
+    /// Log2 of the largest encoded trace height before LDE expansion.
+    pub fn log_capacity(&self) -> u32 {
+        self.instance_shape.log_max_height
+    }
+
     /// Computes the conjectured security report for the verified proof.
     ///
     /// The same estimator handles MVM and PVM proofs because the parameters include the protocol,
