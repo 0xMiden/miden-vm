@@ -304,14 +304,13 @@ where
     let old_forest = core::mem::replace(current_forest, new_forest);
     let old_debug_info = core::mem::replace(current_package_debug_info, new_package_debug_info);
 
+    // Record the resolution in the dispatch fragment before a single step can stop execution.
+    tracer.record_mast_forest_resolution(root_id, current_forest);
+
     // DYN started this cycle in the caller's forest and source occurrence.
     finalize_clock_cycle(processor, tracer, stopper, continuation_stack, &old_forest).map_break(
         |reason| reason.with_clock_source(old_debug_info.as_deref(), source_node_id, host),
-    )?;
-
-    tracer.record_mast_forest_resolution(root_id, current_forest);
-
-    ControlFlow::Continue(())
+    )
 }
 
 /// Executes the finish phase of a Dyn node.
