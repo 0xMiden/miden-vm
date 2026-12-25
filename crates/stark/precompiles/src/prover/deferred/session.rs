@@ -520,13 +520,13 @@ impl WitnessImporter {
         if let Some(request) = Fips202Request::from_frame(frame) {
             let chunks = entry.payload().as_data().expect("prepared FIPS 202 assertion is data");
             let claim = self.session.record_fips202(request, chunks).map_err(|error| {
+                use Fips202Request::{Sha3_512, Shake256};
+                use PrecompileError::AssertionFailed;
                 self.invalid(match (request, error) {
-                    (Fips202Request::Sha3_512 { .. }, PrecompileError::AssertionFailed) => {
-                        "false SHA3-512 assertion"
-                    },
-                    (Fips202Request::Sha3_512 { .. }, _) => "malformed SHA3-512 assertion",
-                    (_, PrecompileError::AssertionFailed) => "false SHAKE256 assertion",
-                    _ => "malformed SHAKE256 assertion",
+                    (Sha3_512 { .. }, AssertionFailed) => "false SHA3-512 assertion",
+                    (Sha3_512 { .. }, _) => "malformed SHA3-512 assertion",
+                    (Shake256 { .. }, AssertionFailed) => "false SHAKE256 assertion",
+                    (Shake256 { .. }, _) => "malformed SHAKE256 assertion",
                 })
             })?;
             return Ok(Imported::Truth(claim));

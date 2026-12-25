@@ -58,8 +58,9 @@ use crate::precompiles::{
 pub const COL_SPONGE_SEQ_ID: usize = 0;
 /// Activity can fall at the end of the final invocation. Inactive rows contribute no lookups.
 pub const COL_ACT: usize = 1;
-/// Starts at the input length in bytes. Each active rate row subtracts eight in the field,
-/// including during squeezing. On the padding lane the counter gives the suffix byte offset.
+/// Starts at the input length in bytes. Each active row whose lane lies in the operation's rate
+/// subtracts eight in the field, including during squeezing. On the suffix lane the counter gives
+/// the suffix's byte offset.
 pub const COL_BYTES_LEFT: usize = 2;
 /// One throughout the first block. Its initial state is zero. Each subsequent block
 /// starts from the previous permutation's output.
@@ -157,6 +158,16 @@ pub struct KeccakSpongeAir;
 
 /// The final padding bit in the high byte of the last rate lane.
 pub const PAD_CONST_BYTES: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 0x80];
+
+// Each suffix is the byte that follows the message. From its least significant bit, it holds
+// the domain separation bits and then the first padding bit.
+
+/// Keccak-256 has no domain separation bits, so its suffix is the first padding bit alone.
+pub const KECCAK256_SUFFIX: u8 = 0x01;
+/// SHAKE256 appends the domain separation bits 1111.
+pub const SHAKE256_SUFFIX: u8 = 0x1f;
+/// SHA3-512 appends the domain separation bits 01.
+pub const SHA3_512_SUFFIX: u8 = 0x06;
 
 /// For boolean bits and `product = b0 * b1`, returns one-hot offset selectors of degree two.
 fn offset_selectors<E: Algebra<Felt>>([b0, b1, b2]: [E; 3], product: E) -> [E; 8] {
@@ -305,9 +316,10 @@ fn eval_main_inner<AB: LiftedAirBuilder<F = Felt>>(
     // The padded bytes contain only the suffix at and after the selected offset. The two
     // suffix limbs are subtracted for the input read, leaving canonical zero input padding.
     let pad_row = p_rate_block.clone() * (is_zero_next.clone() - is_zero.clone());
-    // Keccak-256, SHAKE256 and SHA3-512 use suffixes 0x01, 0x1f and 0x06 respectively.
-    let suffix =
-        AB::Expr::ONE + AB::Expr::from_u8(30) * fips.clone() - AB::Expr::from_u8(25) * sha3.clone();
+    // Keccak-256 sets neither flag, SHAKE256 sets fips and SHA3-512 sets both.
+    let suffix = AB::Expr::from_u8(KECCAK256_SUFFIX)
+        + AB::Expr::from_u8(SHAKE256_SUFFIX - KECCAK256_SUFFIX) * fips.clone()
+        - AB::Expr::from_u8(SHAKE256_SUFFIX - SHA3_512_SUFFIX) * sha3.clone();
     // Linear expansion of 256^(b0 + 2*b1). The witnessed product keeps suffix ties at degree five.
     let shift = AB::Expr::ONE
         + AB::Expr::from(Felt::from(255u8)) * bits[0].clone()
@@ -360,14 +372,20 @@ fn eval_main_inner<AB: LiftedAirBuilder<F = Felt>>(
         (AB::Expr::ONE - p_last.clone()) * (is_first_block_next.clone() - is_first_block.clone()),
     );
 
+    // All 17 rate-block slots can consume input lanes, but rate_lane marks only the slots in
+    // the operation's rate: all 17 for Keccak-256 and SHAKE256, the first nine for
+    // SHA3-512. For example, a 71-byte SHA3-512 input occupies three chunks, or 12 lanes.
+    // Slots 0 through 8 absorb the message and the suffix. Slots 9 through 11 consume the
+    // zero lanes that complete the third chunk without absorbing them.
+    let sha3_capacity = p_rate_tail * sha3.clone();
+    let rate_lane = p_rate_block.clone() - sha3_capacity.clone();
+
     // Only rate lanes advance the byte counter. A new request supplies its own length.
     let enters_new_invocation = p_last.clone() * is_first_block_next.clone();
-    let sha3_capacity = p_rate_tail * sha3.clone();
-    let rate = p_rate_block.clone() - sha3_capacity.clone();
     builder.assert_zero(
         act.clone()
             * (AB::Expr::ONE - enters_new_invocation.clone())
-            * (bytes_left_next - bytes_left.clone() + AB::Expr::from_u8(8) * rate.clone()),
+            * (bytes_left_next - bytes_left.clone() + AB::Expr::from_u8(8) * rate_lane.clone()),
     );
     // SHA3-512 leaves lanes 9..=16 unchanged. On full blocks, clearing availability makes
     // each XOR operand zero. On the padded block, the suffix must occur by lane 8 and
@@ -383,11 +401,11 @@ fn eval_main_inner<AB: LiftedAirBuilder<F = Felt>>(
             * pad_block.clone()
             * (chunk_ptr.clone() - local[COL_OUTPUT_PTR]),
     );
-    // Each invocation starts at the lane specified by its sponge request. Within it, rate
+    // Each invocation starts at the lane specified by its sponge request. Within it, rate-block
     // rows and the padded absorption block's extra rows consume consecutive input lanes.
     // Across invocations, the Memory64 lookup balances these reads against the chunk tape.
     builder.when_transition().assert_zero(
-        (AB::Expr::ONE - enters_new_invocation)
+        (AB::Expr::ONE - enters_new_invocation.clone())
             * (chunk_ptr_next
                 - chunk_ptr
                 - (p_rate_block.clone() + p_extra.clone() * pad_block.clone())
@@ -413,7 +431,8 @@ fn eval_main_inner<AB: LiftedAirBuilder<F = Felt>>(
     // byte 0. Otherwise such a row would absorb a zero lane while the
     // skipped tape lanes are consumed later, on rows that ignore them.
     builder.assert_zero(
-        rate * (AB::Expr::ONE - is_zero.clone())
+        rate_lane
+            * (AB::Expr::ONE - is_zero.clone())
             * bytes_left.clone()
             * (AB::Expr::ONE - is_chunk_avail.clone()),
     );
@@ -437,7 +456,7 @@ fn eval_main_inner<AB: LiftedAirBuilder<F = Felt>>(
 
     // `is_zero` non-decreasing within period.
     builder.assert_zero(
-        (AB::Expr::ONE - p_last.clone()) * is_zero.clone() * (AB::Expr::ONE - is_zero_next.clone()),
+        (AB::Expr::ONE - p_last.clone()) * is_zero.clone() * (AB::Expr::ONE - is_zero_next),
     );
     // `is_chunk_avail` non-increasing within period.
     builder.assert_zero(
@@ -446,9 +465,8 @@ fn eval_main_inner<AB: LiftedAirBuilder<F = Felt>>(
             * is_chunk_avail_next,
     );
     // Active absorption blocks start before padding. Squeeze and inactive blocks start past it.
-    builder.assert_zero(
-        p_first.clone() * (is_zero.clone() + act.clone() - AB::Expr::ONE - squeeze.clone()),
-    );
+    builder
+        .assert_zero(p_first * (is_zero.clone() + act.clone() - AB::Expr::ONE - squeeze.clone()));
     // Pad-block and offset bits are constant within a period.
     for col in COL_IS_PAD_BLOCK..OFFSET_BITS_RANGE.end {
         builder.assert_zero((AB::Expr::ONE - p_last.clone()) * (next[col] - local[col]));
@@ -509,26 +527,26 @@ fn eval_main_inner<AB: LiftedAirBuilder<F = Felt>>(
     // The output checker selects the final permutation. A new invocation must follow it.
     builder
         .when_transition()
-        .assert_zero(p_last.clone() * next[COL_ACT] * (is_first_block_next.clone() - last_block));
+        .assert_zero(p_last * next[COL_ACT] * (is_first_block_next - last_block));
     for col in [COL_IS_FIPS, COL_IS_SHA3, COL_OUTPUT_PTR, COL_OUTPUT_LEN, COL_OUTPUT_END] {
         builder.when_transition().assert_zero(
             next[COL_ACT]
-                * (AB::Expr::ONE - p_last.clone() * is_first_block_next.clone())
+                * (AB::Expr::ONE - enters_new_invocation.clone())
                 * (next[col] - local[col]),
         );
     }
 
-    // The suffix lane is the last rate row before is_zero rises. Gating by p_rate_block
-    // excludes a possible fall at the period boundary.
-    let is_pad: AB::Expr = is_zero_next - is_zero.clone();
-    builder.assert_zero(p_rate_block.clone() * is_pad * (byte_offset - bytes_left));
+    // The suffix lane is the last rate-block row before is_zero rises. There the byte counter
+    // equals the suffix's byte offset. The p_rate_block factor of pad_row excludes a possible
+    // fall of is_zero at the period boundary.
+    builder.assert_zero(pad_row * (byte_offset - bytes_left));
 
     // state_prev = 0 on first-block state-lane rows ---------
     builder.assert_zero(p_state_lane.clone() * is_first_block.clone() * state_prev_lo.clone());
     builder.assert_zero(p_state_lane * is_first_block * state_prev_hi.clone());
 
     // State propagation (no BytePairLut request fires) --------
-    // Past-pad rate XORin rows: `state_new = state_prev`.
+    // Past-pad rate-block XORin rows: `state_new = state_prev`.
     builder.assert_zero(
         p_rate_block.clone() * is_zero.clone() * (state_new_lo.clone() - state_prev_lo.clone()),
     );
@@ -625,10 +643,13 @@ where
         + LB::Expr::from(Felt::from(25u8));
     let addr_squeeze = hundred_seq.clone() - ninety_nine_idx + LB::Expr::from(Felt::from(3072u32));
     // Slot 25 revisits the last rate lane to XOR the final padding bit. Subtract the
-    // slot offset to recover the permutation base, then select lane 8 or lane 16.
+    // slot offset to recover the permutation base, then select the last lane of the
+    // operation's rate.
+    let last_rate_block_lane = program::RATE_BLOCK_LEN - 1;
+    let sha3_capacity_lanes = program::RATE_BLOCK_LEN - program::SHA3_512_RATE_LANES;
     let addr_final_bit = hundred_seq - LB::Expr::from_u32(100 * program::FINAL_BIT_SLOT as u32)
-        + LB::Expr::from_u8(16)
-        - LB::Expr::from_u8(8) * local[COL_IS_SHA3];
+        + LB::Expr::from_usize(last_rate_block_lane)
+        - LB::Expr::from_usize(sha3_capacity_lanes) * local[COL_IS_SHA3];
     let chunk_addr_base =
         Felt::new(CHUNK_ADDR_BASE).expect("CHUNK_ADDR_BASE fits in canonical Goldilocks");
     let addr_chunk = LB::Expr::from(chunk_addr_base) + chunk_ptr.clone();

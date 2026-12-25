@@ -215,12 +215,7 @@ fn assert_output_lane_bound(traces: &SessionTraces, lane: usize, expected: u64) 
     main.values[offset] = changed;
     super::check_local(ChunkNodeSpongeAir, &main);
 
-    let challenges = Challenges::new(
-        QuadFelt::from_u64(101),
-        QuadFelt::from_u64(103),
-        MAX_MESSAGE_WIDTH,
-        NUM_BUS_IDS,
-    );
+    let challenges = super::lookup_challenges();
     let net = session_stack_net(&mains, &[(0, &main)], &challenges);
     let address = Felt::from_u64(CHUNK_ADDR_BASE + lane as u64);
     for (lo, multiplicity) in [(original, Felt::ONE), (changed, -Felt::ONE)] {
@@ -315,9 +310,12 @@ fn sha3_512_full_block_cannot_consume_a_tenth_lane() {
 #[test]
 fn sha3_512_enforces_the_rate_digest_length_and_mode_across_blocks() {
     // Retag the last SHAKE256 block, adjusting the suffix and byte counter to SHA3-512.
-    // The first case passes locally. The others violate one condition each: the suffix
-    // falls outside the rate, the digest is short, or the operation changes mid-request.
-    for (input_len, output_len) in [(64, 64), (72, 64), (64, 56), (136 + 64, 64)] {
+    for (input_len, output_len, accepted) in [
+        (64, 64, true),
+        (72, 64, false),       // The suffix falls outside the SHA3-512 rate.
+        (64, 56, false),       // The digest is short.
+        (136 + 64, 64, false), // The operation changes between blocks.
+    ] {
         let input = vec![0; input_len];
         let mut session = Session::new();
         let claim = record_shake256(&mut session, &input, &shake256(&input, output_len));
@@ -340,7 +338,7 @@ fn sha3_512_enforces_the_rate_digest_length_and_mode_across_blocks() {
         let pad = &mut block[(input_len % 136) / 8];
         pad[sponge::COL_PAD_LO] = Felt::from_u8(6);
         pad[sponge::CHUNK_BYTES_RANGE.start] = Felt::from_u8(6);
-        if (input_len, output_len) == (64, 64) {
+        if accepted {
             super::check_local(ChunkNodeSpongeAir, &main);
         } else {
             super::assert_local_rejects(ChunkNodeSpongeAir, &main);
@@ -377,12 +375,7 @@ fn equal_length_sha3_and_shake_claims_bind_distinct_frames() {
     let replacement = other.mains()[0];
     let compression_id = mains[0].values[fips202::EIDOS_HEAD_OFFSET];
     assert_eq!(compression_id, replacement.values[fips202::EIDOS_HEAD_OFFSET]);
-    let challenges = Challenges::new(
-        QuadFelt::from_u64(101),
-        QuadFelt::from_u64(103),
-        MAX_MESSAGE_WIDTH,
-        NUM_BUS_IDS,
-    );
+    let challenges = super::lookup_challenges();
     let net = session_stack_net(&mains, &[(0, replacement)], &challenges);
     for (request, multiplicity) in [(sha3, -Felt::ONE), (shake, Felt::ONE)] {
         let initial_cv = request.frame().initial_chaining_word().into_elements();
@@ -685,12 +678,7 @@ fn next_row_node_payloads_are_authenticated_by_their_consumers() {
     let root = session.assert_and_fold([claim]);
     let traces = session.finish(root);
     let mains = traces.mains();
-    let challenges = Challenges::new(
-        QuadFelt::from_u64(101),
-        QuadFelt::from_u64(103),
-        MAX_MESSAGE_WIDTH,
-        NUM_BUS_IDS,
-    );
+    let challenges = super::lookup_challenges();
     // The digest and node blocks each borrow four cells from the following phase.
     for phase in [20, 22] {
         let mut forged = mains[0].clone();

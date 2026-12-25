@@ -10,6 +10,7 @@
 use alloc::vec::Vec;
 
 use miden_core::{Felt, utils::RowMajorMatrix};
+use miden_crypto::hash::keccak::Keccak256;
 use miden_precompiles::fips202::Fips202Request;
 
 use crate::prover::{
@@ -18,15 +19,15 @@ use crate::prover::{
         keccak::{
             digest::KeccakDigest,
             node::SPONGE_RATE_BYTES,
-            reference::{KECCAK_RC, keccak_f1600, keccak_round},
+            reference::{KECCAK_RC, keccak_round},
             round::{NUM_ROUNDS, RoundRequires},
             sponge::{
                 CHUNK_BYTES_RANGE, COL_ACT, COL_BYTES_LEFT, COL_CHUNK_PTR, COL_IS_CHUNK_AVAIL,
                 COL_IS_FIPS, COL_IS_FIRST_BLOCK_OF_INVOCATION, COL_IS_LAST_BLOCK, COL_IS_OUTPUT,
                 COL_IS_PAD_BLOCK, COL_IS_SHA3, COL_IS_ZERO, COL_OFFSET_PRODUCT, COL_OUTPUT_END,
                 COL_OUTPUT_LEN, COL_OUTPUT_PTR, COL_PAD_LO, COL_SPONGE_SEQ_ID, COL_STATE_OUT_LO,
-                NUM_MAIN_COLS, OFFSET_BITS_RANGE, SPONGE_PERIOD, STATE_NEW_BYTES_RANGE,
-                STATE_PREV_BYTES_RANGE,
+                KECCAK256_SUFFIX, NUM_MAIN_COLS, OFFSET_BITS_RANGE, SHA3_512_SUFFIX,
+                SHAKE256_SUFFIX, SPONGE_PERIOD, STATE_NEW_BYTES_RANGE, STATE_PREV_BYTES_RANGE,
                 program::{
                     EXTRA_BLOCK_BEGIN, FINAL_BIT_SLOT, NOP_SLACK_BEGIN, RATE_BLOCK_LEN,
                     SHA3_512_RATE_LANES,
@@ -42,7 +43,6 @@ use crate::prover::{
     utils::split_u64,
 };
 
-const SHA3_512_RATE_BYTES: u32 = (SHA3_512_RATE_LANES * size_of::<u64>()) as u32;
 const _: () = assert!(SPONGE_RATE_BYTES as usize == RATE_BLOCK_LEN * size_of::<u64>());
 /// Chunk granularity in bytes (one Eidos message block = 256 bits).
 const CHUNK_BYTES: usize = 32;
@@ -51,15 +51,10 @@ const CHUNK_LANES: usize = CHUNK_BYTES / 8;
 /// The high bit of the last rate lane terminates the padding.
 const PAD_CONST: u64 = 0x8000_0000_0000_0000;
 
-/// Each full input block takes one permutation. The padded block supplies the first output
-/// bytes and is required even when SHAKE256 requests zero bytes.
+/// Counts the permutations of a FIPS 202 request, including any SHAKE256 squeeze permutations.
 pub(crate) fn fips202_permutations(request: Fips202Request) -> u32 {
-    match request {
-        Fips202Request::Shake256 { input, output } => {
-            input / SPONGE_RATE_BYTES + output.div_ceil(SPONGE_RATE_BYTES).max(1)
-        },
-        Fips202Request::Sha3_512 { input } => input / SHA3_512_RATE_BYTES + 1,
-    }
+    let layout = InvocationLayout::fips202(request);
+    u32::try_from(layout.permutations()).expect("FIPS 202 permutation count fits in u32")
 }
 
 /// Raw input bytes. The selected hash mode determines the delimited suffix and output length.
@@ -68,46 +63,58 @@ pub struct Invocation {
     pub input: Vec<u8>,
 }
 
-impl Invocation {
-    /// Counts 64-bit lanes in the input chunks, including zero padding. An empty input
-    /// occupies one zero chunk on the tape but contributes no message bytes to the sponge.
-    pub fn chunk_lanes(&self) -> usize {
-        // max(1, ceil(input.len() / 32)) chunks · 4 lanes each.
-        self.input.len().div_ceil(CHUNK_BYTES).max(1) * CHUNK_LANES
-    }
-}
-
-/// Absorption layout shared by the permutation computation and the trace writer.
+/// Rate, suffix, block counts and tape length of one invocation, computed from its input and
+/// output lengths.
 #[derive(Debug, Clone)]
 struct InvocationLayout {
-    num_blocks: usize,
+    /// Lanes absorbed per block.
     rate_lanes: usize,
+    /// Byte that follows the message.
     suffix: u64,
+    /// Absorption permutations, including the one that absorbs the padding.
+    absorb_blocks: usize,
+    /// Permutations after the padded block. Only SHAKE256 needs them, for output beyond
+    /// the first 136 bytes.
+    squeeze_blocks: usize,
     /// Lane containing the suffix in the final absorption block.
     pad_lane_idx: usize,
     /// Byte offset within the pad lane for the selected delimited suffix.
     byte_offset: usize,
-    /// Total chunk-tape lanes this invocation's segment occupies.
+    /// Lanes of the input chunks, including zero padding. An empty input occupies one zero
+    /// chunk on the tape but contributes no message bytes to the sponge.
     chunk_lanes: usize,
 }
 
 impl InvocationLayout {
-    fn of(inv: &Invocation, request: Option<Fips202Request>) -> Self {
+    fn keccak256(input_len: usize) -> Self {
+        Self::new(input_len, 0, RATE_BLOCK_LEN, KECCAK256_SUFFIX)
+    }
+
+    fn fips202(request: Fips202Request) -> Self {
         let (rate_lanes, suffix) = match request {
-            None => (RATE_BLOCK_LEN, 0x01),
-            Some(Fips202Request::Shake256 { .. }) => (RATE_BLOCK_LEN, 0x1f),
-            Some(Fips202Request::Sha3_512 { .. }) => (SHA3_512_RATE_LANES, 0x06),
+            Fips202Request::Shake256 { .. } => (RATE_BLOCK_LEN, SHAKE256_SUFFIX),
+            Fips202Request::Sha3_512 { .. } => (SHA3_512_RATE_LANES, SHA3_512_SUFFIX),
         };
+        Self::new(request.input_len() as usize, request.output_len() as usize, rate_lanes, suffix)
+    }
+
+    fn new(input_len: usize, output_len: usize, rate_lanes: usize, suffix: u8) -> Self {
         let rate_bytes = rate_lanes * size_of::<u64>();
-        let bytes_in_last_block = inv.input.len() % rate_bytes;
+        let bytes_in_last_block = input_len % rate_bytes;
         Self {
-            num_blocks: inv.input.len() / rate_bytes + 1,
             rate_lanes,
-            suffix,
+            suffix: suffix.into(),
+            absorb_blocks: input_len / rate_bytes + 1,
+            // The padded block supplies the first output block.
+            squeeze_blocks: output_len.div_ceil(rate_bytes).saturating_sub(1),
             pad_lane_idx: bytes_in_last_block / 8,
             byte_offset: bytes_in_last_block % 8,
-            chunk_lanes: inv.chunk_lanes(),
+            chunk_lanes: input_len.div_ceil(CHUNK_BYTES).max(1) * CHUNK_LANES,
         }
+    }
+
+    fn permutations(&self) -> usize {
+        self.absorb_blocks + self.squeeze_blocks
     }
 }
 
@@ -223,8 +230,18 @@ impl SpongeRequires {
         round_req: &mut RoundRequires,
         bpl_req: &mut BytePairLutRequires,
     ) -> (SpongeSeqId, KeccakDigest) {
-        let layout = InvocationLayout::of(&inv, request);
-        let mut blocks = compute_block_snapshots_driving(&inv, &layout, round_req, bpl_req);
+        let layout = match request {
+            Some(request) => {
+                assert_eq!(
+                    inv.input.len(),
+                    request.input_len() as usize,
+                    "the input length differs from the request"
+                );
+                InvocationLayout::fips202(request)
+            },
+            None => InvocationLayout::keccak256(inv.input.len()),
+        };
+        let mut blocks = compute_block_snapshots(&inv, &layout, round_req, bpl_req);
         let keccak_digest =
             KeccakDigest::from_state(&blocks.last().expect("≥1 block per invocation").perm_out);
 
@@ -233,8 +250,7 @@ impl SpongeRequires {
         let mut output_end = 0;
         if let Some(request) = request {
             let output_len = request.output_len();
-            let total_blocks = fips202_permutations(request) as usize;
-            for _ in layout.num_blocks..total_blocks {
+            for _ in 0..layout.squeeze_blocks {
                 let state_at_block_start = blocks.last().expect("absorption block").perm_out;
                 let mut state = state_at_block_start;
                 for &rc in &KECCAK_RC[..NUM_ROUNDS] {
@@ -248,7 +264,7 @@ impl SpongeRequires {
                 });
             }
             // The padded absorption block supplies the first rate block of output.
-            let output_blocks = blocks[layout.num_blocks - 1..]
+            let output_blocks = blocks[layout.absorb_blocks - 1..]
                 .iter()
                 .map(|block| block.perm_out[..RATE_BLOCK_LEN].try_into().expect("rate lanes"))
                 .collect();
@@ -256,7 +272,7 @@ impl SpongeRequires {
             output_end = output_ptr + 4 * miden_precompiles::n_chunks(output_len).get();
             let output = crate::prover::hash::keccak::output::trace::Invocation {
                 sponge_head: sponge_head.seq()
-                    + (layout.num_blocks as u32 - 1) * SPONGE_PERIOD as u32,
+                    + (layout.absorb_blocks as u32 - 1) * SPONGE_PERIOD as u32,
                 chunk_ptr: output_ptr,
                 output_len,
                 blocks: output_blocks,
@@ -291,20 +307,19 @@ impl SpongeRequires {
     }
 }
 
-/// Computes Keccak-256 without allocating trace rows. The node layer uses the digest to
-/// look up an existing claim before calling [`SpongeRequires::require`].
+/// Computes Keccak-256 with `miden_crypto`, without allocating trace rows. The node layer uses
+/// the digest to look up an existing claim before calling [`SpongeRequires::require`].
 pub fn keccak_oracle(input: &[u8]) -> KeccakDigest {
-    let inv = Invocation { input: input.to_vec() };
-    let layout = InvocationLayout::of(&inv, None);
-    let blocks = compute_block_snapshots(&inv, &layout);
-    KeccakDigest::from_state(
-        &blocks.last().expect("compute_block_snapshots yields ≥1 block").perm_out,
-    )
+    let digest = Keccak256::hash(input);
+    let (lanes, []) = digest.as_bytes().as_chunks::<8>() else {
+        unreachable!("a Keccak-256 digest has four lanes")
+    };
+    KeccakDigest(core::array::from_fn(|i| u64::from_le_bytes(lanes[i])))
 }
 
 /// Absorbs the input and records the round and byte lookups for each permutation.
 /// The final padding bit is a separate XOR even when it shares a lane with the suffix.
-fn compute_block_snapshots_driving(
+fn compute_block_snapshots(
     inv: &Invocation,
     layout: &InvocationLayout,
     round_req: &mut RoundRequires,
@@ -312,11 +327,11 @@ fn compute_block_snapshots_driving(
 ) -> Vec<BlockSnapshot> {
     let final_lane = layout.rate_lanes - 1;
     let mut state = [0u64; 25];
-    let mut tape = pack_chunk_tape(inv);
+    let mut tape = pack_chunk_tape(&inv.input, layout.chunk_lanes);
 
-    (0..layout.num_blocks)
+    (0..layout.absorb_blocks)
         .map(|block_n| {
-            let is_pad_block = block_n + 1 == layout.num_blocks;
+            let is_pad_block = block_n + 1 == layout.absorb_blocks;
             let state_at_block_start = state;
 
             for (k, lane) in state.iter_mut().enumerate().take(RATE_BLOCK_LEN) {
@@ -343,50 +358,14 @@ fn compute_block_snapshots_driving(
                     require_logic64(bpl_req, BytePairOp::Xor, state[final_lane], PAD_CONST);
             }
 
-            // The round trace needs the state entering each round, before applying rc.
+            // Record the input state of every round. The round trace reads only the first
+            // state of each permutation and recomputes the others.
             for &rc in &KECCAK_RC[..NUM_ROUNDS] {
                 round_req.require_round(state);
                 keccak_round(&mut state, rc);
             }
             let perm_out = state;
 
-            BlockSnapshot {
-                state_at_block_start,
-                post_xorin,
-                perm_out,
-            }
-        })
-        .collect()
-}
-
-/// Computes the states for [`keccak_oracle`] without recording round or byte lookups.
-fn compute_block_snapshots(inv: &Invocation, layout: &InvocationLayout) -> Vec<BlockSnapshot> {
-    let mut state = [0u64; 25];
-    let mut tape = pack_chunk_tape(inv);
-
-    (0..layout.num_blocks)
-        .map(|block_n| {
-            let is_pad_block = block_n + 1 == layout.num_blocks;
-            let state_at_block_start = state;
-
-            for (k, lane) in state.iter_mut().enumerate().take(RATE_BLOCK_LEN) {
-                let chunk_lane = tape.next().unwrap_or(0);
-                let is_verbatim = !is_pad_block || k < layout.pad_lane_idx;
-                let is_pad_row = is_pad_block && k == layout.pad_lane_idx;
-                if is_verbatim {
-                    *lane ^= chunk_lane;
-                } else if is_pad_row {
-                    let padded = chunk_lane | padding_mask(layout.byte_offset);
-                    *lane ^= padded;
-                }
-            }
-
-            let post_xorin = state;
-            if is_pad_block {
-                state[RATE_BLOCK_LEN - 1] ^= PAD_CONST;
-            }
-            let perm_out = keccak_f1600(state);
-            state = perm_out;
             BlockSnapshot {
                 state_at_block_start,
                 post_xorin,
@@ -430,12 +409,12 @@ pub(crate) fn generate_trace_padded_to(
         let final_lane = layout.rate_lanes - 1;
         let is_sha3 = matches!(record.request, Some(Fips202Request::Sha3_512 { .. }));
         let output_len = record.request.map_or(0, Fips202Request::output_len);
-        let mut tape = pack_chunk_tape_from_bytes(&record.input, layout.chunk_lanes);
+        let mut tape = pack_chunk_tape(&record.input, layout.chunk_lanes);
         let mut chunks_consumed_in_inv = 0usize;
 
         for (block_n, block) in record.blocks.iter().enumerate() {
-            let is_pad_block = block_n + 1 == layout.num_blocks;
-            let is_squeeze = block_n >= layout.num_blocks;
+            let is_pad_block = block_n + 1 == layout.absorb_blocks;
+            let is_squeeze = block_n >= layout.absorb_blocks;
             let chunks_in_block = if is_squeeze {
                 0
             } else if is_pad_block {
@@ -536,11 +515,7 @@ pub(crate) fn generate_trace_padded_to(
 }
 
 /// Yields little-endian input lanes, including zero padding through the last chunk.
-fn pack_chunk_tape(inv: &Invocation) -> impl Iterator<Item = u64> + '_ {
-    pack_chunk_tape_from_bytes(&inv.input, inv.chunk_lanes())
-}
-
-fn pack_chunk_tape_from_bytes(input: &[u8], chunk_lanes: usize) -> impl Iterator<Item = u64> + '_ {
+fn pack_chunk_tape(input: &[u8], chunk_lanes: usize) -> impl Iterator<Item = u64> + '_ {
     input
         .chunks(8)
         .map(|c| {
@@ -590,35 +565,41 @@ fn padding_mask(byte_offset: usize) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use std::vec;
-
     use miden_core::utils::Matrix;
 
     use super::*;
 
     #[test]
-    fn num_blocks_matches_fips_202_rule() {
-        for (len, expected) in [(0, 1), (135, 1), (136, 2), (272, 3)] {
-            let inv = Invocation { input: vec![0; len] };
-            assert_eq!(InvocationLayout::of(&inv, None).num_blocks, expected);
+    fn layout_counts_absorb_and_squeeze_blocks() {
+        let shake =
+            |input, output| InvocationLayout::fips202(Fips202Request::Shake256 { input, output });
+        let sha3 = |input| InvocationLayout::fips202(Fips202Request::Sha3_512 { input });
+        for (layout, absorb, squeeze) in [
+            (InvocationLayout::keccak256(0), 1, 0),
+            (InvocationLayout::keccak256(135), 1, 0),
+            // A block-aligned input needs a separate block for the padding.
+            (InvocationLayout::keccak256(136), 2, 0),
+            (InvocationLayout::keccak256(272), 3, 0),
+            (sha3(0), 1, 0),
+            (sha3(71), 1, 0),
+            (sha3(72), 2, 0),
+            (sha3(144), 3, 0),
+            // The padded block supplies the first 136 output bytes, even for empty output.
+            (shake(0, 0), 1, 0),
+            (shake(0, 136), 1, 0),
+            (shake(0, 137), 1, 1),
+            (shake(136, 273), 2, 2),
+        ] {
+            assert_eq!((layout.absorb_blocks, layout.squeeze_blocks), (absorb, squeeze));
         }
-        for (input, expected) in [(0, 1), (71, 1), (72, 2), (144, 3)] {
-            let request = Fips202Request::Sha3_512 { input };
-            let inv = Invocation { input: vec![0; input as usize] };
-            assert_eq!(InvocationLayout::of(&inv, Some(request)).num_blocks, expected);
-            assert_eq!(fips202_permutations(request) as usize, expected);
-        }
+        assert_eq!(fips202_permutations(Fips202Request::Shake256 { input: 136, output: 273 }), 4);
     }
 
     #[test]
     fn chunk_lanes_round_up_to_32_byte_granularity() {
-        assert_eq!(Invocation { input: vec![] }.chunk_lanes(), 4);
-        assert_eq!(Invocation { input: vec![0] }.chunk_lanes(), 4);
-        assert_eq!(Invocation { input: vec![0; 32] }.chunk_lanes(), 4);
-        assert_eq!(Invocation { input: vec![0; 33] }.chunk_lanes(), 8);
-        // The first block consumes 17 lanes. The second consumes eight data lanes and
-        // three zero lanes to complete the seventh chunk.
-        assert_eq!(Invocation { input: vec![0; 200] }.chunk_lanes(), 28);
+        for (len, lanes) in [(0, 4), (1, 4), (32, 4), (33, 8), (200, 28)] {
+            assert_eq!(InvocationLayout::keccak256(len).chunk_lanes, lanes);
+        }
     }
 
     #[test]

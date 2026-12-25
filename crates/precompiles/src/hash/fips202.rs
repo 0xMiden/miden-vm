@@ -109,6 +109,13 @@ impl Fips202Request {
         }
     }
 
+    /// Number of input bytes before chunk padding.
+    pub fn input_len(self) -> u32 {
+        match self {
+            Self::Shake256 { input, .. } | Self::Sha3_512 { input } => input,
+        }
+    }
+
     /// Number of output bytes before chunk padding.
     pub fn output_len(self) -> u32 {
         match self {
@@ -122,10 +129,7 @@ impl Fips202Request {
     /// Returns [`PrecompileError::InvalidNode`] for invalid lengths, chunk counts, limbs or
     /// padding, and [`PrecompileError::AssertionFailed`] if the output differs from the hash.
     pub fn verify(self, chunks: &[DataChunk]) -> Result<Vec<u8>, PrecompileError> {
-        let input = match self {
-            Self::Shake256 { input, .. } | Self::Sha3_512 { input } => input,
-        };
-        let (message, expected) = decode_segments(input, self.output_len(), chunks)?;
+        let (message, expected) = decode_segments(self.input_len(), self.output_len(), chunks)?;
         let matches = match self {
             Self::Shake256 { .. } => shake256(&message, expected.len()) == expected,
             Self::Sha3_512 { .. } => sha3_512(&message).as_slice() == expected,

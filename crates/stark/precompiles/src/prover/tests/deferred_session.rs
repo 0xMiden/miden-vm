@@ -128,6 +128,49 @@ fn deferred_session_rejects_false_and_malformed_sha3_512_claims() {
 }
 
 #[test]
+fn deferred_session_shares_one_sha3_512_claim_between_two_and_nodes() {
+    use miden_air_definitions::precompiles::hash::chunk_node_sponge::fips202;
+    use miden_precompiles::fips202::{Fips202Request, sha3_512, shake256};
+
+    use crate::prover::hash::keccak::sponge;
+
+    let input = [0x5c; 64];
+    let mut state = state();
+    let mut register = |request: Fips202Request, output: &[u8]| {
+        let segments = [Node::chunks_from_bytes(&input), Node::chunks_from_bytes(output)];
+        let chunks =
+            [segments[0].payload().as_chunks(), segments[1].payload().as_chunks()].concat();
+        state
+            .register(Node::try_data(request.frame(), chunks.as_slice()).unwrap())
+            .unwrap()
+    };
+    let sha3 = register(Fips202Request::Sha3_512 { input: 64 }, &sha3_512(&input));
+    let shake = register(Fips202Request::Shake256 { input: 64, output: 64 }, &shake256(&input, 64));
+    // The root is AND(AND(AND(TRUE, sha3), shake), sha3).
+    for claim in [sha3, shake, sha3] {
+        state.log_statement(claim).unwrap();
+    }
+    let traces = session_from_witnesses(vec![state.witness()]).unwrap().finish();
+    traces.check();
+
+    // Each 64-byte claim takes one permutation, which is one 32-row period. The shared SHA3-512
+    // claim therefore occupies one period, and its first row counts both consumers.
+    let main = traces.mains()[0];
+    let first_rows: Vec<_> = main
+        .values
+        .chunks_exact(main.width)
+        .step_by(sponge::SPONGE_PERIOD)
+        .filter(|row| row[sponge::COL_ACT] == Felt::ONE)
+        .collect();
+    assert_eq!(first_rows.len(), 2);
+    assert_eq!(first_rows.iter().filter(|row| row[sponge::COL_IS_SHA3] == Felt::ONE).count(), 1);
+    for row in first_rows {
+        let consumers = if row[sponge::COL_IS_SHA3] == Felt::ONE { 2 } else { 1 };
+        assert_eq!(row[fips202::COL_OFFSET + fips202::COL_MULT], Felt::from_u8(consumers));
+    }
+}
+
+#[test]
 fn deferred_session_rejects_false_and_malformed_shake256_claims() {
     use miden_precompiles::fips202::{shake256, shake256_frame};
 

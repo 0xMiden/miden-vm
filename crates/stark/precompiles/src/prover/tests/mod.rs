@@ -60,6 +60,16 @@ use crate::{
     verifier::{VerifyError, verify_deferred as verify_precompile},
 };
 
+/// Returns fixed lookup challenges for tests that compare individual bus contributions.
+pub(crate) fn lookup_challenges() -> Challenges<QuadFelt> {
+    Challenges::new(
+        QuadFelt::from_u64(101),
+        QuadFelt::from_u64(103),
+        crate::prover::relations::MAX_MESSAGE_WIDTH,
+        crate::prover::relations::NUM_BUS_IDS,
+    )
+}
+
 /// Clone the standalone transcript-eval main trace.
 pub(crate) fn transcript_eval_main(traces: &SessionTraces) -> RowMajorMatrix<Felt> {
     traces.mains()[4].clone()

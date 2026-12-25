@@ -36,6 +36,9 @@ pub(crate) const IMPORT_BYTES_PER_NODE: u64 = 64 << 10;
 // Growing the state vector can briefly retain both buffers. SHA-256 and SHA-512 need less
 // space per input byte.
 const IMPORT_BYTES_PER_HASH_BYTE: u64 = 192;
+// A permutation records the same data whatever its rate, and whether it absorbs or squeezes.
+const IMPORT_BYTES_PER_KECCAK_PERMUTATION: u64 =
+    SPONGE_RATE_BYTES as u64 * IMPORT_BYTES_PER_HASH_BYTE;
 // A 256-bit scalar can have 257 wNAF digits. Allow 16 KiB per digit for the ladder's EC/uint
 // records and tables, plus 1 KiB per digit and balanced-reduction level for copied term rows.
 // An extra level covers GLV's two virtual bases. This also covers the term-preserving fallback;
@@ -95,16 +98,15 @@ pub(super) fn import_bytes(prepared: &PreparedNode) -> Option<u64> {
         })
         .or_else(|| {
             Sha256Precompile::decode_assert_frame(frame).expect("preparation validates hash frames")
-        })
-        .or_else(|| {
-            let request = Fips202Request::from_frame(frame)?;
-            // Reserve the same round and sponge storage per permutation for both rates
-            // and for SHAKE256 squeeze blocks.
-            Some(fips202_permutations(request) * SPONGE_RATE_BYTES)
         });
     if let Some(bytes) = hash_bytes {
         return IMPORT_BYTES_PER_NODE
             .checked_add(u64::from(bytes).checked_mul(IMPORT_BYTES_PER_HASH_BYTE)?);
+    }
+    if let Some(request) = Fips202Request::from_frame(frame) {
+        let permutations = u64::from(fips202_permutations(request));
+        return IMPORT_BYTES_PER_NODE
+            .checked_add(permutations.checked_mul(IMPORT_BYTES_PER_KECCAK_PERMUTATION)?);
     }
     if let Some(CurveOp::Msm(terms)) =
         CurveOp::decode_frame(frame).expect("preparation validates curve frames")
