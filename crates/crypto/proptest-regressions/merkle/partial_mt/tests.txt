@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc f2e45071c5d3757f970cdd1a59557c322e1ee542dc348ac0ca844ab57e2de087 # shrinks to values = [Word([0, 0, 0, 0]), Word([0, 0, 1626816786, 5995588139355599507]), Word([0, 0, 0, 0]), Word([5636686720976047780, 14414278170915931012, 12294817394772268400, 2819002911882419728]), Word([18446744069414584320, 18446744069414584320, 18446744069414584320, 18446744069414584320]), Word([0, 0, 0, 0]), Word([0, 0, 0, 18446744069414584319]), Word([14109044188923777822, 3389927168691078003, 18403703005817228864, 655980511])], position = 5
