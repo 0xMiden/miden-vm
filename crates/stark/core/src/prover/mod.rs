@@ -224,7 +224,7 @@ where
         .map_err(PreprocessedValidationError::from)?;
     let shape = ProofShape::new::<EF, _>(config.pcs(), airs, trace_shape, blinding.is_some())?;
     if let Some(setup) = preprocessed {
-        validate_preprocessed(config, &witness, setup)?;
+        validate_preprocessed(config, shape.pcs.log_blowup(), &witness, setup)?;
     }
     let (statement, traces) = witness.into_parts();
     let airs = statement.airs();

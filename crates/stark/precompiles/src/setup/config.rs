@@ -59,7 +59,7 @@ pub(crate) type TestConfig = EidosConfig;
 ///
 /// The test configuration does not grind.
 #[cfg(all(test, feature = "prover"))]
-fn test_pcs_params() -> PcsParams {
+pub(crate) fn test_pcs_params() -> PcsParams {
     PcsParams::new(
         3, // log_blowup (must be >= log_quotient_degree)
         1, // log_folding_arity

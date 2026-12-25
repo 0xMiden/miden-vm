@@ -212,7 +212,7 @@ mod tests {
         );
         assert_eq!(
             <[u8; 32]>::from(
-                miden_stark::Preprocessed::build(&multi_air, &blake3_config)
+                miden_stark::Preprocessed::build(&multi_air, &blake3_config, policy::LOG_BLOWUP)
                     .unwrap()
                     .commitment(),
             ),
@@ -226,7 +226,7 @@ mod tests {
         );
         assert_eq!(
             <[u64; 4]>::from(
-                miden_stark::Preprocessed::build(&multi_air, &keccak_config)
+                miden_stark::Preprocessed::build(&multi_air, &keccak_config, policy::LOG_BLOWUP)
                     .unwrap()
                     .commitment(),
             ),
@@ -240,7 +240,9 @@ mod tests {
             miden_core::program::domain::STARK_TRANSCRIPT,
         );
         let commitment = <[u64; 4]>::from(
-            miden_stark::Preprocessed::build(&multi_air, &config).unwrap().commitment(),
+            miden_stark::Preprocessed::build(&multi_air, &config, policy::LOG_BLOWUP)
+                .unwrap()
+                .commitment(),
         );
         assert_eq!(commitment, PVM_PREPROCESSED_COMMITMENT, "{UPDATE_HINT}");
     }

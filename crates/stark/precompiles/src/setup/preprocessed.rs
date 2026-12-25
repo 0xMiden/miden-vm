@@ -13,13 +13,16 @@ static CACHE: PreprocessedCache = PreprocessedCache::new();
 /// # Errors
 ///
 /// Returns an error if the table's LDE size exceeds the field or host domain limit.
-pub(crate) fn setup<SC>(config: &SC) -> Result<Arc<Preprocessed<Felt, SC::Lmcs>>, DomainError>
+pub(crate) fn setup<SC>(
+    config: &SC,
+    log_blowup: u8,
+) -> Result<Arc<Preprocessed<Felt, SC::Lmcs>>, DomainError>
 where
     SC: StarkConfig<Felt, QuadFelt> + 'static,
     Preprocessed<Felt, SC::Lmcs>: Send + Sync + 'static,
 {
     Ok(CACHE
-        .get(&ChipletMultiAir::new(), config)?
+        .get(&ChipletMultiAir::new(), config, log_blowup)?
         .expect("the chiplet stack declares BytePairLut preprocessed columns"))
 }
 
@@ -47,8 +50,9 @@ mod tests {
         let grinding = precompile_grinding();
         let digest = PRECOMPILE_RELATION_DIGEST;
 
-        let blake3 = setup(&blake3_256_config(preset, grinding, digest)).unwrap();
-        let keccak = setup(&keccak_config(preset, grinding, digest)).unwrap();
+        let blake3 =
+            setup(&blake3_256_config(preset, grinding, digest), preset.log_blowup()).unwrap();
+        let keccak = setup(&keccak_config(preset, grinding, digest), preset.log_blowup()).unwrap();
         assert_eq!(
             <[u8; 32]>::from(blake3.commitment()),
             protocol::PVM_BLAKE3_PREPROCESSED_COMMITMENT,
@@ -69,7 +73,7 @@ mod tests {
             )
             .expect("valid PCS parameters");
             let config = eidos_config(params, grinding, digest);
-            let eidos = setup(&config).unwrap();
+            let eidos = setup(&config, log_blowup).unwrap();
             assert_eq!(
                 Some(<[u64; 4]>::from(eidos.commitment())),
                 protocol::eidos_preprocessed_commitment(log_blowup),
@@ -77,7 +81,7 @@ mod tests {
             );
             #[cfg(feature = "std")]
             assert!(
-                Arc::ptr_eq(&eidos, &setup(&config).unwrap()),
+                Arc::ptr_eq(&eidos, &setup(&config, log_blowup).unwrap()),
                 "repeated PVM preprocessing lookups at log blowup {log_blowup} must reuse the \
                  cached bundle"
             );

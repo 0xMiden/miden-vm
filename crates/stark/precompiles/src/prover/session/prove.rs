@@ -100,7 +100,8 @@ impl SessionTraces {
         prover_statement
             .check_lde_domain(config.pcs().log_blowup())
             .map_err(ProverError::from)?;
-        let preprocessed = preprocessed::setup(config).map_err(ProverError::from)?;
+        let preprocessed =
+            preprocessed::setup(config, config.pcs().log_blowup()).map_err(ProverError::from)?;
         let (output, _statement) =
             miden_stark::prove(config, prover_statement, Some(&preprocessed))?;
 

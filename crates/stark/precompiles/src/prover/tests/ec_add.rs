@@ -244,8 +244,12 @@ impl EcStackTraces {
     fn prove_and_verify(&self) {
         let config = test_config();
         let multi_air = EcStackMultiAir::new();
-        let preprocessed = Preprocessed::build(&multi_air, &config)
-            .expect("BytePairLut declares preprocessed columns");
+        let preprocessed = Preprocessed::build(
+            &multi_air,
+            &config,
+            crate::setup::config::test_pcs_params().log_blowup(),
+        )
+        .expect("BytePairLut declares preprocessed columns");
         // The subset's AIRs have no public inputs.
         let statement = Statement::new(multi_air, Vec::new(), Vec::new())
             .expect("subset statement inputs are valid");

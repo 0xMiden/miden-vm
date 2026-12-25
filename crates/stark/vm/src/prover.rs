@@ -169,7 +169,8 @@ where
     Preprocessed<Felt, SC::Lmcs>: Send + Sync + 'static,
 {
     witness.check_lde_domain(config.pcs().log_blowup()).map_err(ProverError::from)?;
-    let preprocessed = preprocessed::setup(config).map_err(ProverError::from)?;
+    let preprocessed =
+        preprocessed::setup(config, config.pcs().log_blowup()).map_err(ProverError::from)?;
     let setup = Some(&*preprocessed);
 
     let (output, _) = match rng {

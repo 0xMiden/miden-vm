@@ -7,7 +7,7 @@
 //!
 //! [`Preprocessed::build`] caches the by-value [`BaseAir::preprocessed_trace`]
 //! evals and builds the aligned LDE tree using the supplied STARK config. The
-//! resulting bundle is tied to that config's PCS blowup and LMCS alignment.
+//! resulting bundle is tied to that selected PCS blowup and LMCS alignment.
 //! `validate_preprocessed` checks a bundle against a prover statement and
 //! config before [`prove`](crate::prove) commits any witness data.
 
@@ -74,18 +74,23 @@ where
     /// Panics if a preprocessed matrix's height is less than 2 or not a power of two,
     /// its presence or log height differs from [`crate::air::LiftedAir::log_preprocessed_height`],
     /// or its LDE order exceeds the field's two-adicity or the host's address space.
-    pub fn build<EF, MA, C>(multi_air: &MA, config: &C) -> Option<Self>
+    pub fn build<EF, MA, C>(multi_air: &MA, config: &C, log_blowup: u8) -> Option<Self>
     where
         EF: ExtensionField<F>,
         MA: MultiAir<F, EF>,
         C: StarkConfig<F, EF, Lmcs = L>,
     {
-        Self::try_build(multi_air, config).expect("preprocessed LDE order exceeds the domain bound")
+        Self::try_build(multi_air, config, log_blowup)
+            .expect("preprocessed LDE order exceeds the domain bound")
     }
 
     /// Builds the preprocessed bundle after checking that the tallest declared preprocessed LDE
     /// fits the domain.
-    fn try_build<EF, MA, C>(multi_air: &MA, config: &C) -> Result<Option<Self>, DomainError>
+    fn try_build<EF, MA, C>(
+        multi_air: &MA,
+        config: &C,
+        log_blowup: u8,
+    ) -> Result<Option<Self>, DomainError>
     where
         EF: ExtensionField<F>,
         MA: MultiAir<F, EF>,
@@ -94,7 +99,6 @@ where
         let airs = multi_air.airs();
         let order = PreprocessedOrder::new::<F, EF, _>(airs);
         let tables = order.tables();
-        let log_blowup = config.pcs().log_blowup();
         if let Some(&(max_height, _)) = tables.last() {
             LiftedDomain::<F>::checked_log_lde_order(max_height, log_blowup)?;
         }
@@ -188,7 +192,7 @@ where
 ///
 /// # Keying invariant
 ///
-/// Entries are keyed solely by `(TypeId::of::<(F, EF, MA, C)>(), config.pcs().log_blowup())`.
+/// Entries are keyed solely by `(TypeId::of::<(F, EF, MA, C)>(), log_blowup)`.
 /// Every call that maps to the same key must supply the same AIRs in the same order with identical
 /// preprocessed tables, LMCS parameters, and DFT behavior. Public inputs may vary by proof.
 /// Supplying different preprocessed data or commitment parameters under an existing key silently
@@ -235,6 +239,7 @@ impl PreprocessedCache {
         &self,
         multi_air: &MA,
         config: &C,
+        log_blowup: u8,
     ) -> Result<Option<Arc<Preprocessed<F, C::Lmcs>>>, DomainError>
     where
         F: TwoAdicField,
@@ -243,11 +248,13 @@ impl PreprocessedCache {
         C: StarkConfig<F, EF> + 'static,
         Preprocessed<F, C::Lmcs>: Send + Sync + 'static,
     {
-        let build =
-            || Preprocessed::try_build(multi_air, config).map(|bundle| bundle.map(Arc::new));
+        let build = || {
+            Preprocessed::try_build(multi_air, config, log_blowup)
+                .map(|bundle| bundle.map(Arc::new))
+        };
         #[cfg(feature = "std")]
         {
-            let key = (core::any::TypeId::of::<(F, EF, MA, C)>(), config.pcs().log_blowup());
+            let key = (core::any::TypeId::of::<(F, EF, MA, C)>(), log_blowup);
             // Hold the map lock only while finding the cell, so that a build blocks only the
             // callers that wait for the same bundle.
             let cell = self
@@ -287,6 +294,7 @@ impl Default for PreprocessedCache {
 /// presence parity is checked by the caller.
 pub(crate) fn validate_preprocessed<F, EF, MA, SC>(
     config: &SC,
+    log_blowup: u8,
     prover_statement: &ProverStatement<F, EF, MA>,
     preprocessed: &Preprocessed<F, SC::Lmcs>,
 ) -> Result<(), PreprocessedValidationError>
@@ -300,7 +308,6 @@ where
     let airs = statement.airs();
     let order = statement.preprocessed_order();
     let main_traces = prover_statement.traces();
-    let log_blowup = config.pcs().log_blowup();
 
     if preprocessed.traces.len() != airs.len() {
         return Err(PreprocessedValidationError::RawTraceCountMismatch {
