@@ -300,8 +300,15 @@ impl PartialMmr {
     /// is silently ignored.
     pub fn inner_nodes<'a, I: Iterator<Item = (usize, Word)> + 'a>(
         &'a self,
-        mut leaves: I,
+        leaves: I,
     ) -> impl Iterator<Item = InnerNodeInfo> + 'a {
+        // Filter out positions invalid for this forest up front, so they are silently
+        // ignored as documented throughout iteration. Without this, positions no forest can
+        // hold reach `from_leaf_pos`, which panics on them.
+        let forest = self.forest;
+        let mut leaves =
+            leaves.filter(move |(pos, _)| forest.leaf_relative_position(*pos).is_some());
+
         let stack = if let Some((pos, leaf)) = leaves.next() {
             let idx = InOrderIndex::from_leaf_pos(pos);
             vec![(idx, leaf)]
@@ -1763,6 +1770,30 @@ mod tests {
         invalid_tracked.insert(999);
         let partial = PartialMmr::from_parts_unchecked(peaks, BTreeMap::new(), invalid_tracked);
         assert!(partial.tracked_leaves.contains(&999));
+    }
+
+    #[test]
+    fn inner_nodes_skips_invalid_positions_mixed_with_valid() {
+        // The docs promise leaves not in this partial MMR are silently ignored. That has to
+        // hold for positions no forest can hold too, whether they come first (eager seed) or
+        // after a valid leaf (lazy pull), and the valid leaf must still yield its inner nodes.
+        let mmr = Mmr::try_from_iter(LEAVES.iter().copied()).unwrap();
+        let node1 = mmr.get(1).unwrap();
+        let proof1 = mmr.open(1).unwrap();
+
+        let mut partial_mmr: PartialMmr = mmr.peaks().into();
+        partial_mmr.track(1, node1, proof1.path().merkle_path()).unwrap();
+
+        let expected: Vec<_> = partial_mmr.inner_nodes([(1, node1)].iter().cloned()).collect();
+        assert!(!expected.is_empty());
+
+        let mixed = [(usize::MAX, node1), (1, node1), (usize::MAX / 2, node1), (7, node1)];
+        let actual: Vec<_> = partial_mmr.inner_nodes(mixed.iter().cloned()).collect();
+        assert_eq!(actual, expected);
+
+        // Invalid positions on their own yield nothing.
+        let invalid = [(usize::MAX, node1), (usize::MAX / 2, node1)];
+        assert_eq!(partial_mmr.inner_nodes(invalid.iter().cloned()).count(), 0);
     }
 
     #[test]
