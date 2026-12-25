@@ -183,7 +183,9 @@ mod recipient_binding {
         let key = KeyExchangeKey25519::with_rng(&mut test_rng(5701));
         let public = key.public_key();
         let point = CompressedEdwardsY(public.to_bytes().try_into().unwrap()).decompress().unwrap();
-        let shared = EphemeralSecretKey::with_rng(&mut test_rng(5703)).diffie_hellman(&public);
+        let shared = EphemeralSecretKey::with_rng(&mut test_rng(5703))
+            .diffie_hellman(&public)
+            .unwrap();
         // Negation preserves the Montgomery coordinate; clamped multiplication removes torsion.
         for alias_point in [-point, point + EIGHT_TORSION[1]] {
             let alias = crate::dsa::eddsa_25519_sha512::PublicKey::read_from_bytes(
@@ -191,8 +193,9 @@ mod recipient_binding {
             )
             .unwrap();
             assert_ne!(public, alias);
-            let alias_shared =
-                EphemeralSecretKey::with_rng(&mut test_rng(5703)).diffie_hellman(&alias);
+            let alias_shared = EphemeralSecretKey::with_rng(&mut test_rng(5703))
+                .diffie_hellman(&alias)
+                .unwrap();
             assert_eq!(shared.as_ref(), alias_shared.as_ref());
             rejects_alias(
                 SealingKey::X25519XChaCha20Poly1305(alias.clone()),

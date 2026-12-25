@@ -21,7 +21,7 @@ use subtle::ConstantTimeEq;
 
 use crate::{
     dsa::eddsa_25519_sha512::{KeyExchangeKey, PublicKey},
-    ecdh::KeyAgreementScheme,
+    ecdh::{KeyAgreementError, KeyAgreementScheme},
     utils::{
         ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable,
         zeroize::{Zeroize, ZeroizeOnDrop},
@@ -106,9 +106,16 @@ impl EphemeralSecretKey {
 
     /// Computes a Diffie-Hellman shared secret from this ephemeral secret key and the other party's
     /// static public key.
-    pub fn diffie_hellman(self, pk_other: &PublicKey) -> SharedSecret {
-        let shared = self.inner.diffie_hellman(&pk_other.to_x25519());
-        SharedSecret::new(shared)
+    ///
+    /// # Errors
+    /// Returns [`KeyAgreementError::InvalidSharedSecret`] if the computed shared secret is
+    /// all-zero (for example, when `pk_other` is a small-order point, per RFC 7748 section 6.1).
+    pub fn diffie_hellman(self, pk_other: &PublicKey) -> Result<SharedSecret, KeyAgreementError> {
+        let shared = SharedSecret::new(self.inner.diffie_hellman(&pk_other.to_x25519()));
+        if is_all_zero(shared.as_ref()) {
+            return Err(KeyAgreementError::InvalidSharedSecret);
+        }
+        Ok(shared)
     }
 }
 
@@ -206,12 +213,8 @@ impl KeyAgreementScheme for X25519 {
     fn exchange_ephemeral_static(
         ephemeral_sk: Self::EphemeralSecretKey,
         static_pk: &Self::PublicKey,
-    ) -> Result<Self::SharedSecret, super::KeyAgreementError> {
-        let shared = ephemeral_sk.diffie_hellman(static_pk);
-        if is_all_zero(shared.as_ref()) {
-            return Err(super::KeyAgreementError::InvalidSharedSecret);
-        }
-        Ok(shared)
+    ) -> Result<Self::SharedSecret, KeyAgreementError> {
+        ephemeral_sk.diffie_hellman(static_pk)
     }
 
     fn exchange_static_ephemeral(
@@ -270,7 +273,7 @@ mod tests {
 
         // 3. Bob computes the shared secret key (Bob will send pk_e with the encrypted note to
         //    Alice)
-        let shared_secret_key_1 = sk_e.diffie_hellman(&pk);
+        let shared_secret_key_1 = sk_e.diffie_hellman(&pk).unwrap();
 
         // 4. Alice uses its secret key and the ephemeral public key sent with the encrypted note by
         //    Bob in order to create the shared secret key. This shared secret key will be used to
@@ -307,6 +310,77 @@ mod tests {
 
         let result = X25519::exchange_static_ephemeral(&static_sk, &low_order_pk);
         assert!(matches!(result, Err(KeyAgreementError::InvalidSharedSecret)));
+    }
+
+    #[test]
+    fn diffie_hellman_rejects_small_order_encodings() {
+        let mut rng = seeded_rng([1u8; 32]);
+
+        // Explicit small-order Edwards encodings from RFC 7748 / Ed25519:
+        // identity (y = 1), y = 0, and y = 0 with the sign bit set.
+        let mut y_one = [0u8; 32];
+        y_one[0] = 1;
+        let y_zero = [0u8; 32];
+        let mut y_zero_sign = [0u8; 32];
+        y_zero_sign[31] = 0x80;
+
+        for bytes in [y_one, y_zero, y_zero_sign] {
+            let recipient_pk = PublicKey::read_from_bytes(&bytes)
+                .expect("small-order encoding should deserialize as Ed25519 public key");
+            let eph_sk = EphemeralSecretKey::with_rng(&mut rng);
+            let result = eph_sk.diffie_hellman(&recipient_pk);
+            assert!(matches!(result, Err(KeyAgreementError::InvalidSharedSecret)));
+        }
+    }
+
+    #[test]
+    fn diffie_hellman_rejects_all_eight_torsion_points() {
+        let mut rng = seeded_rng([2u8; 32]);
+
+        for point in EIGHT_TORSION {
+            let bytes = point.compress().to_bytes();
+            let recipient_pk = PublicKey::read_from_bytes(&bytes)
+                .expect("eight-torsion point should deserialize as Ed25519 public key");
+            let eph_sk = EphemeralSecretKey::with_rng(&mut rng);
+            let result = eph_sk.diffie_hellman(&recipient_pk);
+            assert!(matches!(result, Err(KeyAgreementError::InvalidSharedSecret)));
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn diffie_hellman_rejects_any_small_order_for_random_ephemeral(
+            seed in proptest::prelude::any::<[u8; 32]>(),
+            torsion_idx in 0usize..8,
+        ) {
+            let mut rng = seeded_rng(seed);
+            let bytes = EIGHT_TORSION[torsion_idx].compress().to_bytes();
+            let recipient_pk = PublicKey::read_from_bytes(&bytes).unwrap();
+            let eph_sk = EphemeralSecretKey::with_rng(&mut rng);
+            let result = eph_sk.diffie_hellman(&recipient_pk);
+            proptest::prop_assert!(matches!(result, Err(KeyAgreementError::InvalidSharedSecret)));
+        }
+
+        #[test]
+        fn diffie_hellman_valid_exchange_is_nonzero_and_symmetric(
+            static_seed in proptest::prelude::any::<[u8; 32]>(),
+            ephemeral_seed in proptest::prelude::any::<[u8; 32]>(),
+        ) {
+            let mut static_rng = seeded_rng(static_seed);
+            let mut ephemeral_rng = seeded_rng(ephemeral_seed);
+
+            let static_sk = KeyExchangeKey::with_rng(&mut static_rng);
+            let static_pk = static_sk.public_key();
+            let eph_sk = EphemeralSecretKey::with_rng(&mut ephemeral_rng);
+            let eph_pk = eph_sk.public_key();
+
+            let sender_secret = eph_sk.diffie_hellman(&static_pk)
+                .expect("valid key exchange must succeed");
+            let receiver_secret = static_sk.get_shared_secret(eph_pk);
+
+            proptest::prop_assert!(!is_all_zero(sender_secret.as_ref()));
+            proptest::prop_assert_eq!(sender_secret.as_ref(), receiver_secret.as_ref());
+        }
     }
 
     #[test]
