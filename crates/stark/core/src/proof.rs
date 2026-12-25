@@ -197,7 +197,7 @@ where
         })?;
     let pcs = shape.reconstruction.lifted();
     let grinding = config.grinding();
-    config.pcs().validate_domain(pcs, grinding.pcs())?;
+    config.pcs().validate_domain(pcs, grinding)?;
     grinding.validate_field::<F>()?;
 
     let airs: Vec<_> = shape
@@ -223,7 +223,7 @@ where
     // 2. Sample randomness for aux traces. Even the structured parser must
     // perform these draws because they advance the transcript.
     let max_randomness = airs.iter().map(|air| air.num_randomness()).max().unwrap_or(0);
-    let auxiliary_pow_witness = channel.grind(grinding.auxiliary())?;
+    let auxiliary_pow_witness = channel.grind(usize::from(grinding.auxiliary))?;
     let randomness = (0..max_randomness).map(|_| channel.sample_algebra_element()).collect();
 
     // 3. Receive aux trace commitment
@@ -237,7 +237,7 @@ where
         .collect::<Result<_, _>>()?;
 
     // 5. Sample constraint folding alpha and accumulation beta
-    let composition_pow_witness = channel.grind(grinding.composition())?;
+    let composition_pow_witness = channel.grind(usize::from(grinding.composition))?;
     let alpha = channel.sample_algebra_element();
     let beta = channel.sample_algebra_element();
 
@@ -245,7 +245,7 @@ where
     let quotient = channel.receive_commitment()?.clone();
 
     // 7. Sample OOD point (outside max trace domain H and max LDE coset gK)
-    let ood_pow_witness = channel.grind(grinding.ood())?;
+    let ood_pow_witness = channel.grind(usize::from(grinding.ood))?;
     let z: EF = pcs.sample_ood_point(&mut channel);
     let points = [z, z * pcs.trace_subgroup().generator()];
 
@@ -432,7 +432,7 @@ where
         // 9. Parse PCS sub-proof
         let pcs_proof = PcsProof::read_from_channel::<_, 2>(
             *config.pcs(),
-            config.grinding().pcs(),
+            config.grinding(),
             config.lmcs(),
             &commitments,
             reconstruction.lifted(),

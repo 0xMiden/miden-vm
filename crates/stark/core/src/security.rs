@@ -442,19 +442,18 @@ fn conjectured_folding_bits(
 
 /// Builds security metadata from the PCS geometry and grinding schedule used to verify the proof.
 pub fn protocol_params(params: &PcsParams, grinding: &GrindingSchedule) -> ProtocolParams {
-    let pcs = grinding.pcs();
     ProtocolParams {
         log_blowup: u32::from(params.log_blowup()),
         log_folding_arity: u32::from(params.log_folding_arity()),
         log_final_degree: u32::from(params.log_final_degree()),
         mode: params.mode(),
         num_queries: params.num_queries,
-        query_pow_bits: pcs.query() as u32,
-        lookup_pow_bits: grinding.auxiliary() as u32,
-        composition_pow_bits: grinding.composition() as u32,
-        ood_pow_bits: grinding.ood() as u32,
-        deep_pow_bits: pcs.deep() as u32,
-        folding_grinding: *pcs.folding(),
+        query_pow_bits: u32::from(grinding.query),
+        lookup_pow_bits: u32::from(grinding.auxiliary),
+        composition_pow_bits: u32::from(grinding.composition),
+        ood_pow_bits: u32::from(grinding.ood),
+        deep_pow_bits: u32::from(grinding.deep),
+        folding_grinding: grinding.folding,
     }
 }
 
@@ -813,19 +812,20 @@ mod tests {
     use alloc::vec;
 
     use super::*;
-    use crate::{grinding::PcsGrinding, testing::params::blinded_mode};
+    use crate::testing::params::blinded_mode;
 
     fn parameters() -> ProofSecurityParameters {
         ProofSecurityParameters {
             protocol_params: protocol_params(
                 &PcsParams::new(3, 2, 7, 150).unwrap(),
-                &GrindingSchedule::new(
-                    31,
-                    31,
-                    31,
-                    PcsGrinding::new(31, FoldingGrinding::uniform(20), 31).unwrap(),
-                )
-                .unwrap(),
+                &GrindingSchedule {
+                    auxiliary: 31,
+                    composition: 31,
+                    ood: 31,
+                    deep: 31,
+                    folding: FoldingGrinding::uniform(20),
+                    query: 31,
+                },
             ),
             instance_shape: InstanceShape {
                 log_max_height: 29,
@@ -886,7 +886,12 @@ mod tests {
         // Ten entries leave two slots in the third block. Eleven push the width into the fourth.
         for (entries, padded_len) in [(&[3; 10][..], 24), (&[3; 11][..], 32), (&[7; 63][..], 80)] {
             let folding = FoldingGrinding::per_round(entries).unwrap();
-            let grinding = GrindingSchedule::from_pcs(PcsGrinding::new(11, folding, 13).unwrap());
+            let grinding = GrindingSchedule {
+                deep: 11,
+                folding,
+                query: 13,
+                ..GrindingSchedule::NONE
+            };
             let mut expected = [29, 13, 11, 0, 3, 7, 4, 1, 0, 0, 0, entries.len() as u32]
                 .map(Felt::from_u32)
                 .to_vec();
@@ -926,7 +931,7 @@ mod tests {
         // Neither fits the two-coefficient cap, and another arity-eight fold exceeds the bound.
         for (log_height, final_coefficients) in [(7, Some(2)), (8, None), (9, Some(1))] {
             let domain = LiftedDomain::<Felt>::try_canonical(log_height, pcs.log_blowup()).unwrap();
-            let validation = pcs.validate_domain(&domain, &PcsGrinding::NONE);
+            let validation = pcs.validate_domain(&domain, &GrindingSchedule::NONE);
             parameters.instance_shape.log_max_height = u32::from(log_height);
             let conjectured = parameters.conjectured_security_report().binding_term();
             let (_, proven) = parameters.proven_security_report().binding();
@@ -1135,11 +1140,16 @@ mod tests {
     #[test]
     fn composition_grinding_can_change_the_winning_multiplicity() {
         let ldr = |composition: u8| {
-            let pcs = PcsGrinding::new(31, FoldingGrinding::uniform(31), 0).unwrap();
             let mut parameters = parameters();
             parameters.protocol_params = protocol_params(
                 &PcsParams::new(3, 2, 7, 60).unwrap(),
-                &GrindingSchedule::new(0, composition, 31, pcs).unwrap(),
+                &GrindingSchedule {
+                    composition,
+                    ood: 31,
+                    deep: 31,
+                    folding: FoldingGrinding::uniform(31),
+                    ..GrindingSchedule::NONE
+                },
             );
             parameters.instance_shape.log_max_height = 20;
             parameters.air_shape.num_composed_constraints = u32::MAX;

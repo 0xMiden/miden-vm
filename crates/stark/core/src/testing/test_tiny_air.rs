@@ -361,14 +361,18 @@ fn malformed_log_trace_heights_is_rejected() {
 #[test]
 fn grinding_roundtrips_and_rejects_changed_settings() {
     use crate::{
-        grinding::{FoldingGrinding, GrindingSchedule, PcsGrinding},
+        grinding::{FoldingGrinding, GrindingSchedule},
         pcs::PcsParams,
         proof::StarkProof,
     };
 
-    let schedule = |auxiliary, composition, ood, folding| {
-        let pcs = PcsGrinding::new(1, folding, 1).unwrap();
-        GrindingSchedule::new(auxiliary, composition, ood, pcs).unwrap()
+    let schedule = |auxiliary, composition, ood, folding| GrindingSchedule {
+        auxiliary,
+        composition,
+        ood,
+        deep: 1,
+        folding,
+        query: 1,
     };
     let explicit = |bits: &[u8]| FoldingGrinding::per_round(bits).unwrap();
     for (height, log_arity, num_folds, folding) in [
@@ -424,10 +428,10 @@ fn grinding_roundtrips_and_rejects_changed_settings() {
 }
 
 #[test]
-fn grinding_schedule_must_cover_the_proof() {
+fn grinding_schedule_must_be_valid_for_the_proof() {
     use crate::{
         ProverError,
-        grinding::{FoldingGrinding, GrindingSchedule, PcsGrinding},
+        grinding::{FoldingGrinding, GrindingSchedule},
         pcs::{PcsParams, PcsParamsError},
         proof::StarkProof,
     };
@@ -443,8 +447,25 @@ fn grinding_schedule_must_cover_the_proof() {
         .unwrap()
     };
     let (output, statement) = crate::prove(&config, input(), None, test_challenger()).unwrap();
+    config.grinding.query = 32;
+    assert!(matches!(
+        crate::prove(&config, input(), None, test_challenger()),
+        Err(ProverError::Parameters(PcsParamsError::InvalidGrindingBits {
+            bits: 32,
+            max: 31
+        }))
+    ));
+    let instance = VerifierInstance::new(&config, &statement, None).unwrap();
+    assert!(matches!(
+        instance.verify(&output.proof, test_challenger()),
+        Err(VerifierError::Parameters(PcsParamsError::InvalidGrindingBits {
+            bits: 32,
+            max: 31
+        }))
+    ));
+
     let short = FoldingGrinding::per_round(&[0; 2]).unwrap();
-    config.grinding = GrindingSchedule::from_pcs(PcsGrinding::new(0, short, 0).unwrap());
+    config.grinding = GrindingSchedule { folding: short, ..GrindingSchedule::NONE };
     let err = crate::prove(&config, input(), None, test_challenger()).err().unwrap();
     assert!(matches!(
         err,

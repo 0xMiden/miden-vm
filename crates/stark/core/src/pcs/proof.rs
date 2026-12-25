@@ -6,7 +6,7 @@ use p3_field::{ExtensionField, Field, TwoAdicField};
 
 use crate::{
     domain::LiftedDomain,
-    grinding::PcsGrinding,
+    grinding::GrindingSchedule,
     lmcs::{Lmcs, LmcsError, tree_indices::TreeIndices},
     pcs::{
         deep::proof::DeepProof, fri::proof::FriProof, params::PcsParams, verifier::CommitmentGroup,
@@ -52,7 +52,7 @@ where
     /// Tree depths determine how the query indices are projected to each commitment group.
     pub(crate) fn read_from_channel<Ch, const N: usize>(
         params: PcsParams,
-        grinding: &PcsGrinding,
+        grinding: &GrindingSchedule,
         lmcs: &L,
         commitments: &[CommitmentGroup<L::Commitment>],
         domain: &LiftedDomain<L::F>,
@@ -73,7 +73,7 @@ where
             .map(|group| (group.root.clone(), group.widths.clone()))
             .collect();
         let deep_proof = DeepProof::read_from_channel::<Ch>(
-            grinding.deep(),
+            usize::from(grinding.deep),
             &deep_commitments,
             eval_points.len(),
             channel,
@@ -83,9 +83,9 @@ where
             let _: EF = channel.sample_algebra_element();
         }
         let fri_proof =
-            FriProof::read_from_channel(params.fri, grinding.folding(), domain, channel)?;
+            FriProof::read_from_channel(params.fri, &grinding.folding, domain, channel)?;
 
-        let query_pow_witness = channel.grind(grinding.query())?;
+        let query_pow_witness = channel.grind(usize::from(grinding.query))?;
 
         // Sample query indices (domain indices), matching the prover/verifier convention.
         let query_indices: Vec<usize> = (0..params.num_queries())

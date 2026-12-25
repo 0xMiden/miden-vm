@@ -247,7 +247,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        grinding::PcsGrinding,
+        grinding::GrindingSchedule,
         lmcs::LmcsTree,
         pcs::{
             fri::verifier::FriOracle, params::PcsParams, prover::open_with_channel,
@@ -293,7 +293,7 @@ mod tests {
         let mut prover = ProverTranscript::new(challenger());
         open_with_channel::<Felt, QuadFelt, _, _, _, 2>(
             params,
-            &PcsGrinding::NONE,
+            &GrindingSchedule::NONE,
             &lmcs,
             &domain,
             points,
@@ -305,7 +305,7 @@ mod tests {
         let mut verifier = VerifierTranscript::from_data(challenger(), &transcript);
         verify_aligned(
             params,
-            &PcsGrinding::NONE,
+            &GrindingSchedule::NONE,
             &lmcs,
             core::slice::from_ref(&group),
             &domain,
@@ -317,16 +317,17 @@ mod tests {
 
         let mut verifier = VerifierTranscript::from_data(challenger(), &transcript);
         let (mut oracle, _) = DeepOracle::<Felt, QuadFelt, _>::new(
-            PcsGrinding::NONE.deep(),
+            usize::from(GrindingSchedule::NONE.deep),
             &points,
             vec![group.aligned(lmcs.alignment())],
             &domain,
             &mut verifier,
         )
         .unwrap();
-        let fri = FriOracle::new(params.fri, PcsGrinding::NONE.folding(), &domain, &mut verifier)
-            .unwrap();
-        let _ = verifier.grind(PcsGrinding::NONE.query()).unwrap();
+        let fri =
+            FriOracle::new(params.fri, &GrindingSchedule::NONE.folding, &domain, &mut verifier)
+                .unwrap();
+        let _ = verifier.grind(usize::from(GrindingSchedule::NONE.query)).unwrap();
         let depth = domain.log_lde_height();
         let indices = TreeIndices::new(
             (0..params.num_queries()).map(|_| verifier.sample_bits(depth.into())),

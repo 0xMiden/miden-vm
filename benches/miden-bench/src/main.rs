@@ -42,7 +42,7 @@ use miden_core::Felt as MidenFelt;
 use miden_stark::{
     GenericStarkConfig, StarkConfig,
     config::{eidos_config, protocol_challenger},
-    grinding::{FoldingGrinding, GrindingSchedule, PcsGrinding},
+    grinding::{FoldingGrinding, GrindingSchedule},
     pcs::PcsParams,
     testing::{
         airs::{
@@ -187,13 +187,15 @@ fn main() {
             .unwrap_or_else(|err| {
                 Cli::command().error(ErrorKind::ValueValidation, err.to_string()).exit()
             });
-    let pcs_grinding = PcsGrinding::new(
-        cli.deep_pow_bits,
-        FoldingGrinding::uniform(cli.folding_pow_bits),
-        cli.query_pow_bits,
-    )
-    .unwrap_or_else(|err| Cli::command().error(ErrorKind::ValueValidation, err.to_string()).exit());
-    let grinding = GrindingSchedule::from_pcs(pcs_grinding);
+    let grinding = GrindingSchedule {
+        deep: cli.deep_pow_bits,
+        folding: FoldingGrinding::uniform(cli.folding_pow_bits),
+        query: cli.query_pow_bits,
+        ..GrindingSchedule::NONE
+    };
+    grinding.validate_field::<Felt>().unwrap_or_else(|err| {
+        Cli::command().error(ErrorKind::ValueValidation, err.to_string()).exit()
+    });
 
     // Set up tracing subscriber (quiet by default, -v for full tree).
     init_tracing(cli.verbose);

@@ -103,8 +103,10 @@ pub fn packed_proof_parameters(
     const SLOT_BITS: usize = 5;
 
     validate_recursive_geometry(*params)?;
-    let pcs = grinding.pcs();
-    let (tag, folds) = match pcs.folding().per_round_bits() {
+    grinding
+        .validate_field::<Felt>()
+        .map_err(|_| AdviceError::UnsupportedParameters)?;
+    let (tag, folds) = match grinding.folding.per_round_bits() {
         Some(entries) => {
             if entries.len() > FOLD_SLOTS {
                 return Err(AdviceError::UnsupportedGrinding {
@@ -118,20 +120,20 @@ pub fn packed_proof_parameters(
                 .fold(0u64, |acc, &bits| (acc << SLOT_BITS) | u64::from(bits));
             (entries.len() as u8 + 1, folds)
         },
-        None => (0, pcs.folding().uniform_bits().expect("uniform schedule") as u64),
+        None => (0, grinding.folding.uniform_bits().expect("uniform schedule") as u64),
     };
     let [queries_lo, queries_hi] = (params.num_queries() as u16).to_le_bytes();
     let stark_params = u64::from_le_bytes([
         params.log_blowup(),
         queries_lo,
         queries_hi,
-        grinding.auxiliary() as u8,
-        grinding.composition() as u8,
-        grinding.ood() as u8,
-        pcs.deep() as u8,
+        grinding.auxiliary,
+        grinding.composition,
+        grinding.ood,
+        grinding.deep,
         tag,
     ]);
-    let fri_grinding = folds | ((pcs.query() as u64) << (FOLD_SLOTS * SLOT_BITS));
+    let fri_grinding = folds | ((u64::from(grinding.query)) << (FOLD_SLOTS * SLOT_BITS));
     // The tag is at most 12 and the query difficulty occupies bits 55..60. Both fit in 60 bits.
     Ok([Felt::new_unchecked(stark_params), Felt::new_unchecked(fri_grinding)])
 }
@@ -311,14 +313,16 @@ mod tests {
     /// rejected.
     #[test]
     fn packed_proof_parameters_encode_the_supplied_parameters() {
-        use crate::{
-            grinding::{FoldingGrinding, PcsGrinding},
-            testing::params::blinded_mode,
-        };
+        use crate::{grinding::FoldingGrinding, testing::params::blinded_mode};
 
         let params = PcsParams::new(3, 2, 7, 150).unwrap();
-        let schedule = |folding| {
-            GrindingSchedule::new(1, 2, 3, PcsGrinding::new(4, folding, 31).unwrap()).unwrap()
+        let schedule = |folding| GrindingSchedule {
+            auxiliary: 1,
+            composition: 2,
+            ood: 3,
+            deep: 4,
+            folding,
+            query: 31,
         };
         let pack = |folding| {
             packed_proof_parameters(&params, &schedule(folding))
@@ -326,6 +330,7 @@ mod tests {
         };
         // Bytes from the lowest: log blowup, the query count, four difficulties, and the tag.
         assert_eq!(pack(FoldingGrinding::uniform(5)), Ok([0x0004_0302_0100_9603, (31 << 55) | 5]));
+        assert_eq!(pack(FoldingGrinding::uniform(32)), Err(AdviceError::UnsupportedParameters));
         // The first and last fold slots exercise both ends of an explicit schedule.
         let bits = [17, 0, 0, 0, 0, 0, 0, 0, 0, 0, 29];
         assert_eq!(

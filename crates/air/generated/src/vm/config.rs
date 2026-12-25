@@ -6,10 +6,7 @@
 use core::num::NonZeroU32;
 
 use miden_core::Felt;
-use miden_stark::{
-    ProofMode,
-    grinding::{FoldingGrinding, PcsGrinding},
-};
+use miden_stark::{ProofMode, grinding::FoldingGrinding};
 pub use miden_stark::{config::RelationDigest, grinding::GrindingSchedule, pcs::PcsParams};
 
 // PCS PARAMETERS
@@ -62,10 +59,12 @@ fn params_with_queries(queries: usize) -> PcsParams {
 ///
 /// It grinds only before the PCS challenges, with one difficulty for every FRI fold.
 pub fn grinding() -> GrindingSchedule {
-    let folding = FoldingGrinding::uniform(FOLDING_POW_BITS);
-    let pcs = PcsGrinding::new(DEEP_POW_BITS, folding, QUERY_POW_BITS)
-        .expect("invalid grinding schedule");
-    GrindingSchedule::from_pcs(pcs)
+    GrindingSchedule {
+        deep: DEEP_POW_BITS,
+        folding: FoldingGrinding::uniform(FOLDING_POW_BITS),
+        query: QUERY_POW_BITS,
+        ..GrindingSchedule::NONE
+    }
 }
 
 /// Version of the VM external multi-AIR statement semantics.

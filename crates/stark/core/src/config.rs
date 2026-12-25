@@ -172,7 +172,7 @@ mod tests {
 
     #[test]
     fn protocol_challenger_binds_geometry_and_grinding() {
-        use crate::grinding::{FoldingGrinding, PcsGrinding};
+        use crate::grinding::FoldingGrinding;
 
         let params = PcsParams::new(4, 3, 6, 19).unwrap();
         for (folding, uniform_bits, explicit_flag, length_and_entries) in [
@@ -183,8 +183,14 @@ mod tests {
             (FoldingGrinding::per_round(&[1, 2, 3]).unwrap(), 0, 1, &[3, 1, 2, 3]),
             (FoldingGrinding::per_round(&[1, 2, 3, 4]).unwrap(), 0, 1, &[4, 1, 2, 3, 4]),
         ] {
-            let pcs = PcsGrinding::new(11, folding, 13).unwrap();
-            let grinding = GrindingSchedule::new(2, 3, 7, pcs).unwrap();
+            let grinding = GrindingSchedule {
+                auxiliary: 2,
+                composition: 3,
+                ood: 7,
+                deep: 11,
+                folding,
+                query: 13,
+            };
             let config = blake3_256_config(params, grinding, [Felt::ONE; 4]);
             let mut expected_challenger = config.challenger();
             let prefix = [19, 13, 11, uniform_bits, 4, 6, 8, explicit_flag, 2, 3, 7];
@@ -221,7 +227,7 @@ mod tests {
         use crate::{
             VerifierInstance,
             air::{ProverStatement, Statement},
-            grinding::{FoldingGrinding, PcsGrinding},
+            grinding::FoldingGrinding,
             prove,
             testing::{airs::miden::DummyMidenAir, configs::goldilocks_poseidon2::TestMultiAir},
         };
@@ -233,7 +239,7 @@ mod tests {
             let mut entries = [0; 63];
             *entries.last_mut().unwrap() = last_fold;
             let folding = FoldingGrinding::per_round(&entries).unwrap();
-            let grinding = GrindingSchedule::from_pcs(PcsGrinding::new(0, folding, 0).unwrap());
+            let grinding = GrindingSchedule { folding, ..GrindingSchedule::NONE };
             blake3_256_config(pcs, grinding, [Felt::ONE; 4])
         };
         let original = config(7);

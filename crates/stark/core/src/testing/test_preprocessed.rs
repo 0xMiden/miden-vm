@@ -946,7 +946,7 @@ fn constraint_checker_uses_prover_hooks() {
 fn blinded_selected_cosets_use_projected_preprocessed_rows() {
     use rand::{SeedableRng, rngs::StdRng};
 
-    use crate::grinding::{GrindingSchedule, PcsGrinding};
+    use crate::grinding::GrindingSchedule;
 
     // Exercise a committed subcoset and a separate compact scratch pair.
     for (transition_power, log_d) in [(3, 1), (9, 3)] {
@@ -960,7 +960,12 @@ fn blinded_selected_cosets_use_projected_preprocessed_rows() {
         let witness = prover_statement(vec![air.clone()], vec![trace]);
         let mut config = test_config();
         config.pcs = config.pcs.with_mode(blinded_mode(1, 4)).unwrap();
-        config.grinding = GrindingSchedule::new(1, 2, 3, PcsGrinding::NONE).unwrap();
+        config.grinding = GrindingSchedule {
+            auxiliary: 1,
+            composition: 2,
+            ood: 3,
+            ..GrindingSchedule::NONE
+        };
         let setup = Preprocessed::build(witness.statement().multi_air(), &config).unwrap();
         let (output, statement) = crate::prove_zk(
             &config,

@@ -1,6 +1,6 @@
 //! Canonical STARK parameters and protocol version of the precompile relation.
 
-use miden_stark::grinding::{FoldingGrinding, PcsGrinding};
+use miden_stark::grinding::FoldingGrinding;
 pub use miden_stark::{grinding::GrindingSchedule, pcs::PcsParams};
 pub const LOG_BLOWUP: u8 = 3;
 pub const LOG_FOLDING_ARITY: u8 = 2;
@@ -24,13 +24,12 @@ pub fn precompile_pcs_params() -> PcsParams {
 ///
 /// It grinds only before the PCS challenges, with one difficulty for every FRI fold.
 pub fn precompile_grinding() -> GrindingSchedule {
-    let pcs = PcsGrinding::new(
-        12, // deep_pow_bits
-        FoldingGrinding::uniform(4),
-        17, // query_pow_bits
-    )
-    .expect("invalid precompile grinding schedule");
-    GrindingSchedule::from_pcs(pcs)
+    GrindingSchedule {
+        deep: 12,
+        folding: FoldingGrinding::uniform(4),
+        query: 17,
+        ..GrindingSchedule::NONE
+    }
 }
 
 #[cfg(test)]

@@ -314,10 +314,7 @@ mod tests {
     /// Unsupported proof parameters are rejected before the proof bytes are parsed.
     #[test]
     fn parameter_validation_precedes_proof_deserialization() {
-        use miden_stark::{
-            grinding::{FoldingGrinding, PcsGrinding},
-            pcs::PcsParams,
-        };
+        use miden_stark::{grinding::FoldingGrinding, pcs::PcsParams};
 
         let claim = DeferredClaim::new(Word::default());
         let malformed = SerializedStarkProof::new(vec![0xff; 8], HashFunction::Eidos);
@@ -340,7 +337,7 @@ mod tests {
             ));
         }
         let folds = FoldingGrinding::per_round(&[0; 12]).unwrap();
-        let too_many_folds = GrindingSchedule::from_pcs(PcsGrinding::new(0, folds, 0).unwrap());
+        let too_many_folds = GrindingSchedule { folding: folds, ..GrindingSchedule::NONE };
         assert!(matches!(
             advice(preset, too_many_folds),
             Err(PvmRecursiveVerifierInputsError::InvalidGrindingSchedule(

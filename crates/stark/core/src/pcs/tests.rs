@@ -14,7 +14,7 @@ use super::*;
 use crate::{
     air::log2_strict_u8,
     domain::LiftedDomain,
-    grinding::{FoldingGrinding, PcsGrinding},
+    grinding::{FoldingGrinding, GrindingSchedule},
     lmcs::{Lmcs, LmcsTree},
     testing::{
         canonical_domain,
@@ -37,8 +37,13 @@ fn test_params() -> PcsParams {
 }
 
 /// One grinding bit at every PCS challenge, so each witness is checked.
-fn test_grinding() -> PcsGrinding {
-    PcsGrinding::new(1, FoldingGrinding::uniform(1), 1).expect("valid grinding")
+fn test_grinding() -> GrindingSchedule {
+    GrindingSchedule {
+        deep: 1,
+        folding: FoldingGrinding::uniform(1),
+        query: 1,
+        ..GrindingSchedule::NONE
+    }
 }
 
 // ============================================================================

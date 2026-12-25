@@ -5,7 +5,7 @@
 
 use miden_air::vm::config;
 use miden_stark::{
-    grinding::{FoldingGrinding, GrindingSchedule, PcsGrinding},
+    grinding::{FoldingGrinding, GrindingSchedule},
     pcs::PcsParams,
     recursive::advice::packed_proof_parameters,
     security::ProtocolParams,
@@ -126,8 +126,13 @@ impl ProofParameters {
 /// With 27 queries, 21 bits of query grinding give the query round 100 whole bits. The MVM and
 /// PVM tests vary the LogUp difficulty to see when each proof meets that target.
 pub(crate) fn logup_grinding(logup_bits: u8) -> GrindingSchedule {
-    let pcs = PcsGrinding::new(12, FoldingGrinding::uniform(4), 21).unwrap();
-    GrindingSchedule::new(logup_bits, 0, 0, pcs).unwrap()
+    GrindingSchedule {
+        auxiliary: logup_bits,
+        deep: 12,
+        folding: FoldingGrinding::uniform(4),
+        query: 21,
+        ..GrindingSchedule::NONE
+    }
 }
 
 /// A grinding schedule that neither deployed relation uses: nonzero difficulties before the
@@ -137,6 +142,12 @@ pub(crate) fn logup_grinding(logup_bits: u8) -> GrindingSchedule {
 pub(crate) fn nonuniform_grinding() -> GrindingSchedule {
     let folds = FoldingGrinding::per_round(&[10, 0, 9, 8, 10, 8, 9, 10, 8, 9, 0])
         .expect("the schedule has eleven entries");
-    let pcs = PcsGrinding::new(12, folds, 17).expect("each difficulty is at most 31");
-    GrindingSchedule::new(9, 10, 11, pcs).expect("each difficulty is at most 31")
+    GrindingSchedule {
+        auxiliary: 9,
+        composition: 10,
+        ood: 11,
+        deep: 12,
+        folding: folds,
+        query: 17,
+    }
 }

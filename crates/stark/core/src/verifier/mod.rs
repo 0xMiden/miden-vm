@@ -271,7 +271,7 @@ where
     // 9. Verify PCS openings (returns per-matrix RowMajorMatrix<EF>, truncated to original widths)
     let opened = verify_aligned::<F, EF, SC::Lmcs, _, 2>(
         *config.pcs(),
-        config.grinding().pcs(),
+        config.grinding(),
         config.lmcs(),
         &commitments,
         row_domain,

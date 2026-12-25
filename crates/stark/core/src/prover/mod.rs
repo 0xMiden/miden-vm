@@ -258,7 +258,7 @@ where
     let air_inputs = statement.air_inputs();
     let domain = shape.reconstruction.lifted();
     let grinding = config.grinding();
-    config.pcs().validate_domain(domain, grinding.pcs())?;
+    config.pcs().validate_domain(domain, grinding)?;
     grinding.validate_field::<F>()?;
     // Local verification replays every observation, including the trusted setup root.
     let replay = blinding.as_ref().map(|_| challenger.clone());
@@ -288,8 +288,8 @@ where
     // The main commitment fixes the trace before the lookup challenges are sampled.
     let max_num_randomness = airs.iter().map(LiftedAir::num_randomness).max().unwrap_or(0);
 
-    trace_span!(target: "miden::vm::prove", "auxiliary grind", bits = grinding.auxiliary())
-        .in_scope(|| channel.grind(grinding.auxiliary()));
+    trace_span!(target: "miden::vm::prove", "auxiliary grind", bits = usize::from(grinding.auxiliary))
+        .in_scope(|| channel.grind(usize::from(grinding.auxiliary)));
     let randomness: Vec<EF> = (0..max_num_randomness)
         .map(|_| channel.sample_algebra_element::<EF>())
         .collect();
@@ -374,8 +374,8 @@ where
     }
 
     // 3. Sample constraint folding alpha and accumulation beta
-    trace_span!(target: "miden::vm::prove", "composition grind", bits = grinding.composition())
-        .in_scope(|| channel.grind(grinding.composition()));
+    trace_span!(target: "miden::vm::prove", "composition grind", bits = usize::from(grinding.composition))
+        .in_scope(|| channel.grind(usize::from(grinding.composition)));
     let alpha = channel.sample_algebra_element::<EF>();
     let beta = channel.sample_algebra_element::<EF>();
 
@@ -411,8 +411,8 @@ where
     channel.send_commitment(quotient.root());
 
     // 6. Sample OOD point (outside H and gK)
-    trace_span!(target: "miden::vm::prove", "OOD grind", bits = grinding.ood())
-        .in_scope(|| channel.grind(grinding.ood()));
+    trace_span!(target: "miden::vm::prove", "OOD grind", bits = usize::from(grinding.ood))
+        .in_scope(|| channel.grind(usize::from(grinding.ood)));
     let z: EF = domain.sample_ood_point(&mut channel);
     let points = [z, z * domain.trace_subgroup().generator()];
 
@@ -433,7 +433,7 @@ where
     trace_span!(target: "miden::vm::prove", "open").in_scope(|| {
         open_with_channel::<F, EF, SC::Lmcs, RowMajorMatrix<F>, _, 2>(
             *config.pcs(),
-            grinding.pcs(),
+            grinding,
             config.lmcs(),
             domain,
             points,

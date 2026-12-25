@@ -6,7 +6,7 @@ use miden_stark::{
     TraceShape,
     air::Statement,
     config::protocol_challenger,
-    grinding::{FoldingGrinding, GrindingSchedule, PcsGrinding},
+    grinding::{FoldingGrinding, GrindingSchedule},
     pcs::PcsParams,
     recursive::advice::packed_proof_parameters,
 };
@@ -99,7 +99,12 @@ fn transcript_source(params: PcsParams, grinding: &GrindingSchedule) -> (String,
 #[case::partially_filled_block(FoldingGrinding::per_round(&[4, 0, 6, 2, 0]).unwrap())]
 fn pvm_public_input_hook_matches_the_rust_challenger(#[case] folding: FoldingGrinding) {
     let params = PcsParams::new(3, 2, 7, 27).unwrap();
-    let grinding = GrindingSchedule::from_pcs(PcsGrinding::new(12, folding, 17).unwrap());
+    let grinding = GrindingSchedule {
+        deep: 12,
+        folding,
+        query: 17,
+        ..GrindingSchedule::NONE
+    };
     let (source, advice) = transcript_source(params, &grinding);
     let (output, _) = build_test!(&source, &[], &advice)
         .execute_for_output()
