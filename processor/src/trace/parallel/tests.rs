@@ -768,6 +768,91 @@ fn basic_block_program_multiple_batches() -> Program {
     Program::new(Arc::new(program), root_join_node)
 }
 
+mod stepped_dyn {
+    use miden_core::{
+        Felt,
+        program::{Program, StackInputs},
+    };
+    use proptest::{
+        prelude::*,
+        test_runner::{TestCaseError, TestCaseResult},
+    };
+
+    use super::{
+        create_simple_library, dyn_program, dyncall_program, external_lib_proc_hash_for_stack,
+    };
+    use crate::{DefaultHost, ExecutionOptions, Processor};
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 16,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn dyn_witness_replays(
+            steps in 12u32..=18,
+            fragment_size in 1usize..=12,
+            payload in prop::collection::vec(any::<u32>(), 2..=12),
+        ) {
+            check_replay(dyn_program(), steps, fragment_size, &payload)?;
+        }
+
+        #[test]
+        fn dyncall_witness_replays(
+            steps in 12u32..=18,
+            fragment_size in 1usize..=12,
+            payload in prop::collection::vec(any::<u32>(), 2..=12),
+        ) {
+            check_replay(dyncall_program(), steps, fragment_size, &payload)?;
+        }
+    }
+
+    fn check_replay(
+        program: Program,
+        steps: u32,
+        fragment_size: usize,
+        payload: &[u32],
+    ) -> TestCaseResult {
+        let mut stack = external_lib_proc_hash_for_stack().to_vec();
+        stack.extend(payload.iter().copied().map(Felt::from_u32));
+        let inputs = StackInputs::new(&stack).unwrap();
+        let plan = |size| {
+            let options = ExecutionOptions::default().with_core_trace_fragment_size(size).unwrap();
+            Processor::new(&program)
+                .with_stack_inputs(inputs)
+                .with_options(options)
+                .record_witness()
+        };
+        let fresh_host = || DefaultHost::default().with_library(create_simple_library()).unwrap();
+        let budget = miden_vm_stark::memory::default_budget();
+        let baseline = plan(32).run_sync(&mut fresh_host()).unwrap();
+        let (witness, _) = baseline.witness.into_parts();
+        let root = witness.precompile_root();
+        witness.build_trace(&budget).expect("uninterrupted replay");
+
+        // Dispatch runs at clock 12. With 13 rows per fragment, the callee starts the next one.
+        for (steps, size) in [(13, 13), (steps, fragment_size)] {
+            let mut host = fresh_host();
+            let mut session = plan(size).start().unwrap();
+            for _ in 0..steps {
+                session.step_sync(&mut host).unwrap();
+            }
+            prop_assert_eq!(u32::from(session.state().clock()), steps);
+            let resumed = session.run_sync(&mut host).unwrap();
+            prop_assert_eq!(&resumed.claim, &baseline.claim);
+            let (witness, _) = resumed.witness.into_parts();
+            prop_assert_eq!(witness.precompile_root(), root);
+            let trace = witness.build_trace(&budget).map_err(|err| {
+                TestCaseError::fail(format!("replay ({steps} steps, {size} rows): {err:?}"))
+            })?;
+            prop_assert_eq!(trace.last_stack_state(), *baseline.claim.stack_outputs());
+        }
+        Ok(())
+    }
+}
+
 /// (join (
 ///     (block push(40) mem_storew_le drop drop drop drop push(40) noop noop)
 ///     (dyn)
