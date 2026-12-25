@@ -34,11 +34,12 @@ pub(super) fn assert_proof_stream_read_sections(
     claim: &[u64],
 ) {
     const MAIN_OFFSET: usize = FIRST_LOG_HEIGHT + ADVICE_SUPPLIED_HEIGHTS;
-    const AUX_COMMIT_OFFSET: usize = MAIN_OFFSET + WORD_SIZE;
+    // The auxiliary, composition and OOD witnesses each occupy one felt.
+    const AUX_COMMIT_OFFSET: usize = MAIN_OFFSET + WORD_SIZE + 1;
     const AUX_VALUES_OFFSET: usize = AUX_COMMIT_OFFSET + WORD_SIZE;
-    const QUOTIENT_COMMIT_OFFSET: usize = AUX_VALUES_OFFSET + 2 * MIDEN_AIR_COUNT;
+    const QUOTIENT_COMMIT_OFFSET: usize = AUX_VALUES_OFFSET + 2 * MIDEN_AIR_COUNT + 1;
     // The two coordinates of the DEEP column challenge precede the OOD rows.
-    const OOD_OFFSET: usize = QUOTIENT_COMMIT_OFFSET + WORD_SIZE + 2;
+    const OOD_OFFSET: usize = QUOTIENT_COMMIT_OFFSET + WORD_SIZE + 1 + 2;
     let ood_evaluations_ptr = stark_constant("OOD_EVALUATIONS_PTR");
     let aux_bus_boundary_ptr = vm_layout_const("AUX_BUS_BOUNDARY_PTR");
     let ood_felts = usize::try_from(aux_bus_boundary_ptr - ood_evaluations_ptr)

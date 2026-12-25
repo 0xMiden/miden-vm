@@ -1,7 +1,8 @@
 use {
     COMPOSITION_POLY_COM_PTR,
     MAIN_TRACE_COM_PTR,
-    PROOF_PARAMETERS_PTR,
+    PROOF_FRI_GRINDING_PTR,
+    PROOF_STARK_PARAMS_PTR,
 } from miden::core::stark::constants
 use miden::core::stark::types
 use miden::core::pcs::fri::frie2f4
@@ -27,8 +28,9 @@ use miden::core::stark::utils
 #!
 #! Before calling this procedure, a relation wrapper must:
 #!
-#! - initialize the proof parameters with `utils::load_security_params`, then set the
-#!   validated layout flag, extra coefficient count and private salt width;
+#! - set the layout flag and, for blinded proofs, the extra coefficient count and salt width;
+#! - store the two proof-parameter felts with `utils::load_proof_parameters` so this procedure can
+#!   check their encoding and bind the decoded parameters;
 #! - store its relation digest, preprocessed commitment at `PREPROCESSED_TRACE_COM_PTR`, and
 #!   canonical AIR heights; and
 #! - supply the five hooks listed above in the documented ABI order.
@@ -55,7 +57,10 @@ use miden::core::stark::utils
 #! does not change the Fiat-Shamir transcript, so the order of challenges is the same.
 #!
 #! Inputs:  [D0(4), D1(4), D2(4), D3(4), D4(4), ...]
-#! Outputs: [num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits, ...]
+#! Outputs: [stark_params, fri_grinding, ...]
+#!
+#! Where `stark_params` and `fri_grinding` are the validated proof-parameter felts, returned
+#! unchanged.
 pub proc verify(hooks: types::VerifierHooks) -> types::StackProofParameters
 
     #==============================================================================================
@@ -66,12 +71,12 @@ pub proc verify(hooks: types::VerifierHooks) -> types::StackProofParameters
     exec.utils::store_dynamically_executed_procedures
     # => [...]
 
-    # Validate generic security parameters.
+    # Validate the proof parameters and store their decoded values.
     exec.utils::validate_inputs
     # => [...]
 
     # Initialize the Eidos challenger with DSFS seeding and derive trace domain parameters.
-    # Security params, relation digest, and trace-height metadata are read from memory.
+    # Proof parameters, relation digest, and trace-height metadata are read from memory.
     exec.random_coin::init_seed
     # => [...]
 
@@ -80,12 +85,12 @@ pub proc verify(hooks: types::VerifierHooks) -> types::StackProofParameters
     exec.public_inputs::process_public_inputs
     # => [...]
 
-    # Load the main-trace commitment, observe it onto the buffered stream, and flush before
-    # sampling auxiliary randomness.
+    # Load and observe the main-trace commitment, then check the auxiliary grinding witness.
     padw adv_loadw
     mem_storew_le.MAIN_TRACE_COM_PTR
     # => [main_trace_commitment(4), ...]
-    exec.random_coin::observe_word_and_flush_buffer
+    exec.random_coin::reseed_direct
+    exec.random_coin::check_auxiliary_pow
     # => [...]
 
     #==============================================================================================
@@ -103,7 +108,7 @@ pub proc verify(hooks: types::VerifierHooks) -> types::StackProofParameters
     #       III) Draw constraint composition coefficients
     #==============================================================================================
 
-    exec.random_coin::generate_constraint_composition_coefficients
+    exec.random_coin::check_composition_pow_and_generate_constraint_composition_coefficients
     # => [...]
 
     #==============================================================================================
@@ -111,11 +116,12 @@ pub proc verify(hooks: types::VerifierHooks) -> types::StackProofParameters
     #          and generate the Out-of-Domain (OOD) challenge z
     #==============================================================================================
 
-    # Bind the constraint-composition commitment before drawing the OOD point.
+    # Bind the constraint-composition commitment and check the OOD grinding witness before
+    # drawing the OOD point.
     padw adv_loadw
     mem_storew_le.COMPOSITION_POLY_COM_PTR
     exec.random_coin::reseed_direct
-    exec.random_coin::generate_z_zN
+    exec.random_coin::check_ood_pow_and_generate_z_zN
     # => [...]
 
     #==============================================================================================
@@ -192,6 +198,7 @@ pub proc verify(hooks: types::VerifierHooks) -> types::StackProofParameters
 
     exec.frie2f4::verify
 
-    # Return the four validated parameters in transcript order.
-    padw mem_loadw_le.PROOF_PARAMETERS_PTR
+    # Return the transcript-bound proof parameters for the relation wrapper's caller to grade.
+    mem_load.PROOF_FRI_GRINDING_PTR
+    mem_load.PROOF_STARK_PARAMS_PTR
 end

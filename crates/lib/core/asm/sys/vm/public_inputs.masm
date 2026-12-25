@@ -88,10 +88,11 @@ const BUS_ID_LOG_DEFERRED_ROOT_PLUS_ONE         = 3   # LogDeferredRoot (2) + 1
 #!
 #! See the module banner for the memory layout and canonical Fiat-Shamir schedule.
 #!
-#! After `init_seed` observes the trusted preprocessed commitment, ordinary proofs have an empty
-#! buffer and blinded proofs have four buffered felts. After binding the statement and AIR shape,
-#! the buffer holds five felts for ordinary proofs or one for blinded proofs. The main
-#! commitment follows before sampling.
+#! Precondition:  `random_coin::init_seed` has observed the trusted preprocessed-trace
+#!                commitment.
+#! Postcondition: the challenger has observed the claim hash, deferred root, AIR count, and four
+#!                heights. The verifier then observes the main commitment and, when auxiliary
+#!                grinding is enabled, its witness before sampling.
 #!
 #! Input:  [...]
 #! Output: [...]
@@ -106,8 +107,7 @@ pub proc process_public_inputs()
     exec.load_public_inputs
     # => [...]
 
-    # Both layouts start this step on a word boundary. Observe the AIR count and original
-    # log heights in instance order, matching Rust's `TraceShape::observe`.
+    # Observe the AIR count and original heights in the order used by `TraceShape::observe`.
     exec.layout::get_eidos_compression_trace_length_log
     exec.layout::get_chiplets_trace_length_log
     exec.layout::get_core_trace_length_log

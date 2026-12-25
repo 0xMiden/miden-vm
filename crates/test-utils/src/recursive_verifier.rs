@@ -56,7 +56,24 @@ pub fn generate_advice_inputs(
     proof: &ExecutionProof,
     claim: &ExecutionClaim,
 ) -> Result<VerifierData, RecursiveVerifierInputsError> {
-    let mut data = generate_request_inputs(verifier_root, proof, claim)?;
+    let inputs = RecursiveVerifierInputs::for_request(verifier_root, proof, claim)?;
+    Ok(direct_verifier_data(verifier_root, inputs, claim))
+}
+
+/// Builds [`VerifierData`] for a direct verifier call from a request package that the caller
+/// built, for example for a proof made with another grinding schedule.
+///
+/// # Panics
+///
+/// Panics if `claim` does not match the package's claim commitment or if the package lacks
+/// the proof stream for `verifier_root` and that commitment.
+pub fn direct_verifier_data(
+    verifier_root: Word,
+    inputs: RecursiveVerifierInputs,
+    claim: &ExecutionClaim,
+) -> VerifierData {
+    assert_eq!(inputs.claim_commitment(), claim.commitment(), "claim does not match request");
+    let mut data = verifier_data(inputs, claim);
     let request_key = proof_request_key(verifier_root, data.claim_commitment);
     let request_index = data
         .advice_map
@@ -65,7 +82,7 @@ pub fn generate_advice_inputs(
         .expect("production request package contains the proof stream");
     let (_, proof_stream) = data.advice_map.remove(request_index);
     data.proof_stream = proof_stream.iter().map(Felt::as_canonical_u64).collect();
-    Ok(data)
+    data
 }
 
 /// Builds [`VerifierData`] with the proof registered under the verifier and claim commitments.

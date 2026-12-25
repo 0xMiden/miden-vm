@@ -27,27 +27,30 @@ Otherwise, to fully close verification we need to settle `D` or explicitly propa
 
 ## Checking proof security
 
-Both verifiers return twelve felts with `lookup_pow_bits` on top of the stack.
+Both verifiers return a twelve-felt security descriptor with `stark_params` on top of the stack.
 
 ```text
-[lookup_pow_bits, num_composed_constraints, max_constraint_degree, num_deep_terms,
+[stark_params, fri_grinding, num_composed_constraints, max_constraint_degree, num_deep_terms,
  max_message_width, num_lookup_boundary_terms, lookup_fractions_per_row,
- packed_height, num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits]
+ log_max_height, layout, 0, 0]
 ```
 
 Pass the descriptor unchanged to `compute_conjectured_security_level` or
-`compute_proven_security_level`. Both estimators rely on the parameters and layout
-checked by the verifier.
+`compute_proven_security_level`. The ninth felt is the maximum log trace height.
+The tenth identifies the proof layout. Ordinary VM and PVM proofs use 0 and blinded
+VM proofs use 2. The last two felts are reserved and must be zero.
 
-If you read the fields directly, the eighth felt is `log_max_height + 256 * layout`.
-Ordinary VM and PVM proofs have layout 0. Blinded VM proofs have layout 2. At log
-height 16 the two encodings are 16 and 528, respectively. The upper two bytes are zero.
+`stark_params` and `fri_grinding` encode the log blowup, query count, grinding
+difficulties and FRI fold schedule. The verifier checks the encoding and absorbs the
+decoded values in the same order as the native verifier. A uniform schedule gives
+every fold the same difficulty. An explicit schedule lists up to eleven difficulties
+in fold order and must cover every fold. The transcript binds the full list, including
+any unused entries.
 
-The recursive verifiers support uniform FRI grinding. Ordinary proofs absorb twelve
-parameter felts. Blinded proofs append the word `[16, 4, 0, 0]` to the transcript.
-The first felt allows 16 extra coefficients at the ordinary FRI remainder cap of 128.
-If folding leaves only 64 ordinary coefficients, the verifier allows eight extra
-coefficients. The second felt specifies four salt elements per private commitment leaf.
+For blinded proofs the verifier then absorbs the extra coefficient count (16) and
+salt width (4) and pads the last Eidos block with zeros if necessary. The extra count
+applies at the ordinary FRI remainder cap of 128 coefficients. If folding leaves
+64 ordinary coefficients, the verifier allows eight extra coefficients.
 
 For blinded proofs both estimators account for the larger FRI remainder and add one
 mask term to the raw `num_deep_terms`. The proven estimator also accounts for both

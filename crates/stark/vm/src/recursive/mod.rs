@@ -9,11 +9,11 @@
 //! Before calling `vm::verify_proof`, the consumer places this proof stream on top of the advice
 //! stack:
 //!
-//!   security params (nq, query_pow, deep_pow, folding_pow) -> layout tag ->
-//!   authenticated precompile root -> Miden AIR heights ->
-//!   main commit -> aux commit ->
-//!   aux finals -> quotient commit -> deep alpha -> OOD evals ->
-//!   DEEP PoW witness -> FRI rounds -> FRI remainder -> query PoW witness
+//!   proof parameters (stark_params, fri_grinding) -> layout tag ->
+//!   authenticated precompile root -> Miden AIR heights -> main commit -> auxiliary PoW witness ->
+//!   aux commit -> aux finals -> composition PoW witness -> quotient commit -> OOD PoW witness ->
+//!   deep alpha -> OOD evals -> DEEP PoW witness -> FRI rounds -> FRI remainder ->
+//!   query PoW witness
 //!
 //! [`RecursiveVerifierInputs::for_request`] stores this stream in the advice map under the verifier
 //! and claim commitments. The consumer fetches it before calling `vm::verify_proof`. The consumer
@@ -41,10 +41,11 @@ use miden_stark::{
     PreprocessedValidationError, StarkConfig, VerifierInstance,
     air::Statement,
     config::protocol_challenger,
+    grinding::GrindingSchedule,
     proof::{ProofLayout, StarkProof, StarkProofData},
     recursive::advice::{
         AdviceError, MerkleAdvice, append_proof_payload, build_merkle_advice, package_for_request,
-        security_parameter_words,
+        packed_proof_parameters,
     },
     verifier::VerifierError as CryptoVerifierError,
 };
@@ -87,7 +88,27 @@ impl RecursiveVerifierInputs {
         proof: &ExecutionProof,
         claim: &ExecutionClaim,
     ) -> Result<Self, RecursiveVerifierInputsError> {
-        Ok(build_verifier_inputs(proof, claim)?.into_request_package(verifier_root))
+        Ok(build_verifier_inputs(proof, claim, config::grinding())?
+            .into_request_package(verifier_root))
+    }
+
+    /// Builds a proof package for a proof made with `grinding` instead of the preset schedule.
+    ///
+    /// The deployed relation always proves with [`config::grinding`]. This exists to test the
+    /// recursive verifier against the other schedules it accepts.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the explicit FRI schedule exceeds 11 entries or if the proof
+    /// cannot be converted into verifier advice.
+    #[cfg(feature = "testing")]
+    pub fn for_request_with_grinding(
+        verifier_root: Word,
+        proof: &ExecutionProof,
+        claim: &ExecutionClaim,
+        grinding: GrindingSchedule,
+    ) -> Result<Self, RecursiveVerifierInputsError> {
+        Ok(build_verifier_inputs(proof, claim, grinding)?.into_request_package(verifier_root))
     }
 
     /// Returns the VM advice inputs.
@@ -117,6 +138,7 @@ impl RecursiveVerifierInputs {
 fn build_verifier_inputs(
     proof: &ExecutionProof,
     claim: &ExecutionClaim,
+    grinding: GrindingSchedule,
 ) -> Result<RecursiveVerifierInputs, RecursiveVerifierInputsError> {
     let vm = proof.vm();
     let stark = &vm.proof;
@@ -131,7 +153,8 @@ fn build_verifier_inputs(
     );
 
     let claim_commitment = claim.commitment();
-    let mut inputs = build_from_proof_bytes(stark.bytes(), &pub_inputs, claim_commitment)?;
+    let mut inputs =
+        build_from_proof_bytes(stark.bytes(), &pub_inputs, claim_commitment, grinding)?;
 
     // The MASM verifier authenticates this preimage against the caller-provided commitment.
     inputs.advice = core::mem::take(&mut inputs.advice)
@@ -155,6 +178,9 @@ pub enum RecursiveVerifierInputsError {
     ProofTooLarge { size: usize, max: usize },
     #[error("invalid proof shape: {0}")]
     InvalidProofShape(&'static str),
+    /// The supplied FRI schedule exceeds the recursive verifier's encoding capacity.
+    #[error(transparent)]
+    InvalidGrindingSchedule(AdviceError),
     #[error("statement assembly error: {0}")]
     StatementAssembly(String),
     #[error("preprocessed-trace validation failed: {0}")]
@@ -167,7 +193,10 @@ pub enum RecursiveVerifierInputsError {
 
 impl From<AdviceError> for RecursiveVerifierInputsError {
     fn from(error: AdviceError) -> Self {
-        Self::InvalidProofShape(error.message())
+        match error {
+            AdviceError::UnsupportedGrinding { .. } => Self::InvalidGrindingSchedule(error),
+            _ => Self::InvalidProofShape(error.message()),
+        }
     }
 }
 
@@ -178,6 +207,7 @@ fn build_from_proof_bytes(
     proof_bytes: &[u8],
     pub_inputs: &PublicInputs,
     claim_commitment: Word,
+    grinding: GrindingSchedule,
 ) -> Result<RecursiveVerifierInputs, RecursiveVerifierInputsError> {
     let proof = deserialize_proof(proof_bytes)?;
     if proof.is_blinded() && pub_inputs.deferred_root() != miden_core::deferred::TRUE_DIGEST {
@@ -186,7 +216,7 @@ fn build_from_proof_bytes(
         ));
     }
     let params = pcs_params_for_layout(proof.layout());
-    let config = eidos_config(params, config::grinding(), config::RELATION_DIGEST);
+    let config = eidos_config(params, grinding, config::RELATION_DIGEST);
 
     let (public_values, aux_inputs) = pub_inputs.to_air_inputs();
     let challenger = protocol_challenger(&config);
@@ -244,7 +274,7 @@ fn build_advice(
     // The section order below mirrors the consumption-order list in the module doc; both are
     // pinned against the MASM verifier by the stark e2e differential tests.
 
-    let mut advice_stack = security_parameter_words(config.pcs(), config.grinding())?.to_vec();
+    let mut advice_stack = packed_proof_parameters(config.pcs(), config.grinding())?.to_vec();
     advice_stack.push(Felt::from_u8(layout.into()));
 
     // Final deferred root, loaded by `public_inputs::stage_boundary_inputs`.
@@ -476,8 +506,8 @@ mod tests {
         assert_eq!(
             digest,
             [
-                244, 126, 99, 111, 21, 32, 161, 160, 245, 179, 60, 106, 73, 65, 50, 239, 64, 181,
-                54, 105, 247, 187, 94, 75, 225, 169, 150, 146, 76, 96, 29, 55
+                139, 230, 166, 142, 194, 195, 143, 180, 245, 66, 181, 186, 169, 55, 83, 13, 108,
+                70, 159, 183, 77, 124, 167, 116, 73, 238, 130, 209, 171, 115, 37, 82
             ],
         );
     }

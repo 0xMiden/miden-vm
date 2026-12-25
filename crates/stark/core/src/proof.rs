@@ -182,7 +182,10 @@ where
     }
 }
 
-pub(crate) struct StarkHeader<EF, C> {
+pub(crate) struct StarkHeader<F, EF, C> {
+    pub(crate) auxiliary_pow_witness: F,
+    pub(crate) composition_pow_witness: F,
+    pub(crate) ood_pow_witness: F,
     pub(crate) groups: Vec<CommitmentGroup<C>>,
     pub(crate) aux_values: Vec<Vec<EF>>,
     pub(crate) randomness: Vec<EF>,
@@ -202,7 +205,7 @@ pub(crate) fn read_header<'p, F, EF, MA, SC>(
 ) -> Result<
     (
         ProofShape<F>,
-        StarkHeader<EF, Commitment<F, EF, SC>>,
+        StarkHeader<F, EF, Commitment<F, EF, SC>>,
         VerifierTranscript<'p, F, Commitment<F, EF, SC>, SC::Challenger>,
     ),
     VerifierError,
@@ -259,7 +262,7 @@ where
     // 2. Sample randomness for aux traces. Even the structured parser must
     // perform these draws because they advance the transcript.
     let max_randomness = airs.iter().map(|air| air.num_randomness()).max().unwrap_or(0);
-    channel.grind(grinding.auxiliary())?;
+    let auxiliary_pow_witness = channel.grind(grinding.auxiliary())?;
     let randomness = (0..max_randomness).map(|_| channel.sample_algebra_element()).collect();
 
     // 3. Receive aux trace commitment
@@ -273,7 +276,7 @@ where
         .collect::<Result<_, _>>()?;
 
     // 5. Sample constraint folding alpha and accumulation beta
-    channel.grind(grinding.composition())?;
+    let composition_pow_witness = channel.grind(grinding.composition())?;
     let alpha = channel.sample_algebra_element();
     let beta = channel.sample_algebra_element();
 
@@ -281,7 +284,7 @@ where
     let quotient = channel.receive_commitment()?.clone();
 
     // 7. Sample OOD point (outside max trace domain H and max LDE coset gK)
-    channel.grind(grinding.ood())?;
+    let ood_pow_witness = channel.grind(grinding.ood())?;
     let z: EF = pcs.sample_ood_point(&mut channel);
     let points = [z, z * pcs.trace_subgroup().generator()];
 
@@ -328,6 +331,9 @@ where
         },
     ]);
     let header = StarkHeader {
+        auxiliary_pow_witness,
+        composition_pow_witness,
+        ood_pow_witness,
         groups,
         aux_values,
         randomness,
@@ -363,12 +369,18 @@ where
     commitment_order: CommitmentOrder,
     /// Main trace commitment.
     pub(crate) main_commit: L::Commitment,
+    /// Grinding witness checked before the auxiliary challenges.
+    pub(crate) auxiliary_pow_witness: L::F,
     /// Auxiliary trace commitment.
     pub(crate) aux_commit: L::Commitment,
     /// Aux values per AIR instance, in the proof's AIR ordering.
     pub all_aux_values: Vec<Vec<EF>>,
+    /// Grinding witness checked before the constraint-composition challenges.
+    pub(crate) composition_pow_witness: L::F,
     /// Quotient polynomial commitment.
     pub quotient_commit: L::Commitment,
+    /// Grinding witness checked before the OOD point.
+    pub(crate) ood_pow_witness: L::F,
     /// Out-of-domain evaluation point z.
     pub z: EF,
     /// PCS sub-proof (DEEP evals, FRI rounds, query openings).
@@ -481,9 +493,12 @@ where
                 trace_shape,
                 commitment_order,
                 main_commit,
+                auxiliary_pow_witness: header.auxiliary_pow_witness,
                 aux_commit,
                 all_aux_values,
+                composition_pow_witness: header.composition_pow_witness,
                 quotient_commit,
+                ood_pow_witness: header.ood_pow_witness,
                 z,
                 pcs_proof,
             },

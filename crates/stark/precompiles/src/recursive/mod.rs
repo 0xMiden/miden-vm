@@ -37,10 +37,11 @@ use miden_stark::{
     StarkConfig, VerifierInstance,
     air::Statement,
     config::protocol_challenger,
+    grinding::GrindingSchedule,
     proof::{StarkProof, StarkProofData},
     recursive::advice::{
         AdviceError, MerkleAdvice, append_proof_payload, build_merkle_advice, package_for_request,
-        security_parameter_words,
+        packed_proof_parameters,
     },
 };
 use serde_wincode::SerdeCompat;
@@ -78,6 +79,32 @@ impl PvmRecursiveVerifierInputs {
         verifier_root: Word,
         proof: &PrecompileProof,
     ) -> Result<Self, PvmRecursiveVerifierInputsError> {
+        Self::build_request(verifier_root, proof, precompile_grinding())
+    }
+
+    /// Builds a proof package for a proof made with `grinding` instead of the preset schedule.
+    ///
+    /// The deployed relation always proves with the preset. This exists to test the recursive
+    /// verifier against the other schedules it accepts.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the explicit FRI schedule exceeds 11 entries or if the proof
+    /// cannot be converted into verifier advice.
+    #[cfg(feature = "testing")]
+    pub fn for_request_with_grinding(
+        verifier_root: Word,
+        proof: &PrecompileProof,
+        grinding: GrindingSchedule,
+    ) -> Result<Self, PvmRecursiveVerifierInputsError> {
+        Self::build_request(verifier_root, proof, grinding)
+    }
+
+    fn build_request(
+        verifier_root: Word,
+        proof: &PrecompileProof,
+        grinding: GrindingSchedule,
+    ) -> Result<Self, PvmRecursiveVerifierInputsError> {
         if proof.roots.len() > MAX_PRECOMPILE_ROOTS {
             return Err(PvmRecursiveVerifierInputsError::UnsupportedRootCount {
                 roots: proof.roots.len(),
@@ -87,7 +114,7 @@ impl PvmRecursiveVerifierInputs {
             .aggregate_root()
             .ok_or(PvmRecursiveVerifierInputsError::UnsupportedRootCount { roots: 0 })?;
         let claim = DeferredClaim::new(root);
-        let advice = build_verifier_advice(&proof.proof, claim)?;
+        let advice = build_verifier_advice(&proof.proof, claim, grinding)?;
         Ok(Self::package(verifier_root, claim, advice))
     }
 
@@ -137,22 +164,26 @@ pub enum PvmRecursiveVerifierInputsError {
     /// The parsed proof does not have the fixed twelve-chiplet shape expected by the wrapper.
     #[error("invalid proof shape: {0}")]
     InvalidProofShape(&'static str),
+    /// The supplied FRI schedule exceeds the recursive verifier's encoding capacity.
+    #[error(transparent)]
+    InvalidGrindingSchedule(AdviceError),
 }
 
 impl From<AdviceError> for PvmRecursiveVerifierInputsError {
     fn from(error: AdviceError) -> Self {
-        let message = match error {
+        match error {
+            AdviceError::UnsupportedGrinding { .. } => Self::InvalidGrindingSchedule(error),
             // Preserve the PVM adapter's existing public error description.
-            AdviceError::InvalidMerklePaths => "invalid Merkle paths",
-            error => error.message(),
-        };
-        Self::InvalidProofShape(message)
+            AdviceError::InvalidMerklePaths => Self::InvalidProofShape("invalid Merkle paths"),
+            _ => Self::InvalidProofShape(error.message()),
+        }
     }
 }
 
 fn build_verifier_advice(
     proof: &SerializedStarkProof,
     claim: DeferredClaim,
+    grinding: GrindingSchedule,
 ) -> Result<AdviceInputs, PvmRecursiveVerifierInputsError> {
     if proof.hash_fn() != HashFunction::Eidos {
         return Err(PvmRecursiveVerifierInputsError::UnsupportedHashFunction);
@@ -166,7 +197,7 @@ fn build_verifier_advice(
 
     let config = eidos_config(
         precompile_pcs_params(),
-        precompile_grinding(),
+        grinding,
         ace_constants::PVM_RELATION_DIGEST.map(Felt::new_unchecked),
     );
     let proof_encoding_config = wincode::config::Configuration::default()
@@ -206,7 +237,7 @@ fn build_advice(
         PvmRecursiveVerifierInputsError::InvalidProofShape("unexpected AIR-height count")
     })?;
 
-    let mut advice_stack = security_parameter_words(config.pcs(), config.grinding())?.to_vec();
+    let mut advice_stack = packed_proof_parameters(config.pcs(), config.grinding())?.to_vec();
     advice_stack.extend(log_heights.iter().copied().map(Felt::from_u8));
     append_proof_payload(&mut advice_stack, stark)?;
 
@@ -348,8 +379,8 @@ mod tests {
         assert_eq!(
             digest,
             [
-                75, 243, 24, 242, 213, 96, 187, 69, 254, 248, 244, 23, 188, 73, 88, 246, 21, 228,
-                89, 251, 126, 75, 197, 161, 56, 134, 196, 92, 223, 168, 26, 32
+                68, 220, 227, 129, 1, 133, 189, 47, 91, 104, 157, 248, 236, 145, 30, 40, 69, 169,
+                0, 244, 88, 177, 6, 144, 122, 169, 231, 42, 11, 158, 35, 198
             ],
             "packaged PVM advice differs from the current fixture's encoding",
         );

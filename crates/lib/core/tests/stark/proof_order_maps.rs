@@ -30,7 +30,7 @@ const LOAD_VM_SHAPE: &str = "
     use miden::core::stark::utils
     use miden::core::sys::vm
     begin
-        exec.utils::load_security_params
+        exec.utils::load_proof_parameters
         exec.vm::load_proof_layout
         exec.vm::load_air_context
     end
@@ -88,21 +88,19 @@ fn vm_commitment_order_matches_native_and_preserves_original_heights() {
 
 #[test]
 fn vm_rejects_invalid_blinded_capacity_and_query_count() {
-    let over_capacity = [29, 0, 0, 0, 2, 29, 8, 8];
+    let over_capacity = [3 | (29 << 8), 0, 2, 29, 8, 8];
     let test = build_test!(LOAD_VM_SHAPE, &[], &over_capacity);
     expect_assert_error_code_from_msg!(test, "blinded capacity exceeds maximum");
 
     // Reject q before using it to size any trace.
-    for (q, message) in
-        [(6, "num_queries must be at least 7"), (151, "num_queries must be at most 150")]
-    {
-        let advice = [q, 0, 0, 0, 2, 19, 8, 8];
+    for (q, message) in [
+        (6, "query count below verifier minimum"),
+        (151, "query count exceeds verifier limit"),
+    ] {
+        let advice = [3 | (q << 8), 0, 2, 19, 8, 8];
         let test = build_test!(LOAD_VM_SHAPE, &[], &advice);
         expect_assert_error_code_from_msg!(test, message);
     }
-    let advice = [(1u64 << 32) + 29, 0, 0, 0, 2, 19, 8, 8];
-    let test = build_test!(LOAD_VM_SHAPE, &[], &advice);
-    assert!(test.execute().is_err());
 }
 
 struct Relation {
