@@ -629,8 +629,24 @@ fn render_procedure(procedure: &Procedure, indent: usize, config: &Config) -> St
     let mut header = indent_string(indent);
     header.push_str(visibility_prefix(procedure.visibility()));
     header.push_str("proc");
+    let name_comments = comments_before_procedure_name(procedure);
+    if !name_comments.is_empty() {
+        // A comment runs to the end of its line, so the name starts a new line after it.
+        for (comment, starts_line) in name_comments {
+            if starts_line {
+                lines.push(header);
+                header = format!("{}{}", indent_string(indent), comment);
+            } else {
+                append_inline_comment(&mut header, &comment);
+            }
+        }
+        lines.push(header);
+        header = indent_string(indent);
+    }
     if let Some(name) = procedure.name_token() {
-        header.push(' ');
+        if !header.trim_start().is_empty() {
+            header.push(' ');
+        }
         header.push_str(name.text());
     }
     if let Some(signature) = procedure.signature() {
@@ -731,6 +747,37 @@ fn render_procedure_attribute_prologue(
     }
 
     lines
+}
+
+/// Returns the comments between the `proc` keyword and the procedure name, each paired with
+/// whether it starts its own line.
+fn comments_before_procedure_name(procedure: &Procedure) -> Vec<(String, bool)> {
+    let mut comments = Vec::new();
+    let mut after_keyword = false;
+    let mut starts_line = false;
+
+    for element in procedure.syntax().children_with_tokens() {
+        let NodeOrToken::Token(token) = element else {
+            if after_keyword {
+                break;
+            }
+            continue;
+        };
+        if !after_keyword {
+            after_keyword = token.kind() == SyntaxKind::Ident && token.text() == "proc";
+            continue;
+        }
+        match token.kind() {
+            SyntaxKind::Comment | SyntaxKind::DocComment => {
+                comments.push((trimmed_comment(&token), starts_line));
+                starts_line = true;
+            },
+            kind if !kind.is_trivia() => break,
+            _ => starts_line |= token.text().contains('\n'),
+        }
+    }
+
+    comments
 }
 
 fn render_signature_lines(
@@ -3923,6 +3970,36 @@ end
 
         let reformatted = format_syntax(&config, &reparsed.syntax());
         assert_eq!(reformatted, formatted);
+    }
+
+    #[test]
+    fn preserves_comments_between_proc_and_procedure_name() {
+        for (source, expected) in [
+            (
+                "proc # Keep this explanation.\nhelper\n    nop\nend\n",
+                "proc # Keep this explanation.\nhelper\n    nop\nend\n",
+            ),
+            ("proc   # inline\n  helper  nop end\n", "proc # inline\nhelper\n    nop\nend\n"),
+            (
+                "proc\n# own line\nhelper\n    nop\nend\n",
+                "proc\n# own line\nhelper\n    nop\nend\n",
+            ),
+            (
+                "@locals(1)\npub proc # first\n# second\nhelper\n    nop\nend\n",
+                "@locals(1)\npub proc # first\n# second\nhelper\n    nop\nend\n",
+            ),
+            (
+                "pub proc # takes one felt\nhelper(a: felt) -> felt\n    nop\nend\n",
+                "pub proc # takes one felt\nhelper(a: felt) -> felt\n    nop\nend\n",
+            ),
+        ] {
+            let formatted = assert_format_idempotent(source, source);
+            assert_eq!(formatted, expected, "{source}");
+            assert_eq!(
+                print_parsed_module(&formatted, "formatted procedure"),
+                print_parsed_module(source, "source procedure"),
+            );
+        }
     }
 
     #[test]
