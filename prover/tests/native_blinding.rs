@@ -305,3 +305,45 @@ fn independent_protocols_survive_complete_and_standalone_verification() {
         Err(ProverError::VmProofGeneration(miden_prover::VmProvingError::UnsupportedSetup))
     ));
 }
+
+#[test]
+fn native_folding_geometry_is_verified_and_graded_from_the_header() {
+    use miden_prover::default_vm_params;
+    use miden_verifier::NativeLimits;
+
+    let program = Assembler::default()
+        .assemble_program("folding", "begin push.1 drop end")
+        .unwrap()
+        .unwrap_program();
+    for (arity, cap) in [(1, 6), (3, 7)] {
+        let mut protocol = default_vm_params();
+        protocol.log_folding_arity = arity;
+        protocol.log_final_degree = cap;
+        let WitnessOutput { claim, witness, .. } = Processor::new(&program)
+            .record_witness()
+            .run_sync(&mut DefaultHost::default())
+            .unwrap();
+        let proof = Prover::new().with_vm_params(protocol).unwrap().prove(witness).unwrap();
+        let verifier = Verifier::new().with_stark_policy(
+            VerifierLimits::Native(NativeLimits::default()),
+            SecurityRequirement::Conjectured(90),
+        );
+        let outcome = verifier.verify(&claim, &proof).unwrap();
+        let verified = outcome.vm_security_parameters();
+        assert_eq!(verified.protocol(), &protocol);
+        assert_eq!(verified.log_capacity(), 16);
+        assert!(verified.proven_security_level() > 0);
+        assert!(
+            RecursiveVerifierInputs::for_request(CURRENT_VM_VERIFIER_ROOT, &proof, &claim).is_err()
+        );
+        let mut changed = proof.vm().clone();
+        let mut bytes = changed.proof.bytes().to_vec();
+        bytes[3] = 2;
+        changed.proof = StarkProof::new(bytes, HashFunction::Eidos);
+        assert!(
+            verifier
+                .verify(&claim, &ExecutionProof::new(changed, PrecompileStatus::Empty))
+                .is_err()
+        );
+    }
+}
