@@ -477,14 +477,8 @@ fn prove_fibonacci(
 
 fn generate_grinding_verifier_data(params: PcsParams, grinding: GrindingSchedule) -> VerifierData {
     let (proof, claim) = prove_fibonacci(params, grinding);
-    let inputs = RecursiveVerifierInputs::for_request_with_parameters(
-        vm_verify_proof_root(),
-        &proof,
-        &claim,
-        params,
-        grinding,
-    )
-    .unwrap();
+    let inputs =
+        RecursiveVerifierInputs::for_request(vm_verify_proof_root(), &proof, &claim).unwrap();
     direct_verifier_data(vm_verify_proof_root(), inputs, &claim)
 }
 
@@ -958,16 +952,8 @@ fn vm_verifies_proofs_at_every_log_blowup(
     let params = at_log_blowup(preset, log_blowup);
     let grinding = config::grinding();
     let (proof, claim) = prove_fibonacci(params, grinding);
-    let inputs_at = |params: PcsParams| {
-        RecursiveVerifierInputs::for_request_with_parameters(
-            vm_verify_proof_root(),
-            &proof,
-            &claim,
-            params,
-            grinding,
-        )
-    };
-    let inputs = inputs_at(params).expect("the host adapter must parse the proof");
+    let inputs = RecursiveVerifierInputs::for_request(vm_verify_proof_root(), &proof, &claim)
+        .expect("the host adapter must parse the proof");
     let data = direct_verifier_data(vm_verify_proof_root(), inputs, &claim);
     let native = check_grinding_proof(&data, params, &grinding);
     assert_eq!(native.protocol_params.log_blowup, log_blowup);
@@ -981,8 +967,15 @@ fn vm_verifies_proofs_at_every_log_blowup(
         .expect("the parameters fit the recursive verifier")
         .map(|felt| felt.as_canonical_u64());
         assert_proof_parameter_changes_are_rejected(&data, &[("log blowup", felts)]);
+        // Independently relabel the native header while leaving the transcript intact.
+        let mut vm = proof.vm().clone();
+        let mut bytes = vm.proof.bytes().to_vec();
+        bytes[2] = other;
+        vm.proof =
+            miden_core::proof::StarkProof::new(bytes, miden_core::proof::HashFunction::Eidos);
+        let altered = ExecutionProof::new(vm, PrecompileStatus::Empty);
         assert!(
-            inputs_at(other_params).is_err(),
+            RecursiveVerifierInputs::for_request(vm_verify_proof_root(), &altered, &claim).is_err(),
             "the host adapter parsed a log blowup {log_blowup} proof at log blowup {other}"
         );
     }
