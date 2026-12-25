@@ -70,6 +70,7 @@ fn bench_pcs(c: &mut Criterion) {
                         &domain,
                         [z1, z2],
                         trace_trees,
+                        None,
                         &mut channel,
                     );
                     black_box(channel.finalize())

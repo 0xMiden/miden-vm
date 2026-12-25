@@ -136,12 +136,12 @@ proc pipe_26
     end
 end
 
-#! Derives the height-sorted proof order once and materializes its two inverse maps.
+#! Derives the height-sorted proof order and materializes its two inverse maps.
 #!
 #! Packs each AIR's key as `16 * log_height + instance_index`, sorts the keys with a fixed
 #! 41-comparator network (data-oblivious: one `cswap` per comparator), and unpacks them into
 #! `id_by_pos` (instance index at each proof position) and `pos_by_id` (proof position of each
-#! instance). Equal heights order by instance index, exactly like the native `TraceOrder`.
+#! instance). Equal heights order by instance index, exactly like the native `CommitmentOrder`.
 #!
 #! Must run after every height has been bounded; keys are compared as u32 values.
 #!

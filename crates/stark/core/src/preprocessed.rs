@@ -11,8 +11,7 @@
 //! evals and builds the aligned LDE tree using the supplied STARK config. The
 //! resulting bundle is tied to that config's PCS blowup and LMCS alignment.
 //! `validate_preprocessed` checks a bundle against a prover statement and
-//! config; it runs at [`ProverInstance::new`](crate::ProverInstance::new)
-//! construction time, so the prover never re-checks the shape.
+//! config before [`prove`](crate::prove) commits any witness data.
 
 use alloc::vec::Vec;
 
@@ -24,10 +23,10 @@ use tracing::trace_span;
 
 use crate::{
     StarkConfig,
-    air::{BaseAir, LiftedAir, MultiAir, ProverStatement, Statement, log2_strict_u8},
+    air::{BaseAir, MultiAir, ProverStatement, log2_strict_u8},
     domain::LiftedDomain,
     lmcs::{Lmcs, LmcsError, LmcsTree, tree_indices::TreeIndices},
-    order::{ShapeError, TraceOrder},
+    order::{PreprocessedOrder, ShapeError},
     prover::commit::Committed,
 };
 
@@ -39,8 +38,8 @@ use crate::{
 /// committed LDE tree.
 ///
 /// `traces[i]` is `Some` exactly when AIR `i` declares preprocessed columns;
-/// the LDE tree commits one LDE trace per such AIR, in proof order. Built at
-/// setup via [`Preprocessed::build`] and borrowed by prover instances.
+/// the LDE tree commits one LDE trace per such AIR, sorted by original height and AIR index. Built
+/// at setup via [`Preprocessed::build`] and borrowed by prover instances.
 ///
 /// Parameterized over the LMCS `L` rather than a full [`StarkConfig`] so the
 /// value can be borrowed by prover instances with the same commitment type. The
@@ -66,27 +65,27 @@ where
     F: TwoAdicField,
     L: Lmcs<F = F>,
 {
-    /// Build the preprocessed bundle from a statement's AIRs, or `None` when no
-    /// AIR declares preprocessed columns.
+    /// Build the fixed tables for a [`MultiAir`] before supplying any per-proof inputs.
+    /// Returns `None` when no AIR declares preprocessed columns.
     ///
-    /// Calls [`BaseAir::preprocessed_trace`] once per AIR (caching the by-value
-    /// result), then LDEs the declared matrices — sorted height-ascending,
-    /// tiebroken by AIR index, the committed trace order both sides reproduce —
-    /// and builds the aligned tree.
+    /// Calls [`BaseAir::preprocessed_trace`] once per AIR, caches the raw matrices in
+    /// instance order and builds the aligned LDE tree in ascending table height and AIR index.
     ///
     /// # Panics
     ///
-    /// Panics if a preprocessed matrix's height is less than 2 or not a power of two, its presence
-    /// or log height differs from [`LiftedAir::log_preprocessed_height`], or its LDE order exceeds
-    /// the field's two-adicity. These are AIR setup errors.
-    pub fn build<EF, MA, C>(statement: &Statement<F, EF, MA>, config: &C) -> Option<Self>
+    /// Panics if a preprocessed matrix's height is less than 2 or not a power of two,
+    /// its presence or log height differs from [`crate::air::LiftedAir::log_preprocessed_height`],
+    /// or its LDE order exceeds the field's two-adicity or the host's address space.
+    pub fn build<EF, MA, C>(multi_air: &MA, config: &C) -> Option<Self>
     where
         EF: ExtensionField<F>,
         MA: MultiAir<F, EF>,
         C: StarkConfig<F, EF, Lmcs = L>,
     {
-        let traces: Vec<Option<RowMajorMatrix<F>>> = statement
-            .airs()
+        let airs = multi_air.airs();
+        let order = PreprocessedOrder::new::<F, EF, _>(airs);
+        let tables = order.tables();
+        let traces: Vec<Option<RowMajorMatrix<F>>> = airs
             .iter()
             .enumerate()
             .map(|(air_idx, air)| {
@@ -101,37 +100,26 @@ where
                 });
                 assert_eq!(
                     log_height,
-                    air.log_preprocessed_height(),
+                    order.slot(air_idx).map(|slot| tables[slot].0),
                     "preprocessed matrix height for AIR {air_idx} differs from its declaration",
                 );
                 trace
             })
             .collect();
-        if traces.iter().all(Option::is_none) {
+        if tables.is_empty() {
             return None;
         }
 
-        // Sort by (native height, AIR index), matching the preprocessed subset of proof order.
-        // TraceOrder requires each preprocessed AIR's main trace height to equal the declared
-        // height checked above. AIRs without preprocessing can vary in height without changing
-        // this subset's order.
-        let mut pairs: Vec<(usize, &RowMajorMatrix<F>)> = traces
-            .iter()
-            .enumerate()
-            .filter_map(|(i, t)| t.as_ref().map(|m| (i, m)))
-            .collect();
-        pairs.sort_by_key(|(air_idx, m)| (m.height(), *air_idx));
-
         let log_blowup = config.pcs().log_blowup();
-        let ldes: Vec<_> = pairs
-            .into_iter()
-            .map(|(air_idx, trace)| {
-                let log_h = log2_strict_u8(trace.height());
-                let coset_shift = LiftedDomain::<F>::canonical_lde_shift(log_h + log_blowup)
-                    .expect("preprocessed LDE order exceeds field two-adicity");
+        let ldes: Vec<_> = tables
+            .iter()
+            .map(|&(log_h, air_idx)| {
+                let trace = traces[air_idx].as_ref().expect("table presence checked above");
+                let domain = LiftedDomain::<F>::try_canonical(log_h, log_blowup)
+                    .expect("invalid preprocessed LDE domain");
                 let width = trace.width();
                 trace_span!(target: "miden::vm::prove", "preprocessed LDE", air = air_idx, log_height = log_h, width).in_scope(
-                    || config.dft().coset_lde_batch(trace.clone(), log_blowup.into(), coset_shift),
+                    || config.dft().coset_lde_batch(trace.clone(), domain.log_blowup() as usize, domain.lde_shift()),
                 )
             })
             .collect();
@@ -170,7 +158,8 @@ where
     {
         let tree = self.committed.tree();
         let indices = TreeIndices::new(query_indices, query_log_height)?;
-        config.lmcs().lifted_batch_proof(tree, &indices)
+        let leaves = indices.fold_to_depth(log2_strict_u8(tree.height()))?;
+        config.lmcs().batch_proof(tree, &leaves)
     }
 
     /// The committed LDE tree, for opening and per-AIR quotient-domain views.
@@ -186,9 +175,9 @@ where
 /// Validate a [`Preprocessed`] bundle against a prover statement and STARK config:
 /// per-AIR presence, raw matrix shape, committed LDE shape, and LMCS alignment.
 ///
-/// Called by [`ProverInstance::new`](crate::ProverInstance::new) only when both
+/// Called by [`prove`](crate::prove) and [`prove_zk`](crate::prove_zk) only when both
 /// the AIRs declare preprocessed columns and a bundle is supplied; aggregate
-/// presence parity is checked separately by the constructor.
+/// presence parity is checked by the caller.
 pub(crate) fn validate_preprocessed<F, EF, MA, SC>(
     config: &SC,
     prover_statement: &ProverStatement<F, EF, MA>,
@@ -200,7 +189,9 @@ where
     MA: MultiAir<F, EF>,
     SC: StarkConfig<F, EF>,
 {
-    let airs = prover_statement.statement().airs();
+    let statement = prover_statement.statement();
+    let airs = statement.airs();
+    let order = statement.preprocessed_order();
     let main_traces = prover_statement.traces();
     let log_blowup = config.pcs().log_blowup();
 
@@ -220,15 +211,10 @@ where
         });
     }
 
-    // Validate fixed preprocessing heights before reconstructing the table-to-AIR mapping.
-    let heights: Vec<usize> = main_traces.iter().map(Matrix::height).collect();
-    let trace_order = TraceOrder::from_trace_heights::<F, EF, _>(airs, &heights)?;
-    let preprocessed_trace_to_air = trace_order.preprocessed_air_for_trace_index::<F, EF, _>(airs);
-    let air_to_preprocessed_trace = trace_order.preprocessed_trace_index_for_air::<F, EF, _>(airs);
-
     // Raw cached matrices must line up with AIR declarations in instance order.
     for (air_idx, (air, raw_preprocessed)) in airs.iter().zip(&preprocessed.traces).enumerate() {
-        let expected_presence = air.preprocessed_width() > 0;
+        let expected_width = air.preprocessed_width();
+        let expected_presence = expected_width > 0;
         let actual_presence = raw_preprocessed.is_some();
         if actual_presence != expected_presence {
             return Err(PreprocessedValidationError::TracePresenceMismatch {
@@ -242,11 +228,9 @@ where
             continue;
         };
 
-        let trace = air_to_preprocessed_trace[air_idx]
-            .expect("presence validation guarantees a declared preprocessed AIR");
-        let expected_width = air.preprocessed_width();
         let actual_width = raw_preprocessed.width();
         if actual_width != expected_width {
+            let trace = order.slot(air_idx).expect("validated preprocessed AIR");
             return Err(PreprocessedValidationError::WidthMismatch {
                 trace,
                 air: air_idx,
@@ -266,18 +250,18 @@ where
         }
     }
 
+    let tables = order.tables();
     let committed_traces = preprocessed.committed.tree().leaves();
-    if committed_traces.len() != preprocessed_trace_to_air.len() {
+    if committed_traces.len() != tables.len() {
         return Err(PreprocessedValidationError::TreeLengthMismatch {
-            expected: preprocessed_trace_to_air.len(),
+            expected: tables.len(),
             actual: committed_traces.len(),
         });
     }
 
-    // A cached setup may have been built for different AIRs or PCS parameters. Check committed
-    // widths against the current AIRs and LDE heights against the current main traces and blowup.
-    for (preprocessed_trace_idx, &air_idx_u8) in preprocessed_trace_to_air.iter().enumerate() {
-        let air_idx = air_idx_u8 as usize;
+    // A cached setup may have been built for different AIRs or PCS parameters. TraceShape
+    // already checked each main trace against the current statement's declared table height.
+    for (preprocessed_trace_idx, &(log_height, air_idx)) in tables.iter().enumerate() {
         let expected_width = airs[air_idx].preprocessed_width();
         let committed_trace = &committed_traces[preprocessed_trace_idx];
         let actual_width = committed_trace.width();
@@ -291,25 +275,24 @@ where
         }
 
         let main_height = main_traces[air_idx].height();
-        let expected_lde_height = main_height.checked_shl(u32::from(log_blowup)).ok_or(
+        let required = 1usize.checked_shl(u32::from(log_height) + u32::from(log_blowup)).ok_or(
             PreprocessedValidationError::LdeHeightOverflow {
                 air: air_idx,
                 main: main_height,
                 log_blowup,
             },
         )?;
-        let actual_lde_height = committed_trace.height();
-        if actual_lde_height != expected_lde_height {
+        let actual = committed_trace.height();
+        if actual != required {
             return Err(PreprocessedValidationError::LdeHeightMismatch {
                 trace: preprocessed_trace_idx,
                 air: air_idx,
                 log_blowup,
-                expected: expected_lde_height,
-                actual: actual_lde_height,
+                expected: required,
+                actual,
             });
         }
     }
-
     Ok(())
 }
 

@@ -242,9 +242,7 @@ mod word;
 
 mod stark;
 
-// These procedures consume/produce independent felts even though their semantic fields are
-// narrower. Check the exported Fast ABI, which uses physical layout instead of canonical
-// flattening.
+// The Fast ABI uses physical layout. Only log_max_height and layout share a felt.
 #[test]
 fn verifier_signatures_match_operand_stack_layout() {
     use miden_assembly::ast::types::Type;
@@ -254,7 +252,7 @@ fn verifier_signatures_match_operand_stack_layout() {
     let core_lib = CoreLibrary::default();
     let package = core_lib.package();
     for (path, inputs, outputs) in [
-        ("::miden::core::stark::verifier::verify", 20, 4),
+        ("::miden::core::stark::verifier::verify", 20, 2),
         ("::miden::core::stark::security::compute_conjectured_security_level", 12, 1),
         ("::miden::core::stark::security::compute_proven_security_level", 12, 1),
         ("::miden::core::sys::vm::verify_proof", 4, 16),
@@ -277,7 +275,10 @@ fn verifier_signatures_match_operand_stack_layout() {
     }
 
     // Total arity alone would miss padding moved to the end of a record.
-    for (name, field_count) in [("StackProofParameters", 4), ("StackSecurityDescriptor", 9)] {
+    for (name, expected) in [
+        ("StackProofParameters", &[0, 4][..]),
+        ("StackSecurityDescriptor", &[0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40][..]),
+    ] {
         let path = format!("::miden::core::stark::types::{name}");
         let Some(PackageExport::Type(export)) = package.manifest.get_export(path.as_str()) else {
             panic!("missing type: {path}");
@@ -292,7 +293,7 @@ fn verifier_signatures_match_operand_stack_layout() {
             .filter(|field| !field.name.as_deref().unwrap().ends_with("_padding"))
             .map(|field| field.offset)
             .collect();
-        assert_eq!(offsets, (0..field_count).map(|index| index * 4).collect::<Vec<_>>(), "{path}");
+        assert_eq!(offsets, expected, "{path}");
     }
 
     let Some(PackageExport::Type(export)) = package

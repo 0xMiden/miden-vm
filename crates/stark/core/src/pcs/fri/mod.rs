@@ -31,7 +31,7 @@ pub(crate) mod verifier;
 use fold::FriFold;
 use p3_field::TwoAdicField;
 
-use crate::{domain::LiftedDomain, grinding::FoldingGrinding, pcs::PcsParamsError};
+use crate::{ProofMode, domain::LiftedDomain, grinding::FoldingGrinding, pcs::PcsParamsError};
 
 /// FRI protocol parameters.
 ///
@@ -51,20 +51,46 @@ pub(crate) struct FriParams {
     /// Determines the folding arity (2, 4, or 8).
     pub(crate) fold: FriFold,
 
-    /// Log₂ of the maximum number of final polynomial coefficients.
+    /// Log₂ of the ordinary terminal coefficient cap.
     ///
-    /// Folding stops when the coefficient bound is at most `2^log_final_degree`.
+    /// Folding stops when the ordinary coefficient count is at most `2^log_final_degree`.
+    /// Blinded proofs use the same rounds and allow extra coefficients below.
     /// Final polynomial coefficients are sent in descending degree order
     /// `[cₙ, ..., c₁, c₀]` for direct Horner evaluation by the verifier.
     pub(crate) log_final_degree: u8,
+    /// Determines the extension of the ordinary terminal cap.
+    pub(crate) mode: ProofMode,
 }
 
 impl FriParams {
-    pub(super) fn try_num_rounds<F: TwoAdicField>(
-        self,
-        domain: &LiftedDomain<F>,
-    ) -> Result<usize, PcsParamsError> {
-        let log_trace_height = domain.log_trace_height();
+    pub(crate) fn new(
+        log_folding_arity: u8,
+        log_final_degree: u8,
+        mode: ProofMode,
+    ) -> Result<Self, PcsParamsError> {
+        let fold = FriFold::new(log_folding_arity)
+            .ok_or(PcsParamsError::InvalidFoldingArity(log_folding_arity))?;
+        let params = Self { fold, log_final_degree, mode };
+        // E < 2^log_final_degree keeps a doubled interpolation prefix sufficient.
+        // Compare logarithms so even caps larger than a machine word are well defined.
+        if let ProofMode::Blinded { extra_final_coefficients, .. } = mode
+            && (extra_final_coefficients.ilog2() >= u32::from(log_final_degree)
+                || !params.supports_every_trace_height())
+        {
+            return Err(PcsParamsError::InvalidExtraFinalCoefficients);
+        }
+        Ok(params)
+    }
+
+    pub(super) fn supports_every_trace_height(self) -> bool {
+        // `FriFold` admits only log arities 1 to 3, so the subtraction cannot underflow.
+        self.log_final_degree >= self.fold.log_arity() - 1
+    }
+
+    /// Each full fold divides both the coefficient count and domain size by the arity,
+    /// so the LDE blowup cancels. The last fold can take the ordinary count below the
+    /// cap. Extra coefficients preserve this schedule.
+    pub(crate) fn try_num_rounds(self, log_trace_height: u8) -> Result<usize, PcsParamsError> {
         self.fold
             .num_rounds(u32::from(log_trace_height), u32::from(self.log_final_degree))
             .ok_or(PcsParamsError::FoldingExceedsDegree {
@@ -76,7 +102,7 @@ impl FriParams {
 
     /// Number of full folds for a validated domain.
     pub fn num_rounds<F: TwoAdicField>(self, domain: &LiftedDomain<F>) -> usize {
-        self.try_num_rounds(domain)
+        self.try_num_rounds(domain.log_trace_height())
             .expect("FRI parameters validated for this trace height")
     }
 
@@ -91,11 +117,38 @@ impl FriParams {
         })
     }
 
-    /// Number of final polynomial coefficients after all full folds on a validated domain.
+    /// Number of initial coefficients admitted by the rounded terminal polynomial.
+    pub(crate) fn coefficient_bound(self, log_rows: u8) -> Option<usize> {
+        let folded_bits = self.try_num_rounds(log_rows).ok()? * usize::from(self.fold.log_arity());
+        let stride = 1usize.checked_shl(folded_bits as u32)?;
+        self.terminal_coefficients(usize::from(log_rows) - folded_bits)?
+            .checked_mul(stride)
+    }
+
+    /// Number of terminal coefficients read or written on the wire.
+    ///
+    /// After folding, the ordinary bound is the final domain size divided by the blowup.
+    /// Scale the extra coefficients to that actual count, including when it falls below the cap.
     #[inline]
     pub fn final_poly_len<F: TwoAdicField>(self, domain: &LiftedDomain<F>) -> usize {
         let folded_bits = self.num_rounds(domain) * usize::from(self.fold.log_arity());
-        1 << (usize::from(domain.log_trace_height()) - folded_bits)
+        self.terminal_coefficients(usize::from(domain.log_trace_height()) - folded_bits)
+            .expect("validated LDE has room for the extended remainder")
+    }
+
+    /// Round up once at the terminal length. For example, 16 extra coefficients at a
+    /// cap of 128 extend a 64-coefficient terminal polynomial to 72 coefficients.
+    fn terminal_coefficients(self, log_ordinary: usize) -> Option<usize> {
+        let ordinary = 1usize.checked_shl(log_ordinary as u32)?;
+        let shift = u32::from(self.log_final_degree) - log_ordinary as u32;
+        // ceil(E / 2^shift) = 1 + floor((E - 1) / 2^shift) for positive E.
+        let extra = match self.mode {
+            ProofMode::Clear => 0,
+            ProofMode::Blinded { extra_final_coefficients, .. } => {
+                1 + (extra_final_coefficients.get() - 1).checked_shr(shift).unwrap_or(0)
+            },
+        };
+        ordinary.checked_add(extra as usize)
     }
 }
 

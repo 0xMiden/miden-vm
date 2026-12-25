@@ -52,18 +52,13 @@ impl PartialOrd for Event {
     }
 }
 
+/// Events are ordered by [`EventId`], the same key used by `Eq` and `Hash`.
+///
+/// A named event and the unknown event carrying its ID are the same event, so ordering by name
+/// would put them on opposite sides of a third event and break transitivity.
 impl Ord for Event {
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        use core::cmp::Ordering;
-        if self.as_event_id() == other.as_event_id() {
-            return Ordering::Equal;
-        }
-        match (self, other) {
-            (Self::Unknown(a), Self::Unknown(b)) => a.cmp(b),
-            (Self::Unknown(_), _) => Ordering::Greater,
-            (_, Self::Unknown(_)) => Ordering::Less,
-            (a, b) => a.as_event_name().unwrap().as_str().cmp(b.as_event_name().unwrap().as_str()),
-        }
+        self.as_event_id().cmp(&other.as_event_id())
     }
 }
 

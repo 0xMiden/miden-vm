@@ -47,7 +47,7 @@ use miden_core::{
     utils::RowMajorMatrix,
 };
 use miden_stark::{
-    air::{LiftedAir, MultiAir, ProverStatement, ReductionError, Statement},
+    air::{LiftedAir, MultiAir, ProverStatement, Statement},
     check_constraints,
     lookup::{Challenges, LookupAir, LookupFractions, ProverLookupBuilder, build_lookup_fractions},
 };
@@ -108,17 +108,6 @@ where
 
     fn airs(&self) -> &[A] {
         &self.0
-    }
-
-    fn eval_external(
-        &self,
-        _challenges: &[QuadFelt],
-        _air_inputs: &[Vec<Felt>],
-        _aux_inputs: &[Felt],
-        _aux_values: &[&[QuadFelt]],
-        _log_trace_heights: &[u8],
-    ) -> Result<Vec<QuadFelt>, ReductionError> {
-        Ok(Vec::new())
     }
 }
 

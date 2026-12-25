@@ -28,17 +28,17 @@ const COMPLETE_PROOF_DISCRIMINANT: u8 = 1;
 
 /// The recursive VM verifier root declared by proofs from the current prover.
 pub const CURRENT_VM_VERIFIER_ROOT: Word = Word::new([
-    crate::Felt::new_unchecked(5900120884464777872),
-    crate::Felt::new_unchecked(2541881203675241014),
-    crate::Felt::new_unchecked(8613368653102697573),
-    crate::Felt::new_unchecked(4406122175655837102),
+    crate::Felt::new_unchecked(8719256144477169893),
+    crate::Felt::new_unchecked(5466472464670060697),
+    crate::Felt::new_unchecked(2900504815965422148),
+    crate::Felt::new_unchecked(1338456683283939783),
 ]);
 /// The recursive precompile verifier root declared by proofs from the current prover.
 pub const CURRENT_PVM_VERIFIER_ROOT: Word = Word::new([
-    crate::Felt::new_unchecked(7618469549229121467),
-    crate::Felt::new_unchecked(4527941346896491194),
-    crate::Felt::new_unchecked(2640794334024202917),
-    crate::Felt::new_unchecked(1787293374545982068),
+    crate::Felt::new_unchecked(2488354852365206523),
+    crate::Felt::new_unchecked(2817410983592556879),
+    crate::Felt::new_unchecked(5867708534664599086),
+    crate::Felt::new_unchecked(7422450282023012657),
 ]);
 
 // HASH FUNCTION
@@ -94,16 +94,24 @@ impl TryFrom<u8> for HashFunction {
     }
 }
 
-impl TryFrom<&str> for HashFunction {
-    type Error = InvalidHashFunctionError;
+impl core::str::FromStr for HashFunction {
+    type Err = InvalidHashFunctionError;
 
-    fn try_from(hash_fn_str: &str) -> Result<Self, Self::Error> {
+    fn from_str(hash_fn_str: &str) -> Result<Self, Self::Err> {
         match hash_fn_str {
             "blake3-256" => Ok(Self::Blake3_256),
             "keccak" => Ok(Self::Keccak),
             "eidos" => Ok(Self::Eidos),
             _ => Err(InvalidHashFunctionError { hash_function: hash_fn_str.to_string() }),
         }
+    }
+}
+
+impl TryFrom<&str> for HashFunction {
+    type Error = InvalidHashFunctionError;
+
+    fn try_from(hash_fn_str: &str) -> Result<Self, Self::Error> {
+        hash_fn_str.parse()
     }
 }
 

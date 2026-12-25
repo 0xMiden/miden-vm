@@ -3,6 +3,10 @@ use {
     CURRENT_TRACE_ROW_PTR,
     DEEP_ALPHA_ADVICE_PTR,
     DEEP_COMPOSITION_COEFS_PTR,
+    DEEP_MASK_HI_PTR,
+    DEEP_MASK_PTR,
+    DEEP_MASK_SCALE_HI_PTR,
+    DEEP_MASK_SCALE_PTR,
     DEEP_POINT_BATCHING_COEF_HI_PTR,
     DOMAIN_OFFSET_PTR,
     FRI_COM_PTR,
@@ -174,18 +178,44 @@ pub proc compute_deep_query(
     fixed_evaluations: types::EvaluationPair,
     queries_ptr: ptr<word>,
 ) -> (i1, types::FriQuery, ptr<word>, ptr<word>, types::EvaluationPair, ptr<word>)
-    # 1) Compute poe := domain_gen^index, x := offset * poe, and denominators (x - z)
-    # and (x - gz).
     exec.compute_denominators
-    #=> [denominators(4), q_x(2), q_x(2), poe, index, query_ptr, query_end_ptr,
-    #    fixed(4), queries_ptr, ...]
-
-    # 2) Compute final result
     exec.divide_and_add
-    #=> [eval0, eval1, poe, index, query_ptr, query_end_ptr, fixed(4), queries_ptr, ...]
+    exec.store_query
+end
 
-    # 3) Store [poe, index, eval0, eval1] and prepare stack for next iteration.
+#! Same stack contract as compute_deep_query. The quotient reader has authenticated
+#! this query's mask and checked its padding. Apply it after both DEEP quotients.
+pub proc compute_blinded_deep_query(
+    scratch: word,
+    evaluations: types::EvaluationPair,
+    index: u32,
+    query_ptr: ptr<word>,
+    query_end_ptr: ptr<word>,
+    fixed_evaluations: types::EvaluationPair,
+    queries_ptr: ptr<word>,
+) -> (i1, types::FriQuery, ptr<word>, ptr<word>, types::EvaluationPair, ptr<word>)
+    exec.compute_denominators
+    exec.divide_and_add
+    # => [deep0, deep1, cursor(4), fixed(4), queries_ptr, ...]
 
+    mem_load.DEEP_MASK_SCALE_HI_PTR mem_load.DEEP_MASK_SCALE_PTR
+    ext2mul
+    mem_load.DEEP_MASK_HI_PTR mem_load.DEEP_MASK_PTR
+    ext2add
+    # => [eval0, eval1, cursor(4), fixed(4), queries_ptr, ...]
+
+    exec.store_query
+end
+
+#! Stores one FRI record and advances the cursor to the next query.
+#! Input:  [eval0, eval1, cursor(4), fixed(4), queries_ptr, ...]
+#! Output: [more_queries, query(4), next_ptr, query_end_ptr, fixed(4), queries_ptr, ...]
+proc store_query(
+    evaluation: types::QuadFelt,
+    cursor: types::DeepQueryCursor,
+    fixed_evaluations: types::EvaluationPair,
+    queries_ptr: ptr<word>,
+) -> (i1, types::FriQuery, ptr<word>, ptr<word>, types::EvaluationPair, ptr<word>)
     ## a) Bring poe and index to the top of the stack.
     movup.3 movup.3
     #=> [poe, index, eval0, eval1, query_ptr, query_end_ptr, fixed(4), queries_ptr, ...]

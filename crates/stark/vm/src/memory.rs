@@ -20,10 +20,18 @@ pub const DEFAULT_MAX_PROVER_MEMORY_BYTES: u64 = 64 << 30;
 
 /// Supplies the canonical VM model with the caller's byte limit.
 pub fn canonical_budget(limit_bytes: u64) -> ProvingBudget<MIDEN_AIR_COUNT> {
-    ProvingBudget::new(
-        memory_model(&miden_air::vm::config::pcs_params()).expect("canonical VM memory model fits"),
-        limit_bytes,
-    )
+    budget_for(limit_bytes, false)
+}
+
+/// Applies the selected proof layout to VM memory admission.
+pub fn budget_for(limit_bytes: u64, blinded: bool) -> ProvingBudget<MIDEN_AIR_COUNT> {
+    let params = if blinded {
+        miden_air::vm::config::zk_pcs_params()
+    } else {
+        miden_air::vm::config::pcs_params()
+    };
+    let model = memory_model(&params).expect("canonical VM model fits");
+    ProvingBudget::new(model, limit_bytes)
 }
 
 /// Supplies the canonical VM model with its default byte limit.

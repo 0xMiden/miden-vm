@@ -47,7 +47,7 @@ pub trait StarkConfig<F: TwoAdicField, EF: ExtensionField<F>>: Clone {
     /// Fiat-Shamir challenger.
     type Challenger: TranscriptChallenger<F, <Self::Lmcs as Lmcs>::Commitment>;
 
-    /// PCS geometry: LDE blowup, FRI folding, remainder cap, and query count.
+    /// Proof mode and PCS geometry, including the FRI parameters and query count.
     fn pcs(&self) -> &PcsParams;
     /// Proof-of-work difficulty before each verifier challenge.
     fn grinding(&self) -> &GrindingSchedule;
@@ -178,13 +178,12 @@ mod tests {
     use miden_crypto::{Felt, hash::stateful::StatefulHasher};
     use p3_challenger::{CanFinalizeDigest, CanObserve};
     use p3_field::PrimeCharacteristicRing;
-    use p3_matrix::{Matrix, bitrev::BitReversibleMatrix, dense::RowMajorMatrixView};
+    use p3_matrix::{Matrix, dense::RowMajorMatrixView};
     use rand::{SeedableRng, rngs::SmallRng};
 
     use super::*;
-    use crate::lmcs::{LmcsTree, hiding_config::HidingLmcsConfig};
+    use crate::{lmcs::LmcsTree, testing::params::blinded_mode};
 
-    type PackedU64 = [u64; PACKED_LANES];
     type Digest = [u64; DIGEST_WIDTH];
 
     #[test]
@@ -197,6 +196,8 @@ mod tests {
             (FoldingGrinding::per_round(&[]).unwrap(), 0, 1, &[0]),
             (FoldingGrinding::per_round(&[3]).unwrap(), 0, 1, &[1, 3]),
             (FoldingGrinding::per_round(&[3, 0]).unwrap(), 0, 1, &[2, 3, 0]),
+            (FoldingGrinding::per_round(&[1, 2, 3]).unwrap(), 0, 1, &[3, 1, 2, 3]),
+            (FoldingGrinding::per_round(&[1, 2, 3, 4]).unwrap(), 0, 1, &[4, 1, 2, 3, 4]),
         ] {
             let pcs = PcsGrinding::new(11, folding, 13).unwrap();
             let grinding = GrindingSchedule::new(2, 3, 7, pcs).unwrap();
@@ -207,6 +208,26 @@ mod tests {
                 expected_challenger.observe(Felt::new_unchecked(value));
             }
             assert_eq!(protocol_challenger(&config).finalize(), expected_challenger.finalize());
+
+            let blinded = blake3_256_config(
+                params.with_mode(blinded_mode(8, 4)).unwrap(),
+                grinding,
+                [Felt::ONE; 4],
+            );
+            let suffix: &[u64] = match length_and_entries.len() {
+                1 => &[8, 4, 0, 0],
+                2 => &[8, 4, 0],
+                3 => &[8, 4],
+                4 => &[8, 4, 0, 0, 0, 0, 0, 0, 0],
+                5 => &[8, 4, 0, 0, 0, 0, 0, 0],
+                _ => unreachable!(),
+            };
+            let mut expected = blinded.challenger();
+            for value in prefix.into_iter().chain(length_and_entries.iter().chain(suffix).copied())
+            {
+                expected.observe(Felt::new_unchecked(value));
+            }
+            assert_eq!(protocol_challenger(&blinded).finalize(), expected.finalize());
         }
     }
 
@@ -214,9 +235,10 @@ mod tests {
     #[test]
     fn proof_binds_inactive_fold_difficulties() {
         use crate::{
-            ProverInstance, VerifierInstance,
+            VerifierInstance,
             air::{ProverStatement, Statement},
             grinding::{FoldingGrinding, PcsGrinding},
+            prove,
             testing::{airs::miden::DummyMidenAir, configs::goldilocks_poseidon2::TestMultiAir},
         };
 
@@ -235,10 +257,8 @@ mod tests {
         let statement = Statement::new(airs, vec![], vec![]).unwrap();
         let trace = RowMajorMatrix::new(vec![Felt::ZERO; 64 * 9], 9);
         let input = ProverStatement::new(statement, vec![trace]).unwrap();
-        let (output, statement) = ProverInstance::new(&original, input, None)
-            .unwrap()
-            .prove(protocol_challenger(&original))
-            .unwrap();
+        let (output, statement) =
+            prove(&original, input, None, protocol_challenger(&original)).unwrap();
         let verify = |config: &_| {
             VerifierInstance::new(config, &statement, None)
                 .unwrap()
@@ -250,12 +270,8 @@ mod tests {
 
     #[test]
     fn block_hashing_preserves_length_bound_salted_commitment() {
-        let lmcs =
-            HidingLmcsConfig::<PackedFelt, PackedU64, _, _, _, DIGEST_WIDTH, DIGEST_WIDTH, 4>::new(
-                EidosLmcsHasher,
-                EidosLmcsCompressor,
-                SmallRng::seed_from_u64(42),
-            );
+        let lmcs = lmcs_config();
+        let mut rng = SmallRng::seed_from_u64(42);
         for with_prefix in [false, true] {
             let mut matrices = Vec::new();
             if with_prefix {
@@ -265,15 +281,16 @@ mod tests {
                 (1..=2 * PACKED_LANES * 9).map(Felt::from_usize).collect(),
                 9,
             ));
-            let expected = lmcs.clone().build_aligned_tree(
-                matrices.iter().map(|matrix| matrix.as_view().bit_reverse_rows()).collect(),
-            );
+            let salt = RowMajorMatrix::rand(&mut rng, matrices.last().unwrap().height(), 4);
+            let expected =
+                lmcs.build_aligned_with_optional_salt(matrices.clone(), Some(salt.clone()));
             let expected_root = expected.root();
             drop(expected);
             let matrix = matrices.pop().unwrap();
-            let actual = lmcs.clone().build_aligned_tree_with_blocks(
+            let actual = lmcs.build_aligned_tree_with_blocks_and_salt(
                 matrices,
                 matrix.dimensions(),
+                Some(salt),
                 |make_consumer| {
                     let consume = make_consumer.unwrap()(PACKED_LANES);
                     for (index, values) in

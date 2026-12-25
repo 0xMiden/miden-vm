@@ -1,0 +1,7 @@
+    # Select the row format once for the entire proof.
+    mem_load.BLINDED_PTR
+    if.true
+{{blinded_loop}}
+    else
+{{ordinary_loop}}
+    end

@@ -16,7 +16,7 @@ use miden_core::{
 #[cfg(test)]
 use miden_stark::check_constraints;
 use miden_stark::{
-    Preprocessed, ProverInstance, StarkConfig,
+    Preprocessed, StarkConfig,
     air::{ProverStatement, Statement},
     config::{blake3_256_config, keccak_config, protocol_challenger},
     lmcs::Lmcs as LmcsTrait,
@@ -86,6 +86,17 @@ impl SessionTraces {
         }
     }
 
+    /// Proves the whole chiplet stack with Eidos commitments and `grinding` in place of the
+    /// preset schedule.
+    #[cfg(feature = "testing")]
+    pub(crate) fn prove_eidos_with_grinding(
+        self,
+        grinding: miden_stark::grinding::GrindingSchedule,
+    ) -> Result<StarkProof, ProveError> {
+        let config = eidos_config(precompile_pcs_params(), grinding, PRECOMPILE_RELATION_DIGEST);
+        self.prove_stark_with_config(&config, &preprocessed::eidos(), HashFunction::Eidos)
+    }
+
     fn prove_stark_with_config<SC>(
         self,
         config: &SC,
@@ -108,7 +119,7 @@ impl SessionTraces {
         let challenger = protocol_challenger(config);
 
         let (output, _statement): (StarkOutput<Felt, QuadFelt, SC>, _) =
-            ProverInstance::new(config, prover_statement, Some(preprocessed))?.prove(challenger)?;
+            miden_stark::prove(config, prover_statement, Some(preprocessed), challenger)?;
 
         let proof_encoding_config = wincode::config::Configuration::default();
         let proof_bytes = <SerdeCompat<StarkProofData<Felt, QuadFelt, SC>> as wincode::config::Serialize<

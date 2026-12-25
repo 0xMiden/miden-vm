@@ -27,7 +27,6 @@ use crate::{
     },
 };
 
-/// Low-level stream and authentication operations over expanded `u32` limbs.
 pub mod expanded;
 
 #[cfg(test)]

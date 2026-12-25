@@ -54,6 +54,15 @@ pub const PARALLEL_STR: &str = if cfg!(feature = "concurrent") {
 // PCS parameter sets
 // =============================================================================
 
+/// Blinded mode for test cases with a known positive coefficient count.
+#[cfg(test)]
+pub(crate) fn blinded_mode(extra: u32, salt_width: u8) -> crate::ProofMode {
+    crate::ProofMode::Blinded {
+        extra_final_coefficients: core::num::NonZeroU32::new(extra).unwrap(),
+        salt_width,
+    }
+}
+
 /// PCS parameters for unit tests (fast, minimal security).
 ///
 /// `log_blowup = 3` supports AIRs with symbolic degree up to 9
@@ -61,6 +70,7 @@ pub const PARALLEL_STR: &str = if cfg!(feature = "concurrent") {
 pub const TEST_PCS_PARAMS: PcsParams = PcsParams {
     log_blowup: 3,
     fri: FriParams {
+        mode: crate::ProofMode::Clear,
         fold: FRI_FOLD_ARITY_4,
         log_final_degree: 2,
     },
@@ -71,6 +81,7 @@ pub const TEST_PCS_PARAMS: PcsParams = PcsParams {
 pub const BENCH_PCS_PARAMS: PcsParams = PcsParams {
     log_blowup: 2,
     fri: FriParams {
+        mode: crate::ProofMode::Clear,
         fold: FRI_FOLD_ARITY_4,
         log_final_degree: 8,
     },
@@ -81,6 +92,7 @@ pub const BENCH_PCS_PARAMS: PcsParams = PcsParams {
 pub const QC_PCS_PARAMS: PcsParams = PcsParams {
     log_blowup: 1,
     fri: FriParams {
+        mode: crate::ProofMode::Clear,
         fold: FRI_FOLD_ARITY_4,
         log_final_degree: 0,
     },

@@ -7,11 +7,22 @@ pub mod ace;
 
 pub mod config {
     use miden_core::program::domain::STARK_TRANSCRIPT;
+    use miden_stark::proof::ProofLayout;
     pub use miden_stark::{
         config::{EidosConfig, RelationDigest},
         grinding::GrindingSchedule,
         pcs::PcsParams,
     };
+
+    /// Native verification and recursive advice replay the same PCS preset.
+    pub(crate) fn pcs_params_for_layout(layout: ProofLayout) -> PcsParams {
+        use miden_air::vm::config;
+
+        match layout {
+            ProofLayout::Ordinary => config::pcs_params(),
+            ProofLayout::Blinded => config::zk_pcs_params(),
+        }
+    }
 
     /// Creates the Eidos configuration bound to the VM transcript domain.
     pub fn eidos_config(
@@ -24,14 +35,10 @@ pub mod config {
 
     #[cfg(test)]
     mod tests {
-        use alloc::vec;
-
         use miden_air::vm::{MidenMultiAir, config};
-        use miden_air_definitions::vm::NUM_PUBLIC_VALUES;
         use miden_core::{Felt, field::QuadFelt};
         use miden_stark::{
             Preprocessed, StarkConfig,
-            air::Statement,
             config::{blake3_256_config, keccak_config},
             lmcs::Lmcs,
         };
@@ -43,13 +50,9 @@ pub mod config {
         fn canonical_setup_commitment<SC: StarkConfig<Felt, QuadFelt>>(
             config: &SC,
         ) -> <SC::Lmcs as Lmcs>::Commitment {
-            let statement = Statement::<Felt, QuadFelt, MidenMultiAir>::new(
-                MidenMultiAir::new(),
-                vec![(0, vec![Felt::ZERO; NUM_PUBLIC_VALUES])],
-                vec![],
-            )
-            .expect("canonical VM statement");
-            Preprocessed::build(&statement, config).expect("fixed And8 setup").commitment()
+            Preprocessed::build(&MidenMultiAir::new(), config)
+                .expect("fixed And8 setup")
+                .commitment()
         }
 
         /// Each pinned And8 setup commitment must be the one its configuration builds from the
