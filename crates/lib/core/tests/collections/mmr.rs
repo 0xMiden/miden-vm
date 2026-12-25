@@ -1,17 +1,18 @@
-use miden_core::WORD_SIZE;
+use miden_core::{WORD_SIZE, field::PrimeField64};
 use miden_crypto::{
     hash::eidos::{BLOCK_LEN, domains::MMR_PEAKS},
-    merkle::mmr::PartialMmr,
+    merkle::mmr::{Forest, MmrPeaks, PartialMmr},
 };
-use miden_processor::advice::AdviceStack;
+use miden_processor::{ProcessorError, advice::AdviceStack, operation::OperationError};
 use miden_utils_testing::{
     EMPTY_WORD, Felt, ONE, TRUNCATE_STACK_PROC, Word, ZERO,
     crypto::{
         Eidos, MerkleError, MerkleStore, MerkleTree, Mmr, NodeIndex, init_merkle_leaf,
         init_merkle_leaves,
     },
-    felt_slice_to_ints,
+    expect_exec_error_matches, felt_slice_to_ints,
 };
+use rstest::rstest;
 
 // TESTS
 // ================================================================================================
@@ -652,6 +653,64 @@ fn test_mmr_add_single() {
         1, 2, 3, 4, // peak
     ];
     build_test!(&source).expect_stack_and_memory(&[], mmr_ptr, expect_data);
+}
+
+#[test]
+fn test_mmr_add_preserves_word_after_peaks() {
+    // Sixteen peaks fill the minimum allocation. All merge on the next append.
+    let forest = Forest::new(0xffff).unwrap();
+    let peaks = MmrPeaks::new(forest, (1..=16).map(init_merkle_leaf).collect()).unwrap();
+    let hash = peaks.hash_peaks();
+    let mut data = vec![Felt::new_unchecked(0xffff), ZERO, ZERO, ZERO];
+    data.extend(peaks.flatten_and_pad_peaks());
+    let mut stack = word_to_ints(&hash);
+    stack.push(1000);
+
+    let source = "
+        use miden::core::collections::mmr
+        begin
+            exec.mmr::unpack
+            push.4.3.2.1 mem_storew_le.1068 dropw
+            push.1000.0.0.0.17 exec.mmr::add
+            push.1000 exec.mmr::pack
+            swapw dropw
+        end
+    ";
+    let mut mmr = PartialMmr::from_peaks(peaks);
+    mmr.add(init_merkle_leaf(17), false).unwrap();
+    let expected = mmr.peaks();
+    let mut memory = vec![expected.num_leaves() as u64, 0, 0, 0];
+    memory.extend(felt_slice_to_ints(&expected.flatten_and_pad_peaks()));
+    memory.extend([1, 2, 3, 4]);
+
+    let test = build_test!(source, &stack, &[], MerkleStore::new(), [(hash, data)]);
+    test.expect_stack_and_memory(&word_to_ints(&expected.hash_peaks()), 1000, &memory);
+}
+
+const ADD_TO_MMR_WITH_COUNT: &str = "
+    use miden::core::collections::mmr
+    begin
+        mem_store.1000
+        push.1000 padw exec.mmr::add
+    end
+";
+
+#[rstest]
+#[case::full(u32::MAX as u64)]
+#[case::invalid_header(Felt::ORDER_U64 - 1)]
+fn test_mmr_add_rejects_invalid_leaf_count(#[case] count: u64) {
+    let test = build_test!(ADD_TO_MMR_WITH_COUNT, &[count]);
+    let expected_code = miden_core::mast::error_code_from_msg("MMR leaf count overflow");
+    expect_exec_error_matches!(
+        test,
+        ProcessorError::Operation(OperationError::U32AssertionFailed { err_code, .. }) if err_code == expected_code
+    );
+}
+
+#[test]
+fn test_mmr_add_accepts_last_leaf() {
+    let test = build_test!(ADD_TO_MMR_WITH_COUNT, &[u32::MAX as u64 - 1]);
+    test.expect_stack_and_memory(&[], 1000, &[u32::MAX as u64]);
 }
 
 #[test]
