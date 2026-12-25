@@ -406,8 +406,6 @@ mod tests {
         use miden_air::precompiles::ChipletMultiAir;
         use miden_stark::air::{BaseAir, MultiAir};
 
-        use crate::recursive::ace_constants::PVM_PREPROCESSED_COMMITMENT;
-
         const HOOK_PATH: &str =
             concat!(env!("CARGO_MANIFEST_DIR"), "/../../lib/core/asm/sys/pvm/public_inputs.masm");
 
@@ -418,13 +416,6 @@ mod tests {
         assert_eq!(masm_const(HOOK_PATH, "MAX_AUX_INPUTS"), multi_air.max_aux_inputs() as u64);
         assert_eq!(masm_const(HOOK_PATH, "NUM_AUX_INPUTS"), 0);
         assert_eq!(masm_const(HOOK_PATH, "NUM_CHIPLETS"), multi_air.airs().len() as u64);
-        for (i, expected) in PVM_PREPROCESSED_COMMITMENT.into_iter().enumerate() {
-            assert_eq!(
-                masm_const(PVM_PARAMETERS_PATH, &alloc::format!("PREPROCESSED_COMMITMENT_{i}")),
-                expected,
-                "PVM trusted setup commitment limb {i} drifted"
-            );
-        }
     }
 
     #[test]
@@ -480,8 +471,6 @@ mod tests {
 
     #[test]
     fn pvm_deep_query_hook_matches_commitment_group_geometry() {
-        use miden_air_definitions::precompiles::primitives::byte_pair_lut::TRACE_HEIGHT;
-
         const HOOK_PATH: &str =
             concat!(env!("CARGO_MANIFEST_DIR"), "/../../lib/core/asm/sys/pvm/parameters.masm");
 
@@ -510,18 +499,6 @@ mod tests {
                 "{name} does not match the aligned commitment-group width"
             );
         }
-
-        let preprocessed_tree_depth =
-            TRACE_HEIGHT.ilog2() + u32::from(precompile_pcs_params().log_blowup());
-        assert_eq!(
-            masm_const(HOOK_PATH, "PREPROCESSED_TREE_DEPTH"),
-            preprocessed_tree_depth as u64
-        );
-        assert_eq!(
-            masm_const(HOOK_PATH, "PREPROCESSED_INDEX_MASK"),
-            (1u64 << preprocessed_tree_depth) - 1,
-            "the setup-tree projection must retain exactly the low committed-depth bits"
-        );
     }
 
     #[test]
@@ -578,37 +555,14 @@ mod tests {
         }
     }
 
-    /// Checks the common estimator constants and bounds against the PVM configuration.
+    /// Checks the PVM descriptor against the common estimator's bounds and the PVM parameters.
     ///
     /// Comparing only the final native and MASM levels would not detect a stale bound for a round
-    /// that does not determine the result.
+    /// that does not determine the result. The estimator's relation-independent constants are
+    /// checked once, by `miden-core-lib`'s `common_security_estimator_matches_native`.
     #[test]
     fn pvm_security_masm_matches_air() {
         use crate::setup::security as pvm_security;
-
-        let fractional_bits = pvm_security::testing::FIXED_POINT_FRACTIONAL_BITS;
-        let fixed_point_one = pvm_security::testing::FIXED_POINT_ONE;
-        let sample_bits = miden_stark::security::EIDOS_CHALLENGE_SAMPLE_BITS;
-        for (name, expected) in [
-            ("FP_SHIFT", u64::from(fractional_bits)),
-            ("FP_ONE", fixed_point_one),
-            ("BITS_PER_QUERY_FP", pvm_security::testing::BITS_PER_QUERY),
-            ("CHALLENGE_SAMPLE_BITS", sample_bits >> fractional_bits),
-            ("SECURITY_CAP_BITS", pvm_security::testing::SECURITY_CAP >> fractional_bits),
-            (
-                "DEEP_FIELD_BASE_BITS",
-                (sample_bits >> fractional_bits) - u64::from(precompile_pcs_params().log_blowup()),
-            ),
-            ("FRI_FOLDING_BASE_BITS", pvm_security::testing::FOLDING_BASE >> fractional_bits),
-            ("LOG2_E_FP", pvm_security::testing::LOG2_E),
-            ("MAX_CONSTRAINT_DEGREE", (1u64 << precompile_pcs_params().log_blowup()) + 1),
-        ] {
-            assert_eq!(
-                masm_const(SECURITY_ESTIMATOR_PATH, name),
-                expected,
-                "common estimator {name} drifted from the PVM's native security constant"
-            );
-        }
 
         // The estimator's closed-form rounds hold only while the PVM shape satisfies these
         // bounds. `pvm_canonical_ace_shape_matches_current_air` checks the stored shape against the
@@ -644,11 +598,6 @@ mod tests {
             u64::from(pvm_security::FIXED_LOOKUP_ERROR_TERMS)
                 <= masm_const(SECURITY_ESTIMATOR_PATH, "MAX_BOUNDARY_TERMS"),
             "the PVM boundary-term count exceeds the estimator envelope"
-        );
-        assert_eq!(
-            masm_const(PVM_WRAPPER_PATH, "LOG_HEIGHT_MAX"),
-            masm_const(SECURITY_ESTIMATOR_PATH, "MAX_LOG_HEIGHT"),
-            "the PVM height bound drifted from the estimator envelope"
         );
         // BytePairLut has a fixed log height of 16, so the maximum PVM trace height can never fall
         // below the estimator's minimum of 6.
@@ -726,14 +675,6 @@ mod tests {
         assert_eq!(
             Felt::new(masm_const(EVALUATOR_PATH, "QUOTIENT_SHIFT_RATIO")).unwrap(),
             expected.shift_ratio
-        );
-        assert_eq!(
-            Felt::new(masm_const(EVALUATOR_PATH, "QUOTIENT_FIRST_SHIFT")).unwrap(),
-            expected.first_shift
-        );
-        assert_eq!(
-            Felt::new(masm_const(EVALUATOR_PATH, "QUOTIENT_FIRST_WEIGHT")).unwrap(),
-            expected.first_weight
         );
     }
 

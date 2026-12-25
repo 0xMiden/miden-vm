@@ -1,11 +1,14 @@
 //! Independent Eidos security references and MASM comparison constants.
-use miden_air::precompiles::policy::{LOG_BLOWUP, LOG_FOLDING_ARITY};
 use miden_core::proof::HashFunction;
+#[cfg(test)]
+use miden_stark::security::EIDOS_CHALLENGE_SAMPLE_BITS;
 use miden_stark::security::{
-    CHALLENGE_FIELD_BITS, COLLISION_RESISTANCE, EIDOS_CHALLENGE_SAMPLE_BITS, InstanceShape,
-    LookupShape, ProtocolParams, SecurityReport, SecurityTerm, security_report_with_hash,
+    CHALLENGE_FIELD_BITS, COLLISION_RESISTANCE, InstanceShape, LOG2_E, LookupShape, ProtocolParams,
+    SecurityReport, SecurityTerm, security_report_with_hash,
 };
-use p3_security::{budget::report::LOOKUP_LABEL, fixed};
+use p3_security::budget::report::LOOKUP_LABEL;
+#[cfg(test)]
+use p3_security::fixed;
 
 use super::AIR_SHAPE;
 
@@ -21,19 +24,9 @@ pub const LOOKUP_SHAPE: LookupShape = match AIR_SHAPE.lookup {
 // The MASM recursive estimator consumes the raw AIR shape. Tests in
 // `crates/lib/core/tests/stark/security.rs` compare it with the native calculation over the ranges
 // accepted by the recursive verifiers. `derived_security_constants_match_snapshot` checks the
-// native constants independently.
-
-/// Fractional bits in the fixed-point representation shared with the MASM estimator.
-pub const FIXED_POINT_FRACTIONAL_BITS: u32 = fixed::FRACTIONAL_BITS;
-
-/// Fixed-point representation of one, shared with the MASM estimator.
-pub const FIXED_POINT_ONE: u64 = fixed::ONE;
-
-/// Conjectured security contributed per FRI query, in fixed point.
-pub const BITS_PER_QUERY: u64 = fixed::bits_per_query(LOG_BLOWUP as u32, CHALLENGE_FIELD_BITS);
-
-/// Upper bound on every reported level, in fixed point.
-pub const SECURITY_CAP: u64 = deployed_instance(0).cap();
+// native constants independently. Constants that do not depend on the relation, such as the
+// fixed-point format, the security cap, the FRI query rate and the folding base, are in
+// `miden_stark::security`.
 
 /// Q16 upper bound on the log2 of the lookup round's error coefficient.
 #[cfg(test)]
@@ -65,9 +58,6 @@ pub(crate) const DEEP_COEFFICIENT: u64 = fixed::ceil_log2(match AIR_SHAPE.num_de
     None => 0,
 });
 
-/// Q16 upper bound on the log2 of the FRI folding round's error coefficient.
-pub(crate) const FOLDING_COEFFICIENT: u64 = fixed::ceil_log2(2 * ((1 << LOG_FOLDING_ARITY) - 1));
-
 /// Lookup grinding applied before the lookup challenges are sampled.
 ///
 /// The deployed preset does not grind before the auxiliary challenges, which include the lookup
@@ -91,17 +81,6 @@ pub(crate) const OOD_BASE: u64 = EIDOS_CHALLENGE_SAMPLE_BITS - OOD_COEFFICIENT;
 /// The Eidos challenge-support bound less the DEEP round's coefficient, in fixed point.
 #[cfg(test)]
 pub(crate) const DEEP_BASE: u64 = EIDOS_CHALLENGE_SAMPLE_BITS - DEEP_COEFFICIENT;
-
-/// The Eidos challenge-support bound less the FRI folding round's coefficient and fixed
-/// blowup, in fixed point.
-///
-/// The common MASM estimator uses the whole-bit floor of this value when proving that FRI folding
-/// cannot determine the result. Its `FRI_FOLDING_BASE_BITS` constant must equal that floor.
-pub const FOLDING_BASE: u64 =
-    EIDOS_CHALLENGE_SAMPLE_BITS - FOLDING_COEFFICIENT - fixed::from_bits(LOG_BLOWUP as u32);
-
-/// `log2(e)`, rounded up, in Q16 fixed point.
-pub const LOG2_E: u64 = fixed::LOG2_E;
 
 /// The instance shape of a deployed PVM proof at the given maximum AIR log height.
 const fn deployed_instance(log_max_height: u32) -> InstanceShape {
@@ -148,8 +127,9 @@ fn apply_fixed_boundary_correction(report: SecurityReport, log_max_height: u32) 
 /// boundary messages.
 ///
 /// `params` can carry grinding before every challenge and an explicit fold schedule, as the
-/// recursive verifier accepts. The verifier admits 7..=150 queries, difficulties of at most 31
-/// bits, explicit schedules that cover every fold, and a maximum log trace height in `16..=29`.
+/// recursive verifier accepts. The verifier admits log blowups 3..=6, 7..=150 queries,
+/// difficulties of at most 31 bits, explicit schedules that cover every fold, and at log blowup
+/// `b` a maximum log trace height from 16 through `32 - b`.
 /// This native function also accepts values outside that domain, which are not part of the MASM
 /// estimator's contract.
 pub fn security_report(params: &ProtocolParams, log_max_height: u32) -> SecurityReport {

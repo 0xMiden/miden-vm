@@ -2,14 +2,14 @@
 
 use std::array;
 
-use miden_air::vm::{MIDEN_AIR_COUNT, MidenMultiAir, config};
+use miden_air::vm::{MIDEN_AIR_COUNT, config};
 use miden_air_definitions::vm::logup::MIDEN_MAX_MESSAGE_WIDTH;
 use miden_core::{
     Felt, WORD_SIZE, Word,
     field::{BasedVectorSpace, Field, PrimeCharacteristicRing, QuadFelt},
     program::{KernelDescriptor, NUM_CLAIM_ELEMENTS},
 };
-use miden_stark::{Preprocessed, StarkConfig};
+use miden_stark::StarkConfig;
 use miden_vm_stark::setup::config::eidos_config;
 use p3_challenger::{CanObserve, FieldChallenger};
 use rand::{Rng, SeedableRng};
@@ -18,15 +18,6 @@ use rstest::rstest;
 
 use super::{AND8_LOOKUP_LOG_HEIGHT, COPY_ADVICE_TO_MEM, vm_layout_const, vm_security_header};
 use crate::helpers::{read_memory_felt, read_memory_word, stark_constant};
-
-fn and8_preprocessed_commitment() -> [Felt; WORD_SIZE] {
-    let config = eidos_config(config::pcs_params(), config::grinding(), config::RELATION_DIGEST);
-    let commitment: [u64; WORD_SIZE] = Preprocessed::build(&MidenMultiAir::new(), &config)
-        .expect("the Miden relation declares the AND8 preprocessed table")
-        .commitment()
-        .into();
-    commitment.map(Felt::new_unchecked)
-}
 
 /// Compare the first challenge word after the main commitment with the native challenger.
 /// Both layouts bind the original AIR heights, even when blinding changes the proof order.
@@ -73,7 +64,6 @@ fn public_input_transcript_matches_rust_challenger(
 
         begin
             exec.utils::load_proof_parameters
-            exec.utils::validate_inputs
             exec.vm::load_proof_layout
             exec.vm::load_air_context
 
@@ -108,7 +98,7 @@ fn public_input_transcript_matches_rust_challenger(
     // Rust mirror over the identical observation stream.
     let config = eidos_config(params, config::grinding(), config::RELATION_DIGEST);
     let mut challenger = miden_stark::config::protocol_challenger(&config);
-    for element in and8_preprocessed_commitment() {
+    for element in config::EIDOS_PREPROCESSED_COMMITMENT.map(Felt::new_unchecked) {
         challenger.observe(element);
     }
     for &element in claim_hash.iter().chain(deferred_root.iter()) {
@@ -150,7 +140,6 @@ fn eidos_init_seed_matches_rust_challenger() {
 
         begin
             exec.utils::load_proof_parameters
-            exec.utils::validate_inputs
             exec.vm::load_proof_layout
             exec.vm::load_air_context
             exec.random_coin::init_seed
@@ -168,8 +157,8 @@ fn eidos_init_seed_matches_rust_challenger() {
 
     let config = eidos_config(params, config::grinding(), config::RELATION_DIGEST);
     let mut challenger = miden_stark::config::protocol_challenger(&config);
-    // `init_seed` absorbs the trusted preprocessed-trace commitment next.
-    for element in and8_preprocessed_commitment() {
+    // `init_seed` absorbs the pinned preprocessed commitment next.
+    for element in config::EIDOS_PREPROCESSED_COMMITMENT.map(Felt::new_unchecked) {
         challenger.observe(element);
     }
     let expected_word = Word::new(array::from_fn(|_| challenger.sample_algebra_element()));
@@ -185,10 +174,14 @@ fn eidos_relation_digest_seed_matches_rust_challenger() {
     // `EIDOS_TRANSCRIPT_INIT_CV_*` constants in `stark/random_coin.masm`.
     let source = "
         use miden::core::sys::vm
-        use {RELATION_DIGEST_PTR} from miden::core::stark::constants
+        use {
+            LOG_BLOWUP_FACTOR_PTR, LOG_BLOWUP_MIN, RELATION_DIGEST_PTR
+        } from miden::core::stark::constants
         use miden::core::stark::random_coin
 
         begin
+            # `load_air_context` reads the log blowup that `utils::load_proof_parameters` stores.
+            push.LOG_BLOWUP_MIN mem_store.LOG_BLOWUP_FACTOR_PTR
             exec.vm::load_air_context
             push.6620516959492505600.11170449401267093504.11912009168875159552.13503953893964383489
             padw mem_loadw_le.RELATION_DIGEST_PTR
@@ -231,8 +224,6 @@ fn boundary_inputs_and_outer_logup_boundary(#[case] num_kernel_procedures: usize
 
     let initial_stack = vec![num_kernel_procedures as u64];
 
-    // Advice order: kernel digests (4N), claim encoding (P, K, I, O), deferred root, then the
-    // auxiliary randomness used by `compute_outer_logup_correction`.
     let digest_felts: Vec<Felt> =
         kernel_digest_felts.iter().map(|&v| Felt::new_unchecked(v)).collect();
     let expected_kernel_h = miden_air_definitions::vm::hash_kernel_digests(&digest_felts);
@@ -275,7 +266,6 @@ fn boundary_inputs_and_outer_logup_boundary(#[case] num_kernel_procedures: usize
         begin
             # Initial stack: [num_kernel_procedures].
             exec.utils::load_proof_parameters
-            exec.utils::validate_inputs
             exec.vm::load_proof_layout
 
             # Copy kernel digests (4·num_kernel_procedures felts) from advice into the witness

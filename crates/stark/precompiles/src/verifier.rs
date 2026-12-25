@@ -5,6 +5,7 @@ use alloc::{vec, vec::Vec};
 use miden_air::precompiles::{
     ChipletAir, ChipletMultiAir,
     policy::{precompile_grinding, precompile_pcs_params},
+    protocol,
 };
 use miden_core::{
     Felt,
@@ -25,7 +26,6 @@ use serde::de::DeserializeOwned;
 use serde_wincode::SerdeCompat;
 
 use crate::setup::{
-    commitments,
     config::{PRECOMPILE_RELATION_DIGEST, eidos_config},
     security,
 };
@@ -55,7 +55,7 @@ pub fn verify_deferred(
             verify_stark_with_config(
                 &config,
                 proof.hash_fn(),
-                commitments::BLAKE3.into(),
+                protocol::PVM_BLAKE3_PREPROCESSED_COMMITMENT.into(),
                 proof.bytes(),
                 public_root,
             )
@@ -65,7 +65,7 @@ pub fn verify_deferred(
             verify_stark_with_config(
                 &config,
                 proof.hash_fn(),
-                commitments::KECCAK.into(),
+                protocol::PVM_KECCAK_PREPROCESSED_COMMITMENT.into(),
                 proof.bytes(),
                 public_root,
             )
@@ -75,7 +75,7 @@ pub fn verify_deferred(
             verify_stark_with_config(
                 &config,
                 proof.hash_fn(),
-                commitments::EIDOS.into(),
+                protocol::PVM_PREPROCESSED_COMMITMENT.into(),
                 proof.bytes(),
                 public_root,
             )

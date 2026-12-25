@@ -5,10 +5,9 @@
 //! in the VM STARK backend. Independent comparison checks use
 //! `miden_air_definitions::compiler::vm::derive_air_shape`.
 
-use miden_core::proof::HashFunction;
+use miden_stark::security::EIDOS_CHALLENGE_SAMPLE_BITS;
 /// Types describing the generated AIR and lookup shapes.
 pub use miden_stark::security::{AirShape, LookupShape};
-use miden_stark::security::{CHALLENGE_FIELD_BITS, EIDOS_CHALLENGE_SAMPLE_BITS, InstanceShape};
 use p3_security::fixed;
 
 use crate::vm::config;
@@ -41,25 +40,9 @@ pub const RAW_WIDTHS: &[(usize, usize, usize)] =
 // The MASM recursive estimator consumes the raw AIR shape. Tests in
 // `crates/lib/core/tests/stark/security.rs` compare it with the native calculation over the ranges
 // accepted by the recursive verifiers. `derived_security_constants_match_snapshot` checks the
-// native constants independently.
-
-/// Fractional bits in the fixed-point representation shared with the MASM estimator.
-pub const FIXED_POINT_FRACTIONAL_BITS: u32 = fixed::FRACTIONAL_BITS;
-
-/// Fixed-point representation of one, shared with the MASM estimator.
-pub const FIXED_POINT_ONE: u64 = fixed::ONE;
-
-/// Conjectured security contributed per FRI query, in fixed point.
-pub const BITS_PER_QUERY: u64 =
-    fixed::bits_per_query(config::LOG_BLOWUP as u32, CHALLENGE_FIELD_BITS);
-
-/// Collision resistance of the canonical Eidos commitment hash, in whole bits.
-///
-/// Eidos exposes a 252-bit packed digest, so birthday collisions cost 126 bits.
-pub const COLLISION_RESISTANCE: u32 = HashFunction::Eidos.collision_resistance();
-
-/// Upper bound on every reported level, in fixed point.
-pub const SECURITY_CAP: u64 = deployed_instance(0).cap();
+// native constants independently. Constants that do not depend on the relation, such as the
+// fixed-point format, the security cap, the FRI query rate and the folding base, are in
+// `miden_stark::security`.
 
 /// Q16 upper bound on the log2 of the lookup round's error coefficient.
 pub(crate) const LOOKUP_COEFFICIENT: u64 = fixed::ceil_log2(
@@ -87,9 +70,6 @@ pub(crate) const DEEP_COEFFICIENT: u64 = fixed::ceil_log2(match AIR_SHAPE.num_de
     None => 0,
 });
 
-/// Q16 upper bound on the log2 of the FRI folding round's error coefficient.
-pub const FOLDING_COEFFICIENT: u64 = fixed::ceil_log2(2 * ((1 << config::LOG_FOLDING_ARITY) - 1));
-
 /// Grinding applied before the out-of-domain point is sampled.
 ///
 /// The deployed preset does not grind before the OOD point.
@@ -114,26 +94,6 @@ pub const OOD_BASE: u64 = EIDOS_CHALLENGE_SAMPLE_BITS - OOD_COEFFICIENT;
 
 /// The Eidos challenge-support bound less the DEEP round's coefficient, in fixed point.
 pub const DEEP_BASE: u64 = EIDOS_CHALLENGE_SAMPLE_BITS - DEEP_COEFFICIENT;
-
-/// The Eidos challenge-support bound less the FRI folding round's coefficient and fixed
-/// blowup, in fixed point.
-///
-/// The common MASM estimator uses the whole-bit floor of this value when proving that FRI folding
-/// cannot determine the result. Its `FRI_FOLDING_BASE_BITS` constant must equal that floor.
-pub const FOLDING_BASE: u64 =
-    EIDOS_CHALLENGE_SAMPLE_BITS - FOLDING_COEFFICIENT - fixed::from_bits(config::LOG_BLOWUP as u32);
-
-/// The instance shape of a deployed Miden VM proof at the given maximum AIR log height.
-const fn deployed_instance(log_max_height: u32) -> InstanceShape {
-    InstanceShape {
-        log_max_height,
-        field_bits: CHALLENGE_FIELD_BITS,
-        collision_resistance: COLLISION_RESISTANCE,
-    }
-}
-
-/// `log2(e)`, rounded up, in fixed point. Matches the common MASM estimator's `LOG2_E_FP`.
-pub const LOG2_E: u64 = fixed::LOG2_E;
 
 /// Number of lookup fractions `emit_core_boundary` emits unconditionally: the block-hash seed and
 /// the two log-deferred-root terminals.

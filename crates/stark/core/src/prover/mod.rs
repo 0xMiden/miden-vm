@@ -79,6 +79,7 @@ use rand::{
 use thiserror::Error;
 use tracing::{instrument, trace_span};
 
+pub use crate::preprocessed::PreprocessedCache;
 use crate::{
     StarkConfig, TraceShape, VerifierInstance,
     air::{

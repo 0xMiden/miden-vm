@@ -13,17 +13,22 @@ use miden_processor::{
     operation::OperationError,
 };
 use miden_stark::{
-    grinding::GrindingSchedule, pcs::PcsParams, recursive::advice::packed_proof_parameters,
+    grinding::GrindingSchedule,
+    pcs::PcsParams,
+    recursive::advice::{RECURSIVE_LOG_BLOWUPS, packed_proof_parameters},
 };
 use miden_utils_testing::{
     Prover, Test,
     recursive_verifier::{VerifierData, direct_verifier_data, generate_advice_inputs},
     stack_inputs_from_ints,
 };
-use miden_vm_stark::recursive::RecursiveVerifierInputs;
+use miden_vm_stark::{
+    memory::{DEFAULT_MAX_PROVER_MEMORY_BYTES, ProvingBudget, memory_model},
+    recursive::RecursiveVerifierInputs,
+};
 use rstest::rstest;
 
-use crate::support::security::{logup_grinding, nonuniform_grinding};
+use crate::support::security::{at_log_blowup, logup_grinding, nonuniform_grinding};
 
 mod ace_circuit;
 mod ace_read_check;
@@ -440,23 +445,40 @@ pub fn generate_recursive_verifier_data(
     generate_advice_inputs(vm_verify_proof_root(), &proof, &claim).unwrap()
 }
 
-/// Proves the kernel-free Fibonacci program with the supplied grinding schedule.
-/// Providing randomness selects the blinded layout.
-fn generate_grinding_verifier_data(
+/// Proves the kernel-free Fibonacci program with the given PCS parameters and grinding schedule.
+fn prove_fibonacci(
+    params: PcsParams,
     grinding: GrindingSchedule,
-    rng: Option<&mut dyn rand::CryptoRng>,
-) -> VerifierData {
+) -> (ExecutionProof, ExecutionClaim) {
+    use rand::{SeedableRng, rngs::StdRng};
+
     let WitnessOutput { claim, witness, .. } =
         recursive_witness(EXAMPLE_FIB_SMALL, fib_stack_inputs(), None);
     let (vm_witness, precompile_witness) = witness.into_parts();
     assert!(precompile_witness.is_none());
-    let trace = vm_witness.build_trace(&miden_vm_stark::memory::default_budget()).unwrap();
-    let vm = miden_vm_stark::prover::prove_with_grinding(trace, grinding, rng).unwrap();
-    let proof = ExecutionProof::new(vm, PrecompileStatus::Empty);
-    let inputs = RecursiveVerifierInputs::for_request_with_grinding(
+    let budget = ProvingBudget::new(
+        memory_model(&params).expect("the VM memory model fits"),
+        DEFAULT_MAX_PROVER_MEMORY_BYTES,
+    );
+    let trace = vm_witness.build_trace(&budget).unwrap();
+    let mut rng = StdRng::seed_from_u64(7);
+    let vm = miden_vm_stark::prover::prove_with_parameters(
+        trace,
+        params,
+        grinding,
+        params.mode().is_blinded().then_some(&mut rng),
+    )
+    .unwrap();
+    (ExecutionProof::new(vm, PrecompileStatus::Empty), claim)
+}
+
+fn generate_grinding_verifier_data(params: PcsParams, grinding: GrindingSchedule) -> VerifierData {
+    let (proof, claim) = prove_fibonacci(params, grinding);
+    let inputs = RecursiveVerifierInputs::for_request_with_parameters(
         vm_verify_proof_root(),
         &proof,
         &claim,
+        params,
         grinding,
     )
     .unwrap();
@@ -819,8 +841,7 @@ fn check_grinding_proof(
     if params.mode().is_blinded() {
         // Blinding changes the commitment order, so the ordinary ACE row offsets do not apply.
         let (test, stack) = traced_verifier_test(data, &vm_verify_proof_program());
-        test.execute_for_output()
-            .expect("blinded proof with explicit grinding must verify");
+        test.execute_for_output().expect("blinded proof must verify");
         assert_vm_outputs(data, &stack, &parameters);
     } else {
         check_vm_descriptor(data, &parameters);
@@ -857,7 +878,7 @@ fn each_proof_parameter_is_transcript_bound() {
     // Every difficulty of the nonuniform schedule is zero or at least eight bits, so lowering a
     // nonzero one keeps its nonce valid. Entries past the proof's folds have no witness, so only
     // the transcript can reject a change to one, or a shorter schedule that still covers the folds.
-    let base = generate_grinding_verifier_data(nonuniform_grinding(), None);
+    let base = generate_grinding_verifier_data(config::pcs_params(), nonuniform_grinding());
     let [stark_params, fri_grinding] = [base.proof_stream[0], base.proof_stream[1]];
     let folds = vm_num_folds(&base);
     assert!(
@@ -914,13 +935,52 @@ fn vm_log_max_height(data: &VerifierData) -> u64 {
 #[case::ordinary(config::pcs_params())]
 #[case::blinded(config::zk_pcs_params())]
 fn vm_verifies_grinding_before_every_challenge(#[case] params: PcsParams) {
-    use rand::{SeedableRng, rngs::StdRng};
-
-    let mut rng = StdRng::seed_from_u64(7);
     let grinding = nonuniform_grinding();
-    let data =
-        generate_grinding_verifier_data(grinding, params.mode().is_blinded().then_some(&mut rng));
+    let data = generate_grinding_verifier_data(params, grinding);
     check_grinding_proof(&data, params, &grinding);
+}
+
+/// `vm::verify_proof` accepts ordinary and blinded proofs at every supported log blowup.
+/// The descriptor it returns carries the proof's log blowup, and both estimators grade it as the
+/// native estimator does.
+///
+/// The proof is bound to its log blowup: the verifier and the host adapter both reject it under
+/// every other accepted log blowup.
+#[rstest]
+#[case::ordinary(config::pcs_params())]
+#[case::blinded(config::zk_pcs_params())]
+fn vm_verifies_proofs_at_every_log_blowup(
+    #[case] preset: PcsParams,
+    #[values(3, 4, 5, 6)] log_blowup: u8,
+) {
+    let params = at_log_blowup(preset, log_blowup);
+    let grinding = config::grinding();
+    let (proof, claim) = prove_fibonacci(params, grinding);
+    let inputs_at = |params: PcsParams| {
+        RecursiveVerifierInputs::for_request_with_parameters(
+            vm_verify_proof_root(),
+            &proof,
+            &claim,
+            params,
+            grinding,
+        )
+    };
+    let inputs = inputs_at(params).expect("the host adapter must parse the proof");
+    let data = direct_verifier_data(vm_verify_proof_root(), inputs, &claim);
+    let native = check_grinding_proof(&data, params, &grinding);
+    assert_eq!(native.protocol_params.log_blowup, u32::from(log_blowup));
+
+    for other in RECURSIVE_LOG_BLOWUPS.filter(|other| *other != log_blowup) {
+        let other_params = at_log_blowup(params, other);
+        let felts = packed_proof_parameters(&other_params, &grinding)
+            .expect("the parameters fit the recursive verifier")
+            .map(|felt| felt.as_canonical_u64());
+        assert_proof_parameter_changes_are_rejected(&data, &[("log blowup", felts)]);
+        assert!(
+            inputs_at(other_params).is_err(),
+            "the host adapter parsed a log blowup {log_blowup} proof at log blowup {other}"
+        );
+    }
 }
 
 /// LogUp grinding lifts the Fibonacci proof, whose lookup round binds at height 16, from 99 to 100
@@ -929,7 +989,7 @@ fn vm_verifies_grinding_before_every_challenge(#[case] params: PcsParams) {
 fn vm_reaches_100_conjectured_bits_with_logup_grinding() {
     for (logup_bits, expected_level) in [(0, 99), (1, 100)] {
         let grinding = logup_grinding(logup_bits);
-        let data = generate_grinding_verifier_data(grinding, None);
+        let data = generate_grinding_verifier_data(config::pcs_params(), grinding);
         assert_eq!(vm_log_max_height(&data), 16);
         let native = check_grinding_proof(&data, config::pcs_params(), &grinding);
         assert_eq!(
@@ -961,7 +1021,7 @@ fn vm_checks_each_grinding_witness_before_its_challenge() {
     });
 
     let schedule = nonuniform_grinding();
-    let data = generate_grinding_verifier_data(schedule, None);
+    let data = generate_grinding_verifier_data(config::pcs_params(), schedule);
     let sites = vm_grinding_sites(&data, &schedule);
     assert!(sites.iter().any(|site| site.fold && site.difficulty == 0));
     grinding::assert_grinding_witnesses_are_checked(&data.proof_stream, &sites, |stream| {

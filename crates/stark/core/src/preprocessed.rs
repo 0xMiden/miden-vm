@@ -1,11 +1,9 @@
 //! Preprocessed data: the fixed per-AIR matrices and their committed LDE tree.
 //!
-//! Preprocessed columns are *fixed circuit data* (lookup tables, selectors)
-//! declared by the AIR via [`BaseAir::preprocessed_trace`] and committed at
-//! setup. The prover holds the raw matrices plus their LDE tree (the
-//! [`Preprocessed`] bundle, which can be borrowed across proofs); the
-//! verifier holds the commitment together with AIR definitions that declare each table's
-//! width and native height. Both the root and the AIR definitions are trusted setup inputs.
+//! AIRs declare fixed columns such as lookup tables and selectors via
+//! [`BaseAir::preprocessed_trace`]. The prover can reuse the raw matrices and their committed
+//! LDE tree across proofs. The verifier needs only the preprocessed commitment and each table's
+//! declared width and native height. It obtains them from the relation definition.
 //!
 //! [`Preprocessed::build`] caches the by-value [`BaseAir::preprocessed_trace`]
 //! evals and builds the aligned LDE tree using the supplied STARK config. The
@@ -13,7 +11,7 @@
 //! `validate_preprocessed` checks a bundle against a prover statement and
 //! config before [`prove`](crate::prove) commits any witness data.
 
-use alloc::vec::Vec;
+use alloc::{sync::Arc, vec::Vec};
 
 use p3_dft::TwoAdicSubgroupDft;
 use p3_field::{ExtensionField, TwoAdicField};
@@ -24,7 +22,7 @@ use tracing::trace_span;
 use crate::{
     StarkConfig,
     air::{BaseAir, MultiAir, ProverStatement, log2_strict_u8},
-    domain::LiftedDomain,
+    domain::{DomainError, LiftedDomain},
     lmcs::{Lmcs, LmcsError, LmcsTree, tree_indices::TreeIndices},
     order::{PreprocessedOrder, ShapeError},
     prover::commit::Committed,
@@ -82,9 +80,24 @@ where
         MA: MultiAir<F, EF>,
         C: StarkConfig<F, EF, Lmcs = L>,
     {
+        Self::try_build(multi_air, config).expect("preprocessed LDE order exceeds the domain bound")
+    }
+
+    /// Builds the preprocessed bundle after checking that the tallest declared preprocessed LDE
+    /// fits the domain.
+    fn try_build<EF, MA, C>(multi_air: &MA, config: &C) -> Result<Option<Self>, DomainError>
+    where
+        EF: ExtensionField<F>,
+        MA: MultiAir<F, EF>,
+        C: StarkConfig<F, EF, Lmcs = L>,
+    {
         let airs = multi_air.airs();
         let order = PreprocessedOrder::new::<F, EF, _>(airs);
         let tables = order.tables();
+        let log_blowup = config.pcs().log_blowup();
+        if let Some(&(max_height, _)) = tables.last() {
+            LiftedDomain::<F>::checked_log_lde_order(max_height, log_blowup)?;
+        }
         let traces: Vec<Option<RowMajorMatrix<F>>> = airs
             .iter()
             .enumerate()
@@ -107,10 +120,9 @@ where
             })
             .collect();
         if tables.is_empty() {
-            return None;
+            return Ok(None);
         }
 
-        let log_blowup = config.pcs().log_blowup();
         let ldes: Vec<_> = tables
             .iter()
             .map(|&(log_h, air_idx)| {
@@ -124,10 +136,10 @@ where
             })
             .collect();
 
-        Some(Self {
+        Ok(Some(Self {
             traces,
             committed: Committed::new(config.lmcs().build_aligned_tree(ldes)),
-        })
+        }))
     }
 
     /// Commitment (Merkle root) of the preprocessed LDE tree — handed to the
@@ -165,6 +177,101 @@ where
     /// The committed LDE tree, for opening and per-AIR quotient-domain views.
     pub(crate) fn committed(&self) -> &Committed<F, RowMajorMatrix<F>, L> {
         &self.committed
+    }
+}
+
+// ============================================================================
+// PreprocessedCache
+// ============================================================================
+
+/// Process-lifetime cache of [`Preprocessed`] bundles for fixed-relation provers.
+///
+/// # Keying invariant
+///
+/// Entries are keyed solely by `(TypeId::of::<(F, EF, MA, C)>(), config.pcs().log_blowup())`.
+/// Every call that maps to the same key must supply the same AIRs in the same order with identical
+/// preprocessed tables, LMCS parameters, and DFT behavior. Public inputs may vary by proof.
+/// Supplying different preprocessed data or commitment parameters under an existing key silently
+/// returns the previously cached bundle.
+///
+/// With `std`, callers share one built result per key and different keys build concurrently.
+/// Without `std`, each call builds its own bundle.
+pub struct PreprocessedCache {
+    #[cfg(feature = "std")]
+    entries: std::sync::OnceLock<std::sync::Mutex<CacheMap>>,
+}
+
+/// Each entry is the [`CacheEntry`] of the bundle type its key names.
+#[cfg(feature = "std")]
+type CacheMap =
+    std::collections::HashMap<(core::any::TypeId, u8), Arc<dyn core::any::Any + Send + Sync>>;
+
+/// One build result per key. Under the keying invariant, a domain error or absent preprocessing
+/// depends only on the key, so it is cached as well.
+#[cfg(feature = "std")]
+type CacheEntry<T> = std::sync::OnceLock<Result<Option<Arc<T>>, DomainError>>;
+
+impl PreprocessedCache {
+    /// An empty cache.
+    pub const fn new() -> Self {
+        Self {
+            #[cfg(feature = "std")]
+            entries: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// Returns the bundle for `multi_air` under `config`, or `Ok(None)` if no AIR declares
+    /// preprocessed columns.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::LdeOrderTooLarge`] if the tallest declared preprocessed table's LDE
+    /// exceeds the field's two-adicity or `usize::BITS - 1`.
+    ///
+    /// # Panics
+    ///
+    /// Panics on the same malformed AIR declarations as [`Preprocessed::build`].
+    pub fn get<F, EF, MA, C>(
+        &self,
+        multi_air: &MA,
+        config: &C,
+    ) -> Result<Option<Arc<Preprocessed<F, C::Lmcs>>>, DomainError>
+    where
+        F: TwoAdicField,
+        EF: ExtensionField<F>,
+        MA: MultiAir<F, EF> + 'static,
+        C: StarkConfig<F, EF> + 'static,
+        Preprocessed<F, C::Lmcs>: Send + Sync + 'static,
+    {
+        let build =
+            || Preprocessed::try_build(multi_air, config).map(|bundle| bundle.map(Arc::new));
+        #[cfg(feature = "std")]
+        {
+            let key = (core::any::TypeId::of::<(F, EF, MA, C)>(), config.pcs().log_blowup());
+            // Hold the map lock only while finding the cell, so that a build blocks only the
+            // callers that wait for the same bundle.
+            let cell = self
+                .entries
+                .get_or_init(Default::default)
+                .lock()
+                .expect("preprocessed cache poisoned")
+                .entry(key)
+                .or_insert_with(|| Arc::new(CacheEntry::<Preprocessed<F, C::Lmcs>>::new()))
+                .clone();
+            // The key's types determine the bundle type.
+            let cell = cell
+                .downcast::<CacheEntry<Preprocessed<F, C::Lmcs>>>()
+                .unwrap_or_else(|_| unreachable!("a key names one bundle type"));
+            cell.get_or_init(build).clone()
+        }
+        #[cfg(not(feature = "std"))]
+        build()
+    }
+}
+
+impl Default for PreprocessedCache {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

@@ -9,9 +9,8 @@ use crate::vm::AIRS;
 
 /// Number of quotient chunks the recursive verifier and its ACE circuit consume.
 ///
-/// This is the symbolic derivation used by the lifted-STARK prover and verifier. The MASM
-/// quotient-recomposition inputs depend on this value rather than the numerically equal blowup
-/// factor.
+/// The chunk count determines the ratio between successive coset shifts. The first shift and
+/// the first recomposition weight also depend on the proof's log blowup.
 fn recursive_verifier_num_quotient_chunks() -> usize {
     let max_log_quotient_degree = AIRS
         .iter()
