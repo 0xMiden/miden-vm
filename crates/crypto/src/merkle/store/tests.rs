@@ -750,6 +750,23 @@ fn node_path_should_be_truncated_by_midtier_insert() {
 // ================================================================================================
 
 #[test]
+fn non_empty_leaves_stops_at_maximum_index_depth() -> Result<(), MerkleError> {
+    let mut store = MerkleStore::new();
+    // The last addressable leaf is itself the root of another tree in the store.
+    let leaf = store.merge_roots(VALUES4[0], VALUES4[1])?;
+    let index = NodeIndex::make(64, u64::MAX);
+    let root = store.set_node(*EmptySubtreeRoots::entry(64, 0), index, leaf)?.root;
+
+    let parent = index.parent();
+    let parent_hash = store.get_node(root, parent)?;
+    assert!(store.non_empty_leaves(root, 63).eq([(parent, parent_hash)]));
+    for depth in [64, 65] {
+        assert!(store.non_empty_leaves(root, depth).eq([(index, leaf)]));
+    }
+    Ok(())
+}
+
+#[test]
 fn get_leaf_depth_depth_0_reports_bare_leaf_roots_as_not_in_store() {
     // The store tracks only internal nodes, so the depth-zero empty root (a bare leaf) is
     // reported as not in the store; this early return happens before any path computation.
