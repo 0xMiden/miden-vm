@@ -709,8 +709,20 @@ fn test_mmr_add_rejects_invalid_leaf_count(#[case] count: u64) {
 
 #[test]
 fn test_mmr_add_accepts_last_leaf() {
-    let test = build_test!(ADD_TO_MMR_WITH_COUNT, &[u32::MAX as u64 - 1]);
-    test.expect_stack_and_memory(&[], 1000, &[u32::MAX as u64]);
+    let source = "
+        use miden::core::collections::mmr
+        begin
+            mem_store.1000
+            push.8.7.6.5 mem_storew_le.1132 dropw
+            push.1000.4.3.2.1 exec.mmr::add
+        end
+    ";
+    let test = build_test!(source, &[u32::MAX as u64 - 1]);
+    let mut memory = vec![u32::MAX as u64, 0, 0, 0];
+    // The append leaves the 31 existing peaks alone and writes the 32nd at 1128.
+    memory.extend([0; 31 * 4]);
+    memory.extend([1, 2, 3, 4, 5, 6, 7, 8]);
+    test.expect_stack_and_memory(&[], 1000, &memory);
 }
 
 #[test]
