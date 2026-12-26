@@ -984,6 +984,19 @@ fn find_lone_leaf_in_trees_shallower_than_64() {
 // ================================================================================================
 
 #[test]
+fn subset_copies_shared_children_and_ignores_missing_roots() -> Result<(), MerkleError> {
+    let [a, b, c, d] = VALUES4;
+    let tree = MerkleTree::new([a, b, a, b])?;
+    let expected = MerkleStore::from(&tree);
+    let mut store = expected.clone();
+    store.merge_roots(c, d)?;
+
+    assert_eq!(store.subset([tree.root(), a].iter()), expected);
+    assert_eq!(store.subset([a, tree.root()].iter()), expected);
+    Ok(())
+}
+
+#[test]
 fn mstore_subset() {
     // add a Merkle tree of depth 3 to the store
     let mtree = MerkleTree::new(VALUES8).unwrap();
