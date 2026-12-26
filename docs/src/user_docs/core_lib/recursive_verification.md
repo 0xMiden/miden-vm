@@ -8,15 +8,15 @@ sidebar_position: 9
 ## Verifier contracts
 
 `C` is the commitment to the execution claim (program, kernel, input stack, output stack)
-and `D` is its deferred root. Each occupies one word.
+and `D` is its deferred root. `S` commits to the verified security parameters. Each occupies one word.
 
 | Procedure | Input stack | Output stack |
 | --- | --- | --- |
-| `sys::vm::verify_proof` | `[C, ...]` | `[security_descriptor(12), D, ...]` |
+| `sys::vm::verify_proof` | `[C, ...]` | `[S, D, ...]` |
 | `sys::pvm::request_proof` | `[D, ...]` | `[D, ...]` |
-| `sys::pvm::verify_proof` | `[D, ...]` | `[security_descriptor(12), ...]` |
-| `stark::security::compute_conjectured_security_level` | `[security_descriptor(12), ...]` | `[level, ...]` |
-| `stark::security::compute_proven_security_level` | `[security_descriptor(12), ...]` | `[level, ...]` |
+| `sys::pvm::verify_proof` | `[D, ...]` | `[S, ...]` |
+| `stark::security::compute_conjectured_security_level` | `[S, ...]` | `[level, ...]` |
+| `stark::security::compute_proven_security_level` | `[S, ...]` | `[level, ...]` |
 
 Both verifiers consume Eidos proof data from the advice stack. The VM verifier accepts
 blinded proofs only when `D = TRUE_DIGEST`. The PVM verifier accepts ordinary proofs only.
@@ -29,30 +29,35 @@ Otherwise, to fully close verification we need to settle `D` or explicitly propa
 
 ## Checking proof security
 
-Both verifiers return a twelve-felt security descriptor with `stark_params` on top of the stack.
+Both verifiers publish 40 felts in the advice map under `S`. Pass the returned word
+directly to either estimator. It checks the entry length, authenticates every field
+against `S`, validates the encoding and returns the level in bits. The entry remains
+available for repeated use.
 
-```text
-[stark_params, fri_grinding, num_composed_constraints, max_constraint_degree, num_deep_terms,
- max_message_width, num_lookup_boundary_terms, lookup_fractions_per_row,
- log_max_height, layout, 0, 0]
+```masm
+exec.vm::verify_proof                 # [S, D, ...]
+dupw
+exec.security::compute_conjectured_security_level
+u32lt.MIN_CONJECTURED_BITS assertz    # [S, D, ...]
+exec.security::compute_proven_security_level
+u32lt.MIN_PROVEN_BITS assertz          # [D, ...]
 ```
 
-Pass the descriptor unchanged to `compute_conjectured_security_level` or
-`compute_proven_security_level`. The ninth felt is the maximum log trace height.
-The tenth identifies the proof layout. Ordinary VM and PVM proofs use 0 and blinded
-VM proofs use 2. The last two felts are reserved and must be zero.
+Use the commitment returned by successful verification when enforcing a security policy.
+Anyone can commit to hypothetical parameters. Two distinct claims with the same security
+parameters have the same `S`. Continue to check the claim and settle the deferred root
+separately.
 
-`stark_params` and `fri_grinding` encode the log blowup, query count, grinding
-difficulties and FRI fold schedule. The verifier checks the encoding and absorbs the
-decoded values in the same order as the native verifier. A uniform schedule gives
-every fold the same difficulty. An explicit schedule lists up to eleven difficulties
-in fold order and must cover every fold. The transcript binds the full list, including
-any unused entries.
+The recursive proof stream starts with 24 felts. An explicit schedule lists up to eleven
+fold difficulties, covers every fold and has zeroes after its declared length. A uniform
+schedule sets the explicit flag, length and all schedule slots to zero. Ordinary proofs use
+mode 0. Blinded VM proofs use mode 2, 16 extra coefficients at the ordinary cap of 128,
+and salt width 4. With a remainder of 64 ordinary coefficients the verifier allows eight extra.
 
-For blinded proofs the verifier then absorbs the extra coefficient count (16) and
-salt width (4) and pads the last Eidos block with zeros if necessary. The extra count
-applies at the ordinary FRI remainder cap of 128 coefficients. If folding leaves
-64 ordinary coefficients, the verifier allows eight extra coefficients.
+When migrating, regenerate v3 proofs with the v4 prover and rebuild request packages with
+the new verifier roots. The outer execution format remains at version 2. Replace callers
+that copy or discard three descriptor words with a single `dupw` or `dropw`. Native code
+can derive the same word with `ProofSecurityParameters::recursive_commitment()`.
 
 For blinded proofs both estimators account for the larger FRI remainder and add one
 mask term to the raw `num_deep_terms`. The proven estimator also accounts for both
@@ -112,7 +117,7 @@ begin
     procref.vm::verify_proof exec.sys::build_proof_request_key
     adv.push_mapval dropw
     exec.vm::verify_proof
-    # => [security_descriptor(12), D, ...]
+    # => [S, D, ...]
 
     exec.security::compute_conjectured_security_level
     # => [level, D, ...]
@@ -122,7 +127,7 @@ begin
     # Request a proof for the root returned by the MVM verifier.
     exec.pvm::request_proof
     exec.pvm::verify_proof
-    # => [security_descriptor(12), ...]
+    # => [S, ...]
 
     exec.security::compute_conjectured_security_level
     u32lt.MIN_SECURITY_BITS assertz.err="PVM proof security is below the required minimum"

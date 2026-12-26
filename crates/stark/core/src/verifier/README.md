@@ -49,9 +49,12 @@ a parsed proof and transcript digest. Only full verification returns `VerifierPa
 
 ## Fiat-Shamir / statement binding
 
-Seed the configuration with the same application domain and ordered AIR relation as the
-prover. Verification and structured parsing both absorb the complete protocol parameters,
-trusted setup root and statement before reading the first trace commitment.
+Seed the challenger with the application domain and ordered AIR relation. Observe the optional
+trusted setup root, then geometry including the AIR count and masking parameters.
+`Statement::observe` delegates public inputs to `MultiAir::observe` and appends the original
+log heights in instance order. Each grinding step binds its difficulty and witness, including
+both zeros when disabled. Before query grinding, bind the folding schedule declaration and
+any unused entries. See the [transcript order](../../README.md#transcript-and-grinding).
 
 ## Transcript boundaries
 
@@ -61,7 +64,7 @@ bundle extra data in the same transcript, you must manage boundaries yourself.
 ## Protocol flow
 
 0. Validate the original heights against the AIRs. Derive the encoded heights and private commitment order from the validated heights, AIRs and PCS parameters.
-1. Bind the protocol parameters and observe the trusted preprocessed commitment when present. Call `Statement::observe` to bind the public inputs, AIR count and original log heights in instance order.
+1. Observe the optional setup root and geometry, then call `Statement::observe` for the public inputs and original heights.
 2. Receive main trace commitment.
 3. Check the grinding witness, then sample aux randomness.
 4. Receive aux trace commitment and per-AIR auxiliary values in proof order.

@@ -49,10 +49,12 @@ ordinary prover's schedule. The verifier uses the same configuration in either c
 
 ## Fiat-Shamir / transcript binding
 
-Seed the configuration's challenger with the application domain and ordered AIR relation.
-The STARK binds the PCS geometry and complete grinding schedule, then absorbs the optional
-trusted setup root. `Statement::observe` delegates the public inputs to
-`MultiAir::observe` and appends the AIR count and original log heights in instance order.
+Seed the challenger with the application domain and ordered AIR relation. Observe the optional
+trusted setup root, then geometry including the AIR count and masking parameters.
+`Statement::observe` delegates public inputs to `MultiAir::observe` and appends the original
+log heights in instance order. Each grinding step binds its difficulty and witness, including
+both zeros when disabled. Before query grinding, bind the folding schedule declaration and
+any unused entries. See the [transcript order](../../README.md#transcript-and-grinding).
 
 The verifier derives the private commitment order and maximum encoded height
 from the AIRs, original heights and PCS parameters in both layouts. Public
@@ -62,7 +64,7 @@ for the caller's contract.
 ## Protocol flow
 
 0. Validate trace dimensions against the AIR definitions and check the optional setup.
-1. Absorb the setup root if present and call `Statement::observe` to bind the inputs and shape.
+1. Observe the optional setup root and geometry, then call `Statement::observe` for the public inputs and original heights.
 2. Commit main trace LDE on nested coset (bit-reversed), observe commitment.
 3. Grind, sample aux randomness, build aux traces from the original rows, check external assertions in instance order, commit aux LDE and send public aux values in commitment order.
 4. Grind, then sample constraint folding challenge `alpha` and cross-trace accumulator `beta`.

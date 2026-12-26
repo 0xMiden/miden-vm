@@ -55,6 +55,6 @@ Currently, Miden core library contains just a few modules, which are listed belo
 | [miden::core::math::u256](./math/u256.md)                                   | Contains procedures for working with 256-bit unsigned integers.                                                                                                  |
 | [miden::core::mem](./mem.md)                                                | Contains procedures for working with random access memory.                                                                                                       |
 | [miden::core::sys](./sys.md)                                                | Contains system-level utility procedures.                                                                                                                        |
-| [miden::core::sys::vm](./sys_vm.md)                                         | Verifies MVM execution claims and returns their security descriptors and deferred roots. |
+| [miden::core::sys::vm](./sys_vm.md)                                         | Verifies MVM execution claims and returns security parameter commitments and deferred roots. |
 | [miden::core::sys::pvm](./recursive_verification.md)                         | Requests and verifies precompile proofs to settle deferred roots. |
 | [miden::core::word](./word.md)                                               | Contains utilities for working with words.                                                                                                                       |

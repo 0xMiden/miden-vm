@@ -81,12 +81,13 @@ Both modes use the original trace matrices to construct auxiliary rows.
 
 The versioned payload lets a verifier recover the protocol without a separate copy
 of the prover settings. The outer execution proof still uses transport format 2.
-Regenerate proofs with legacy inner layout tags 0 and 2, including standalone
-precompile proofs. Both decoders reject those versions.
+Regenerate version 3 proofs and older proofs with legacy layout tags 0 and 2,
+including standalone precompile proofs. The new transcript changes challenges
+and invalidates earlier proofs.
 
 | Bytes in wire order | Contents |
 | --- | --- |
-| 0–4 | Inner version 3, mode (0 ordinary or 2 blinded), log blowup, log folding arity, log final degree |
+| 0–4 | Inner version 4, mode (0 ordinary or 2 blinded), log blowup, log folding arity, log final degree |
 | 5–8 | Query count as a little-endian `u32` |
 | 9–13 | Auxiliary, composition, OOD, DEEP and query difficulties |
 | 14 | Uniform fold difficulty in `0..=31` or `0x80 + n` for an explicit schedule |
@@ -126,9 +127,9 @@ The steps below describe the ordinary path and the shared round order.
 
 ### Prover (`prove`)
 
-1. **Validate and bind instance shape** — Validate runtime inputs, bind the protocol
-   parameters, absorb the optional trusted setup root, and call `Statement::observe` to bind
-   the public inputs, AIR count and original log heights in instance order.
+1. **Validate and bind instance shape** — Validate runtime inputs, absorb the relation digest,
+   optional trusted setup root and geometry, then call `Statement::observe` to bind the
+   public inputs and original log heights in instance order.
 2. **Commit main traces** — Evaluate each trace on its lifted coset in bit-reversed
    order, build the LMCS tree and send its root.
 3. **Sample randomness** — Grind, then squeeze auxiliary randomness from the Fiat-Shamir
@@ -151,9 +152,8 @@ The steps below describe the ordinary path and the shared round order.
 ### Verifier (`VerifierInstance::verify`)
 
 1. **Validate and bind instance shape** — Validate proof heights against the
-   AIRs, including their fixed preprocessing heights. Bind the protocol parameters,
-   absorb the optional trusted setup root and call `Statement::observe` to bind the public inputs,
-   AIR count and original log heights in instance order.
+   AIRs, including their fixed preprocessing heights. Observe the same relation digest,
+   trusted setup root when present, geometry, statement and original log heights as the prover.
 2. **Receive trace commitments** — Read the main root, check the grinding witness, sample auxiliary
    randomness, then read the auxiliary root and public auxiliary values.
 3. **Re-derive challenges** — Check the composition witness and sample `alpha` and
@@ -176,26 +176,35 @@ largest original trace has 16 rows and masking requires repeating one trace to 6
 `log_capacity()` returns 6. Structured parsing with `StarkProof::from_data` returns a
 digest for replay comparisons. Only full verification yields `VerifierParams`.
 
-## Grinding
+## Transcript and grinding
 
-A `GrindingSchedule` sets the proof-of-work difficulty before the auxiliary challenges, the
-constraint-composition challenges, the OOD point, the two DEEP challenges, each FRI fold, and
-query sampling. Each difficulty is in `0..=31`. The STARK absorbs the PCS geometry and
-complete grinding schedule before the trusted setup root and statement. The configuration
-provides a challenger seeded with the application domain and ordered AIR relation.
+The challenger starts in a versioned domain. After the relation digest and optional setup
+commitment, both parties absorb eight geometry fields in order.
 
-FRI grinding can be uniform or use an explicit schedule of at most 63 entries, starting at the
-first fold. The schedule must cover the proof's fold count, derived from its trace height,
-folding arity, and remainder cap. The transcript binds whether the schedule is explicit, its
-length, and all entries. Blinded proofs then bind the extra coefficient count and the
-private salt width, in that order, and pad to the next eight-felt block boundary.
-Only active folds require work and contribute to the security estimate.
-For an initial LDE domain of size `N` and folding arity `a`, entry `i` applies to a domain of
-size `N / a^i`, starting at `i = 0`.
+```text
+num_airs, mode, extra_final_coefficients, salt_width,
+log_blowup, log_folding_arity, log_final_degree, num_queries
+```
 
-The proof carries one base-field witness for each of these sampling steps. At difficulty zero,
-the witness must be zero and the challenger leaves it unabsorbed. At positive difficulty, the
-challenger absorbs the witness and checks the resulting sample against the configured difficulty.
+Ordinary proofs set both masking fields to zero. The VM observes the execution claim
+commitment and deferred root. The PVM observes the aggregate deferred root. Both follow
+these values with each original log height in instance order and the main commitment.
+Other relations retain their own statement encoding. The protocol inserts no padding
+between these observations.
+
+A `GrindingSchedule` specifies difficulties from 0 through 31 before auxiliary,
+constraint-composition, OOD, DEEP, FRI folding and query sampling. At each site absorb the
+difficulty first, then the proof's witness. For a positive difficulty, check the low bits
+of the next sample before drawing the challenge. For zero, require a zero witness, absorb
+both zeros and skip the work sample.
+
+The proof header declares a uniform folding difficulty or up to 63 explicit difficulties.
+An explicit schedule must cover every fold. For an initial LDE domain of size `N` and
+folding arity `a`, entry `i` applies to a domain of size `N / a^i`, starting at `i = 0`.
+Each active difficulty is observed after its layer commitment. After the remainder and
+before the query difficulty, absorb `[0, uniform_difficulty]` or
+`[1, declared_length, ...unused_entries]`. This preserves the schedule kind, explicitly
+empty lists and trailing zeros. Only active folds contribute to the security estimate.
 
 ## Math Sketch
 
@@ -338,8 +347,8 @@ at `y_j`, and the opened trace values already correspond to `p_j(y_j)`.
   valid and use the protocol's minimum quotient chunk count. Each AIR must
   satisfy `log_quotient_degree(air) ≤ log_blowup`.
 - **Transcript ordering** — In both layouts, `Statement::observe` calls `MultiAir::observe`
-  for the public inputs and appends the AIR count and original log heights in instance
-  order before the first private commitment.
+  for the public inputs and appends the original log heights in instance order before
+  the first private commitment. The geometry block already binds the AIR count.
 - **Extension field discipline** — Main trace and preprocessed data stay in
   the base field. Auxiliary columns, challenges, alpha powers, quotient chunks
   and the accumulator use the extension field.

@@ -14,7 +14,7 @@ algorithms. Generic MASM must not depend on `sys/vm` or `sys/pvm`.
 
 Each relation has one generated row per supported log blowup. It contains the pinned preprocessed
 commitment, the quotient's first shift and weight, and the preprocessed tree's index mask and depth.
-The adapter calls `stark::utils::load_proof_parameters` to decode and store the proof's log blowup.
+The adapter calls `stark::utils::load_proof_parameters` to validate and store the protocol.
 During `load_air_context`, it looks up and stores the corresponding row. A missing row fails
 before the adapter calls `stark::verifier::verify`.
 
@@ -22,6 +22,37 @@ Relation adapters own statement encoding, trace-height checks, external LogUp bo
 and the meaning of canonical AIR indices. The common LogUp stage absorbs and weights the auxiliary
 sums and asserts that their total plus the relation's boundary correction is zero. The common DEEP
 reader hashes, folds, and authenticates each opened row using generated group parameters.
+
+## Commit the verified parameters
+
+The [recursive encoder](../../stark/core/src/recursive/params.rs) and
+[MASM types](asm/stark/types.masm) share this layout, one felt per scalar.
+
+| Offsets | Fields in memory order |
+| --- | --- |
+| 0–3 | Log blowup, log folding arity, log final degree, query count |
+| 4–7 | Auxiliary, composition, OOD and DEEP grinding difficulties |
+| 8–11 | Query and uniform folding difficulties, explicit flag, schedule length |
+| 12–23 | Eleven explicit difficulties followed by the mode tag |
+| 24–27 | Extra coefficients, salt width, log capacity, hash function |
+| 28–31 | Field bits in Q16, collision resistance, OOD points, lookup boundary terms |
+| 32–35 | Composed constraints, maximum degree, quotient chunks, maximum combination |
+| 36–39 | Raw DEEP terms, maximum message width, lookup fractions per row, reserved zero |
+
+The first 24 felts arrive on the advice stack. The verifier checks the mode and geometry,
+derives the encoded capacity, and fills the remaining fields from the relation and
+authenticated kernel. A separate cursor traverses the immutable schedule. After successful
+verification, [security_params](asm/stark/security_params.masm) hashes the full record
+under `SECURITY_DESCRIPTOR` version 3 and publishes it with `adv.insert_mem`. The VM returns
+the digest above the deferred root. The PVM returns the digest alone.
+
+The [native transcript](../../stark/core/README.md#transcript-and-grinding) uses a different
+order. The first Eidos block pairs the relation digest with the preprocessing commitment.
+The second contains the AIR count, mode, masking parameters and first four record fields.
+Then the VM observes the claim commitment and deferred root, or the PVM observes its root.
+Both observe original heights and the main commitment before the first difficulty and
+witness. The transcript binds every active difficulty at its challenge and the fold
+declaration and unused suffix immediately before query grinding.
 
 ## Derive geometry from native definitions
 

@@ -58,8 +58,8 @@ remain outstanding. The hiding argument below covers Eidos. For each hash,
 both layouts use the same And8 setup root and query its leaves directly.
 Recursive advice uses tag 0 for ordinary Eidos proofs and tag 2 for blinded
 Eidos proofs with an empty deferred root. The recursive verifier authenticates
-the salts and quotient mask. It returns the maximum log trace height and the
-layout tag in separate fields of the security descriptor. Both recursive
+the salts and quotient mask. It publishes a commitment to the security
+parameters, including the log capacity and layout tag. Both recursive
 estimators use the tag to account for the larger FRI remainder and the
 additional DEEP mask term.
 
