@@ -515,17 +515,18 @@ impl MerkleStore {
         self.nodes
     }
 
-    /// Recursively clones a tree with the specified root from the specified source into self.
+    /// Copies the tree at `root` from `source` in depth-first order.
     ///
     /// If the source store does not contain a tree with the specified root, this is a noop.
     fn clone_tree_from(&mut self, root: Word, source: &Self) {
-        // process the node only if it is in the source
-        if let Some(node) = source.nodes.get(&root) {
-            // if the node has already been inserted, no need to process it further as all of its
-            // descendants should be already cloned from the source store
-            if self.nodes.insert(root, *node).is_none() {
-                self.clone_tree_from(node.left, source);
-                self.clone_tree_from(node.right, source);
+        let mut stack = vec![root];
+        while let Some(current) = stack.pop() {
+            // Insert first so we expand each node only once, even in a cycle.
+            if let Some(node) = source.nodes.get(&current)
+                && self.nodes.insert(current, *node).is_none()
+            {
+                stack.push(node.right);
+                stack.push(node.left);
             }
         }
     }
