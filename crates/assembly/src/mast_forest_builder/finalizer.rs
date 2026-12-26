@@ -235,8 +235,9 @@ impl MastForestFinalizer {
         // assuming that allocation order still describes the source graph.
         let mut source_id_by_ref = BTreeMap::new();
         let mut ordered_source_refs = Vec::with_capacity(live_source_refs.len());
+        let mut pending = Vec::new();
         for source_ref in live_source_refs {
-            let mut pending = vec![(source_ref, false)];
+            pending.push((source_ref, false));
             while let Some((source_ref, children_finalized)) = pending.pop() {
                 if source_id_by_ref.contains_key(&source_ref) {
                     continue;
