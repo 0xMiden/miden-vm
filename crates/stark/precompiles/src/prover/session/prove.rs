@@ -2,10 +2,7 @@
 
 use alloc::{vec, vec::Vec};
 
-use miden_air::precompiles::{
-    ChipletAir, ChipletMultiAir,
-    policy::{precompile_grinding, precompile_pcs_params},
-};
+use miden_air::precompiles::{ChipletAir, ChipletMultiAir};
 #[cfg(test)]
 use miden_core::utils::RowMajorMatrix;
 use miden_core::{
@@ -18,14 +15,10 @@ use miden_stark::check_constraints;
 use miden_stark::{
     Preprocessed, ProverError, StarkConfig,
     air::{ProverStatement, Statement},
-    config::{blake3_256_config, keccak_config, protocol_challenger},
-    grinding::GrindingSchedule,
+    config::{blake3_256_config, keccak_config},
     lmcs::Lmcs as LmcsTrait,
-    pcs::PcsParams,
-    proof::{StarkOutput, StarkProofData},
 };
 use serde::Serialize;
-use serde_wincode::SerdeCompat;
 
 use super::SessionTraces;
 #[cfg(test)]
@@ -57,34 +50,33 @@ impl SessionTraces {
         check_constraints(&statement, test_challenger());
     }
 
-    /// Proves the whole chiplet stack with the requested hash function.
+    #[cfg(test)]
+    pub(crate) fn prove_stark(self, hash_fn: HashFunction) -> Result<StarkProof, ProveError> {
+        self.prove_stark_with_parameters(hash_fn, &crate::default_params())
+    }
+
+    /// Proves all chiplets with the supplied PCS parameters and grinding schedule.
     #[tracing::instrument(
         target = "miden::vm::prove",
         level = "trace",
         name = "prove_stark",
         skip_all
     )]
-    pub(crate) fn prove_stark(self, hash_fn: HashFunction) -> Result<StarkProof, ProveError> {
-        self.prove_stark_with_parameters(hash_fn, precompile_pcs_params(), precompile_grinding())
-    }
-
-    /// Proves all chiplets with the supplied PCS parameters and grinding schedule.
     pub(crate) fn prove_stark_with_parameters(
         self,
         hash_fn: HashFunction,
-        params: PcsParams,
-        grinding: GrindingSchedule,
+        protocol: &miden_stark::ProtocolParams,
     ) -> Result<StarkProof, ProveError> {
         let digest = PRECOMPILE_RELATION_DIGEST;
         match hash_fn {
             HashFunction::Blake3_256 => {
-                self.prove_stark_with_config(&blake3_256_config(params, grinding, digest), hash_fn)
+                self.prove_stark_with_config(&blake3_256_config(digest), protocol, hash_fn)
             },
             HashFunction::Keccak => {
-                self.prove_stark_with_config(&keccak_config(params, grinding, digest), hash_fn)
+                self.prove_stark_with_config(&keccak_config(digest), protocol, hash_fn)
             },
             HashFunction::Eidos => {
-                self.prove_stark_with_config(&eidos_config(params, grinding, digest), hash_fn)
+                self.prove_stark_with_config(&eidos_config(digest), protocol, hash_fn)
             },
         }
     }
@@ -92,6 +84,7 @@ impl SessionTraces {
     fn prove_stark_with_config<SC>(
         self,
         config: &SC,
+        protocol: &miden_stark::ProtocolParams,
         hash_fn: HashFunction,
     ) -> Result<StarkProof, ProveError>
     where
@@ -102,18 +95,14 @@ impl SessionTraces {
         let prover_statement = ProverStatement::new(self.statement(), self.into_mains())
             .expect("chiplet trace shapes are valid");
         prover_statement
-            .check_lde_domain(config.pcs().log_blowup())
+            .check_lde_domain(protocol.log_blowup)
             .map_err(ProverError::from)?;
-        let preprocessed = preprocessed::setup(config).map_err(ProverError::from)?;
-        let challenger = protocol_challenger(config);
+        let preprocessed =
+            preprocessed::setup(config, protocol.log_blowup).map_err(ProverError::from)?;
+        let (output, _statement) =
+            miden_stark::prove(config, protocol, prover_statement, Some(&preprocessed))?;
 
-        let (output, _statement): (StarkOutput<Felt, QuadFelt, SC>, _) =
-            miden_stark::prove(config, prover_statement, Some(&preprocessed), challenger)?;
-
-        let proof_encoding_config = wincode::config::Configuration::default();
-        let proof_bytes = <SerdeCompat<StarkProofData<Felt, QuadFelt, SC>> as wincode::config::Serialize<
-            _,
-        >>::serialize(&output.proof, proof_encoding_config)?;
+        let proof_bytes = output.proof.to_bytes()?;
         Ok(StarkProof::new(proof_bytes, hash_fn))
     }
 }

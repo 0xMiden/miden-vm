@@ -20,12 +20,21 @@ pub use miden_core::{
     },
     serde::DeserializationError,
 };
-pub use miden_precompiles_stark::prover::PrecompileProvingError;
+pub use miden_precompiles_stark::{
+    default_params as default_precompile_params, prover::PrecompileProvingError,
+};
 pub use miden_processor::{
     ExecutionError, ExecutionOptions, ExecutionOutput, ExecutionWitness, FutureMaybeSend, Host,
     ProcessorError, SyncHost, TraceGenerationError, VmWitness,
 };
-pub use miden_vm_stark::prover::ProvingError as VmProvingError;
+pub use miden_stark::{
+    ProofMode, ProtocolParams,
+    grinding::{FoldingGrinding, GrindingSchedule},
+};
+pub use miden_vm_stark::{
+    default_params as default_vm_params, prover::ProvingError as VmProvingError,
+    zk_params as zk_vm_params,
+};
 pub use prover::{Prover, ProverError};
 
 #[cfg(all(test, feature = "std"))]

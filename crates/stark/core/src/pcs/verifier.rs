@@ -21,7 +21,7 @@ use thiserror::Error;
 
 use crate::{
     domain::LiftedDomain,
-    grinding::PcsGrinding,
+    grinding::GrindingSchedule,
     lmcs::{Lmcs, tree_indices::TreeIndices},
     pcs::{
         deep::{
@@ -91,7 +91,7 @@ impl<C: Clone> CommitmentGroup<C> {
 /// (one per evaluation point), using the same widths that were passed in.
 pub(crate) fn verify<F, EF, L, Ch, const N: usize>(
     params: PcsParams,
-    grinding: &PcsGrinding,
+    grinding: &GrindingSchedule,
     lmcs: &L,
     commitments: &[CommitmentGroup<L::Commitment>],
     domain: &LiftedDomain<F>,
@@ -114,7 +114,7 @@ where
 
     // Construct verifier's DEEP oracle (observes evals, checks PoW, samples α/β)
     let (deep_oracle, evals) = DeepOracle::<F, EF, L>::new(
-        grinding.deep(),
+        usize::from(grinding.deep),
         &eval_points,
         commitments.to_vec(),
         domain,
@@ -122,10 +122,10 @@ where
     )?;
 
     // Create FRI oracle (observes commitments + final poly, checks per-round PoW)
-    let fri_oracle = FriOracle::new(params.fri, grinding.folding(), domain, channel)?;
+    let fri_oracle = FriOracle::new(params.fri, &grinding.folding, domain, channel)?;
 
     // Check query PoW witness and sample query indices
-    channel.grind(grinding.query())?;
+    channel.grind(usize::from(grinding.query))?;
 
     // Sample query indices (domain indices). The LMCS tree is indexed by domain order.
     let sampled_indices_iter =
@@ -150,7 +150,7 @@ where
 /// 3. Truncates returned evals back to original widths
 pub(crate) fn verify_aligned<F, EF, L, Ch, const N: usize>(
     params: PcsParams,
-    grinding: &PcsGrinding,
+    grinding: &GrindingSchedule,
     lmcs: &L,
     commitments: &[CommitmentGroup<L::Commitment>],
     domain: &LiftedDomain<F>,

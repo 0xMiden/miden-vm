@@ -32,5 +32,9 @@ The `constants-tools` feature enables the PVM MASM parameter and artifact genera
 and regeneration commands.
 
 Generic configuration factories and transcript observation come from `miden_stark::config`.
-The accepted PVM PCS preset comes from `miden_air::precompiles::policy`; the backend's
-`setup::config::eidos_config` supplies the PVM transcript domain.
+The default PVM protocol comes from `miden_air::precompiles::policy`.
+`setup::config::eidos_config` supplies the PVM transcript domain. The proof carries
+the protocol, including its grinding schedule. `verify_deferred` pins the default,
+while `verify_deferred_with_limits` accepts a caller policy. The application must
+check the returned security level. Both paths require clear mode. The recursive
+adapter reads the same header and selects the trusted Eidos commitment by blowup.

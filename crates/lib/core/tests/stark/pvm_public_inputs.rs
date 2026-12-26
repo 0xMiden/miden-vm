@@ -6,7 +6,7 @@ use miden_stark::{
     TraceShape,
     air::Statement,
     config::protocol_challenger,
-    grinding::{FoldingGrinding, GrindingSchedule, PcsGrinding},
+    grinding::{FoldingGrinding, GrindingSchedule},
     pcs::PcsParams,
     recursive::advice::packed_proof_parameters,
 };
@@ -58,7 +58,8 @@ fn transcript_source(params: PcsParams, grinding: &GrindingSchedule) -> (String,
     let relation = masm_push_word(&Word::new(pvm_word("RELATION_DIGEST").map(Felt::new_unchecked)));
     let preprocessed =
         masm_push_word(&Word::new(PVM_PREPROCESSED_COMMITMENT.map(Felt::new_unchecked)));
-    let parameters = packed_proof_parameters(&params, grinding).unwrap();
+    let parameters =
+        packed_proof_parameters(&miden_stark::ProtocolParams::from_pcs(&params, grinding)).unwrap();
     let log_height = HEIGHTS.iter().max().unwrap();
     let source = format!(
         r#"
@@ -99,7 +100,12 @@ fn transcript_source(params: PcsParams, grinding: &GrindingSchedule) -> (String,
 #[case::partially_filled_block(FoldingGrinding::per_round(&[4, 0, 6, 2, 0]).unwrap())]
 fn pvm_public_input_hook_matches_the_rust_challenger(#[case] folding: FoldingGrinding) {
     let params = PcsParams::new(3, 2, 7, 27).unwrap();
-    let grinding = GrindingSchedule::from_pcs(PcsGrinding::new(12, folding, 17).unwrap());
+    let grinding = GrindingSchedule {
+        deep: 12,
+        folding,
+        query: 17,
+        ..GrindingSchedule::NONE
+    };
     let (source, advice) = transcript_source(params, &grinding);
     let (output, _) = build_test!(&source, &[], &advice)
         .execute_for_output()
@@ -108,8 +114,10 @@ fn pvm_public_input_hook_matches_the_rust_challenger(#[case] folding: FoldingGri
     let relation_digest = pvm_word("RELATION_DIGEST");
     let public_inputs_ptr = pvm_layout_const("PUBLIC_INPUTS_PTR");
     let preprocessed_com_ptr = stark_constant("PREPROCESSED_TRACE_COM_PTR");
-    let config = eidos_config(params, grinding, relation_digest.map(Felt::new_unchecked));
-    let mut challenger = protocol_challenger(&config);
+    let config = eidos_config(relation_digest.map(Felt::new_unchecked));
+    let mut challenger =
+        protocol_challenger(&config, &miden_stark::ProtocolParams::from_pcs(&params, &grinding))
+            .unwrap();
     challenger.observe_slice(&PVM_PREPROCESSED_COMMITMENT.map(Felt::new_unchecked));
     let statement = Statement::<Felt, QuadFelt, _>::new(
         ChipletMultiAir::new(),

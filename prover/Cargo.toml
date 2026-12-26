@@ -34,6 +34,7 @@ std = [
 rand.workspace = true
 # Miden dependencies
 miden-core.workspace = true
+miden-stark.workspace = true
 miden-precompiles.workspace = true
 miden-precompiles-stark = { workspace = true, features = ["prover"] }
 miden-vm-stark = { workspace = true, features = ["prover"] }
@@ -48,7 +49,6 @@ rand = { workspace = true, features = ["std_rng"] }
 miden-air.workspace = true
 miden-air-definitions.workspace = true
 miden-crypto.workspace = true
-miden-stark.workspace = true
 rayon.workspace = true
 miden-assembly.workspace = true
 miden-debug-types = { workspace = true, features = ["std"] }

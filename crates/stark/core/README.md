@@ -66,21 +66,42 @@ shows how block extraction works for the VM AIRs.
 
 ## Proving modes
 
-`PcsParams::new` selects `ProofMode::Clear`. Call
-`miden_stark::prove(&config, witness, setup, challenger)` for an ordinary proof.
-For a blinded proof, use `PcsParams::with_mode` with
-`ProofMode::Blinded { extra_final_coefficients, salt_width }`. The count is a `NonZeroU32`.
-The width is a `u8` counting independent base-field elements per private leaf. A width of
-zero keeps polynomial masking and skips leaf salting. The VM preset uses four elements.
+The prover chooses a `ProtocolParams` value. Use `ProofMode::Clear` with
+`miden_stark::prove(&config, &params, witness, setup)`. For blinded proving, set
+`params.mode` to `ProofMode::Blinded { extra_final_coefficients, salt_width }` and
+call `miden_stark::prove_zk(&config, &params, witness, setup, &mut rng)`. The extra
+count is a `NonZeroU32`. The width counts independent base-field elements per private
+leaf. A width of zero keeps polynomial masking and skips leaf salting. The blinded
+VM preset uses four elements.
 
-Call `miden_stark::prove_zk(&config, witness, setup, challenger, &mut rng)`. The prover derives the
-per-column mask budget from the configured query count and the extension degree.
-It uses the original trace matrices to construct auxiliary rows in both modes.
+The prover derives the mask budget from the query count and extension degree.
+Both modes use the original trace matrices to construct auxiliary rows.
 
-The payload starts with a layout tag (0 for ordinary, 2 for blinded), followed by
-the original log heights in instance order and the transcript. The verifier derives
-the largest encoded height and private commitment order from these heights, the
-AIRs and the PCS parameters.
+### Miden proof encoding
+
+The versioned payload lets a verifier recover the protocol without a separate copy
+of the prover settings. The outer execution proof still uses transport format 2.
+Regenerate proofs with legacy inner layout tags 0 and 2, including standalone
+precompile proofs. Both decoders reject those versions.
+
+| Bytes in wire order | Contents |
+| --- | --- |
+| 0–4 | Inner version 3, mode (0 ordinary or 2 blinded), log blowup, log folding arity, log final degree |
+| 5–8 | Query count as a little-endian `u32` |
+| 9–13 | Auxiliary, composition, OOD, DEEP and query difficulties |
+| 14 | Uniform fold difficulty in `0..=31` or `0x80 + n` for an explicit schedule |
+| Next `n` bytes for explicit folding | All fold difficulties in order, including unused entries and trailing zeroes |
+| Next 5 bytes for blinded mode | Extra coefficients as a little-endian `u32` and one byte of salt width |
+| Body | Original log heights in instance order, field elements and commitments, each vector prefixed by a little-endian `u64` count |
+
+`ProofHeader::read` reads the bounded prefix without allocating the body. Its fields
+are untrusted. Select the preprocessing commitment from the trusted relation, hash
+and blowup. `ProofHeader::decode` checks the policy, expected AIR count, vector lengths
+and exact byte consumption. `VerifierInstance::verify` authenticates the protocol and
+derives the largest encoded height and commitment order from the AIRs and original heights.
+The proof carries neither a preprocessing root nor a separate capacity.
+
+### Blinded polynomial bounds
 
 Let `C = 2^log_final_degree` be the ordinary remainder cap and
 `E` the configured extra coefficient count at that cap. For a repeated trace of height
@@ -103,8 +124,8 @@ The steps below describe the ordinary path and the shared round order.
 
 ### Prover (`prove`)
 
-1. **Validate and bind instance shape** — Validate runtime inputs,
-   absorb the optional trusted setup root, and call `Statement::observe` to bind
+1. **Validate and bind instance shape** — Validate runtime inputs, bind the protocol
+   parameters, absorb the optional trusted setup root, and call `Statement::observe` to bind
    the public inputs, AIR count and original log heights in instance order.
 2. **Commit main traces** — Evaluate each trace on its lifted coset in bit-reversed
    order, build the LMCS tree and send its root.
@@ -128,8 +149,8 @@ The steps below describe the ordinary path and the shared round order.
 ### Verifier (`VerifierInstance::verify`)
 
 1. **Validate and bind instance shape** — Validate proof heights against the
-   AIRs, including their fixed preprocessing heights. Absorb the optional
-   trusted setup root and call `Statement::observe` to bind the public inputs,
+   AIRs, including their fixed preprocessing heights. Bind the protocol parameters,
+   absorb the optional trusted setup root and call `Statement::observe` to bind the public inputs,
    AIR count and original log heights in instance order.
 2. **Receive trace commitments** — Read the main root, check the grinding witness, sample auxiliary
    randomness, then read the auxiliary root and public auxiliary values.
@@ -145,15 +166,21 @@ The steps below describe the ordinary path and the shared round order.
 7. **Reconstruct Q(z)** — Barycentric interpolation over the D quotient
    chunks.
 8. **Check identity** — `accumulated == Q(z) * Z_H(z)`.
-9. **Ensure transcript is fully consumed** — Canonicality enforcement.
+9. **Finalize the transcript** — Reject trailing data, then return the digest and `VerifierParams`.
+
+Use `verified.protocol()` and `verified.log_capacity()` together when estimating security.
+Capacity is the largest encoded trace height before LDE expansion. For example, if the
+largest original trace has 16 rows and masking requires repeating one trace to 64 rows,
+`log_capacity()` returns 6. Structured parsing with `StarkProof::from_data` returns a
+digest for replay comparisons. Only full verification yields `VerifierParams`.
 
 ## Grinding
 
 A `GrindingSchedule` sets the proof-of-work difficulty before the auxiliary challenges, the
 constraint-composition challenges, the OOD point, the two DEEP challenges, each FRI fold, and
-query sampling. Each difficulty is in `0..=31`. For a Miden configuration, initialize the
-prover's and verifier's transcripts with `protocol_challenger(&config)`. It binds the PCS
-geometry and grinding schedule before the statement.
+query sampling. Each difficulty is in `0..=31`. The STARK absorbs the PCS geometry and
+complete grinding schedule before the trusted setup root and statement. The configuration
+provides a challenger seeded with the application domain and ordered AIR relation.
 
 FRI grinding can be uniform or use an explicit schedule of at most 63 entries, starting at the
 first fold. The schedule must cover the proof's fold count, derived from its trace height,
@@ -262,12 +289,15 @@ at `y_j`, and the opened trace values already correspond to `p_j(y_j)`.
 | `ProverStatement` | Validated proving input: a `Statement` plus per-AIR main witness traces in instance order |
 | `Statement` | A `MultiAir` plus validated per-proof caller inputs (`air_inputs`, optional `aux_inputs`) |
 | `MultiAir` | Trusted statement definition: AIR instances, cross-AIR assertions, and statement observation hooks |
-| `VerifierInstance::verify` | Verify a multi-trace proof |
+| `VerifierInstance::verify` | Verify a multi-trace proof and return its digest and authenticated parameters |
+| `ProtocolParams` | PCS geometry, mode, query count and complete grinding schedule |
+| `VerifierLimits` | Exact protocol, recursive bounds or caller-supplied native limits |
+| `VerifierParams` | Verified protocol settings and log capacity |
 | `MultiAir::eval_external` | Cross-AIR assertion hook: returns assertion expression values to be checked for zero (default: no assertions) |
 | `Statement::air_inputs` | Public-input vectors in AIR instance order; only AIRs with no public inputs may be omitted |
 | `Statement::new` | Accepts per-AIR public inputs and auxiliary public inputs for cross-AIR assertions |
 | `StarkProof` | Structured parse-only view of the proof; `log_trace_heights()` exposes instance-order heights and `air_order()` exposes the derived proof-order mapping |
-| `StarkConfig` | PCS geometry, grinding schedule, LMCS, DFT, and challenger |
+| `StarkConfig` | LMCS, DFT and relation-seeded challenger |
 | `pcs` | Structured PCS sub-proof types (DEEP / FRI) for inspection and error matching |
 
 ## Modules
@@ -276,6 +306,7 @@ at `y_j`, and the opened trace values already correspond to `p_j(y_j)`.
 |------|---------|
 | `src/config.rs` | STARK configuration and Miden transcript initialization |
 | `src/grinding.rs` | STARK and PCS grinding difficulties, including per-fold schedules |
+| `src/params.rs` | Protocol parameters and their Fiat-Shamir encoding |
 | `src/domain.rs` | `TwoAdicSubgroup`, `TwoAdicCoset`, `LiftedDomain` — the domain hierarchy, quotient reconstruction, `log_quotient_degree`, `DomainError` (incl. the `log_quotient_degree ≤ log_blowup` compat bound) |
 | `src/selectors.rs` | `Selectors<T>` — generic container for row selectors |
 | `src/shape.rs` | Native heights, quotient grids and aggregate degree bound |

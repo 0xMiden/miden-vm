@@ -9,23 +9,18 @@ use miden_core::{
     program::ExecutionClaim,
     proof::{HashFunction, MAX_STARK_PROOF_BYTES, VmProof},
 };
-use miden_serde_utils::deserialize_schema_exact;
 use miden_stark::{
-    PreprocessedValidationError, StarkConfig, VerifierInstance,
+    PreprocessedValidationError, StarkConfig, VerifierInstance, VerifierLimits,
     air::Statement,
-    config::{blake3_256_config, keccak_config, protocol_challenger},
+    config::{blake3_256_config, keccak_config},
     lmcs::Lmcs,
-    proof::{ProofLayout, StarkProofData},
+    proof::{ProofDecodingError, ProofHeader},
     security::ProofSecurityParameters,
     verifier::VerifierError,
 };
 use serde::de::DeserializeOwned;
-use serde_wincode::{SerdeCompat, wincode};
 
-use crate::{
-    security,
-    setup::config::{eidos_config, pcs_params_for_layout},
-};
+use crate::{security, setup::config::eidos_config};
 
 type PreprocessedCommitment<SC> = <<SC as StarkConfig<Felt, QuadFelt>>::Lmcs as Lmcs>::Commitment;
 
@@ -48,6 +43,31 @@ pub fn verify(
     proof: &VmProof,
 ) -> Result<ProofSecurityParameters, VerificationError> {
     preflight(proof)?;
+    let header = ProofHeader::read(proof.proof.bytes())?;
+    let preset = if header.params().mode.is_blinded() {
+        config::zk_params()
+    } else {
+        config::default_params()
+    };
+    verify_header(claim, proof, header, &VerifierLimits::Exact(preset))
+}
+
+/// Verify under explicit resource limits. The caller must check the returned security level.
+pub fn verify_with_limits(
+    claim: &ExecutionClaim,
+    proof: &VmProof,
+    limits: &VerifierLimits,
+) -> Result<ProofSecurityParameters, VerificationError> {
+    preflight(proof)?;
+    verify_header(claim, proof, ProofHeader::read(proof.proof.bytes())?, limits)
+}
+
+fn verify_header(
+    claim: &ExecutionClaim,
+    proof: &VmProof,
+    header: ProofHeader<'_>,
+    limits: &VerifierLimits,
+) -> Result<ProofSecurityParameters, VerificationError> {
     let pub_inputs = PublicInputs::new(
         claim.to_program_info(),
         *claim.stack_inputs(),
@@ -57,12 +77,15 @@ pub fn verify(
     let (public_values, aux_inputs) = pub_inputs.to_air_inputs();
 
     let stark = &proof.proof;
-    let proof_bytes = stark.bytes();
-    // The tag selects a candidate PCS preset. Verification binds the preset and original
-    // heights to the transcript and derives the capacity before returning security information.
-    let tag = *proof_bytes.first().ok_or(VerificationError::InvalidLayout)?;
-    let layout = ProofLayout::try_from(tag).map_err(|_| VerificationError::InvalidLayout)?;
-    let pcs_params = pcs_params_for_layout(layout);
+    let params = *header.params();
+    if (stark.hash_fn() != HashFunction::Eidos
+        && (params.log_blowup != config::LOG_BLOWUP || matches!(limits, VerifierLimits::Recursive)))
+        || (matches!(limits, VerifierLimits::Recursive)
+            && params.mode.is_blinded()
+            && proof.precompile_root != miden_core::deferred::TRUE_DIGEST)
+    {
+        return Err(VerificationError::UnsupportedProtocol);
+    }
 
     // `air_inputs` are the public values read by the AIRs (stack i/o). `aux_inputs` are the
     // statement inputs read during observation/boundary correction. The lifted verifier absorbs
@@ -73,35 +96,40 @@ pub fn verify(
     let num_kernel_procedures = claim.kernel().proc_hashes().len() as u32;
     match stark.hash_fn() {
         HashFunction::Blake3_256 => {
-            let config = blake3_256_config(pcs_params, config::grinding(), config::RELATION_DIGEST);
+            let config = blake3_256_config(config::RELATION_DIGEST);
             verify_stark_proof(
                 &config,
                 stark.hash_fn(),
                 num_kernel_procedures,
                 &statement,
-                proof_bytes,
+                header,
+                limits,
                 config::BLAKE3_PREPROCESSED_COMMITMENT.into(),
             )
         },
         HashFunction::Eidos => {
-            let config = eidos_config(pcs_params, config::grinding(), config::RELATION_DIGEST);
+            let config = eidos_config(config::RELATION_DIGEST);
             verify_stark_proof(
                 &config,
                 stark.hash_fn(),
                 num_kernel_procedures,
                 &statement,
-                proof_bytes,
-                config::EIDOS_PREPROCESSED_COMMITMENT.into(),
+                header,
+                limits,
+                config::eidos_preprocessed_commitment(params.log_blowup)
+                    .ok_or(VerificationError::UnsupportedProtocol)?
+                    .into(),
             )
         },
         HashFunction::Keccak => {
-            let config = keccak_config(pcs_params, config::grinding(), config::RELATION_DIGEST);
+            let config = keccak_config(config::RELATION_DIGEST);
             verify_stark_proof(
                 &config,
                 stark.hash_fn(),
                 num_kernel_procedures,
                 &statement,
-                proof_bytes,
+                header,
+                limits,
                 config::KECCAK_PREPROCESSED_COMMITMENT.into(),
             )
         },
@@ -111,7 +139,7 @@ pub fn verify(
 /// Verifies the VM STARK and derives its security parameters from the authenticated encoded
 /// height, blinding mode, and configuration used to verify it.
 ///
-/// Pre-seeds the challenger with protocol parameters. The lifted multi-AIR verifier then
+/// The STARK binds the protocol parameters and trusted setup root, then
 /// absorbs the AIR public values and statement `aux_inputs` (program hash, final deferred
 /// root, and kernel-procedure digests).
 fn verify_stark_proof<SC>(
@@ -119,30 +147,20 @@ fn verify_stark_proof<SC>(
     hash_fn: HashFunction,
     num_kernel_procedures: u32,
     statement: &Statement<Felt, QuadFelt, MidenMultiAir>,
-    proof_bytes: &[u8],
+    header: ProofHeader<'_>,
+    limits: &VerifierLimits,
     preprocessed_commitment: PreprocessedCommitment<SC>,
 ) -> Result<ProofSecurityParameters, VerificationError>
 where
     SC: StarkConfig<Felt, QuadFelt>,
     PreprocessedCommitment<SC>: DeserializeOwned,
 {
-    let proof_encoding_config = wincode::config::Configuration::default()
-        .with_preallocation_size_limit::<MAX_STARK_PROOF_BYTES>();
-    let proof = deserialize_schema_exact::<SerdeCompat<StarkProofData<Felt, QuadFelt, SC>>, _>(
-        proof_bytes,
-        proof_encoding_config,
-    )?;
-
-    let challenger = protocol_challenger(config);
-
-    let (_, log_capacity) =
-        VerifierInstance::new(config, statement, Some(preprocessed_commitment))?
-            .verify_with_log_capacity(&proof, challenger)?;
+    let proof = header.decode(limits, statement.airs().len())?;
+    let (_, verified) = VerifierInstance::new(config, statement, Some(preprocessed_commitment))?
+        .verify(&proof, limits)?;
 
     Ok(security::proof_security_parameters(
-        config.pcs(),
-        config.grinding(),
-        u32::from(log_capacity),
+        &verified,
         num_kernel_procedures,
         config.lmcs().alignment(),
         hash_fn,
@@ -152,10 +170,10 @@ where
 /// Errors that can occur during low-level STARK proof verification.
 #[derive(Debug, thiserror::Error)]
 pub enum VerificationError {
-    #[error("missing or unsupported VM STARK proof layout")]
-    InvalidLayout,
+    #[error("unsupported VM STARK protocol or preprocessing commitment")]
+    UnsupportedProtocol,
     #[error("failed to deserialize proof: {0}")]
-    Deserialization(#[from] wincode::error::ReadError),
+    Deserialization(#[from] ProofDecodingError),
     #[error("STARK proof is too large: {size} bytes exceeds the {max} byte limit")]
     ProofTooLarge { size: usize, max: usize },
     #[error(transparent)]

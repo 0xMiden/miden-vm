@@ -52,19 +52,19 @@ pub(super) fn grinding_sites(
         GrindingSite {
             name: "auxiliary".into(),
             index: auxiliary,
-            difficulty: grinding.auxiliary(),
+            difficulty: usize::from(grinding.auxiliary),
             fold: false,
         },
         GrindingSite {
             name: "composition".into(),
             index: composition,
-            difficulty: grinding.composition(),
+            difficulty: usize::from(grinding.composition),
             fold: false,
         },
         GrindingSite {
             name: "OOD".into(),
             index: ood,
-            difficulty: grinding.ood(),
+            difficulty: usize::from(grinding.ood),
             fold: false,
         },
     ];
@@ -76,25 +76,21 @@ pub(super) fn grinding_sites(
     sites.push(GrindingSite {
         name: "DEEP".into(),
         index: first_fold - 1,
-        difficulty: grinding.pcs().deep(),
+        difficulty: usize::from(grinding.deep),
         fold: false,
     });
     for fold in 0..num_folds {
         sites.push(GrindingSite {
             name: format!("fold {fold}"),
             index: first_fold + 5 * fold + 4,
-            difficulty: grinding
-                .pcs()
-                .folding()
-                .bits(fold)
-                .expect("the schedule covers every fold"),
+            difficulty: grinding.folding.bits(fold).expect("the schedule covers every fold"),
             fold: true,
         });
     }
     sites.push(GrindingSite {
         name: "query".into(),
         index: stream_len - 1,
-        difficulty: grinding.pcs().query(),
+        difficulty: usize::from(grinding.query),
         fold: false,
     });
     sites
@@ -190,16 +186,16 @@ fn exhausts_advice(result: &Result<(), ExecutionError>) -> bool {
 #[test]
 fn both_request_adapters_preserve_the_schedule_length_error() {
     use miden_precompiles_stark::recursive::PvmRecursiveVerifierInputsError;
-    use miden_stark::{
-        grinding::{FoldingGrinding, PcsGrinding},
-        recursive::advice::packed_proof_parameters,
-    };
+    use miden_stark::{grinding::FoldingGrinding, recursive::advice::packed_proof_parameters};
     use miden_vm_stark::recursive::RecursiveVerifierInputsError;
 
     let folds = FoldingGrinding::per_round(&[0; 63]).unwrap();
-    let grinding = GrindingSchedule::from_pcs(PcsGrinding::new(0, folds, 0).unwrap());
-    let error =
-        packed_proof_parameters(&miden_air::vm::config::pcs_params(), &grinding).unwrap_err();
+    let grinding = GrindingSchedule { folding: folds, ..GrindingSchedule::NONE };
+    let error = packed_proof_parameters(&miden_stark::ProtocolParams::from_pcs(
+        &miden_air::vm::config::pcs_params(),
+        &grinding,
+    ))
+    .unwrap_err();
     assert_eq!(RecursiveVerifierInputsError::from(error).to_string(), error.to_string());
     assert_eq!(PvmRecursiveVerifierInputsError::from(error).to_string(), error.to_string());
 }

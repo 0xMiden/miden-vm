@@ -11,7 +11,7 @@ use miden_core::{
 use miden_crypto::hash::eidos::EidosChallenger;
 use miden_processor::ExecutionOutput;
 use miden_stark::{
-    grinding::{FoldingGrinding, GrindingSchedule, PcsGrinding},
+    grinding::{FoldingGrinding, GrindingSchedule},
     pcs::PcsParams,
     recursive::advice::packed_proof_parameters,
     testing::{
@@ -749,7 +749,7 @@ fn init_seed_source(
         ",
         digest = masm_push_word(&Word::from(*relation_digest)),
     );
-    let advice = packed_proof_parameters(&params, grinding)
+    let advice = packed_proof_parameters(&miden_stark::ProtocolParams::from_pcs(&params, grinding))
         .unwrap()
         .map(|f| f.as_canonical_u64());
     let layout = if params.mode().is_blinded() { 2 } else { 0 };
@@ -787,8 +787,13 @@ fn init_seed_binds_the_proof_parameters_like_the_native_challenger(
         setup = masm_push_word(&setup),
     );
     // Distinct difficulties at the five other sites, so that a misplaced field changes a cell.
-    let schedule = |folding| {
-        GrindingSchedule::new(1, 2, 4, PcsGrinding::new(8, folding, 31).unwrap()).unwrap()
+    let schedule = |folding| GrindingSchedule {
+        auxiliary: 1,
+        composition: 2,
+        ood: 4,
+        deep: 8,
+        folding,
+        query: 31,
     };
     let queries = preset.num_queries();
     let mut cases = vec![
@@ -803,9 +808,16 @@ fn init_seed_binds_the_proof_parameters_like_the_native_challenger(
     }
     // The accepted query-count and difficulty boundaries.
     let max = POW_BITS_MAX as u8;
-    let pcs = PcsGrinding::new(max, FoldingGrinding::uniform(max), max).unwrap();
+    let max_schedule = GrindingSchedule {
+        auxiliary: max,
+        composition: max,
+        ood: max,
+        deep: max,
+        folding: FoldingGrinding::uniform(max),
+        query: max,
+    };
     for queries in [NUM_QUERIES_MIN, NUM_QUERIES_MAX] {
-        cases.push((queries as usize, GrindingSchedule::new(max, max, max, pcs).unwrap()));
+        cases.push((queries as usize, max_schedule));
     }
     let log_blowups = miden_stark::recursive::advice::RECURSIVE_LOG_BLOWUPS;
     let cases = log_blowups.flat_map(|log_blowup| {
@@ -816,9 +828,15 @@ fn init_seed_binds_the_proof_parameters_like_the_native_challenger(
             .unwrap()
             .with_mode(preset.mode())
             .unwrap();
-        let [stark_params, fri_grinding] = packed_proof_parameters(&params, &schedule).unwrap();
-        let config = eidos_config(params, schedule, relation.into());
-        let mut native = miden_stark::config::protocol_challenger(&config);
+        let [stark_params, fri_grinding] =
+            packed_proof_parameters(&miden_stark::ProtocolParams::from_pcs(&params, &schedule))
+                .unwrap();
+        let config = eidos_config(relation.into());
+        let mut native = miden_stark::config::protocol_challenger(
+            &config,
+            &miden_stark::ProtocolParams::from_pcs(&params, &schedule),
+        )
+        .unwrap();
         native.observe_slice(setup.as_slice());
         let expected: [Felt; 4] = core::array::from_fn(|_| native.sample_algebra_element::<Felt>());
         let advice = [stark_params.as_canonical_u64(), fri_grinding.as_canonical_u64(), layout];
@@ -835,12 +853,12 @@ fn init_seed_binds_the_proof_parameters_like_the_native_challenger(
         let tag = stark_params.as_canonical_u64() >> 56;
         let decoded = [
             ("FOLD_SCHEDULE_PTR", slots),
-            ("QUERY_POW_BITS_PTR", schedule.pcs().query() as u64),
-            ("DEEP_POW_BITS_PTR", schedule.pcs().deep() as u64),
+            ("QUERY_POW_BITS_PTR", u64::from(schedule.query)),
+            ("DEEP_POW_BITS_PTR", u64::from(schedule.deep)),
             ("FOLD_SCHEDULE_TAG_PTR", tag),
-            ("OOD_POW_BITS_PTR", schedule.ood() as u64),
-            ("COMPOSITION_POW_BITS_PTR", schedule.composition() as u64),
-            ("AUXILIARY_POW_BITS_PTR", schedule.auxiliary() as u64),
+            ("OOD_POW_BITS_PTR", u64::from(schedule.ood)),
+            ("COMPOSITION_POW_BITS_PTR", u64::from(schedule.composition)),
+            ("AUXILIARY_POW_BITS_PTR", u64::from(schedule.auxiliary)),
             ("NUM_QUERIES_PTR", queries as u64),
             ("LOG_BLOWUP_FACTOR_PTR", u64::from(params.log_blowup())),
         ];
@@ -857,9 +875,13 @@ fn init_seed_binds_the_proof_parameters_like_the_native_challenger(
 fn fri_layer_challenges_match_native_across_all_eleven_folds() {
     const BITS: [u8; 11] = [3, 0, 1, 5, 0, 4, 9, 1, 0, 6, 8];
     let folds = FoldingGrinding::per_round(&BITS).unwrap();
-    let grinding = GrindingSchedule::from_pcs(PcsGrinding::new(0, folds, 0).unwrap());
-    let native_config = eidos_config(config::pcs_params(), grinding, config::RELATION_DIGEST);
-    let mut challenger = miden_stark::config::protocol_challenger(&native_config);
+    let grinding = GrindingSchedule { folding: folds, ..GrindingSchedule::NONE };
+    let native_config = eidos_config(config::RELATION_DIGEST);
+    let mut challenger = miden_stark::config::protocol_challenger(
+        &native_config,
+        &miden_stark::ProtocolParams::from_pcs(&config::pcs_params(), &grinding),
+    )
+    .unwrap();
     // Match the zero preprocessed commitment in `init_seed_source` and consume one sample
     // to flush the absorb buffer before the first FRI commitment.
     challenger.observe_slice(&[Felt::ZERO; 4]);

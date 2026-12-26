@@ -13,8 +13,7 @@ use crate::{
 
 #[test]
 fn repeated_trace_and_scratch_match_polynomial_evaluation() {
-    let mut config = test_config();
-    config.pcs = config.pcs.with_mode(crate::testing::params::blinded_mode(1, 4)).unwrap();
+    let config = test_config();
     let mut rng = ChaCha12Rng::seed_from_u64(7);
     let mut blinding = Blinding::new(&mut rng, 3);
 
@@ -34,7 +33,9 @@ fn repeated_trace_and_scratch_match_polynomial_evaluation() {
         let result = commit_traces(
             &config,
             &[air],
+            4,
             vec![RowMajorMatrix::new(trace.clone(), 2)],
+            false,
             Some(&mut blinding),
         )
         .unwrap();

@@ -96,8 +96,12 @@ fn public_input_transcript_matches_rust_challenger(
     let (output, _host) = test.execute_for_output().expect("execution failed");
 
     // Rust mirror over the identical observation stream.
-    let config = eidos_config(params, config::grinding(), config::RELATION_DIGEST);
-    let mut challenger = miden_stark::config::protocol_challenger(&config);
+    let config = eidos_config(config::RELATION_DIGEST);
+    let mut challenger = miden_stark::config::protocol_challenger(
+        &config,
+        &miden_stark::ProtocolParams::from_pcs(&params, &config::grinding()),
+    )
+    .unwrap();
     for element in config::EIDOS_PREPROCESSED_COMMITMENT.map(Felt::new_unchecked) {
         challenger.observe(element);
     }
@@ -155,8 +159,12 @@ fn eidos_init_seed_matches_rust_challenger() {
     let test = build_test!(source.as_str(), &[], &advice);
     let (output, _host) = test.execute_for_output().expect("execution failed");
 
-    let config = eidos_config(params, config::grinding(), config::RELATION_DIGEST);
-    let mut challenger = miden_stark::config::protocol_challenger(&config);
+    let config = eidos_config(config::RELATION_DIGEST);
+    let mut challenger = miden_stark::config::protocol_challenger(
+        &config,
+        &miden_stark::ProtocolParams::from_pcs(&params, &config::grinding()),
+    )
+    .unwrap();
     // `init_seed` absorbs the pinned preprocessed commitment next.
     for element in config::EIDOS_PREPROCESSED_COMMITMENT.map(Felt::new_unchecked) {
         challenger.observe(element);
@@ -196,7 +204,7 @@ fn eidos_relation_digest_seed_matches_rust_challenger() {
     let test = build_test!(source, &[], &shape);
     let (output, _host) = test.execute_for_output().expect("execution failed");
 
-    let config = eidos_config(config::pcs_params(), config::grinding(), config::RELATION_DIGEST);
+    let config = eidos_config(config::RELATION_DIGEST);
     let mut challenger = config.challenger();
     let expected_word = Word::new(array::from_fn(|_| challenger.sample_algebra_element()));
 

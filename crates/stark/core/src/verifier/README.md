@@ -10,15 +10,15 @@ Protocol-level overview lives in `miden-stark/README.md`.
 
 | Item | Purpose |
 |------|---------|
-| `VerifierInstance::verify` | Verify a proof against a `Statement` |
-| `VerifierInstance::verify_with_log_capacity` | Also return the verified log₂ of the largest encoded height for security reporting |
+| `VerifierInstance::verify` | Verify a proof against a `Statement` and return the transcript digest and `VerifierParams` |
+| `VerifierParams` | Authenticated protocol settings and log₂ of the largest encoded height for security reporting |
 | `Statement` | A `MultiAir` plus the per-proof inputs (`air_inputs`, optional `aux_inputs`) |
 | `MultiAir` | Trusted statement definition: AIR instances, cross-AIR assertions, and a Fiat-Shamir `observe` hook |
-| `StarkProofData` | Proof layout, log trace heights and raw transcript data |
+| `StarkProofData` | Untrusted protocol, original log heights and raw transcript data |
 
 ```text
 let verifier = VerifierInstance::new(config, &statement, preprocessed_commitment)?;
-verifier.verify(&proof, challenger)
+let (digest, verified) = verifier.verify(&proof, &limits)?;
 ```
 
 The `statement` carries its `MultiAir` (the AIRs and the cross-AIR assertions
@@ -28,13 +28,19 @@ from `eval_external`) plus the statement-owned `air_inputs` and (if any)
 a single AIR when blinding requires repetition. AIR authors must justify this property
 for their constraints and public auxiliary claims.
 
-The proof is read from the provided transcript channel. This crate does not
-prescribe the *initial* challenger state used for Fiat-Shamir.
+Supply `VerifierLimits::Exact(params)` to pin one protocol, `VerifierLimits::Recursive`
+to enforce recursive geometry, or `VerifierLimits::Native(bounds)` for explicit bounds.
+The relation adapter selects the backend and trusted setup. For variable protocols the
+application must also evaluate security using `verified.protocol()` and
+`verified.log_capacity()`. Structured replay through
+`StarkProof::from_data(&verifier, &proof, &limits)` checks the same bounds and returns
+a parsed proof and transcript digest. Only full verification returns `VerifierParams`.
 
 ## Fiat-Shamir / statement binding
 
-The caller must produce the same challenger state as the prover — see the
-prover module-level docs for the full binding contract.
+Seed the configuration with the same application domain and ordered AIR relation as the
+prover. Verification and structured parsing both absorb the complete protocol parameters,
+trusted setup root and statement before reading the first trace commitment.
 
 ## Transcript boundaries
 
@@ -44,7 +50,7 @@ bundle extra data in the same transcript, you must manage boundaries yourself.
 ## Protocol flow
 
 0. Validate the original heights against the AIRs. Derive the encoded heights and private commitment order from the validated heights, AIRs and PCS parameters.
-1. Observe the trusted preprocessed commitment when present. Call `Statement::observe` to bind the public inputs, AIR count and original log heights in instance order.
+1. Bind the protocol parameters and observe the trusted preprocessed commitment when present. Call `Statement::observe` to bind the public inputs, AIR count and original log heights in instance order.
 2. Receive main trace commitment.
 3. Check the grinding witness, then sample aux randomness.
 4. Receive aux trace commitment and per-AIR auxiliary values in proof order.
@@ -57,7 +63,7 @@ bundle extra data in the same transcript, you must manage boundaries yourself.
 11. Call `statement.eval_external(...)` once with the global view (challenges, all aux values and the validated `TraceShape` in instance order) and check each returned EF value is zero.
 12. Reconstruct `Q(z)` from the opened quotient chunks.
 13. Check quotient identity: `accumulated == Q(z) * (z^N - 1)`.
-14. Ensure transcript is fully consumed.
+14. Reject trailing data and return the transcript digest and authenticated parameters.
 
 ## Mathematical background
 

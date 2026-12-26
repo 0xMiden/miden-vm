@@ -15,19 +15,18 @@ use core::marker::PhantomData;
 
 pub use miden::{
     Blake3Config, EidosConfig, KeccakConfig, MidenStarkConfig, RelationDigest, blake3_256_config,
-    eidos_config, keccak_config, protocol_challenger, relation_digest,
+    eidos_config, keccak_config, relation_digest,
 };
 use miden_crypto::hash::eidos::{
     DIGEST_WIDTH, EidosLmcsCompressor, EidosLmcsHasher, PACKED_LANES, PackedFelt,
 };
+use p3_challenger::CanObserve;
 use p3_dft::TwoAdicSubgroupDft;
-use p3_field::{ExtensionField, TwoAdicField};
+use p3_field::{ExtensionField, Field, TwoAdicField};
 use p3_matrix::{bitrev::BitReversibleMatrix, dense::RowMajorMatrix};
 
 use crate::{
-    grinding::GrindingSchedule,
     lmcs::{Lmcs, config::LmcsConfig},
-    pcs::params::PcsParams,
     transcript::TranscriptChallenger,
 };
 
@@ -47,57 +46,71 @@ pub trait StarkConfig<F: TwoAdicField, EF: ExtensionField<F>>: Clone {
     /// Fiat-Shamir challenger.
     type Challenger: TranscriptChallenger<F, <Self::Lmcs as Lmcs>::Commitment>;
 
-    /// Proof mode and PCS geometry, including the FRI parameters and query count.
-    fn pcs(&self) -> &PcsParams;
-    /// Proof-of-work difficulty before each verifier challenge.
-    fn grinding(&self) -> &GrindingSchedule;
     /// LMCS instance for commitments.
     fn lmcs(&self) -> &Self::Lmcs;
     /// DFT implementation for LDE computation.
     fn dft(&self) -> &Self::Dft;
     /// Returns the configuration's initial challenger. Miden factories seed it with the relation
-    /// digest. Use [`protocol_challenger`] to bind the PCS geometry and grinding schedule as well.
+    /// digest. The STARK binds the PCS geometry and grinding schedule internally.
     fn challenger(&self) -> Self::Challenger;
+}
 
-    /// Hash completed blocks of the final trace LDE during its computation.
-    ///
-    /// Disabled by default. This changes prover scheduling only, preserving commitments and proofs.
-    /// LMCS implementations without block support use eager hashing.
-    fn hash_lde_blocks(&self) -> bool {
-        false
+/// Starts a transcript with the relation seed, PCS geometry and full grinding schedule.
+///
+/// Proving, verification and structured parsing call this internally. It is also useful for
+/// comparing the native transcript to a recursive implementation.
+pub fn protocol_challenger<F, EF, SC>(
+    config: &SC,
+    params: &crate::ProtocolParams,
+) -> Result<SC::Challenger, crate::pcs::PcsParamsError>
+where
+    F: TwoAdicField,
+    EF: ExtensionField<F>,
+    SC: StarkConfig<F, EF>,
+{
+    params.validate::<F>()?;
+    Ok(bind_protocol(config, params))
+}
+
+pub(crate) fn bind_protocol<F, EF, SC>(
+    config: &SC,
+    params: &crate::ProtocolParams,
+) -> SC::Challenger
+where
+    F: TwoAdicField,
+    EF: ExtensionField<F>,
+    SC: StarkConfig<F, EF>,
+{
+    let mut challenger = config.challenger();
+    // A word occupies one element in Goldilocks. Smaller prime fields need fixed-width
+    // limbs so distinct query counts or masking parameters cannot alias under reduction.
+    let bits = (F::PrimeSubfield::bits() - 1).min(32);
+    let mask = u32::MAX >> (32 - bits);
+    for word in params.transcript_words() {
+        for shift in (0..32).step_by(bits) {
+            challenger.observe(F::from_u32((word >> shift) & mask));
+        }
     }
+    challenger
 }
 
 /// Generic [`StarkConfig`] implementation.
 ///
-/// Holds the parameters and components shared by the prover and verifier.
+/// Holds the backend components shared by the prover and verifier.
 /// [`StarkConfig::challenger`] clones the supplied challenger prototype.
 pub struct GenericStarkConfig<F, EF, L, Dft, Ch> {
-    pub(crate) pcs: PcsParams,
-    pub(crate) grinding: GrindingSchedule,
     pub(crate) lmcs: L,
     pub(crate) dft: Dft,
     pub(crate) challenger: Ch,
-    /// Whether to hash completed blocks during the final trace LDE. Defaults to `false`.
-    pub hash_lde_blocks: bool,
     _phantom: PhantomData<fn() -> (F, EF)>,
 }
 
 impl<F, EF, L, Dft, Ch> GenericStarkConfig<F, EF, L, Dft, Ch> {
-    pub fn new(
-        pcs: PcsParams,
-        grinding: GrindingSchedule,
-        lmcs: L,
-        dft: Dft,
-        challenger: Ch,
-    ) -> Self {
+    pub fn new(lmcs: L, dft: Dft, challenger: Ch) -> Self {
         Self {
-            pcs,
-            grinding,
             lmcs,
             dft,
             challenger,
-            hash_lde_blocks: false,
             _phantom: PhantomData,
         }
     }
@@ -107,12 +120,9 @@ impl<F, EF, L, Dft, Ch> GenericStarkConfig<F, EF, L, Dft, Ch> {
 impl<F, EF, L: Clone, Dft: Clone, Ch: Clone> Clone for GenericStarkConfig<F, EF, L, Dft, Ch> {
     fn clone(&self) -> Self {
         Self {
-            pcs: self.pcs,
-            grinding: self.grinding,
             lmcs: self.lmcs.clone(),
             dft: self.dft.clone(),
             challenger: self.challenger.clone(),
-            hash_lde_blocks: self.hash_lde_blocks,
             _phantom: PhantomData,
         }
     }
@@ -131,14 +141,6 @@ where
     type Dft = Dft;
     type Challenger = Ch;
 
-    fn pcs(&self) -> &PcsParams {
-        &self.pcs
-    }
-
-    fn grinding(&self) -> &GrindingSchedule {
-        &self.grinding
-    }
-
     fn lmcs(&self) -> &L {
         &self.lmcs
     }
@@ -149,10 +151,6 @@ where
 
     fn challenger(&self) -> Ch {
         self.challenger.clone()
-    }
-
-    fn hash_lde_blocks(&self) -> bool {
-        self.hash_lde_blocks
     }
 }
 
@@ -182,13 +180,16 @@ mod tests {
     use rand::{SeedableRng, rngs::SmallRng};
 
     use super::*;
-    use crate::{lmcs::LmcsTree, testing::params::blinded_mode};
+    use crate::{
+        ProtocolParams, grinding::GrindingSchedule, lmcs::LmcsTree, pcs::PcsParams,
+        testing::params::blinded_mode,
+    };
 
     type Digest = [u64; DIGEST_WIDTH];
 
     #[test]
     fn protocol_challenger_binds_geometry_and_grinding() {
-        use crate::grinding::{FoldingGrinding, PcsGrinding};
+        use crate::grinding::FoldingGrinding;
 
         let params = PcsParams::new(4, 3, 6, 19).unwrap();
         for (folding, uniform_bits, explicit_flag, length_and_entries) in [
@@ -199,21 +200,27 @@ mod tests {
             (FoldingGrinding::per_round(&[1, 2, 3]).unwrap(), 0, 1, &[3, 1, 2, 3]),
             (FoldingGrinding::per_round(&[1, 2, 3, 4]).unwrap(), 0, 1, &[4, 1, 2, 3, 4]),
         ] {
-            let pcs = PcsGrinding::new(11, folding, 13).unwrap();
-            let grinding = GrindingSchedule::new(2, 3, 7, pcs).unwrap();
-            let config = blake3_256_config(params, grinding, [Felt::ONE; 4]);
+            let grinding = GrindingSchedule {
+                auxiliary: 2,
+                composition: 3,
+                ood: 7,
+                deep: 11,
+                folding,
+                query: 13,
+            };
+            let config = blake3_256_config([Felt::ONE; 4]);
+            let protocol = ProtocolParams::from_pcs(&params, &grinding);
             let mut expected_challenger = config.challenger();
             let prefix = [19, 13, 11, uniform_bits, 4, 6, 8, explicit_flag, 2, 3, 7];
             for value in prefix.into_iter().chain(length_and_entries.iter().copied()) {
                 expected_challenger.observe(Felt::new_unchecked(value));
             }
-            assert_eq!(protocol_challenger(&config).finalize(), expected_challenger.finalize());
-
-            let blinded = blake3_256_config(
-                params.with_mode(blinded_mode(8, 4)).unwrap(),
-                grinding,
-                [Felt::ONE; 4],
+            assert_eq!(
+                protocol_challenger(&config, &protocol).unwrap().finalize(),
+                expected_challenger.finalize()
             );
+
+            let blinded = ProtocolParams { mode: blinded_mode(8, 4), ..protocol };
             let suffix: &[u64] = match length_and_entries.len() {
                 1 => &[8, 4, 0, 0],
                 2 => &[8, 4, 0],
@@ -222,12 +229,15 @@ mod tests {
                 5 => &[8, 4, 0, 0, 0, 0, 0, 0],
                 _ => unreachable!(),
             };
-            let mut expected = blinded.challenger();
+            let mut expected = config.challenger();
             for value in prefix.into_iter().chain(length_and_entries.iter().chain(suffix).copied())
             {
                 expected.observe(Felt::new_unchecked(value));
             }
-            assert_eq!(protocol_challenger(&blinded).finalize(), expected.finalize());
+            assert_eq!(
+                protocol_challenger(&config, &blinded).unwrap().finalize(),
+                expected.finalize()
+            );
         }
     }
 
@@ -237,35 +247,33 @@ mod tests {
         use crate::{
             VerifierInstance,
             air::{ProverStatement, Statement},
-            grinding::{FoldingGrinding, PcsGrinding},
+            grinding::FoldingGrinding,
             prove,
             testing::{airs::miden::DummyMidenAir, configs::goldilocks_poseidon2::TestMultiAir},
         };
 
         // This trace needs two folds. The transcript binds even the last entry of a 63-entry
         // schedule.
-        let config = |last_fold| {
+        let protocol = |last_fold| {
             let pcs = PcsParams::new(3, 2, 2, 4).unwrap();
             let mut entries = [0; 63];
             *entries.last_mut().unwrap() = last_fold;
             let folding = FoldingGrinding::per_round(&entries).unwrap();
-            let grinding = GrindingSchedule::from_pcs(PcsGrinding::new(0, folding, 0).unwrap());
-            blake3_256_config(pcs, grinding, [Felt::ONE; 4])
+            let grinding = GrindingSchedule { folding, ..GrindingSchedule::NONE };
+            ProtocolParams::from_pcs(&pcs, &grinding)
         };
-        let original = config(7);
+        let original = blake3_256_config([Felt::ONE; 4]);
         let airs = TestMultiAir::new(vec![DummyMidenAir::new(9, 1)]);
         let statement = Statement::new(airs, vec![], vec![]).unwrap();
         let trace = RowMajorMatrix::new(vec![Felt::ZERO; 64 * 9], 9);
         let input = ProverStatement::new(statement, vec![trace]).unwrap();
-        let (output, statement) =
-            prove(&original, input, None, protocol_challenger(&original)).unwrap();
-        let verify = |config: &_| {
-            VerifierInstance::new(config, &statement, None)
-                .unwrap()
-                .verify(&output.proof, protocol_challenger(config))
-        };
-        assert_eq!(verify(&original).unwrap(), output.digest);
-        assert!(verify(&config(8)).is_err());
+        let (output, statement) = prove(&original, &protocol(7), input, None).unwrap();
+        let instance = VerifierInstance::new(&original, &statement, None).unwrap();
+        let limits = crate::testing::params::test_limits();
+        assert_eq!(instance.verify(&output.proof, &limits).unwrap().0, output.digest);
+        let mut altered = output.proof;
+        altered.params.grinding = protocol(8).grinding;
+        assert!(instance.verify(&altered, &limits).is_err());
     }
 
     #[test]

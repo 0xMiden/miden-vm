@@ -713,6 +713,7 @@ fn preparation_errors_still_precede_import_capacity_errors() {
     let error = crate::prover::deferred::session::prove(
         witnesses,
         HashFunction::Blake3_256,
+        &crate::default_params(),
         &limits,
         None,
         budget,
@@ -727,6 +728,7 @@ fn preparation_errors_still_precede_import_capacity_errors() {
     let error = crate::prover::deferred::session::prove(
         witnesses,
         HashFunction::Blake3_256,
+        &crate::default_params(),
         &limits,
         Some(&[false_claim, TRUE_DIGEST]),
         budget,

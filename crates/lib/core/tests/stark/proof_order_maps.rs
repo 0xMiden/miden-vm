@@ -6,7 +6,6 @@ use miden_ace::{MAX_ORDER_AIRS, compiler::render_proof_order_maps};
 use miden_air::vm::{AIRS, config};
 use miden_core::{Felt, field::QuadFelt};
 use miden_stark::{pcs::PcsParams, testing::blinded_commitment_order};
-use miden_vm_stark::setup::config::eidos_config;
 
 use super::{
     AND8_LOOKUP_LOG_HEIGHT,
@@ -44,9 +43,8 @@ fn vm_commitment_order_matches_native_and_preserves_original_heights() {
         let mut advice = vm_security_header(pcs, if blinded { 2 } else { 0 });
         advice.extend(logs.map(u64::from));
         if blinded {
-            let config = eidos_config(pcs, config::grinding(), config::RELATION_DIGEST);
             let native =
-                blinded_commitment_order::<Felt, QuadFelt, _>(&config, &AIRS, heights.to_vec())
+                blinded_commitment_order::<Felt, QuadFelt, _>(&pcs, &AIRS, heights.to_vec())
                     .unwrap();
             assert_eq!(native, order);
         }

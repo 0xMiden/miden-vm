@@ -105,6 +105,31 @@ Relation configuration and runtime setup live in `miden-vm-stark::setup` and
 `miden-precompiles-stark::setup`. Import those backends directly for relation proving or setup;
 `miden-prover` owns complete/deferred proof orchestration and application proving policy.
 
+### Selecting a protocol
+
+The default methods select the deployed ordinary, blinded or precompile preset.
+Set VM and precompile protocols independently to change the proving budget, setup
+and transcript together. For example, the following proof uses log blowup 4 for the
+VM and the deployed precompile preset.
+
+```rust,ignore
+use miden_prover::{Prover, default_vm_params};
+
+let mut params = default_vm_params();
+params.log_blowup = 4;
+params.grinding.auxiliary = 3;
+let prover = Prover::new().with_vm_params(params)?;
+let proof = prover.prove_full(witness)?;
+```
+
+Use `zk_vm_params()` with `prove_zk` and `with_precompile_params` with a clear
+precompile protocol. An explicit VM mode must match the proving method. Eidos has
+trusted setup for log blowups 3 through 6. Blake3 and Keccak have setup at 3.
+`with_hash_lde_blocks` controls local scheduling and leaves the proof unchanged.
+
+A verifier must opt in to a non-default protocol and apply a
+[security requirement](../verifier/README.md#accepting-variable-protocols).
+
 ### Hash Function Selection
 
 The prover defaults to Eidos. BLAKE3 and Keccak are also selectable for

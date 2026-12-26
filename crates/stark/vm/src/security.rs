@@ -11,9 +11,9 @@ use miden_air::vm::{
 use miden_air_definitions::compiler::vm::derive_air_shape;
 use miden_air_definitions::shared::geometry::NUM_OOD_POINTS;
 use miden_core::proof::HashFunction;
-use miden_stark::security::{CHALLENGE_FIELD_BITS, protocol_params};
 #[cfg(test)]
 use miden_stark::security::{COLLISION_RESISTANCE, security_report_with_hash};
+use miden_stark::{VerifierParams, security::CHALLENGE_FIELD_BITS};
 pub use miden_stark::{
     grinding::GrindingSchedule,
     pcs::PcsParams,
@@ -53,28 +53,24 @@ pub(crate) fn num_deep_terms(alignment: usize) -> u32 {
     )
 }
 
-/// Builds MVM security parameters from values obtained during proof verification.
-///
-/// Use the verified trace height and the verifier's PCS, grinding, commitment alignment,
-/// and hash settings. Take `num_kernel_procedures` from the authenticated execution claim.
+/// Combines authenticated protocol settings and capacity with trusted relation metadata.
 pub fn proof_security_parameters(
-    pcs_params: &PcsParams,
-    grinding: &GrindingSchedule,
-    log_max_height: u32,
+    verified: &VerifierParams,
     num_kernel_procedures: u32,
     alignment: usize,
     hash_fn: HashFunction,
 ) -> ProofSecurityParameters {
-    mvm_security_parameters_from_protocol(
-        protocol_params(pcs_params, grinding),
-        log_max_height,
+    security_parameters(
+        *verified.protocol(),
+        u32::from(verified.log_capacity()),
         num_kernel_procedures,
         alignment,
         hash_fn,
     )
 }
 
-fn mvm_security_parameters_from_protocol(
+/// Estimates a hypothetical configuration. Use [`proof_security_parameters`] after verification.
+pub fn security_parameters(
     protocol_params: ProtocolParams,
     log_max_height: u32,
     num_kernel_procedures: u32,
@@ -113,14 +109,14 @@ mod tests {
 
     fn reference_params(params: &ProtocolParams) -> p3_security::budget::ProtocolParams {
         p3_security::budget::ProtocolParams {
-            log_blowup: params.log_blowup,
-            log_folding_arity: params.log_folding_arity,
+            log_blowup: u32::from(params.log_blowup),
+            log_folding_arity: u32::from(params.log_folding_arity),
             num_queries: params.num_queries,
-            query_pow_bits: params.query_pow_bits,
-            lookup_pow_bits: params.lookup_pow_bits,
-            ood_pow_bits: params.ood_pow_bits,
-            deep_pow_bits: params.deep_pow_bits,
-            folding_pow_bits: params.folding_grinding.uniform_bits().unwrap() as u32,
+            query_pow_bits: u32::from(params.grinding.query),
+            lookup_pow_bits: u32::from(params.grinding.auxiliary),
+            ood_pow_bits: u32::from(params.grinding.ood),
+            deep_pow_bits: u32::from(params.grinding.deep),
+            folding_pow_bits: params.grinding.folding.uniform_bits().unwrap() as u32,
         }
     }
 
@@ -149,9 +145,8 @@ mod tests {
             [(16u8, 10, 69), (17, 10, 138), (16, 9, 69), (17, 9, 137)]
         {
             let params = |pcs: &PcsParams| {
-                proof_security_parameters(
-                    pcs,
-                    &config::grinding(),
+                security_parameters(
+                    ProtocolParams::from_pcs(pcs, &config::grinding()),
                     u32::from(log_rows),
                     0,
                     COMMITMENT_ALIGNMENT,
@@ -213,9 +208,8 @@ mod tests {
     /// Selecting a regime must use the complete bound, including DEEP column batching.
     #[test]
     fn proven_security_selects_the_stronger_complete_regime() {
-        let mut parameters = proof_security_parameters(
-            &config::pcs_params(),
-            &config::grinding(),
+        let mut parameters = security_parameters(
+            config::default_params(),
             20,
             0,
             COMMITMENT_ALIGNMENT,
@@ -231,9 +225,9 @@ mod tests {
         // With many queries and no DEEP grinding, the LDR batching loss makes UDR stronger.
         parameters.instance_shape.log_max_height = 29;
         parameters.protocol_params.num_queries = 150;
-        parameters.protocol_params.query_pow_bits = 31;
-        parameters.protocol_params.deep_pow_bits = 0;
-        parameters.protocol_params.folding_grinding = FoldingGrinding::uniform(0);
+        parameters.protocol_params.grinding.query = 31;
+        parameters.protocol_params.grinding.deep = 0;
+        parameters.protocol_params.grinding.folding = FoldingGrinding::uniform(0);
         let report = parameters.proven_security_report();
         assert!(report.udr.security_bits() > report.ldr.as_ref().unwrap().security_bits());
         assert_eq!(report.security_bits(), report.udr.security_bits());
@@ -248,14 +242,8 @@ mod tests {
         for (hash_fn, expected_bits) in
             [(HashFunction::Eidos, 115.0), (HashFunction::Blake3_256, 117.0)]
         {
-            let mut parameters = proof_security_parameters(
-                &config::pcs_params(),
-                &config::grinding(),
-                20,
-                0,
-                COMMITMENT_ALIGNMENT,
-                hash_fn,
-            );
+            let mut parameters =
+                security_parameters(config::default_params(), 20, 0, COMMITMENT_ALIGNMENT, hash_fn);
             parameters.air_shape.num_composed_constraints = 1024;
             let report = parameters.proven_security_report();
             let composition =
@@ -274,17 +262,16 @@ mod tests {
     /// the configured log arity. At the final degree itself there is no folding challenge.
     #[test]
     fn proven_security_counts_partial_and_absent_folding_rounds() {
-        let mut parameters = proof_security_parameters(
-            &config::pcs_params(),
-            &config::grinding(),
+        let mut parameters = security_parameters(
+            config::default_params(),
             8,
             0,
             COMMITMENT_ALIGNMENT,
             HashFunction::Eidos,
         );
         parameters.protocol_params.num_queries = 150;
-        parameters.protocol_params.query_pow_bits = 31;
-        parameters.protocol_params.folding_grinding = FoldingGrinding::uniform(0);
+        parameters.protocol_params.grinding.query = 31;
+        parameters.protocol_params.grinding.folding = FoldingGrinding::uniform(0);
         let ldt_bits = |report: &ProvenSecurityReport| {
             report
                 .udr
@@ -310,18 +297,17 @@ mod tests {
     fn proven_security_includes_lookup_boundary_terms_in_both_regimes() {
         use p3_security::{Regime, proximity::list_size_ldr_m};
 
-        let mut parameters = proof_security_parameters(
-            &config::pcs_params(),
-            &config::grinding(),
+        let mut parameters = security_parameters(
+            config::default_params(),
             20,
             255,
             COMMITMENT_ALIGNMENT,
             HashFunction::Eidos,
         );
         parameters.protocol_params.num_queries = 150;
-        parameters.protocol_params.query_pow_bits = 31;
-        parameters.protocol_params.deep_pow_bits = 31;
-        parameters.protocol_params.folding_grinding = FoldingGrinding::uniform(31);
+        parameters.protocol_params.grinding.query = 31;
+        parameters.protocol_params.grinding.deep = 31;
+        parameters.protocol_params.grinding.folding = FoldingGrinding::uniform(31);
         let expected = parameters
             .conjectured_security_report()
             .terms()
@@ -350,18 +336,17 @@ mod tests {
     /// parameter and lowers the level that Plonky3's unscaled composition reports.
     #[test]
     fn proven_security_charges_the_list_size_to_the_lookup_round() {
-        let mut parameters = proof_security_parameters(
-            &config::pcs_params(),
-            &config::grinding(),
+        let mut parameters = security_parameters(
+            config::default_params(),
             20,
             0,
             COMMITMENT_ALIGNMENT,
             HashFunction::Eidos,
         );
         parameters.protocol_params.num_queries = 66;
-        parameters.protocol_params.query_pow_bits = 0;
-        parameters.protocol_params.deep_pow_bits = 31;
-        parameters.protocol_params.folding_grinding = FoldingGrinding::uniform(31);
+        parameters.protocol_params.grinding.query = 0;
+        parameters.protocol_params.grinding.deep = 31;
+        parameters.protocol_params.grinding.folding = FoldingGrinding::uniform(31);
         let (unscaled, _) = plonky3_proven_report(&parameters);
         let report = parameters.proven_security_report();
         assert_eq!(unscaled.security_bits() as u32, 95);
@@ -375,9 +360,8 @@ mod tests {
     #[test]
     fn proven_security_matches_plonky3_where_the_lookup_round_does_not_bind() {
         for log_max_height in [6, 8, 20, 29] {
-            let parameters = proof_security_parameters(
-                &config::pcs_params(),
-                &config::grinding(),
+            let parameters = security_parameters(
+                config::default_params(),
                 log_max_height,
                 0,
                 COMMITMENT_ALIGNMENT,
@@ -424,8 +408,8 @@ mod tests {
             log_final_poly_len: (log_height + params.log_blowup as usize)
                 .saturating_sub(num_rounds * log_arity),
             max_log_arity: if num_rounds == 0 { 0 } else { log_arity },
-            commit_pow_bits: params.folding_grinding.uniform_bits().expect("uniform FRI grinding"),
-            query_pow_bits: params.query_pow_bits as usize,
+            commit_pow_bits: params.grinding.folding.uniform_bits().expect("uniform FRI grinding"),
+            query_pow_bits: params.grinding.query as usize,
         };
         let air = StarkAirParams {
             num_constraints: parameters.air_shape.num_composed_constraints as usize,
@@ -450,8 +434,8 @@ mod tests {
         let lookup =
             [p3_security::SecurityTerm::new(LOOKUP_LABEL, ErrorBits::from_log2(lookup_bits))];
         let grinding = GrindingSites {
-            out_of_domain: params.ood_pow_bits as usize,
-            batch_combination: params.deep_pow_bits as usize,
+            out_of_domain: params.grinding.ood as usize,
+            batch_combination: params.grinding.deep as usize,
             ..GrindingSites::NONE
         };
         let report =
@@ -462,9 +446,8 @@ mod tests {
     /// A trace too short to admit a list-decoding proximity parameter still has a UDR report.
     #[test]
     fn proven_security_falls_back_to_unique_decoding() {
-        let parameters = proof_security_parameters(
-            &config::pcs_params(),
-            &config::grinding(),
+        let parameters = security_parameters(
+            config::default_params(),
             1,
             0,
             COMMITMENT_ALIGNMENT,
@@ -484,9 +467,8 @@ mod tests {
 
         let params = ProtocolParams {
             num_queries: 150,
-            query_pow_bits: 31,
-            deep_pow_bits: 0,
-            ..protocol_params(&config::pcs_params(), &config::grinding())
+            grinding: GrindingSchedule { query: 31, deep: 0, ..config::grinding() },
+            ..config::default_params()
         };
         let air = AirShape {
             num_composed_constraints: 1024,
@@ -539,16 +521,9 @@ mod tests {
 
     #[test]
     fn full_field_challengers_preserve_their_security_bounds() {
-        let params = protocol_params(&config::pcs_params(), &config::grinding());
+        let params = config::default_params();
         for hash_fn in [HashFunction::Blake3_256, HashFunction::Keccak] {
-            let parameters = proof_security_parameters(
-                &config::pcs_params(),
-                &config::grinding(),
-                20,
-                0,
-                8,
-                hash_fn,
-            );
+            let parameters = security_parameters(config::default_params(), 20, 0, 8, hash_fn);
             assert_eq!(parameters.hash_fn, hash_fn);
             assert_eq!(
                 parameters.instance_shape.collision_resistance,
@@ -594,10 +569,9 @@ mod tests {
     #[test]
     fn proof_security_parameters_match_mvm_security_report() {
         for pcs in [config::pcs_params(), config::zk_pcs_params()] {
-            let expected = protocol_params(&pcs, &config::grinding());
-            let params = proof_security_parameters(
-                &pcs,
-                &config::grinding(),
+            let expected = ProtocolParams::from_pcs(&pcs, &config::grinding());
+            let params = security_parameters(
+                ProtocolParams::from_pcs(&pcs, &config::grinding()),
                 22,
                 255,
                 COMMITMENT_ALIGNMENT,
@@ -608,7 +582,7 @@ mod tests {
                 params.conjectured_security_report(),
                 security_report(&expected, 22, HashFunction::Eidos, 255)
             );
-            assert_eq!(params.protocol_params.log_final_degree, u32::from(pcs.log_final_degree()));
+            assert_eq!(params.protocol_params.log_final_degree, pcs.log_final_degree());
             assert_eq!(params.protocol_params.mode, pcs.mode());
             assert_eq!(params.num_ood_points, NUM_OOD_POINTS);
         }
@@ -623,9 +597,8 @@ mod tests {
             (config::zk_pcs_params(), 28, 18, 97, 58),
         ] {
             for log_height in 16..=max_height {
-                let params = proof_security_parameters(
-                    &pcs,
-                    &config::grinding(),
+                let params = security_parameters(
+                    ProtocolParams::from_pcs(&pcs, &config::grinding()),
                     log_height,
                     0,
                     COMMITMENT_ALIGNMENT,
@@ -684,7 +657,7 @@ mod tests {
     fn security_report_matches_reference_vectors() {
         // (queries, query PoW, DEEP PoW, folding PoW, log height)
         //   -> [lookup, composition, ood, deep, folding, query, collision], level
-        const VECTORS: &[((u32, u32, u32, u8, u32), [u64; 7], u32)] = &[
+        const VECTORS: &[((u32, u8, u8, u8, u32), [u64; 7], u32)] = &[
             (
                 (27, 17, 12, 4, 6),
                 [7_185_322, 7_648_554, 7_645_438, 7_923_431, 8_257_536, 6_335_399, 8_257_536],
@@ -717,7 +690,7 @@ mod tests {
             ),
         ];
 
-        let base = protocol_params(&config::pcs_params(), &config::grinding());
+        let base = config::default_params();
         for &(
             (num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits, log_height),
             rounds,
@@ -726,9 +699,12 @@ mod tests {
         {
             let params = ProtocolParams {
                 num_queries,
-                query_pow_bits,
-                deep_pow_bits,
-                folding_grinding: FoldingGrinding::uniform(folding_pow_bits),
+                grinding: GrindingSchedule {
+                    query: query_pow_bits,
+                    deep: deep_pow_bits,
+                    folding: FoldingGrinding::uniform(folding_pow_bits),
+                    ..base.grinding
+                },
                 ..base
             };
             let report = security_report(&params, log_height, HashFunction::Eidos, 0);
@@ -755,7 +731,7 @@ mod tests {
             report.terms().iter().find(|term| term.label == LOOKUP_LABEL).unwrap().bits
         };
 
-        let params = protocol_params(&config::pcs_params(), &config::grinding());
+        let params = config::default_params();
         let bare = lookup_bits(security_report(&params, 6, HashFunction::Eidos, 0));
         let full_kernel = lookup_bits(security_report(&params, 6, HashFunction::Eidos, 255));
         assert!(

@@ -7,15 +7,17 @@
 //! - [`StarkProof`]: structured parse-only view of the full protocol interaction
 //!
 //! [`StarkProof`] has a [`from_data`](StarkProof::from_data) constructor
-//! that parses it from a verifier instance, proof data, and a challenger, following
+//! that parses it from a verifier instance and proof data, following
 //! the same pattern as [`PcsProof`] alongside the PCS verifier. After parsing,
 //! custom verifiers can use the structured proof plus the same
 //! [`VerifierInstance`] without replaying the challenger.
 
 extern crate alloc;
 
+mod encoding;
 use alloc::{vec, vec::Vec};
 
+pub use encoding::{ProofDecodingError, ProofHeader};
 use p3_challenger::{CanFinalizeDigest, CanObserve};
 use p3_field::{ExtensionField, Field, TwoAdicField};
 use serde::{Deserialize, Serialize};
@@ -25,7 +27,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::transcript::{TranscriptChallenger, TranscriptData, TranscriptError};
 use crate::{
     ShapeError, StarkConfig, TraceShape,
-    air::{BaseAir, LiftedAir, MultiAir},
+    air::{BaseAir, LiftedAir, MultiAir, Statement},
     domain::Coset,
     lmcs::Lmcs,
     order::CommitmentOrder,
@@ -36,9 +38,9 @@ use crate::{
 };
 
 /// Commitment type alias for convenience.
-type Commitment<F, EF, SC> = <<SC as StarkConfig<F, EF>>::Lmcs as Lmcs>::Commitment;
+pub(crate) type Commitment<F, EF, SC> = <<SC as StarkConfig<F, EF>>::Lmcs as Lmcs>::Commitment;
 
-/// First byte of a native STARK proof and the layout tag used in recursive advice.
+/// Mode tag in a versioned proof and in recursive advice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u8)]
 #[serde(try_from = "u8", into = "u8")]
@@ -67,7 +69,7 @@ impl From<ProofLayout> for u8 {
     }
 }
 
-/// STARK proof in wire order: layout tag, original log trace heights in instance order
+/// STARK proof in wire order: protocol parameters, original log trace heights in instance order
 /// and transcript data.
 ///
 /// Both sides derive the encoded heights from the AIRs, original heights and PCS parameters.
@@ -77,48 +79,33 @@ impl From<ProofLayout> for u8 {
 ///
 /// Verification checks the supplied heights against the AIRs and binds them into the
 /// Fiat-Shamir transcript.
-// Bounds target `Commitment` directly; `SC` itself isn't `Serialize`/`Debug`.
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(bound(serialize = "TranscriptData<F, Commitment<F, EF, SC>>: Serialize"))]
-#[serde(bound(deserialize = "TranscriptData<F, Commitment<F, EF, SC>>: Deserialize<'de>"))]
-pub struct StarkProofData<F: TwoAdicField, EF: ExtensionField<F>, SC: StarkConfig<F, EF>> {
-    pub(crate) layout: ProofLayout,
+#[derive(Clone, Debug)]
+pub struct StarkProofData<F, C> {
+    pub(crate) params: crate::ProtocolParams,
     /// Per-AIR log₂ trace heights, in instance order. Matches
     /// [`crate::air::Statement::airs`] position-for-position.
     pub(crate) log_trace_heights: Vec<u8>,
-    pub(crate) transcript: TranscriptData<F, Commitment<F, EF, SC>>,
+    pub(crate) transcript: TranscriptData<F, C>,
 }
 
-impl<F, EF, SC> core::fmt::Debug for StarkProofData<F, EF, SC>
-where
-    F: TwoAdicField + core::fmt::Debug,
-    EF: ExtensionField<F>,
-    SC: StarkConfig<F, EF>,
-    Commitment<F, EF, SC>: core::fmt::Debug,
-{
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("StarkProofData")
-            .field("layout", &self.layout)
-            .field("log_trace_heights", &self.log_trace_heights)
-            .field("transcript", &self.transcript)
-            .finish()
-    }
-}
-
-impl<F, EF, SC> StarkProofData<F, EF, SC>
-where
-    F: TwoAdicField,
-    EF: ExtensionField<F>,
-    SC: StarkConfig<F, EF>,
-{
+impl<F, C> StarkProofData<F, C> {
     /// The proof's layout tag. Verification authenticates this choice.
     pub fn layout(&self) -> ProofLayout {
-        self.layout
+        if self.is_blinded() {
+            ProofLayout::Blinded
+        } else {
+            ProofLayout::Ordinary
+        }
     }
 
     /// Whether the proof uses blinded commitments.
     pub fn is_blinded(&self) -> bool {
-        self.layout == ProofLayout::Blinded
+        self.params.mode.is_blinded()
+    }
+
+    /// Unauthenticated until verification succeeds.
+    pub fn params(&self) -> &crate::ProtocolParams {
+        &self.params
     }
 
     /// Number of traces (instances) the proof was produced for.
@@ -129,7 +116,7 @@ where
     /// Per-AIR log₂ trace heights, in instance order.
     ///
     /// Verification binds these original heights to the transcript. For security estimates,
-    /// [`VerifierInstance::verify_with_log_capacity`] returns log₂ of the largest encoded
+    /// [`VerifierInstance::verify`] returns the log₂ of the largest encoded
     /// height, including any repetition needed for blinding.
     pub fn log_trace_heights(&self) -> &[u8] {
         &self.log_trace_heights
@@ -145,9 +132,12 @@ where
         self.transcript.commitments().len()
     }
 
-    /// Size of the proof payload in bytes, excluding serialization framing.
+    /// Size including the Miden header and three vector lengths, excluding outer framing.
     pub fn size_in_bytes(&self) -> usize {
-        1 + self.log_trace_heights.len() + self.transcript.size_in_bytes()
+        self.params.header_size()
+            + 24
+            + self.log_trace_heights.len()
+            + self.transcript.size_in_bytes()
     }
 }
 
@@ -159,27 +149,35 @@ pub type StarkDigest<F, EF, SC> =
 
 /// Output of [`prove`](crate::prove): the proof
 /// data and its transcript digest.
-pub struct StarkOutput<F: TwoAdicField, EF: ExtensionField<F>, SC: StarkConfig<F, EF>> {
+#[derive(Debug)]
+pub struct StarkOutput<F, C, D> {
     /// Transcript digest committing to the entire prover–verifier interaction.
-    pub digest: StarkDigest<F, EF, SC>,
+    pub digest: D,
     /// Proof data consumed by the verifier.
-    pub proof: StarkProofData<F, EF, SC>,
+    pub proof: StarkProofData<F, C>,
 }
 
-impl<F, EF, SC> core::fmt::Debug for StarkOutput<F, EF, SC>
+/// Shared Fiat-Shamir prefix for proving, verification and structured replay.
+/// The preprocessing root is trusted setup, supplied independently of the proof.
+pub(crate) fn start_transcript<F, EF, MA, SC>(
+    config: &SC,
+    params: &crate::ProtocolParams,
+    statement: &Statement<F, EF, MA>,
+    shape: &TraceShape,
+    preprocessed: Option<Commitment<F, EF, SC>>,
+) -> SC::Challenger
 where
-    F: TwoAdicField + core::fmt::Debug,
+    F: TwoAdicField,
     EF: ExtensionField<F>,
+    MA: MultiAir<F, EF>,
     SC: StarkConfig<F, EF>,
-    StarkDigest<F, EF, SC>: core::fmt::Debug,
-    Commitment<F, EF, SC>: core::fmt::Debug,
 {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("StarkOutput")
-            .field("digest", &self.digest)
-            .field("proof", &self.proof)
-            .finish()
+    let mut challenger = crate::config::bind_protocol(config, params);
+    if let Some(root) = preprocessed {
+        challenger.observe(root);
     }
+    statement.observe(&mut challenger, shape);
+    challenger
 }
 
 pub(crate) struct StarkHeader<F, EF, C> {
@@ -200,8 +198,8 @@ pub(crate) struct StarkHeader<F, EF, C> {
 #[allow(clippy::type_complexity)]
 pub(crate) fn read_header<'p, F, EF, MA, SC>(
     instance: &VerifierInstance<'_, F, EF, MA, SC>,
-    data: &'p StarkProofData<F, EF, SC>,
-    mut challenger: SC::Challenger,
+    data: &'p StarkProofData<F, Commitment<F, EF, SC>>,
+    limits: &crate::VerifierLimits,
 ) -> Result<
     (
         ProofShape<F>,
@@ -219,6 +217,9 @@ where
     let config = instance.config();
     let statement = instance.statement();
     let preprocessed = instance.preprocessed_commitment();
+    // A caller may pass data decoded under a different policy or produced in memory.
+    limits.check_size(data.size_in_bytes())?;
+    let params = limits.check::<F>(&data.params)?;
     let blinded = data.is_blinded();
     // `TraceShape::from_log_heights` validates the (untrusted) proof heights
     // against the AIRs: it bounds `log_h` within the host's `usize` width
@@ -228,16 +229,16 @@ where
     let heights =
         TraceShape::from_log_heights::<F, EF, _>(statement.airs(), data.log_trace_heights.clone())?;
     let shape =
-        ProofShape::new::<EF, _>(config, statement.airs(), heights, blinded).map_err(|err| {
+        ProofShape::new::<EF, _>(&params, statement.airs(), heights, blinded).map_err(|err| {
             match err {
                 ShapeError::Domain(domain) => VerifierError::Domain(domain),
                 other => VerifierError::Shape(other),
             }
         })?;
     let pcs = shape.reconstruction.lifted();
-    let grinding = config.grinding();
-    config.pcs().validate_domain(pcs, grinding.pcs())?;
-    grinding.validate_field::<F>()?;
+    let grinding = &data.params.grinding;
+    limits.check_capacity(&data.params, pcs.log_trace_height())?;
+    params.validate_domain(pcs, grinding)?;
 
     let airs: Vec<_> = shape
         .commitment_order
@@ -245,15 +246,15 @@ where
         .iter()
         .map(|&i| &statement.airs()[i as usize])
         .collect();
-    let log_blowup = config.pcs().log_blowup();
+    let log_blowup = params.log_blowup();
 
-    // Observe the preprocessed commitment first (when present), mirroring the
-    // prover. It is a trusted statement input, not read from the proof.
-    if let Some(root) = preprocessed {
-        challenger.observe(root.clone());
-    }
-
-    statement.observe(&mut challenger, &shape.trace_shape);
+    let challenger = start_transcript(
+        config,
+        &data.params,
+        statement,
+        &shape.trace_shape,
+        preprocessed.cloned(),
+    );
     let mut channel = VerifierTranscript::from_data(challenger, &data.transcript);
 
     // 1. Receive main trace commitment
@@ -262,7 +263,7 @@ where
     // 2. Sample randomness for aux traces. Even the structured parser must
     // perform these draws because they advance the transcript.
     let max_randomness = airs.iter().map(|air| air.num_randomness()).max().unwrap_or(0);
-    let auxiliary_pow_witness = channel.grind(grinding.auxiliary())?;
+    let auxiliary_pow_witness = channel.grind(usize::from(grinding.auxiliary))?;
     let randomness = (0..max_randomness).map(|_| channel.sample_algebra_element()).collect();
 
     // 3. Receive aux trace commitment
@@ -276,7 +277,7 @@ where
         .collect::<Result<_, _>>()?;
 
     // 5. Sample constraint folding alpha and accumulation beta
-    let composition_pow_witness = channel.grind(grinding.composition())?;
+    let composition_pow_witness = channel.grind(usize::from(grinding.composition))?;
     let alpha = channel.sample_algebra_element();
     let beta = channel.sample_algebra_element();
 
@@ -284,7 +285,7 @@ where
     let quotient = channel.receive_commitment()?.clone();
 
     // 7. Sample OOD point (outside max trace domain H and max LDE coset gK)
-    let ood_pow_witness = channel.grind(grinding.ood())?;
+    let ood_pow_witness = channel.grind(usize::from(grinding.ood))?;
     let z: EF = pcs.sample_ood_point(&mut channel);
     let points = [z, z * pcs.trace_subgroup().generator()];
 
@@ -306,7 +307,7 @@ where
             salt_width: 0,
         });
     }
-    let salt_width = usize::from(config.pcs().mode().salt_width());
+    let salt_width = usize::from(params.mode().salt_width());
     groups.extend([
         CommitmentGroup {
             root: main,
@@ -413,12 +414,12 @@ where
         self.commitment_order.instance_indices().to_vec()
     }
 
-    /// Parse a STARK transcript from a verifier instance, proof data, and a challenger.
+    /// Parse a STARK transcript from a verifier instance and proof data.
     ///
     /// Mirrors the transcript-facing steps of
     /// [`VerifierInstance::verify`](crate::VerifierInstance::verify):
-    /// 0. Reconstruct and validate AIR ordering from the proof shape, observe the optional
-    ///    preprocessed commitment, then absorb statement-owned inputs and trace-shape data.
+    /// 0. Reconstruct and validate AIR ordering from the proof shape. Bind protocol parameters, the
+    ///    optional setup commitment, statement inputs and trace heights.
     /// 1. Receive the main trace commitment.
     /// 2. Check the grinding witness, then sample randomness for auxiliary traces.
     /// 3. Receive the auxiliary trace commitment.
@@ -431,17 +432,13 @@ where
     ///    preprocessed tree.
     /// 9. Parse the PCS sub-proof via `PcsProof::read_from_channel`.
     ///
-    /// For a Miden instance, initialize `challenger` with
-    /// [`protocol_challenger(config)`](crate::config::protocol_challenger) using the verifier
-    /// instance's config.
-    ///
     /// Returns the parsed proof and the digest of the consumed transcript. Use
     /// [`VerifierInstance::verify`](crate::VerifierInstance::verify) to authenticate the proof.
     #[allow(clippy::type_complexity)]
     pub fn from_data<MA, SC>(
         instance: &VerifierInstance<'_, L::F, EF, MA, SC>,
-        data: &StarkProofData<L::F, EF, SC>,
-        challenger: SC::Challenger,
+        data: &StarkProofData<L::F, L::Commitment>,
+        limits: &crate::VerifierLimits,
     ) -> Result<(Self, StarkDigest<L::F, EF, SC>), VerifierError>
     where
         MA: MultiAir<L::F, EF>,
@@ -450,6 +447,7 @@ where
         let config = instance.config();
         let (
             ProofShape {
+                pcs,
                 trace_shape,
                 commitment_order,
                 reconstruction,
@@ -457,7 +455,7 @@ where
             },
             header,
             mut channel,
-        ) = read_header(instance, data, challenger)?;
+        ) = read_header(instance, data, limits)?;
 
         // The structured parser consumes the transcript directly, so widths here are
         // the aligned widths stored in LMCS committed matrices. Each group also carries its tree
@@ -470,8 +468,8 @@ where
 
         // 9. Parse PCS sub-proof
         let pcs_proof = PcsProof::read_from_channel::<_, 2>(
-            *config.pcs(),
-            config.grinding().pcs(),
+            pcs,
+            &data.params.grinding,
             config.lmcs(),
             &commitments,
             reconstruction.lifted(),

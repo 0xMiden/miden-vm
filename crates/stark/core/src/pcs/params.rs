@@ -4,7 +4,7 @@ use core::num::NonZeroU32;
 
 use thiserror::Error;
 
-use crate::{domain::LiftedDomain, grinding::PcsGrinding, pcs::fri::FriParams};
+use crate::{domain::LiftedDomain, grinding::GrindingSchedule, pcs::fri::FriParams};
 
 /// How the prover commits private traces and how much room FRI reserves for masking.
 ///
@@ -43,6 +43,10 @@ impl ProofMode {
 /// Invalid PCS parameters or challenge grinding settings.
 #[derive(Clone, Debug, Error)]
 pub enum PcsParamsError {
+    #[error("protocol geometry exceeds the field or host limits")]
+    InvalidGeometry,
+    #[error("protocol parameters exceed the verifier limits")]
+    OutsideLimits,
     #[error("invalid folding arity: log_arity {0} (must be 1, 2, or 3)")]
     InvalidFoldingArity(u8),
     #[error("log_blowup must be > 0")]
@@ -76,7 +80,7 @@ pub enum PcsParamsError {
 /// Proving, verification, and proof parsing check the geometry against the proof's trace height.
 /// Full folds must reach the remainder cap while keeping the coefficient bound at least one.
 /// Use [`Self::supports_every_trace_height`] to check this condition for all heights.
-/// The separate [`PcsGrinding`] supplies the difficulty of each fold.
+/// The separate [`GrindingSchedule`] supplies the difficulty of each fold.
 #[derive(Clone, Copy, Debug)]
 pub struct PcsParams {
     /// Log₂ of the LDE blowup factor (LDE domain size / trace size).
@@ -135,10 +139,10 @@ impl PcsParams {
     pub(crate) fn validate_domain<F: p3_field::TwoAdicField>(
         self,
         domain: &LiftedDomain<F>,
-        grinding: &PcsGrinding,
+        grinding: &GrindingSchedule,
     ) -> Result<(), PcsParamsError> {
         let rounds = self.fri.try_num_rounds(domain.log_trace_height())?;
-        grinding.folding().validate_rounds(rounds)
+        grinding.folding.validate_rounds(rounds)
     }
 
     /// Select a proof mode for this PCS geometry.
@@ -268,7 +272,7 @@ mod tests {
     #[test]
     fn fold_budget_is_checked_at_each_trace_height() {
         let params = PcsParams::new(1, 3, 0, 1).unwrap();
-        let grinding = PcsGrinding::NONE;
+        let grinding = GrindingSchedule::NONE;
         // Arity-eight folds consume three bits of the coefficient bound per round.
         for (log_height, valid) in [(6, true), (7, false), (8, false), (9, true)] {
             let domain = LiftedDomain::<Felt>::try_canonical(log_height, 1).unwrap();

@@ -5,7 +5,7 @@
 
 use miden_air::vm::config;
 use miden_stark::{
-    grinding::{FoldingGrinding, GrindingSchedule, PcsGrinding},
+    grinding::{FoldingGrinding, GrindingSchedule},
     pcs::PcsParams,
     recursive::advice::packed_proof_parameters,
     security::ProtocolParams,
@@ -56,78 +56,42 @@ pub(crate) fn at_log_blowup(preset: PcsParams, log_blowup: u8) -> PcsParams {
 
 /// Encodes the PCS parameters with the VM grinding schedule for `utils::load_proof_parameters`.
 pub(crate) fn vm_proof_parameter_advice(params: PcsParams) -> [u64; 2] {
-    packed_proof_parameters(&params, &config::grinding())
+    packed_proof_parameters(&miden_stark::ProtocolParams::from_pcs(&params, &config::grinding()))
         .expect("the MVM preset fits the recursive verifier at every accepted log blowup")
         .map(|felt| felt.as_canonical_u64())
 }
 
-/// The semantic fields of the recursive verifier's two proof-parameter felts.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct ProofParameters {
-    pub(crate) log_blowup: u32,
-    pub(crate) num_queries: u32,
-    pub(crate) query_pow_bits: u32,
-    pub(crate) deep_pow_bits: u32,
-    pub(crate) auxiliary_pow_bits: u32,
-    pub(crate) composition_pow_bits: u32,
-    pub(crate) ood_pow_bits: u32,
-    pub(crate) folds: FoldingGrinding,
-}
-
-impl ProofParameters {
-    /// Reads these settings from native protocol parameters.
-    pub(crate) fn of(protocol: &ProtocolParams) -> Self {
-        Self {
-            log_blowup: protocol.log_blowup,
-            num_queries: protocol.num_queries,
-            query_pow_bits: protocol.query_pow_bits,
-            deep_pow_bits: protocol.deep_pow_bits,
-            auxiliary_pow_bits: protocol.lookup_pow_bits,
-            composition_pow_bits: protocol.composition_pow_bits,
-            ood_pow_bits: protocol.ood_pow_bits,
-            folds: protocol.folding_grinding,
-        }
-    }
-
-    /// Writes these settings into native protocol parameters.
-    pub(crate) fn apply(&self, protocol: &mut ProtocolParams) {
-        protocol.log_blowup = self.log_blowup;
-        protocol.num_queries = self.num_queries;
-        protocol.query_pow_bits = self.query_pow_bits;
-        protocol.deep_pow_bits = self.deep_pow_bits;
-        protocol.lookup_pow_bits = self.auxiliary_pow_bits;
-        protocol.composition_pow_bits = self.composition_pow_bits;
-        protocol.ood_pow_bits = self.ood_pow_bits;
-        protocol.folding_grinding = self.folds;
-    }
-
-    /// Packs the two felts as `miden_stark::recursive::advice::packed_proof_parameters` does,
-    /// without validating any field. Tests can therefore also build descriptors outside the
-    /// verifier's envelope.
-    pub(crate) fn pack(&self) -> [u64; 2] {
-        let (tag, slots) = match self.folds.per_round_bits() {
-            Some(entries) => (
-                entries.len() as u64 + 1,
-                entries.iter().rev().fold(0, |acc, &bits| (acc << 5) | u64::from(bits)),
-            ),
-            None => (0, self.folds.uniform_bits().expect("a uniform schedule") as u64),
-        };
-        let stark_params = u64::from(self.log_blowup)
-            | (u64::from(self.num_queries) << 8)
-            | (u64::from(self.auxiliary_pow_bits) << 24)
-            | (u64::from(self.composition_pow_bits) << 32)
-            | (u64::from(self.ood_pow_bits) << 40)
-            | (u64::from(self.deep_pow_bits) << 48)
-            | (tag << 56);
-        [stark_params, slots | (u64::from(self.query_pow_bits) << 55)]
-    }
+/// Packs the two felts as `miden_stark::recursive::advice::packed_proof_parameters` does,
+/// without validating any field. Tests can therefore also build descriptors outside the
+/// verifier's envelope.
+pub(crate) fn pack_unchecked(params: &ProtocolParams) -> [u64; 2] {
+    let (tag, slots) = match params.grinding.folding.per_round_bits() {
+        Some(entries) => (
+            entries.len() as u64 + 1,
+            entries.iter().rev().fold(0, |acc, &bits| (acc << 5) | u64::from(bits)),
+        ),
+        None => (0, params.grinding.folding.uniform_bits().expect("a uniform schedule") as u64),
+    };
+    let stark_params = u64::from(params.log_blowup)
+        | (u64::from(params.num_queries) << 8)
+        | (u64::from(params.grinding.auxiliary) << 24)
+        | (u64::from(params.grinding.composition) << 32)
+        | (u64::from(params.grinding.ood) << 40)
+        | (u64::from(params.grinding.deep) << 48)
+        | (tag << 56);
+    [stark_params, slots | (u64::from(params.grinding.query) << 55)]
 }
 
 /// With 27 queries, 21 bits of query grinding give the query round 100 whole bits. The MVM and
 /// PVM tests vary the LogUp difficulty to see when each proof meets that target.
 pub(crate) fn logup_grinding(logup_bits: u8) -> GrindingSchedule {
-    let pcs = PcsGrinding::new(12, FoldingGrinding::uniform(4), 21).unwrap();
-    GrindingSchedule::new(logup_bits, 0, 0, pcs).unwrap()
+    GrindingSchedule {
+        auxiliary: logup_bits,
+        deep: 12,
+        folding: FoldingGrinding::uniform(4),
+        query: 21,
+        ..GrindingSchedule::NONE
+    }
 }
 
 /// A grinding schedule that neither deployed relation uses: nonzero difficulties before the
@@ -137,6 +101,12 @@ pub(crate) fn logup_grinding(logup_bits: u8) -> GrindingSchedule {
 pub(crate) fn nonuniform_grinding() -> GrindingSchedule {
     let folds = FoldingGrinding::per_round(&[10, 0, 9, 8, 10, 8, 9, 10, 8, 9, 0])
         .expect("the schedule has eleven entries");
-    let pcs = PcsGrinding::new(12, folds, 17).expect("each difficulty is at most 31");
-    GrindingSchedule::new(9, 10, 11, pcs).expect("each difficulty is at most 31")
+    GrindingSchedule {
+        auxiliary: 9,
+        composition: 10,
+        ood: 11,
+        deep: 12,
+        folding: folds,
+        query: 17,
+    }
 }

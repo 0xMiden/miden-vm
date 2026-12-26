@@ -9,16 +9,14 @@ use miden_core::{
     proof::{HashFunction, VmProof},
 };
 use miden_stark::{
-    Preprocessed, ProverError, StarkConfig,
+    Preprocessed, ProtocolParams, ProverError, StarkConfig,
     air::{ProverStatement, Statement},
-    config::{blake3_256_config, keccak_config, protocol_challenger},
-    grinding::GrindingSchedule,
+    config::{blake3_256_config, keccak_config},
     lmcs::Lmcs,
     pcs::PcsParams,
-    proof::StarkProofData,
 };
 use rand::CryptoRng;
-use serde_wincode::{SerdeCompat, wincode};
+use serde_wincode::wincode;
 use tracing::instrument;
 
 use crate::setup::{config::eidos_config, preprocessed};
@@ -30,12 +28,14 @@ pub enum ProvingError {
     Prover(#[from] ProverError),
     #[error("failed to serialize VM STARK proof: {0}")]
     Serialization(#[from] wincode::error::WriteError),
-    #[cfg(feature = "testing")]
+    #[error(transparent)]
+    Parameters(#[from] miden_stark::pcs::PcsParamsError),
+    #[error("unsupported VM STARK hash and blowup combination")]
+    UnsupportedSetup,
+    #[error("proof mode does not match the selected proving method")]
+    ModeMismatch,
     #[error("VM prover memory estimate overflow")]
     MemoryEstimateOverflow,
-    #[cfg(feature = "testing")]
-    #[error("estimated VM prover memory of {bytes} bytes exceeds the limit of {limit} bytes")]
-    MemoryBudgetExceeded { bytes: u64, limit: u64 },
 }
 
 /// Proves a completed VM trace with the selected commitment hash and the deployed PCS parameters
@@ -48,7 +48,7 @@ pub fn prove(
     hash_fn: HashFunction,
     hash_lde_blocks: bool,
 ) -> Result<VmProof, ProvingError> {
-    prove_vm(trace, hash_fn, hash_lde_blocks, config::pcs_params(), config::grinding(), None)
+    prove_with_parameters(trace, hash_fn, hash_lde_blocks, &config::default_params(), None)
 }
 
 /// Proves a completed VM trace using fresh private randomness for masks and leaf salts.
@@ -64,65 +64,39 @@ pub fn prove(
 pub fn prove_zk(
     trace: VmTrace,
     hash_fn: HashFunction,
-    hash_lde_blocks: bool,
     rng: &mut dyn CryptoRng,
 ) -> Result<VmProof, ProvingError> {
-    prove_vm(
-        trace,
-        hash_fn,
-        hash_lde_blocks,
-        config::zk_pcs_params(),
-        config::grinding(),
-        Some(rng),
-    )
+    prove_with_parameters(trace, hash_fn, false, &config::zk_params(), Some(rng))
 }
 
-/// Proves a completed VM trace with Eidos commitments and the supplied PCS parameters and
-/// grinding schedule. Supply a fresh, securely seeded RNG for blinded proofs and `None` for
-/// ordinary proofs.
-///
-/// # Errors
-///
-/// Returns an error if the estimated peak memory at `params` exceeds
-/// [the default VM budget](crate::memory::DEFAULT_MAX_PROVER_MEMORY_BYTES), the estimate
-/// overflows, or proving fails.
-#[cfg(feature = "testing")]
-pub fn prove_with_parameters(
-    trace: VmTrace,
-    params: PcsParams,
-    grinding: GrindingSchedule,
-    rng: Option<&mut dyn CryptoRng>,
-) -> Result<VmProof, ProvingError> {
-    check_proving_budget(&trace.trace_len_summary().padded_heights(), params)?;
-    prove_vm(trace, HashFunction::Eidos, false, params, grinding, rng)
-}
-
-#[cfg(feature = "testing")]
-fn check_proving_budget(
-    heights: &[usize; miden_air::vm::MIDEN_AIR_COUNT],
-    params: PcsParams,
-) -> Result<(), ProvingError> {
-    use crate::memory::{DEFAULT_MAX_PROVER_MEMORY_BYTES, prover_peak_bytes};
-
-    let bytes = prover_peak_bytes(heights, &params).ok_or(ProvingError::MemoryEstimateOverflow)?;
-    if bytes > DEFAULT_MAX_PROVER_MEMORY_BYTES {
-        return Err(ProvingError::MemoryBudgetExceeded {
-            bytes,
-            limit: DEFAULT_MAX_PROVER_MEMORY_BYTES,
-        });
+/// Check protocol geometry and the availability of trusted setup before building traces.
+pub fn validate_params(
+    protocol: &ProtocolParams,
+    hash: HashFunction,
+) -> Result<PcsParams, ProvingError> {
+    let pcs = protocol.validate::<Felt>()?;
+    if config::eidos_preprocessed_commitment(protocol.log_blowup).is_none()
+        || (hash != HashFunction::Eidos && protocol.log_blowup != config::LOG_BLOWUP)
+    {
+        return Err(ProvingError::UnsupportedSetup);
     }
-    Ok(())
+    Ok(pcs)
 }
 
+/// Prove a completed trace with explicit protocol choices. The caller admits the trace
+/// against its memory budget. Supply fresh private randomness exactly for blinded mode.
 #[instrument(target = "miden::vm::prove", level = "trace", skip_all)]
-fn prove_vm(
+pub fn prove_with_parameters(
     trace: VmTrace,
     hash_fn: HashFunction,
     hash_lde_blocks: bool,
-    params: PcsParams,
-    grinding: GrindingSchedule,
+    protocol: &ProtocolParams,
     rng: Option<&mut dyn CryptoRng>,
 ) -> Result<VmProof, ProvingError> {
+    let params = validate_params(protocol, hash_fn)?;
+    if protocol.mode.is_blinded() != rng.is_some() {
+        return Err(ProvingError::ModeMismatch);
+    }
     let trace_len_summary = trace.trace_len_summary();
     tracing::event!(
         target: "miden::vm::prove",
@@ -154,19 +128,16 @@ fn prove_vm(
 
     let proof_bytes = match hash_fn {
         HashFunction::Blake3_256 => {
-            let mut config = blake3_256_config(params, grinding, config::RELATION_DIGEST);
-            config.hash_lde_blocks = hash_lde_blocks;
-            prove_stark(&config, witness, rng)
+            let config = blake3_256_config(config::RELATION_DIGEST);
+            prove_stark(&config, protocol, witness, hash_lde_blocks, rng)
         },
         HashFunction::Keccak => {
-            let mut config = keccak_config(params, grinding, config::RELATION_DIGEST);
-            config.hash_lde_blocks = hash_lde_blocks;
-            prove_stark(&config, witness, rng)
+            let config = keccak_config(config::RELATION_DIGEST);
+            prove_stark(&config, protocol, witness, hash_lde_blocks, rng)
         },
         HashFunction::Eidos => {
-            let mut config = eidos_config(params, grinding, config::RELATION_DIGEST);
-            config.hash_lde_blocks = hash_lde_blocks;
-            prove_stark(&config, witness, rng)
+            let config = eidos_config(config::RELATION_DIGEST);
+            prove_stark(&config, protocol, witness, hash_lde_blocks, rng)
         },
     }?;
 
@@ -179,15 +150,17 @@ fn prove_vm(
 
 /// Generates a multi-AIR STARK proof for the Miden trace set and public values.
 ///
-/// Pre-seeds the challenger with the protocol parameters. The lifted multi-AIR prover
-/// then absorbs the AIR public values and the statement `aux_inputs` (program hash, final
-/// deferred root, and the concatenated kernel-procedure digests).
+/// The STARK binds the protocol parameters and trusted setup root, then absorbs the AIR public
+/// values and the statement `aux_inputs` (program hash, final deferred root, and the concatenated
+/// kernel-procedure digests).
 ///
 /// Both layouts reuse the unsalted public And8 setup. Only private commitments consume salts.
 #[instrument(target = "miden::vm::prove", level = "trace", skip_all)]
 fn prove_stark<SC>(
     config: &SC,
+    protocol: &ProtocolParams,
     witness: ProverStatement<Felt, QuadFelt, MidenMultiAir>,
+    hash_lde_blocks: bool,
     rng: Option<&mut dyn CryptoRng>,
 ) -> Result<Vec<u8>, ProvingError>
 where
@@ -195,19 +168,19 @@ where
     <SC::Lmcs as Lmcs>::Commitment: Serialize,
     Preprocessed<Felt, SC::Lmcs>: Send + Sync + 'static,
 {
-    let challenger = protocol_challenger(config);
-
-    witness.check_lde_domain(config.pcs().log_blowup()).map_err(ProverError::from)?;
-    let preprocessed = preprocessed::setup(config).map_err(ProverError::from)?;
+    witness.check_lde_domain(protocol.log_blowup).map_err(ProverError::from)?;
+    let preprocessed =
+        preprocessed::setup(config, protocol.log_blowup).map_err(ProverError::from)?;
     let setup = Some(&*preprocessed);
 
     let (output, _) = match rng {
-        Some(rng) => miden_stark::prove_zk(config, witness, setup, challenger, rng),
-        None => miden_stark::prove(config, witness, setup, challenger),
+        Some(rng) => miden_stark::prove_zk(config, protocol, witness, setup, rng),
+        None if hash_lde_blocks => {
+            miden_stark::prover::prove_with_block_hashing(config, protocol, witness, setup)
+        },
+        None => miden_stark::prove(config, protocol, witness, setup),
     }?;
-    let bytes = <SerdeCompat<StarkProofData<Felt, QuadFelt, SC>> as wincode::config::Serialize<
-        _,
-    >>::serialize(&output.proof, wincode::config::Configuration::default())?;
+    let bytes = output.proof.to_bytes()?;
     Ok(bytes)
 }
 
@@ -221,19 +194,6 @@ mod tests {
     use miden_stark::{DomainError, air::BaseAir};
 
     use super::*;
-
-    #[cfg(feature = "testing")]
-    #[test]
-    fn proving_budget_uses_the_selected_blowup() {
-        let params = |log_blowup| PcsParams::new(log_blowup, 2, 7, 27).unwrap();
-        // The same padded traces fit at blowup 8 but exceed 64 GiB at blowup 64.
-        let heights = [1 << 18, 1 << 17, 1 << 19, 1 << 16];
-        check_proving_budget(&heights, params(3)).unwrap();
-        let error = check_proving_budget(&heights, params(6)).unwrap_err();
-        assert!(matches!(error, ProvingError::MemoryBudgetExceeded { .. }));
-        let error = check_proving_budget(&heights, params(u64::BITS as u8)).unwrap_err();
-        assert!(matches!(error, ProvingError::MemoryEstimateOverflow));
-    }
 
     #[test]
     fn trace_lde_order_is_checked_before_the_setup() {
@@ -249,7 +209,7 @@ mod tests {
             preset.num_queries(),
         )
         .expect("valid PCS parameters");
-        let config = eidos_config(params, config::grinding(), config::RELATION_DIGEST);
+        let config = eidos_config(config::RELATION_DIGEST);
         let zeros = |air: usize, height: usize| {
             let width = BaseAir::<Felt>::width(&AIRS[air]);
             RowMajorMatrix::new(vec![Felt::ZERO; width * height], width)
@@ -271,8 +231,14 @@ mod tests {
             ],
         )
         .unwrap();
-        let error = prove_stark(&config, witness, None)
-            .expect_err("the LDE of the core trace exceeds the field's two-adicity");
+        let error = prove_stark(
+            &config,
+            &ProtocolParams::from_pcs(&params, &config::grinding()),
+            witness,
+            false,
+            None,
+        )
+        .expect_err("the LDE of the core trace exceeds the field's two-adicity");
 
         let expected = DomainError::LdeOrderTooLarge { log_lde_order: bound + 2, bound };
         assert!(matches!(error, ProvingError::Prover(ProverError::Domain(err)) if err == expected));

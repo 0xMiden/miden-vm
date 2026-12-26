@@ -17,9 +17,9 @@ use crate::{
         ProverStatement, Statement, WindowAccess,
     },
     domain::log_quotient_degree,
-    proof::{ProofLayout, StarkProof},
+    proof::StarkProof,
     testing::{
-        configs::goldilocks_poseidon2::{Felt, QuadFelt, TestConfig, prove_and_verify_statement},
+        configs::goldilocks_poseidon2::{Felt, QuadFelt, prove_and_verify_statement, test_config},
         params::blinded_mode,
     },
 };
@@ -269,30 +269,33 @@ fn mixed_degrees_with_periodic_columns() {
 }
 
 /// At a cap of 16, four extras scale exactly to a half-length remainder while five round up.
-fn blinded_configs() -> [TestConfig; 2] {
-    use crate::testing::configs::goldilocks_poseidon2::test_config;
-
-    [4, 5].map(|extra| {
-        let mut config = test_config();
-        config.pcs.fri.log_final_degree = 4;
-        config.pcs = config.pcs.with_mode(blinded_mode(extra, 4)).unwrap();
-        config
+fn blinded_params() -> [crate::ProtocolParams; 2] {
+    [4, 5].map(|extra| crate::ProtocolParams {
+        log_final_degree: 4,
+        mode: blinded_mode(extra, 4),
+        ..crate::testing::params::test_params()
     })
 }
 
 #[test]
 fn original_domains_match_direct_lifting_in_commitment_order() {
-    use crate::{
-        TraceShape, shape::ProofShape, testing::configs::goldilocks_poseidon2::test_config,
-    };
+    use crate::{TraceShape, shape::ProofShape};
 
     // Repetition moves the first AIR past the second, which is itself repeated
     // and lifted to the larger common domain.
     let airs = [PowerAir { power: 9 }, PowerAir { power: 2 }];
-    let [blinded, _] = blinded_configs();
-    for (config, masked, logs) in [(test_config(), false, [3, 4]), (blinded, true, [4, 3])] {
+    let [blinded, _] = blinded_params();
+    for (params, masked, logs) in
+        [(crate::testing::params::test_params(), false, [3, 4]), (blinded, true, [4, 3])]
+    {
         let heights = TraceShape::from_log_heights::<Felt, QuadFelt, _>(&airs, vec![3, 4]).unwrap();
-        let shape = ProofShape::new(&config, &airs, heights, masked).unwrap();
+        let shape = ProofShape::<Felt>::new::<QuadFelt, _>(
+            &params.validate::<Felt>().unwrap(),
+            &airs,
+            heights,
+            masked,
+        )
+        .unwrap();
         let common = shape.reconstruction.lifted();
         for (air, log_n) in shape.airs.iter().zip(logs) {
             assert_eq!(air.original_domain(), common.try_sub_domain(log_n).unwrap());
@@ -304,7 +307,7 @@ fn original_domains_match_direct_lifting_in_commitment_order() {
 fn blinded_mixed_height_proof_verifies_and_replays() {
     use rand::{SeedableRng, rngs::StdRng};
 
-    use crate::{VerifierInstance, testing::configs::goldilocks_poseidon2::test_challenger};
+    use crate::VerifierInstance;
 
     let make_witness = || {
         let airs = TwoTraceMultiAir::new(vec![PowerAir { power: 9 }, PowerAir { power: 2 }]);
@@ -318,18 +321,25 @@ fn blinded_mixed_height_proof_verifies_and_replays() {
         )
         .unwrap()
     };
-    for config in blinded_configs() {
+    let config = test_config();
+    for params in blinded_params() {
         let run = |seed| {
             let mut rng = StdRng::seed_from_u64(seed);
             let (output, statement) =
-                crate::prove_zk(&config, make_witness(), None, test_challenger(), &mut rng)
-                    .unwrap();
+                crate::prove_zk(&config, &params, make_witness(), None, &mut rng).unwrap();
             assert_eq!(output.proof.log_trace_heights(), &[3, 4]);
             let verifier = VerifierInstance::new(&config, &statement, None).unwrap();
-            let digest = verifier.verify(&output.proof, test_challenger()).unwrap();
+            let (digest, verified) =
+                verifier.verify(&output.proof, &crate::testing::params::test_limits()).unwrap();
+            assert_eq!(verified.protocol().mode, params.mode);
+            assert!(verified.log_capacity() > 4);
             assert_eq!(digest, output.digest);
-            let (proof, replay) =
-                StarkProof::from_data(&verifier, &output.proof, test_challenger()).unwrap();
+            let (proof, replay) = StarkProof::from_data(
+                &verifier,
+                &output.proof,
+                &crate::testing::params::test_limits(),
+            )
+            .unwrap();
             assert_eq!(digest, replay);
             assert_eq!(proof.air_order(), vec![1, 0]);
             assert_eq!(
@@ -340,13 +350,10 @@ fn blinded_mixed_height_proof_verifies_and_replays() {
             // The second AIR still fits in the same encoded height. The original height
             // must remain bound even when the private commitment order is unchanged.
             relabeled.log_trace_heights[1] = 5;
-            assert!(verifier.verify(&relabeled, test_challenger()).is_err());
+            assert!(verifier.verify(&relabeled, &crate::testing::params::test_limits()).is_err());
             relabeled.log_trace_heights[1] = 4;
-            relabeled.layout = ProofLayout::Ordinary;
-            assert!(matches!(
-                verifier.verify(&relabeled, test_challenger()),
-                Err(crate::VerifierError::Shape(crate::ShapeError::UnsupportedBlinding))
-            ));
+            relabeled.params.mode = crate::ProofMode::Clear;
+            assert!(verifier.verify(&relabeled, &crate::testing::params::test_limits()).is_err());
             proof.main_commit
         };
 
@@ -358,11 +365,10 @@ fn blinded_mixed_height_proof_verifies_and_replays() {
 fn blinded_prover_rejects_invalid_traces_at_both_quotient_degrees() {
     use rand::{SeedableRng, rngs::StdRng};
 
-    use crate::{
-        ProverError, VerifierError, testing::configs::goldilocks_poseidon2::test_challenger,
-    };
+    use crate::{ProverError, VerifierError};
 
-    for config in blinded_configs() {
+    let config = test_config();
+    for params in blinded_params() {
         let prove = |corrupt: usize| {
             let airs = TwoTraceMultiAir::new(vec![PowerAir { power: 9 }, PowerAir { power: 2 }]);
             let statement = Statement::new(airs, vec![], vec![]).unwrap();
@@ -373,9 +379,9 @@ fn blinded_prover_rejects_invalid_traces_at_both_quotient_degrees() {
             traces[corrupt].values[1] += Felt::ONE;
             crate::prove_zk(
                 &config,
+                &params,
                 ProverStatement::new(statement, traces).unwrap(),
                 None,
-                test_challenger(),
                 &mut StdRng::seed_from_u64(3),
             )
         };
@@ -392,10 +398,7 @@ fn blinded_prover_rejects_invalid_traces_at_both_quotient_degrees() {
 
 #[test]
 fn ordinary_rejects_changed_heights_and_blinded_layout() {
-    use crate::{
-        VerifierInstance,
-        testing::configs::goldilocks_poseidon2::{test_challenger, test_config},
-    };
+    use crate::VerifierInstance;
 
     let config = test_config();
     let relation = TwoTraceMultiAir::new(vec![PowerAir { power: 2 }, PowerAir { power: 9 }]);
@@ -408,23 +411,39 @@ fn ordinary_rejects_changed_heights_and_blinded_layout() {
         ],
     )
     .unwrap();
-    let (output, statement) = crate::prove(&config, witness, None, test_challenger()).unwrap();
+    let (output, statement) =
+        crate::prove(&config, &crate::testing::params::test_params(), witness, None).unwrap();
     let verifier = VerifierInstance::new(&config, &statement, None).unwrap();
-    let (digest, log_capacity) =
-        verifier.verify_with_log_capacity(&output.proof, test_challenger()).unwrap();
-    assert_eq!(log_capacity, 4);
-    let (_, replay) = StarkProof::from_data(&verifier, &output.proof, test_challenger()).unwrap();
+    let (digest, verified) =
+        verifier.verify(&output.proof, &crate::testing::params::test_limits()).unwrap();
+    assert_eq!(verified.log_capacity(), 4);
+    let smaller = crate::VerifierLimits::Native(crate::NativeLimits {
+        max_proof_bytes: output.proof.size_in_bytes() - 1,
+        ..Default::default()
+    });
+    for err in [
+        verifier.verify(&output.proof, &smaller).err().unwrap(),
+        StarkProof::from_data(&verifier, &output.proof, &smaller).err().unwrap(),
+    ] {
+        assert!(matches!(
+            err,
+            crate::VerifierError::Parameters(crate::pcs::PcsParamsError::OutsideLimits)
+        ));
+    }
+    let (_, replay) =
+        StarkProof::from_data(&verifier, &output.proof, &crate::testing::params::test_limits())
+            .unwrap();
     assert_eq!(digest, replay);
     let mut malformed = output.proof;
     // Change only the derived commitment order, then only the derived capacity.
     for logs in [[4, 3], [3, 5]] {
         malformed.log_trace_heights.copy_from_slice(&logs);
-        assert!(verifier.verify(&malformed, test_challenger()).is_err());
+        assert!(verifier.verify(&malformed, &crate::testing::params::test_limits()).is_err());
     }
     malformed.log_trace_heights.copy_from_slice(&[3, 4]);
-    malformed.layout = ProofLayout::Blinded;
-    assert!(matches!(
-        StarkProof::from_data(&verifier, &malformed, test_challenger()),
-        Err(crate::VerifierError::Shape(crate::ShapeError::UnsupportedBlinding))
-    ));
+    malformed.params.mode = blinded_mode(1, 4);
+    assert!(
+        StarkProof::from_data(&verifier, &malformed, &crate::testing::params::test_limits())
+            .is_err()
+    );
 }

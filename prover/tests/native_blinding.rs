@@ -11,7 +11,7 @@ use miden_core::{
 use miden_processor::{DefaultHost, Processor, TraceGenerationError, WitnessOutput};
 use miden_prover::{AdviceInputs, Prover, ProverError};
 use miden_stark::ProofMode;
-use miden_verifier::Verifier;
+use miden_verifier::{SecurityRequirement, VerificationError, Verifier, VerifierLimits};
 use miden_vm_stark::recursive::{RecursiveVerifierInputs, RecursiveVerifierInputsError};
 use rand::{SeedableRng, rngs::StdRng};
 
@@ -40,7 +40,7 @@ fn native_eidos_blinded_execution() {
     let WitnessOutput { claim, witness: first, .. } = witness(7);
     let mut rng = StdRng::seed_from_u64(5);
     let proof = prover.prove_zk(first, &mut rng).unwrap();
-    assert_eq!(proof.vm().proof.bytes()[0], 2);
+    assert_eq!(proof.vm().proof.bytes()[..2], [3, 2]);
     let outcome = verifier.verify(&claim, &proof).unwrap();
     let params = outcome.vm_security_parameters();
     assert!(outcome.is_complete());
@@ -49,6 +49,16 @@ fn native_eidos_blinded_execution() {
     assert_eq!(params.instance_shape.log_max_height, 16);
     assert!(params.conjectured_security_level() >= 96);
     assert_eq!(params.proven_security_level(), 58);
+    assert_eq!(params.log_capacity(), 16);
+    let policy = |bits| {
+        Verifier::new()
+            .with_stark_policy(VerifierLimits::Recursive, SecurityRequirement::Proven(bits))
+    };
+    assert!(policy(58).verify(&claim, &proof).unwrap().is_complete());
+    assert!(matches!(
+        policy(59).verify(&claim, &proof),
+        Err(VerificationError::InsufficientSecurityLevel { actual: 58, required: 59 })
+    ));
 
     let altered = |bytes| {
         ExecutionProof::new(
@@ -61,15 +71,16 @@ fn native_eidos_blinded_execution() {
     };
     assert!(verifier.verify(&claim, &altered(vec![])).is_err());
     let mut bytes = proof.vm().proof.bytes().to_vec();
-    for tag in [0, 1, 0xff] {
+    for tag in [0, 1, 2, 0xff] {
         bytes[0] = tag;
         assert!(verifier.verify(&claim, &altered(bytes.clone())).is_err());
     }
 
-    // The layout byte is followed by the height count and the four original log heights.
+    // The blinded protocol header is followed by the height count and the four original log
+    // heights.
     let mut bytes = proof.vm().proof.bytes().to_vec();
-    assert_eq!(&bytes[1..9], &4u64.to_le_bytes());
-    bytes[9] += 1;
+    assert_eq!(&bytes[20..28], &4u64.to_le_bytes());
+    bytes[28] += 1;
     assert!(verifier.verify(&claim, &altered(bytes)).is_err());
 
     let preflight = |budget| {
@@ -96,7 +107,7 @@ fn native_eidos_blinded_execution() {
     assert_eq!(heights, blinded.trace_len_summary().padded_heights());
     assert_eq!(ordinary.into_air_matrices(), blinded.into_air_matrices());
     let ordinary_proof = ordinary_prover.prove(witness(7).witness).unwrap();
-    assert_eq!(ordinary_proof.vm().proof.bytes()[0], 0);
+    assert_eq!(ordinary_proof.vm().proof.bytes()[..2], [3, 0]);
 
     // At one byte below each peak, diagnostics and proving must report the same shortfall.
     for (blinded, peak) in [(false, ordinary_peak), (true, zk_peak)] {
@@ -152,6 +163,10 @@ fn native_blinding_with_byte_hashes() {
         assert_eq!(params.instance_shape.log_max_height, 16);
         assert!(params.conjectured_security_level() >= 96);
         assert_eq!(params.proven_security_level(), 58);
+        assert_eq!(params.log_capacity(), 16);
+        let recursive = Verifier::new()
+            .with_stark_policy(VerifierLimits::Recursive, SecurityRequirement::Proven(58));
+        assert!(recursive.verify(&claim, &proof).is_err());
     }
 }
 
@@ -185,4 +200,150 @@ fn blinded_vm_keeps_deferred_precompile_obligations() {
         verifier.verify(&claim, &stripped),
         Err(miden_verifier::VerificationError::MissingPrecompileProof)
     ));
+}
+
+#[test]
+fn independent_protocols_survive_complete_and_standalone_verification() {
+    use miden_prover::{
+        FoldingGrinding, default_precompile_params, default_vm_params, zk_vm_params,
+    };
+    use miden_verifier::NativeLimits;
+
+    let program = Assembler::default()
+        .assemble_program("two_protocols", "begin log_deferred end")
+        .unwrap()
+        .unwrap_program();
+    let record = || {
+        Processor::new(&program)
+            .record_witness()
+            .run_sync(&mut DefaultHost::default())
+            .unwrap()
+    };
+    let mut vm = default_vm_params();
+    vm.log_blowup = 4;
+    vm.grinding.auxiliary = 1;
+    let mut pvm = default_precompile_params();
+    pvm.num_queries += 1;
+    pvm.grinding.folding = FoldingGrinding::per_round(&[4; 63]).unwrap();
+
+    let prover = Prover::new().with_vm_params(vm).unwrap().with_precompile_params(pvm).unwrap();
+    let WitnessOutput { claim, witness, .. } = record();
+    let proof = prover.prove_full(witness).unwrap();
+    let PrecompileStatus::Proven(precompile) = proof.precompile() else {
+        panic!("missing precompile proof")
+    };
+    let root = proof.vm().precompile_root;
+    assert!(Verifier::new().verify(&claim, &proof).is_err());
+    assert!(Verifier::new().verify_precompile(precompile, root).is_err());
+
+    let policy = |bounds, bits| {
+        Verifier::new().with_stark_policy(
+            VerifierLimits::Native(bounds),
+            SecurityRequirement::Conjectured(bits),
+        )
+    };
+    let verifier = policy(NativeLimits::default(), 90);
+    let verified = verifier.verify(&claim, &proof).unwrap();
+    assert!(verified.is_complete());
+    assert_eq!(verified.vm_security_parameters().protocol(), &vm);
+    let params = verifier.verify_precompile(precompile, root).unwrap();
+    assert_eq!(verified.precompile_security_parameters(), Some(&params));
+    assert_eq!(params.protocol(), &pvm);
+    let level = params.conjectured_security_level();
+    assert!(
+        matches!(policy(NativeLimits::default(), level+1).verify_precompile(precompile, root),
+        Err(VerificationError::InsufficientSecurityLevel { actual, .. }) if actual == level)
+    );
+    assert!(
+        policy(
+            NativeLimits {
+                max_log_lde_height: 19,
+                ..Default::default()
+            },
+            90
+        )
+        .verify(&claim, &proof)
+        .is_err()
+    );
+    assert!(
+        policy(
+            NativeLimits {
+                max_grinding_entries: 62,
+                ..Default::default()
+            },
+            90
+        )
+        .verify_precompile(precompile, root)
+        .is_err()
+    );
+    assert!(
+        Verifier::new()
+            .with_stark_policy(VerifierLimits::Recursive, SecurityRequirement::Conjectured(90))
+            .verify_precompile(precompile, root)
+            .is_err()
+    );
+
+    // Unused explicit entries are part of the transcript too.
+    let mut altered = precompile.clone();
+    let mut bytes = altered.proof.bytes().to_vec();
+    bytes[15 + 62] ^= 1;
+    altered.proof = StarkProof::new(bytes, HashFunction::Eidos);
+    assert!(verifier.verify_precompile(&altered, root).is_err());
+
+    let wrong_mode = Prover::new().with_vm_params(zk_vm_params()).unwrap();
+    assert!(matches!(
+        wrong_mode.prove(record().witness),
+        Err(ProverError::VmProofGeneration(miden_prover::VmProvingError::ModeMismatch))
+    ));
+    assert!(matches!(
+        prover.prove_zk(record().witness, &mut StdRng::seed_from_u64(3)),
+        Err(ProverError::VmProofGeneration(miden_prover::VmProvingError::ModeMismatch))
+    ));
+    let unsupported = prover.with_hash_fn(HashFunction::Keccak);
+    assert!(matches!(
+        unsupported.prove(record().witness),
+        Err(ProverError::VmProofGeneration(miden_prover::VmProvingError::UnsupportedSetup))
+    ));
+}
+
+#[test]
+fn native_folding_geometry_is_verified_and_graded_from_the_header() {
+    use miden_prover::default_vm_params;
+    use miden_verifier::NativeLimits;
+
+    let program = Assembler::default()
+        .assemble_program("folding", "begin push.1 drop end")
+        .unwrap()
+        .unwrap_program();
+    for (arity, cap) in [(1, 6), (3, 7)] {
+        let mut protocol = default_vm_params();
+        protocol.log_folding_arity = arity;
+        protocol.log_final_degree = cap;
+        let WitnessOutput { claim, witness, .. } = Processor::new(&program)
+            .record_witness()
+            .run_sync(&mut DefaultHost::default())
+            .unwrap();
+        let proof = Prover::new().with_vm_params(protocol).unwrap().prove(witness).unwrap();
+        let verifier = Verifier::new().with_stark_policy(
+            VerifierLimits::Native(NativeLimits::default()),
+            SecurityRequirement::Conjectured(90),
+        );
+        let outcome = verifier.verify(&claim, &proof).unwrap();
+        let verified = outcome.vm_security_parameters();
+        assert_eq!(verified.protocol(), &protocol);
+        assert_eq!(verified.log_capacity(), 16);
+        assert!(verified.proven_security_level() > 0);
+        assert!(
+            RecursiveVerifierInputs::for_request(CURRENT_VM_VERIFIER_ROOT, &proof, &claim).is_err()
+        );
+        let mut changed = proof.vm().clone();
+        let mut bytes = changed.proof.bytes().to_vec();
+        bytes[3] = 2;
+        changed.proof = StarkProof::new(bytes, HashFunction::Eidos);
+        assert!(
+            verifier
+                .verify(&claim, &ExecutionProof::new(changed, PrecompileStatus::Empty))
+                .is_err()
+        );
+    }
 }

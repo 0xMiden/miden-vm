@@ -132,13 +132,7 @@ pub(crate) type TestConfig =
 
 #[cfg(test)]
 pub(crate) fn test_config() -> TestConfig {
-    crate::config::GenericStarkConfig::new(
-        crate::testing::params::TEST_PCS_PARAMS,
-        crate::grinding::GrindingSchedule::NONE,
-        test_lmcs(),
-        Dft::default(),
-        test_challenger(),
-    )
+    crate::config::GenericStarkConfig::new(test_lmcs(), Dft::default(), test_challenger())
 }
 
 /// Generate a power-of-4 chain trace: `[start, start⁴, start¹⁶, start⁶⁴, ...]`
@@ -162,20 +156,24 @@ where
 {
     let config = test_config();
 
-    let (output, statement) = crate::prove(&config, prover_statement, None, test_challenger())
-        .expect("proving should succeed");
+    let (output, statement) =
+        crate::prove(&config, &crate::testing::params::test_params(), prover_statement, None)
+            .expect("proving should succeed");
 
     let verifier_instance =
         crate::VerifierInstance::new(&config, &statement, None).expect("no preprocessed columns");
-    let verifier_digest = verifier_instance
-        .verify(&output.proof, test_challenger())
+    let (verifier_digest, _) = verifier_instance
+        .verify(&output.proof, &crate::testing::params::test_limits())
         .expect("verification should succeed");
     assert_eq!(output.digest, verifier_digest);
 
     // Re-parse transcript from a fresh challenger and verify digest agreement.
-    let (_, reparse_digest) =
-        crate::proof::StarkProof::from_data(&verifier_instance, &output.proof, test_challenger())
-            .expect("transcript re-parse should succeed");
+    let (_, reparse_digest) = crate::proof::StarkProof::from_data(
+        &verifier_instance,
+        &output.proof,
+        &crate::testing::params::test_limits(),
+    )
+    .expect("transcript re-parse should succeed");
     assert_eq!(output.digest, reparse_digest);
 }
 

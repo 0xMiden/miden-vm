@@ -47,7 +47,7 @@ use crate::prover::{
     primitives::byte_pair_lut::{BytePairLutAir, BytePairLutRequires, generate_trace as bpl_trace},
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
     session::ChipletAir,
-    stark_config::{test_challenger, test_config},
+    stark_config::test_config,
     tests::bus_balance::fold_balance,
     uint::{
         UintRequire,
@@ -244,21 +244,33 @@ impl EcStackTraces {
     fn prove_and_verify(&self) {
         let config = test_config();
         let multi_air = EcStackMultiAir::new();
-        let preprocessed = Preprocessed::build(&multi_air, &config)
-            .expect("BytePairLut declares preprocessed columns");
+        let preprocessed = Preprocessed::build(
+            &multi_air,
+            &config,
+            crate::setup::config::test_pcs_params().log_blowup(),
+        )
+        .expect("BytePairLut declares preprocessed columns");
         // The subset's AIRs have no public inputs.
         let statement = Statement::new(multi_air, Vec::new(), Vec::new())
             .expect("subset statement inputs are valid");
         let prover_statement = ProverStatement::new(statement, self.0.to_vec())
             .expect("subset trace shapes are valid");
-        let (output, statement) =
-            miden_stark::prove(&config, prover_statement, Some(&preprocessed), test_challenger())
-                .expect("prove");
+        let (output, statement) = miden_stark::prove(
+            &config,
+            &miden_stark::ProtocolParams::from_pcs(
+                &crate::setup::config::test_pcs_params(),
+                &miden_stark::grinding::GrindingSchedule::NONE,
+            ),
+            prover_statement,
+            Some(&preprocessed),
+        )
+        .expect("prove");
 
-        let digest = VerifierInstance::new(&config, &statement, Some(preprocessed.commitment()))
-            .expect("preprocessed commitment matches the declared columns")
-            .verify(&output.proof, test_challenger())
-            .expect("the arithmetic + EC subset must verify");
+        let (digest, _) =
+            VerifierInstance::new(&config, &statement, Some(preprocessed.commitment()))
+                .expect("preprocessed commitment matches the declared columns")
+                .verify(&output.proof, &miden_stark::VerifierLimits::Native(Default::default()))
+                .expect("the arithmetic + EC subset must verify");
         assert_eq!(digest, output.digest, "prover/verifier digests must agree");
     }
 }

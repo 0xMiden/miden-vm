@@ -34,12 +34,8 @@ pub(crate) const DEFAULT_HASH_FUNCTION: miden_core::proof::HashFunction =
     miden_core::proof::HashFunction::Eidos;
 
 /// Creates the Eidos configuration with the PVM transcript domain.
-pub fn eidos_config(
-    params: PcsParams,
-    grinding: GrindingSchedule,
-    relation_digest: RelationDigest,
-) -> EidosConfig {
-    miden_stark::config::eidos_config(params, grinding, relation_digest, STARK_TRANSCRIPT)
+pub fn eidos_config(relation_digest: RelationDigest) -> EidosConfig {
+    miden_stark::config::eidos_config(relation_digest, STARK_TRANSCRIPT)
 }
 
 // TEST CONFIG
@@ -59,7 +55,7 @@ pub(crate) type TestConfig = EidosConfig;
 ///
 /// The test configuration does not grind.
 #[cfg(all(test, feature = "prover"))]
-fn test_pcs_params() -> PcsParams {
+pub(crate) fn test_pcs_params() -> PcsParams {
     PcsParams::new(
         3, // log_blowup (must be >= log_quotient_degree)
         1, // log_folding_arity
@@ -78,5 +74,5 @@ pub(crate) fn test_challenger() -> MidenEidosChallenger {
 /// Creates an Eidos STARK configuration with reduced PCS parameters.
 #[cfg(all(test, feature = "prover"))]
 pub(crate) fn test_config() -> TestConfig {
-    eidos_config(test_pcs_params(), GrindingSchedule::NONE, PRECOMPILE_RELATION_DIGEST)
+    eidos_config(PRECOMPILE_RELATION_DIGEST)
 }

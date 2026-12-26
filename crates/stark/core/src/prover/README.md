@@ -11,15 +11,20 @@ Protocol-level overview lives in the [crate README](../../README.md).
 | Item | Purpose |
 |------|---------|
 | `prove` | Prove one or more AIR instances |
+| `prove_with_block_hashing` | Hash completed LDE blocks during ordinary proving when the LMCS supports it |
 | `prove_zk` | Blind private columns with fresh caller-supplied randomness |
 | `ProverStatement` | Validated proving input: a `Statement` plus per-AIR main witness traces in instance order |
 | `Statement` | A `MultiAir` plus the per-proof inputs (`air_inputs`, optional `aux_inputs`) |
 | `MultiAir` | Trusted statement definition: AIR instances, cross-AIR assertions, and a Fiat-Shamir `observe` hook |
 
 ```text
-prove(&config, witness, setup, challenger)
-prove_zk(&config, witness, setup, challenger, &mut rng)
+prove(&config, &params, witness, setup)
+prove_zk(&config, &params, witness, setup, &mut rng)
 ```
+
+The prover takes `ProtocolParams` separately from the backend. Build the trusted tables
+with `Preprocessed::build(&multi_air, &config, params.log_blowup)`. The cache keys each
+setup by type and blowup, so both proof modes can reuse it at the same blowup.
 
 A `MultiAir` impl exposes its AIRs via `type Air` + `fn airs() -> &[Self::Air]`
 and optionally overrides `max_aux_inputs()`, `eval_external(...)`, and
@@ -38,16 +43,15 @@ with `traces()` (per-AIR main witness traces in instance order); `ProverStatemen
 validates the trace shape. The same `MultiAir` drives both proving and
 verification — the verifier takes the `Statement`, the prover the `ProverStatement`.
 
-Both entry points consume the witness and return a `StarkOutput` (proof and
-digest) together with the public `Statement`. This crate does not prescribe
-the *initial* challenger state used for Fiat-Shamir.
+All three entry points consume the witness and return a `StarkOutput` (proof and
+digest) together with the public `Statement`. Block hashing only changes the
+ordinary prover's schedule. The verifier uses the same configuration in either case.
 
 ## Fiat-Shamir / transcript binding
 
-The caller must bind the PCS geometry, grinding schedule and AIR configurations into the
-challenger before calling `prove` or `prove_zk`. For Miden configurations, use
-`protocol_challenger(&config)` to bind the geometry and schedule. Both entry points absorb the
-optional trusted setup root first. `Statement::observe` delegates the public inputs to
+Seed the configuration's challenger with the application domain and ordered AIR relation.
+The STARK binds the PCS geometry and complete grinding schedule, then absorbs the optional
+trusted setup root. `Statement::observe` delegates the public inputs to
 `MultiAir::observe` and appends the AIR count and original log heights in instance order.
 
 The verifier derives the private commitment order and maximum encoded height

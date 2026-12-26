@@ -12,7 +12,7 @@
 use miden_core::proof::HashFunction;
 #[cfg(test)]
 use miden_stark::security::COMMITMENT_ALIGNMENT;
-use miden_stark::security::{CHALLENGE_FIELD_BITS, protocol_params};
+use miden_stark::{VerifierParams, security::CHALLENGE_FIELD_BITS};
 pub use miden_stark::{
     grinding::GrindingSchedule,
     pcs::PcsParams,
@@ -55,19 +55,29 @@ pub(crate) const FIXED_BOUNDARY_LOOKUP_TERMS: u32 =
 /// Number of lookup fractions contributed by the fixed boundary messages.
 pub const FIXED_LOOKUP_ERROR_TERMS: u32 = FIXED_BOUNDARY_LOOKUP_TERMS;
 
-/// Builds PVM security parameters from values obtained during proof verification.
-///
-/// Use the verified trace height and the verifier's PCS, grinding, commitment alignment,
-/// and hash settings.
+/// Combines authenticated protocol settings and capacity with trusted relation metadata.
 pub fn proof_security_parameters(
-    pcs_params: &PcsParams,
-    grinding: &GrindingSchedule,
+    verified: &VerifierParams,
+    alignment: usize,
+    hash_fn: HashFunction,
+) -> ProofSecurityParameters {
+    security_parameters(
+        *verified.protocol(),
+        u32::from(verified.log_capacity()),
+        alignment,
+        hash_fn,
+    )
+}
+
+/// Estimates a hypothetical configuration. Use [`proof_security_parameters`] after verification.
+pub fn security_parameters(
+    protocol_params: ProtocolParams,
     log_max_height: u32,
     alignment: usize,
     hash_fn: HashFunction,
 ) -> ProofSecurityParameters {
     ProofSecurityParameters {
-        protocol_params: protocol_params(pcs_params, grinding),
+        protocol_params,
         instance_shape: InstanceShape {
             log_max_height,
             field_bits: CHALLENGE_FIELD_BITS,
@@ -155,10 +165,10 @@ mod tests {
     #[test]
     fn proof_security_parameters_match_pvm_security_report() {
         let pcs_params = precompile_pcs_params();
-        let expected_protocol_params = protocol_params(&pcs_params, &precompile_grinding());
-        let security_parameters = proof_security_parameters(
-            &pcs_params,
-            &precompile_grinding(),
+        let expected_protocol_params =
+            ProtocolParams::from_pcs(&pcs_params, &precompile_grinding());
+        let security_parameters = security_parameters(
+            ProtocolParams::from_pcs(&pcs_params, &precompile_grinding()),
             19,
             COMMITMENT_ALIGNMENT,
             HashFunction::Eidos,
@@ -170,7 +180,7 @@ mod tests {
         );
         assert_eq!(
             security_parameters.protocol_params.log_final_degree,
-            u32::from(pcs_params.log_final_degree())
+            pcs_params.log_final_degree()
         );
         assert_eq!(security_parameters.num_ood_points, NUM_OOD_POINTS);
     }
@@ -180,9 +190,8 @@ mod tests {
     #[test]
     fn proven_security_uses_the_precompile_air_shape() {
         let pcs_params = precompile_pcs_params();
-        let pvm = proof_security_parameters(
-            &pcs_params,
-            &precompile_grinding(),
+        let pvm = security_parameters(
+            ProtocolParams::from_pcs(&pcs_params, &precompile_grinding()),
             19,
             COMMITMENT_ALIGNMENT,
             HashFunction::Eidos,
@@ -213,7 +222,7 @@ mod tests {
     /// VM does, so its lookup round overtakes the query phase at a much shorter trace.
     #[test]
     fn deployed_preset_grades_by_trace_height() {
-        let params = protocol_params(&precompile_pcs_params(), &precompile_grinding());
+        let params = miden_air::precompiles::policy::default_params();
 
         for (log_height, expected_level, expected_binding) in [
             (16, 96, QUERY_LABEL),
@@ -243,7 +252,7 @@ mod tests {
     fn security_report_matches_reference_vectors() {
         // (queries, query PoW, DEEP PoW, folding PoW, log height)
         //   -> [lookup, composition, ood, deep, folding, query, collision], level
-        const VECTORS: &[((u32, u32, u32, u8, u32), [u64; 7], u32)] = &[
+        const VECTORS: &[((u32, u8, u8, u8, u32), [u64; 7], u32)] = &[
             (
                 (27, 17, 12, 4, 6),
                 [7_067_205, 7_617_585, 7_693_931, 7_822_836, 8_257_536, 6_335_399, 8_257_536],
@@ -276,7 +285,7 @@ mod tests {
             ),
         ];
 
-        let base = protocol_params(&precompile_pcs_params(), &precompile_grinding());
+        let base = miden_air::precompiles::policy::default_params();
         for &(
             (num_queries, query_pow_bits, deep_pow_bits, folding_pow_bits, log_height),
             rounds,
@@ -285,9 +294,12 @@ mod tests {
         {
             let params = ProtocolParams {
                 num_queries,
-                query_pow_bits,
-                deep_pow_bits,
-                folding_grinding: FoldingGrinding::uniform(folding_pow_bits),
+                grinding: GrindingSchedule {
+                    query: query_pow_bits,
+                    deep: deep_pow_bits,
+                    folding: FoldingGrinding::uniform(folding_pow_bits),
+                    ..base.grinding
+                },
                 ..base
             };
             let report = security_report(&params, log_height);
@@ -308,7 +320,7 @@ mod tests {
     /// Taller traces can never be more secure under the same parameters.
     #[test]
     fn security_is_monotone_in_trace_height() {
-        let params = protocol_params(&precompile_pcs_params(), &precompile_grinding());
+        let params = miden_air::precompiles::policy::default_params();
         let mut previous = u32::MAX;
         for log_height in 6..=30u32 {
             let level = security_report(&params, log_height).security_level();

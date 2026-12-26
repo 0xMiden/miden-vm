@@ -101,3 +101,16 @@ pub const QC_PCS_PARAMS: PcsParams = PcsParams {
 
 /// Constraint degree used in quotient commit benchmarks (matches KeccakAir).
 pub const QC_CONSTRAINT_DEGREE: usize = 2;
+
+#[cfg(test)]
+pub(crate) fn test_limits() -> crate::VerifierLimits {
+    crate::VerifierLimits::Native(crate::NativeLimits {
+        max_salt_width: u8::MAX,
+        ..Default::default()
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn test_params() -> crate::ProtocolParams {
+    crate::ProtocolParams::from_pcs(&TEST_PCS_PARAMS, &crate::grinding::GrindingSchedule::NONE)
+}

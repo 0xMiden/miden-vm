@@ -70,7 +70,7 @@ pub fn canonical_domain<F: TwoAdicField>(log_trace_height: u8, log_blowup: u8) -
 
 /// Derive the native blinded proof order for recursive verifier fixtures without building a trace.
 pub fn blinded_commitment_order<F, EF, A>(
-    config: &impl crate::StarkConfig<F, EF>,
+    params: &crate::pcs::PcsParams,
     airs: &[A],
     log_heights: Vec<u8>,
 ) -> Result<Vec<u8>, crate::ShapeError>
@@ -80,7 +80,7 @@ where
     A: crate::air::LiftedAir<F, EF>,
 {
     let heights = crate::TraceShape::from_log_heights::<F, EF, A>(airs, log_heights)?;
-    let shape = crate::shape::ProofShape::new(config, airs, heights, true)?;
+    let shape = crate::shape::ProofShape::<F>::new::<EF, _>(params, airs, heights, true)?;
     Ok(shape.commitment_order.instance_indices().to_vec())
 }
 
