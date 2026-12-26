@@ -20,9 +20,8 @@ pub use miden::{
 use miden_crypto::hash::eidos::{
     DIGEST_WIDTH, EidosLmcsCompressor, EidosLmcsHasher, PACKED_LANES, PackedFelt,
 };
-use p3_challenger::CanObserve;
 use p3_dft::TwoAdicSubgroupDft;
-use p3_field::{ExtensionField, Field, TwoAdicField};
+use p3_field::{ExtensionField, TwoAdicField};
 use p3_matrix::{bitrev::BitReversibleMatrix, dense::RowMajorMatrix};
 
 use crate::{
@@ -82,15 +81,7 @@ where
     SC: StarkConfig<F, EF>,
 {
     let mut challenger = config.challenger();
-    // A word occupies one element in Goldilocks. Smaller prime fields need fixed-width
-    // limbs so distinct query counts or masking parameters cannot alias under reduction.
-    let bits = (F::PrimeSubfield::bits() - 1).min(32);
-    let mask = u32::MAX >> (32 - bits);
-    for word in params.transcript_words() {
-        for shift in (0..32).step_by(bits) {
-            challenger.observe(F::from_u32((word >> shift) & mask));
-        }
-    }
+    crate::transcript::observe_words::<F>(&mut challenger, params.transcript_words());
     challenger
 }
 

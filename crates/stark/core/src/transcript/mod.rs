@@ -12,8 +12,25 @@ mod verifier;
 // Public API re-exports.
 pub use channel::{Channel, TranscriptChallenger};
 pub use data::TranscriptData;
+use p3_challenger::CanObserve;
+use p3_field::Field;
 pub use prover::{ProverChannel, ProverTranscript};
 pub use verifier::{TranscriptError, VerifierChannel, VerifierTranscript};
+
+/// A u32 occupies one element in Goldilocks. Smaller prime fields need fixed-width
+/// limbs so distinct counts and masking parameters cannot alias under reduction.
+pub(crate) fn observe_words<F: Field>(
+    challenger: &mut impl CanObserve<F>,
+    words: impl IntoIterator<Item = u32>,
+) {
+    let bits = (F::PrimeSubfield::bits() - 1).min(32);
+    let mask = u32::MAX >> (32 - bits);
+    for word in words {
+        for shift in (0..32).step_by(bits) {
+            challenger.observe(F::from_u32((word >> shift) & mask));
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
