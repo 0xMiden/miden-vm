@@ -17,7 +17,7 @@ extern crate alloc;
 mod encoding;
 use alloc::{vec, vec::Vec};
 
-pub use encoding::{ProofDecodingError, ProofHeader};
+pub use encoding::{ProofDecodingError, ProofHeader, WireCommitment};
 use p3_challenger::{CanFinalizeDigest, CanObserve};
 use p3_field::{ExtensionField, Field, TwoAdicField};
 

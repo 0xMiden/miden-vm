@@ -1,6 +1,5 @@
 use alloc::{vec, vec::Vec};
 
-use ::serde::Serialize;
 use miden_air::vm::{MidenMultiAir, config};
 use miden_air_definitions::vm::VmTrace;
 use miden_core::{
@@ -165,7 +164,7 @@ fn prove_stark<SC>(
 ) -> Result<Vec<u8>, ProvingError>
 where
     SC: StarkConfig<Felt, QuadFelt> + 'static,
-    <SC::Lmcs as Lmcs>::Commitment: Serialize,
+    <SC::Lmcs as Lmcs>::Commitment: miden_stark::proof::WireCommitment,
     Preprocessed<Felt, SC::Lmcs>: Send + Sync + 'static,
 {
     witness.check_lde_domain(protocol.log_blowup).map_err(ProverError::from)?;

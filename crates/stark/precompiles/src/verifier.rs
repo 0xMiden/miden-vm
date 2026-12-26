@@ -14,10 +14,9 @@ use miden_stark::{
     air::Statement,
     config::{blake3_256_config, keccak_config},
     lmcs::Lmcs as LmcsTrait,
-    proof::{ProofDecodingError, ProofHeader},
+    proof::{ProofDecodingError, ProofHeader, WireCommitment},
     security::ProofSecurityParameters,
 };
-use serde::de::DeserializeOwned;
 
 use crate::setup::{
     config::{PRECOMPILE_RELATION_DIGEST, eidos_config},
@@ -117,7 +116,7 @@ fn verify_stark_with_config<SC>(
 ) -> Result<ProofSecurityParameters, VerifyError>
 where
     SC: StarkConfig<Felt, QuadFelt>,
-    <SC::Lmcs as LmcsTrait>::Commitment: DeserializeOwned,
+    <SC::Lmcs as LmcsTrait>::Commitment: WireCommitment,
 {
     let statement = Statement::new(
         ChipletMultiAir::new(),

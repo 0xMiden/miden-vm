@@ -14,11 +14,10 @@ use miden_stark::{
     air::Statement,
     config::{blake3_256_config, keccak_config},
     lmcs::Lmcs,
-    proof::{ProofDecodingError, ProofHeader},
+    proof::{ProofDecodingError, ProofHeader, WireCommitment},
     security::ProofSecurityParameters,
     verifier::VerifierError,
 };
-use serde::de::DeserializeOwned;
 
 use crate::{security, setup::config::eidos_config};
 
@@ -153,7 +152,7 @@ fn verify_stark_proof<SC>(
 ) -> Result<ProofSecurityParameters, VerificationError>
 where
     SC: StarkConfig<Felt, QuadFelt>,
-    PreprocessedCommitment<SC>: DeserializeOwned,
+    PreprocessedCommitment<SC>: WireCommitment,
 {
     let proof = header.decode(limits, statement.airs().len())?;
     let (_, verified) = VerifierInstance::new(config, statement, Some(preprocessed_commitment))?

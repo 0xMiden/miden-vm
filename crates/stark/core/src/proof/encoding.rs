@@ -6,6 +6,7 @@ use core::num::NonZeroU32;
 
 use miden_core::{Felt, proof::MAX_STARK_PROOF_BYTES};
 use miden_serde_utils::deserialize_schema_exact;
+use p3_symmetric::Hash;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_wincode::{SerdeCompat, wincode};
 
@@ -20,6 +21,29 @@ use crate::{
 const VERSION: u8 = 3;
 const HEADER_LEN: usize = 15;
 const EXPLICIT: u8 = 0x80;
+const COMMITMENT_BYTES: usize = 32;
+
+// The in-memory size used to recheck limits must agree with the fixed Miden wire widths.
+const _: () = {
+    assert!(size_of::<Felt>() == 8);
+    assert!(size_of::<Hash<Felt, u8, 32>>() == COMMITMENT_BYTES);
+    assert!(size_of::<Hash<Felt, u64, 4>>() == COMMITMENT_BYTES);
+};
+
+/// Commitments supported by the Miden proof codec. Both digest representations
+/// have a fixed 32-byte encoding with no per-commitment length or padding.
+pub trait WireCommitment: sealed::Sealed + Serialize + DeserializeOwned {}
+
+mod sealed {
+    use super::{Felt, Hash};
+
+    pub trait Sealed {}
+    impl Sealed for Hash<Felt, u8, 32> {}
+    impl Sealed for Hash<Felt, u64, 4> {}
+}
+
+impl WireCommitment for Hash<Felt, u8, 32> {}
+impl WireCommitment for Hash<Felt, u64, 4> {}
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProofDecodingError {
@@ -108,7 +132,7 @@ impl<'a> ProofHeader<'a> {
 
     /// Decode the body only after applying the verifier's limits and trusted AIR count.
     /// All Miden backends encode field elements in 8 bytes and commitments in 32.
-    pub fn decode<C: DeserializeOwned>(
+    pub fn decode<C: WireCommitment>(
         self,
         limits: &VerifierLimits,
         num_traces: usize,
@@ -121,7 +145,7 @@ impl<'a> ProofHeader<'a> {
         }
         let heights = take(&mut input, num_traces)?;
         let transcript_bytes = input;
-        for width in [8, 32] {
+        for width in [size_of::<Felt>(), COMMITMENT_BYTES] {
             let len =
                 count(&mut input)?.checked_mul(width).ok_or(ProofDecodingError::InvalidLength)?;
             take(&mut input, len)?;
@@ -151,7 +175,7 @@ impl ProtocolParams {
     }
 }
 
-impl<C: Serialize> StarkProofData<Felt, C> {
+impl<C: WireCommitment> StarkProofData<Felt, C> {
     /// Serialize a Miden proof using the versioned inner format.
     pub fn to_bytes(&self) -> Result<Vec<u8>, wincode::error::WriteError> {
         let mut bytes = Vec::with_capacity(self.size_in_bytes());
@@ -194,7 +218,7 @@ mod tests {
     use super::*;
     use crate::NativeLimits;
 
-    type Proof = StarkProofData<Felt, [u8; 32]>;
+    type Proof = StarkProofData<Felt, Hash<Felt, u8, 32>>;
 
     fn proof(folding: FoldingGrinding, mode: ProofMode) -> Proof {
         StarkProofData {
@@ -214,7 +238,7 @@ mod tests {
                 },
             },
             log_trace_heights: vec![6, 16],
-            transcript: TranscriptData::new(vec![Felt::new_unchecked(42)], vec![[1; 32]]),
+            transcript: TranscriptData::new(vec![Felt::new_unchecked(42)], vec![[1; 32].into()]),
         }
     }
 

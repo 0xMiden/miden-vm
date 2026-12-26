@@ -28,7 +28,6 @@ miden-air-definitions.workspace = true
 miden-core.workspace = true
 miden-stark.workspace = true
 rand = { workspace = true, optional = true }
-serde.workspace = true
 serde-wincode.workspace = true
 thiserror.workspace = true
 tracing = { workspace = true, optional = true }

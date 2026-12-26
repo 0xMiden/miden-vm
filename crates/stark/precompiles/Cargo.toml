@@ -51,7 +51,6 @@ miden-air.workspace = true
 miden-precompiles = { workspace = true, optional = true }
 miden-utils-sync = { workspace = true, optional = true }
 p3-security = { workspace = true, optional = true }
-serde.workspace = true
 thiserror.workspace = true
 tracing = { workspace = true, optional = true }
 wincode.workspace = true

@@ -18,7 +18,6 @@ use miden_stark::{
     config::{blake3_256_config, keccak_config},
     lmcs::Lmcs as LmcsTrait,
 };
-use serde::Serialize;
 
 use super::SessionTraces;
 #[cfg(test)]
@@ -89,7 +88,7 @@ impl SessionTraces {
     ) -> Result<StarkProof, ProveError>
     where
         SC: StarkConfig<Felt, QuadFelt> + 'static,
-        <SC::Lmcs as LmcsTrait>::Commitment: Serialize,
+        <SC::Lmcs as LmcsTrait>::Commitment: miden_stark::proof::WireCommitment,
         Preprocessed<Felt, SC::Lmcs>: Send + Sync + 'static,
     {
         let prover_statement = ProverStatement::new(self.statement(), self.into_mains())
