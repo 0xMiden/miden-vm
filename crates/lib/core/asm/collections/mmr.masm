@@ -268,73 +268,73 @@ end
 #!
 #! Input: [EL, mmr_ptr, ...]
 #! Output: [...]
-#! Cycles: 146 + 41 * peak_merges
+#! Cycles: VM clock probes measured 154, 202, and 251 with 0, 1, and 3 existing leaves.
 pub proc add(element: word, mmr_ptr: MmrPtr)
-  # get num_leaves (2 cycles)
+  # get num_leaves
   dup.4 mem_load
   # => [num_leaves, EL, mmr_ptr]
 
-  # check both counts before updating the header (6 cycles)
+  # check both counts before updating the header
   dup add.1 u32assert2.err="MMR leaf count overflow" dup.6 mem_store
   # => [num_leaves, EL, mmr_ptr]
 
   dup exec.num_leaves_to_num_peaks
-  # [num_peaks, num_leaves, EL, mmr_ptr] (68 cycles)
+  # [num_peaks, num_leaves, EL, mmr_ptr]
 
-  # compute peaks_end (6 cycles)
+  # compute peaks_end
   mul.4 movup.6 add add.4
   # [mmr_end, num_leaves, EL]
 
-  # find how many MMR peaks will be merged (42 cycles)
+  # find how many MMR peaks will be merged
   swap u32split exec.u64::cto
   # => [num_merges, mmr_end, EL]
 
-  # optimization: negate num_merges to use add.1 instead of sub.1 (1 cycles)
+  # optimization: negate num_merges to use add.1 instead of sub.1
   neg
   # => [-num_merges, mmr_end, EL]
 
-  # move the control data after the working data (2 cycles)
+  # move the control data after the working data
   movdn.5 movdn.5
   # => [EL, -num_merges, mmr_end]
 
-  # add a word of padding to load the peak from memory (4 cycles)
+  # add a word of padding to load the peak from memory
   padw
   # => [PAD, EL, -num_merges, mmr_end]
 
-  # loop while there are merges left to be done (5 cycles)
+  # loop while there are merges left to be done
   dup.8 neq.0
   # LOOP: [b, PAD, EL, -num_merges, mmr_end]
 
-  while.true # (41 cycles)
-    # load peak (4 cycles)
+  while.true
+    # load peak
     dup.9 sub.4 mem_loadw_le
     # => [PEAK, EL, -num_merges, mmr_end]
 
-    # merge the nodes (17 cycles)
+    # merge the nodes
     mtree_merge
     # => [EL', -num_merges, mmr_end]
 
-    # erase the peak we just loaded (8 cycles)
+    # erase the peak we just loaded
     padw dup.9 sub.4 mem_storew_le
     # => [PAD, EL', -num_merges, mmr_end]
 
-    # update control (7 cycles)
+    # update control
     swapw.2 add.1 swap sub.4 swap swapw.2
     # => [PAD, EL', -num_merges+1, mmr_end-4]
 
-    # check loop condition (5 cycles)
+    # check loop condition
     dup.8 neq.0
     # LOOP: [b, PAD, EL', -num_merges+1, mmr_end-4]
   end
 
-  # drop padding (4 cycles)
+  # drop padding
   dropw
   # =>: [EL, -num_merges+1, mmr_end-4]
 
-  # save the new peak (2 cycles)
+  # save the new peak
   movup.5 mem_storew_le
   # =>: [EL, -num_merges+1]
 
-  # clean stack (5 cycles)
+  # clean stack
   dropw drop
 end
