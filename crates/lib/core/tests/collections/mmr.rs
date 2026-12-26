@@ -712,13 +712,21 @@ fn test_mmr_add_rejects_invalid_leaf_count(#[case] count: u64) {
 
     // Without source metadata, retain rejection and the offending value across execution modes.
     let test = build_test!(ADD_TO_MMR_WITH_COUNT, &[count]);
-    expect_exec_error_matches!(
-        test,
-        ProcessorError::Operation(
-            OperationError::NotU32Values { values: invalid_values }
-            | OperationError::U32AssertionFailed { invalid_values, .. }
-        ) if invalid_values.as_slice() == [invalid_count]
-    );
+    match test.execute().expect_err("invalid leaf count must fail").into_kind() {
+        ProcessorError::Operation(OperationError::NotU32Values { values }) => {
+            assert_eq!(values, [invalid_count]);
+        },
+        ProcessorError::Operation(OperationError::U32AssertionFailed {
+            err_code,
+            err_msg,
+            invalid_values,
+        }) => {
+            assert_eq!(err_code, expected_code);
+            assert!(err_msg.is_none());
+            assert_eq!(invalid_values, [invalid_count]);
+        },
+        error => panic!("unexpected invalid-count error: {error:?}"),
+    }
 }
 
 #[test]
