@@ -25,7 +25,7 @@ pub use miden_stark::{
 /// Number of out-of-domain points opened per committed column.
 ///
 /// The chiplet AIRs use `local` and `next` rotations only.
-const NUM_OOD_POINTS: u32 = 2;
+pub(crate) const NUM_OOD_POINTS: u32 = 2;
 
 /// Shape of the chiplet multi-AIR statement used by the security estimator.
 ///

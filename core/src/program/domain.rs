@@ -119,6 +119,13 @@ miden_crypto::eidos_domain_registry! {
                 description: "FIPS 202 deferred hash claims.",
                 schema: "params = [1 (SHAKE256), input bytes, output bytes]; payload = input then output, each independently padded with zeros to at least one 32-byte chunk",
             }
+            pub SECURITY_DESCRIPTOR: SecurityDescriptorDomain {
+                local_id: 0x000e,
+                version: DomainVersion::numbered(3),
+                encoding: FeltSequence,
+                description: "Recursive STARK verifier security parameters.",
+                schema: "params = [40, 0, 0], payload = 24 protocol fields followed by 16 instance, AIR, lookup and reserved fields in recursive memory order",
+            }
         }
     }
 }

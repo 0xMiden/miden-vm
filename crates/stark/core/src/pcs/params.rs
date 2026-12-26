@@ -39,6 +39,14 @@ impl ProofMode {
         matches!(self, Self::Blinded { .. })
     }
 
+    /// Additional coefficients at the full ordinary remainder cap.
+    pub(crate) const fn extra_final_coefficients(self) -> u32 {
+        match self {
+            Self::Clear => 0,
+            Self::Blinded { extra_final_coefficients, .. } => extra_final_coefficients.get(),
+        }
+    }
+
     /// Number of salt elements per private leaf. Public tables are always unsalted.
     pub const fn salt_width(self) -> u8 {
         match self {

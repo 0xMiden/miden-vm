@@ -29,7 +29,7 @@ impl ProtocolParams {
         FriParams::new(self.log_folding_arity, self.log_final_degree, self.mode).ok()
     }
 
-    fn num_rounds(&self, log_height: u32) -> Option<usize> {
+    pub(crate) fn num_rounds(&self, log_height: u32) -> Option<usize> {
         self.fri_params()?.try_num_rounds(log_height.try_into().ok()?).ok()
     }
 
@@ -790,6 +790,62 @@ mod tests {
             [1, 2, 3].map(|arity| folding_base(arity).unwrap()),
             [8_192_000, 8_088_127, 8_008_017]
         );
+    }
+
+    #[test]
+    fn recursive_record_binds_the_declared_schedule_and_raw_shape() {
+        use miden_core::program::domain::SECURITY_DESCRIPTOR;
+        use miden_crypto::hash::eidos::Eidos;
+
+        let mut p = parameters();
+        p.protocol_params.num_queries = 29;
+        p.protocol_params.mode = blinded_mode(16, 4);
+        p.protocol_params.grinding.folding =
+            FoldingGrinding::per_round(&[1, 2, 3, 4, 5, 0]).unwrap();
+        p.instance_shape.log_max_height = 16;
+        p.instance_shape.collision_resistance = COLLISION_RESISTANCE;
+        p.num_lookup_boundary_terms = 3;
+        let expected = [
+            3, 2, 7, 29, 31, 31, 31, 31, 31, 0, 1, 6, 1, 2, 3, 4, 5, 0, 0, 0, 0, 0, 0, 2, 16, 4,
+            16, 6, 8_388_606, 126, 2, 3, 1024, 9, 8, 2, 1024, 6, 128, 0,
+        ]
+        .map(Felt::from_u32);
+        assert_eq!(p.to_recursive_elements().unwrap(), expected);
+        let commitment = Eidos::hash_elements_in_domain(&expected, SECURITY_DESCRIPTOR);
+        assert_eq!(p.recursive_commitment().unwrap(), commitment);
+        let level = p.conjectured_security_level();
+        p.protocol_params.grinding.folding = FoldingGrinding::per_round(&[1, 2, 3, 4, 5]).unwrap();
+        assert_ne!(p.recursive_commitment().unwrap(), commitment);
+        assert_eq!(p.conjectured_security_level(), level);
+    }
+
+    #[test]
+    fn recursive_record_rejects_unsupported_shapes_and_short_schedules() {
+        use crate::recursive::advice::AdviceError;
+        let mut p = parameters();
+        assert_eq!(p.to_recursive_elements(), Err(AdviceError::UnsupportedSecurityShape));
+        p.instance_shape.collision_resistance = COLLISION_RESISTANCE;
+        assert!(p.to_recursive_elements().is_ok());
+        let changes: &[fn(&mut ProofSecurityParameters)] = &[
+            |p| p.instance_shape.field_bits -= 1,
+            |p| p.instance_shape.log_max_height = 30,
+            |p| p.num_ood_points = 1,
+            |p| p.air_shape.num_quotient_chunks = 9,
+            |p| p.air_shape.max_constraint_degree = 1,
+            |p| p.air_shape.max_combo = 1,
+            |p| p.air_shape.num_deep_terms = None,
+            |p| p.air_shape.num_deep_terms = Some(8193),
+            |p| p.air_shape.lookup = None,
+            |p| p.air_shape.lookup.as_mut().unwrap().max_message_width = u32::MAX,
+            |p| p.protocol_params.grinding.folding = FoldingGrinding::per_round(&[1; 10]).unwrap(),
+        ];
+        for change in changes {
+            let mut invalid = p;
+            change(&mut invalid);
+            assert_eq!(invalid.recursive_commitment(), Err(AdviceError::UnsupportedSecurityShape));
+        }
+        p.hash_fn = HashFunction::Keccak;
+        assert_eq!(p.recursive_commitment(), Err(AdviceError::UnsupportedHashFunction));
     }
 
     #[test]

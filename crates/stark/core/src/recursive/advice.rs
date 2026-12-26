@@ -29,6 +29,8 @@ pub enum AdviceError {
         provided: usize,
         max: usize,
     },
+    UnsupportedSecurityShape,
+    UnsupportedHashFunction,
     InvalidOodMatrix,
     MissingOpening,
     MissingMerklePath,
@@ -46,6 +48,10 @@ impl AdviceError {
                 "PCS geometry, proof mode or query count is unsupported by the MASM verifier"
             },
             Self::UnsupportedGrinding { .. } => "FRI grinding schedule exceeds the recursive limit",
+            Self::UnsupportedSecurityShape => {
+                "instance or AIR shape exceeds the MASM estimator envelope"
+            },
+            Self::UnsupportedHashFunction => "recursive verification requires Eidos",
             Self::InvalidOodMatrix => "OOD matrix must hold exactly one or two rows",
             Self::MissingOpening => "missing opening for query index",
             Self::MissingMerklePath => "missing Merkle path for query index",

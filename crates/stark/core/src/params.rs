@@ -47,6 +47,16 @@ impl ProtocolParams {
         Ok(pcs)
     }
 
+    /// The geometry word shared by the transcript and recursive advice.
+    pub(crate) fn geometry_words(&self) -> [u32; 4] {
+        [
+            u32::from(self.log_blowup),
+            u32::from(self.log_folding_arity),
+            u32::from(self.log_final_degree),
+            self.num_queries,
+        ]
+    }
+
     /// Encodes the protocol parameters in Fiat-Shamir order for every challenger.
     ///
     /// The twelve-felt header binds the PCS geometry and grinding settings. An explicit
@@ -150,12 +160,6 @@ impl VerifierLimits {
                 crate::recursive::advice::validate_recursive_geometry(params).is_ok()
             },
             Self::Native(bounds) => {
-                let extra = match params.mode {
-                    ProofMode::Clear => 0,
-                    ProofMode::Blinded { extra_final_coefficients, .. } => {
-                        extra_final_coefficients.get()
-                    },
-                };
                 params.grinding.check_max_bits(bounds.max_grinding_bits.into())?;
                 params.num_queries <= bounds.max_num_queries
                     && params.log_blowup <= bounds.max_log_blowup
@@ -163,7 +167,7 @@ impl VerifierLimits {
                     && params.log_final_degree <= bounds.max_log_final_degree
                     && params.grinding.folding.per_round_bits().unwrap_or_default().len()
                         <= usize::from(bounds.max_grinding_entries)
-                    && extra <= bounds.max_extra_final_coefficients
+                    && params.mode.extra_final_coefficients() <= bounds.max_extra_final_coefficients
                     && params.mode.salt_width() <= bounds.max_salt_width
             },
         };
