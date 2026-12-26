@@ -51,7 +51,7 @@ pub use miden_prover::{
 };
 pub use miden_verifier::{
     NativeLimits, PrecompileVerificationError, ProofSecurityParameters, ProvenSecurityReport,
-    SecurityReport, SecurityRequirement, StarkVerificationError, VerificationError,
+    SecurityReport, SecurityRequirement, StarkPolicy, StarkVerificationError, VerificationError,
     VerificationOutcome, Verifier, VerifierLimits,
 };
 pub use miden_vm_stark::memory as trace_memory;

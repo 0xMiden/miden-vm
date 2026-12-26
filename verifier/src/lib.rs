@@ -23,10 +23,13 @@ use miden_core::{
     deferred::{MAX_PRECOMPILE_ROOTS, PrecompileRegistry, TRUE_DIGEST},
     proof::{CURRENT_PVM_VERIFIER_ROOT, CURRENT_VM_VERIFIER_ROOT, MAX_STARK_PROOF_BYTES},
 };
+pub use miden_precompiles_stark::default_params as default_precompile_params;
 pub use miden_stark::{
-    NativeLimits, ProtocolParams, VerifierLimits,
+    NativeLimits, ProofMode, ProtocolParams, VerifierLimits,
+    grinding::{FoldingGrinding, GrindingSchedule},
     security::{ProofSecurityParameters, ProvenSecurityReport, SecurityReport},
 };
+pub use miden_vm_stark::{default_params as default_vm_params, zk_params as zk_vm_params};
 
 struct VerifierSupport {
     format: u8,
@@ -69,13 +72,60 @@ pub enum SecurityRequirement {
     Proven(u32),
 }
 
+/// Accepted protocols and the minimum security required of each verified STARK.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StarkPolicy {
+    /// Accept only the deployed ordinary or blinded VM preset and the clear precompile preset.
+    /// By default the verifier imposes no additional security requirement.
+    Presets(Option<SecurityRequirement>),
+    /// Select limits independently for the VM and precompile STARKs and require a security floor.
+    Custom {
+        vm: VerifierLimits,
+        precompile: VerifierLimits,
+        requirement: SecurityRequirement,
+    },
+}
+
+impl StarkPolicy {
+    /// Apply the same limits and security requirement to both relations.
+    pub const fn shared(limits: VerifierLimits, requirement: SecurityRequirement) -> Self {
+        Self::Custom {
+            vm: limits,
+            precompile: limits,
+            requirement,
+        }
+    }
+
+    fn check_security_level(
+        &self,
+        parameters: &ProofSecurityParameters,
+    ) -> Result<(), VerificationError> {
+        let requirement = match self {
+            Self::Presets(None) => return Ok(()),
+            Self::Presets(Some(requirement)) | Self::Custom { requirement, .. } => *requirement,
+        };
+        let (actual, required) = match requirement {
+            SecurityRequirement::Conjectured(bits) => {
+                (parameters.conjectured_security_level(), bits)
+            },
+            SecurityRequirement::Proven(bits) => (parameters.proven_security_level(), bits),
+        };
+        if actual == 0 {
+            return Err(VerificationError::UnavailableSecurityLevel);
+        }
+        if actual < required {
+            return Err(VerificationError::InsufficientSecurityLevel { actual, required });
+        }
+        Ok(())
+    }
+}
+
 /// Verifier for deferred and complete Miden execution proofs.
 #[derive(Debug, Clone)]
 pub struct Verifier {
     precompile_registry: Arc<PrecompileRegistry>,
     verification_precompile_limits: PrecompileLimits,
-    stark_limits: Option<VerifierLimits>,
-    security_requirement: Option<SecurityRequirement>,
+    stark_policy: StarkPolicy,
 }
 
 impl Verifier {
@@ -86,8 +136,7 @@ impl Verifier {
             precompile_registry: Arc::new(miden_precompiles::registry()),
             verification_precompile_limits:
                 miden_precompiles::default_verification_precompile_limits(),
-            stark_limits: None,
-            security_requirement: None,
+            stark_policy: StarkPolicy::Presets(None),
         }
     }
 
@@ -98,32 +147,14 @@ impl Verifier {
         self
     }
 
-    /// Accept proof-carried protocols within these bounds, subject to the selected
-    /// security floor. Without this opt-in the verifier only accepts the deployed presets.
-    /// The VM and precompile STARKs must each meet the requirement, including when
-    /// verifying a standalone precompile proof. Estimation failures are rejected.
-    #[must_use]
-    pub fn with_stark_policy(
-        mut self,
-        limits: VerifierLimits,
-        requirement: SecurityRequirement,
-    ) -> Self {
-        self.stark_limits = Some(limits);
-        self.security_requirement = Some(requirement);
-        self
-    }
-
-    /// Requires at least `min_security_level` bits of conjectured security for each verified STARK.
+    /// Replaces the protocol limits and security requirement together.
     ///
-    /// The minimum applies independently to the VM STARK and any supplied precompile STARK,
-    /// including standalone calls to [`Self::verify_precompile`]. It is checked using authenticated
-    /// parameters after each STARK verifies. The VM check precedes deferred witness evaluation.
-    /// Successful results still return the actual authenticated security parameters.
-    pub fn with_min_conjectured_security_level_per_stark(
-        mut self,
-        min_security_level: u32,
-    ) -> Self {
-        self.security_requirement = Some(SecurityRequirement::Conjectured(min_security_level));
+    /// Each verified STARK must independently meet the selected requirement, including
+    /// standalone calls to [`Self::verify_precompile`]. The VM check precedes deferred witness
+    /// evaluation. A zero estimate fails any configured requirement.
+    #[must_use]
+    pub fn with_stark_policy(mut self, policy: StarkPolicy) -> Self {
+        self.stark_policy = policy;
         self
     }
 
@@ -202,7 +233,7 @@ impl Verifier {
         }
 
         let vm_security_parameters = self.verify_vm(claim, vm)?;
-        self.check_security_level(&vm_security_parameters)?;
+        self.stark_policy.check_security_level(&vm_security_parameters)?;
         // Authenticate the VM statement and enforce the configured minimum security before
         // performing potentially expensive witness evaluation.
         if let PrecompileStatus::Deferred(witness) = proof.precompile() {
@@ -250,39 +281,20 @@ impl Verifier {
 
         let aggregate_root =
             proof.aggregate_root().expect("precompile roots were checked to be non-empty");
-        let security_parameters = match &self.stark_limits {
-            Some(limits) => miden_precompiles_stark::verifier::verify_deferred_with_limits(
-                &proof.proof,
-                aggregate_root,
-                limits,
-            ),
-            None => {
+        let security_parameters = match &self.stark_policy {
+            StarkPolicy::Presets(_) => {
                 miden_precompiles_stark::verifier::verify_deferred(&proof.proof, aggregate_root)
             },
+            StarkPolicy::Custom { precompile, .. } => {
+                miden_precompiles_stark::verifier::verify_deferred_with_limits(
+                    &proof.proof,
+                    aggregate_root,
+                    precompile,
+                )
+            },
         }?;
-        self.check_security_level(&security_parameters)?;
+        self.stark_policy.check_security_level(&security_parameters)?;
         Ok(security_parameters)
-    }
-
-    fn check_security_level(
-        &self,
-        parameters: &ProofSecurityParameters,
-    ) -> Result<(), VerificationError> {
-        if let Some(requirement) = self.security_requirement {
-            let (actual, required) = match requirement {
-                SecurityRequirement::Conjectured(bits) => {
-                    (parameters.conjectured_security_level(), bits)
-                },
-                SecurityRequirement::Proven(bits) => (parameters.proven_security_level(), bits),
-            };
-            if actual == 0 {
-                return Err(VerificationError::UnavailableSecurityLevel);
-            }
-            if actual < required {
-                return Err(VerificationError::InsufficientSecurityLevel { actual, required });
-            }
-        }
-        Ok(())
     }
 
     fn validate_precompile(
@@ -347,9 +359,11 @@ impl Verifier {
         claim: &ExecutionClaim,
         proof: &VmProof,
     ) -> Result<ProofSecurityParameters, VerificationError> {
-        match &self.stark_limits {
-            Some(limits) => miden_vm_stark::verifier::verify_with_limits(claim, proof, limits),
-            None => miden_vm_stark::verifier::verify(claim, proof),
+        match &self.stark_policy {
+            StarkPolicy::Presets(_) => miden_vm_stark::verifier::verify(claim, proof),
+            StarkPolicy::Custom { vm, .. } => {
+                miden_vm_stark::verifier::verify_with_limits(claim, proof, vm)
+            },
         }
         .map_err(|error| {
             VerificationError::StarkVerificationError(claim.program_root(), Box::new(error))

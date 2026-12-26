@@ -10,8 +10,9 @@ use miden_core::{
 };
 use miden_processor::{DefaultHost, Processor, TraceGenerationError, WitnessOutput};
 use miden_prover::{AdviceInputs, Prover, ProverError};
-use miden_stark::ProofMode;
-use miden_verifier::{SecurityRequirement, VerificationError, Verifier, VerifierLimits};
+use miden_verifier::{
+    ProofMode, SecurityRequirement, StarkPolicy, VerificationError, Verifier, VerifierLimits,
+};
 use miden_vm_stark::recursive::{RecursiveVerifierInputs, RecursiveVerifierInputsError};
 use rand::{SeedableRng, rngs::StdRng};
 
@@ -50,15 +51,20 @@ fn native_eidos_blinded_execution() {
     assert!(params.conjectured_security_level() >= 96);
     assert_eq!(params.proven_security_level(), 58);
     assert_eq!(params.log_capacity(), 16);
-    let policy = |bits| {
-        Verifier::new()
-            .with_stark_policy(VerifierLimits::Recursive, SecurityRequirement::Proven(bits))
-    };
-    assert!(policy(58).verify(&claim, &proof).unwrap().is_complete());
-    assert!(matches!(
-        policy(59).verify(&claim, &proof),
-        Err(VerificationError::InsufficientSecurityLevel { actual: 58, required: 59 })
-    ));
+    for limits in [None, Some(VerifierLimits::Recursive)] {
+        let policy = |bits| {
+            let requirement = SecurityRequirement::Proven(bits);
+            Verifier::new().with_stark_policy(match limits {
+                None => StarkPolicy::Presets(Some(requirement)),
+                Some(limits) => StarkPolicy::shared(limits, requirement),
+            })
+        };
+        assert!(policy(58).verify(&claim, &proof).unwrap().is_complete());
+        assert!(matches!(
+            policy(59).verify(&claim, &proof),
+            Err(VerificationError::InsufficientSecurityLevel { actual: 58, required: 59 })
+        ));
+    }
 
     let altered = |bytes| {
         ExecutionProof::new(
@@ -164,8 +170,9 @@ fn native_blinding_with_byte_hashes() {
         assert!(params.conjectured_security_level() >= 96);
         assert_eq!(params.proven_security_level(), 58);
         assert_eq!(params.log_capacity(), 16);
-        let recursive = Verifier::new()
-            .with_stark_policy(VerifierLimits::Recursive, SecurityRequirement::Proven(58));
+        let recursive = Verifier::new().with_stark_policy(StarkPolicy::shared(
+            VerifierLimits::Recursive, SecurityRequirement::Proven(58),
+        ));
         assert!(recursive.verify(&claim, &proof).is_err());
     }
 }
@@ -204,10 +211,9 @@ fn blinded_vm_keeps_deferred_precompile_obligations() {
 
 #[test]
 fn independent_protocols_survive_complete_and_standalone_verification() {
-    use miden_prover::{
-        FoldingGrinding, default_precompile_params, default_vm_params, zk_vm_params,
+    use miden_verifier::{
+        FoldingGrinding, NativeLimits, default_precompile_params, default_vm_params, zk_vm_params,
     };
-    use miden_verifier::NativeLimits;
 
     let program = Assembler::default()
         .assemble_program("two_protocols", "begin log_deferred end")
@@ -237,10 +243,10 @@ fn independent_protocols_survive_complete_and_standalone_verification() {
     assert!(Verifier::new().verify_precompile(precompile, root).is_err());
 
     let policy = |bounds, bits| {
-        Verifier::new().with_stark_policy(
+        Verifier::new().with_stark_policy(StarkPolicy::shared(
             VerifierLimits::Native(bounds),
             SecurityRequirement::Conjectured(bits),
-        )
+        ))
     };
     let verifier = policy(NativeLimits::default(), 90);
     let verified = verifier.verify(&claim, &proof).unwrap();
@@ -249,6 +255,31 @@ fn independent_protocols_survive_complete_and_standalone_verification() {
     let params = verifier.verify_precompile(precompile, root).unwrap();
     assert_eq!(verified.precompile_security_parameters(), Some(&params));
     assert_eq!(params.protocol(), &pvm);
+
+    let exact = |vm, precompile| {
+        Verifier::new().with_stark_policy(StarkPolicy::Custom {
+            vm: VerifierLimits::Exact(vm),
+            precompile: VerifierLimits::Exact(precompile),
+            requirement: SecurityRequirement::Conjectured(90),
+        })
+    };
+    assert_eq!(exact(vm, pvm).verify(&claim, &proof).unwrap(), verified);
+    let wrong_vm = exact(default_vm_params(), pvm);
+    assert!(matches!(
+        wrong_vm.verify(&claim, &proof),
+        Err(VerificationError::StarkVerificationError(..))
+    ));
+    assert_eq!(wrong_vm.verify_precompile(precompile, root).unwrap(), params);
+    let wrong_precompile = exact(vm, default_precompile_params());
+    assert!(matches!(
+        wrong_precompile.verify(&claim, &proof),
+        Err(VerificationError::PrecompileStarkVerification(_))
+    ));
+    assert!(matches!(
+        wrong_precompile.verify_precompile(precompile, root),
+        Err(VerificationError::PrecompileStarkVerification(_))
+    ));
+
     let level = params.conjectured_security_level();
     assert!(
         matches!(policy(NativeLimits::default(), level+1).verify_precompile(precompile, root),
@@ -278,7 +309,9 @@ fn independent_protocols_survive_complete_and_standalone_verification() {
     );
     assert!(
         Verifier::new()
-            .with_stark_policy(VerifierLimits::Recursive, SecurityRequirement::Conjectured(90))
+            .with_stark_policy(StarkPolicy::shared(
+                VerifierLimits::Recursive, SecurityRequirement::Conjectured(90),
+            ))
             .verify_precompile(precompile, root)
             .is_err()
     );
@@ -324,10 +357,10 @@ fn native_folding_geometry_is_verified_and_graded_from_the_header() {
             .run_sync(&mut DefaultHost::default())
             .unwrap();
         let proof = Prover::new().with_vm_params(protocol).unwrap().prove(witness).unwrap();
-        let verifier = Verifier::new().with_stark_policy(
+        let verifier = Verifier::new().with_stark_policy(StarkPolicy::shared(
             VerifierLimits::Native(NativeLimits::default()),
             SecurityRequirement::Conjectured(90),
-        );
+        ));
         let outcome = verifier.verify(&claim, &proof).unwrap();
         let verified = outcome.vm_security_parameters();
         assert_eq!(verified.protocol(), &protocol);
