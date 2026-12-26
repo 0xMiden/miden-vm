@@ -41,6 +41,11 @@ pub trait TypeResolver<E> {
     /// recursive group that is still being resolved, in which case the only thing that can be
     /// produced for it is a back-reference. Nothing becomes a [Type] until the whole group is
     /// known; see [`Self::finalize`].
+    ///
+    /// `depth` is the cumulative expression depth at the declaration body. A root starts at zero,
+    /// and a referring [`TypeExpr::Ref`] adds one before calling this method. Preserve this depth
+    /// when rebinding modules or re-expanding aliases. Cached types and recursive back-references
+    /// return without descending into a body. This is separate from the active-declaration limit.
     fn get_type(
         &mut self,
         context: SourceSpan,
@@ -48,6 +53,8 @@ pub trait TypeResolver<E> {
         depth: usize,
     ) -> Result<Option<TypeTemplate>, E>;
     /// Resolve the item in the current module given by `id` to a type template.
+    ///
+    /// `depth` follows the same cumulative expression-depth contract as [`Self::get_type`].
     fn get_local_type(
         &mut self,
         context: SourceSpan,
@@ -337,6 +344,11 @@ impl TypeExpr {
     }
 
     /// Resolve a template while retaining the depth of enclosing declaration expansions.
+    ///
+    /// `depth` starts at zero for a root expression. Descending into an array element, pointer
+    /// pointee, or struct field adds one. A reference adds one before entering its declaration
+    /// body, and the resolver must retain that depth across module changes and alias re-expansion.
+    /// Cached types and recursive back-references do not descend into another expression body.
     pub fn resolve_template_with_depth<E, R>(
         &self,
         resolver: &mut R,
