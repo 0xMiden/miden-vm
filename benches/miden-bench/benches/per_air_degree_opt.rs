@@ -30,7 +30,7 @@ use eidos::{Dft, Felt, QuadFelt, test_challenger, test_lmcs};
 use miden_stark::{
     GenericStarkConfig,
     air::{AirBuilder, BaseAir, ConstraintDegrees, LiftedAir, LiftedAirBuilder, WindowAccess},
-    testing::{MultiAir, PcsParams, ProverStatement, Statement},
+    testing::{MultiAir, ProverStatement, Statement},
 };
 use p3_field::{Algebra, PrimeCharacteristicRing};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
@@ -255,17 +255,6 @@ fn generate_trace(power: u64, height: usize) -> RowMajorMatrix<Felt> {
 // Driver
 // -----------------------------------------------------------------------------
 
-/// Custom PCS params for this bench: `log_blowup = 3` to permit `log_qd = 3`.
-fn bench_pcs_params() -> PcsParams {
-    PcsParams::new(
-        3,  // log_blowup (must be >= max log_qd = 3)
-        2,  // log_folding_arity (arity 4)
-        2,  // log_final_degree
-        30, // num_queries
-    )
-    .expect("valid PCS params")
-}
-
 fn run_prove(
     label: &str,
     core_log_qd: usize,
@@ -273,10 +262,14 @@ fn run_prove(
     core_height: usize,
     chip_height: usize,
 ) {
-    let protocol = miden_stark::ProtocolParams::from_pcs(
-        &bench_pcs_params(),
-        &miden_stark::grinding::GrindingSchedule::NONE,
-    );
+    let protocol = miden_stark::ProtocolParams {
+        log_blowup: 3, // Permit quotient degrees up to 2^3.
+        log_folding_arity: 2,
+        log_final_degree: 2,
+        num_queries: 30,
+        mode: miden_stark::ProofMode::Clear,
+        grinding: miden_stark::grinding::GrindingSchedule::NONE,
+    };
     let config = GenericStarkConfig::new(test_lmcs(), Dft::default(), test_challenger());
 
     let core_air = OverrideConstraintDegree {

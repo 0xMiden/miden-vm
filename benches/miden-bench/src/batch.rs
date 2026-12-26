@@ -143,7 +143,7 @@ macro_rules! batch_config {
             log_blowup: $log_blowup as usize,
             log_final_poly_len: $cli.log_final_degree as usize,
             max_log_arity: $cli.log_folding_arity as usize,
-            num_queries: $cli.num_queries,
+            num_queries: $cli.num_queries as usize,
             batch_proof_of_work_bits: 0,
             commit_proof_of_work_bits: usize::from($cli.folding_pow_bits),
             query_proof_of_work_bits: usize::from($cli.query_pow_bits),

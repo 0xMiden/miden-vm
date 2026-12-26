@@ -39,10 +39,9 @@ use std::{fmt, time::Instant};
 use clap::{CommandFactory, Parser, error::ErrorKind};
 use miden_core::Felt as MidenFelt;
 use miden_stark::{
-    GenericStarkConfig,
+    GenericStarkConfig, ProofMode, ProtocolParams,
     config::eidos_config,
     grinding::{FoldingGrinding, GrindingSchedule},
-    pcs::PcsParams,
     testing::{
         airs::{
             blake3::generate_blake3_trace, keccak::generate_keccak_trace,
@@ -181,18 +180,20 @@ fn main() {
 
     let has_miden = specs.iter().any(|s| s.air_type == AirType::Miden);
     let log_blowup = cli.log_blowup.unwrap_or(if has_miden { 3 } else { 1 });
-    let pcs =
-        PcsParams::new(log_blowup, cli.log_folding_arity, cli.log_final_degree, cli.num_queries)
-            .unwrap_or_else(|err| {
-                Cli::command().error(ErrorKind::ValueValidation, err.to_string()).exit()
-            });
-    let grinding = GrindingSchedule {
-        deep: cli.deep_pow_bits,
-        folding: FoldingGrinding::uniform(cli.folding_pow_bits),
-        query: cli.query_pow_bits,
-        ..GrindingSchedule::NONE
+    let protocol = ProtocolParams {
+        log_blowup,
+        log_folding_arity: cli.log_folding_arity,
+        log_final_degree: cli.log_final_degree,
+        num_queries: cli.num_queries,
+        mode: ProofMode::Clear,
+        grinding: GrindingSchedule {
+            deep: cli.deep_pow_bits,
+            folding: FoldingGrinding::uniform(cli.folding_pow_bits),
+            query: cli.query_pow_bits,
+            ..GrindingSchedule::NONE
+        },
     };
-    grinding.validate_field::<Felt>().unwrap_or_else(|err| {
+    protocol.validate::<Felt>().unwrap_or_else(|err| {
         Cli::command().error(ErrorKind::ValueValidation, err.to_string()).exit()
     });
 
@@ -223,7 +224,6 @@ fn main() {
         (traces, None)
     };
 
-    let protocol = miden_stark::ProtocolParams::from_pcs(&pcs, &grinding);
     // Run prove/verify.
     let start = Instant::now();
     let result = match cli.mode {
