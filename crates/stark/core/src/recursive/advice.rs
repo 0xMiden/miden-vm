@@ -16,11 +16,7 @@ use miden_core::{
 use miden_crypto::field::BasedVectorSpace;
 
 use crate::{
-    ProofMode,
-    config::EidosLmcs,
-    lmcs::proof::BatchProofView,
-    pcs::OpenedValues,
-    proof::StarkProof,
+    ProofMode, config::EidosLmcs, lmcs::proof::BatchProofView, pcs::OpenedValues, proof::StarkProof,
 };
 
 /// A malformed proof component encountered while encoding recursive verifier advice.
@@ -307,53 +303,54 @@ mod tests {
     #[test]
     fn packed_proof_parameters_encode_the_supplied_parameters() {
         use crate::{
+            ProtocolParams,
             grinding::{FoldingGrinding, GrindingSchedule},
-            pcs::PcsParams,
             testing::params::blinded_mode,
         };
 
-        let params = PcsParams::new(3, 2, 7, 150).unwrap();
-        let schedule = |folding| GrindingSchedule {
-            auxiliary: 1,
-            composition: 2,
-            ood: 3,
-            deep: 4,
-            folding,
-            query: 31,
+        let params = ProtocolParams {
+            log_blowup: 3,
+            log_folding_arity: 2,
+            log_final_degree: 7,
+            num_queries: 150,
+            mode: ProofMode::Clear,
+            grinding: GrindingSchedule {
+                auxiliary: 1,
+                composition: 2,
+                ood: 3,
+                deep: 4,
+                folding: FoldingGrinding::uniform(5),
+                query: 31,
+            },
         };
-        let pack = |folding| {
-            packed_proof_parameters(&crate::ProtocolParams::from_pcs(&params, &schedule(folding)))
-                .map(|felts| felts.map(|felt| felt.as_canonical_u64()))
+        let pack = |params: &ProtocolParams| {
+            packed_proof_parameters(params).map(|felts| felts.map(|felt| felt.as_canonical_u64()))
         };
         // Bytes from the lowest: log blowup, the query count, four difficulties, and the tag.
-        assert_eq!(pack(FoldingGrinding::uniform(5)), Ok([0x0004_0302_0100_9603, (31 << 55) | 5]));
-        assert_eq!(pack(FoldingGrinding::uniform(32)), Err(AdviceError::UnsupportedParameters));
+        assert_eq!(pack(&params), Ok([0x0004_0302_0100_9603, (31 << 55) | 5]));
+        let mut altered = params;
+        altered.grinding.folding = FoldingGrinding::uniform(32);
+        assert_eq!(pack(&altered), Err(AdviceError::UnsupportedParameters));
         // The first and last fold slots exercise both ends of an explicit schedule.
         let bits = [17, 0, 0, 0, 0, 0, 0, 0, 0, 0, 29];
-        assert_eq!(
-            pack(FoldingGrinding::per_round(&bits).unwrap()),
-            Ok([0x0c04_0302_0100_9603, (31 << 55) | (29 << 50) | 17])
-        );
-        let error = pack(FoldingGrinding::per_round(&[0; 12]).unwrap()).unwrap_err();
+        altered.grinding.folding = FoldingGrinding::per_round(&bits).unwrap();
+        assert_eq!(pack(&altered), Ok([0x0c04_0302_0100_9603, (31 << 55) | (29 << 50) | 17]));
+        altered.grinding.folding = FoldingGrinding::per_round(&[0; 12]).unwrap();
+        let error = pack(&altered).unwrap_err();
         assert_eq!(error, AdviceError::UnsupportedGrinding { provided: 12, max: 11 });
         assert_eq!(
             error.to_string(),
             "FRI grinding schedule has 12 entries, but the recursive limit is 11"
         );
         for log_blowup in RECURSIVE_LOG_BLOWUPS {
-            let params = PcsParams::new(log_blowup, 2, 7, 150).unwrap();
             assert_eq!(
-                packed_proof_parameters(&crate::ProtocolParams::from_pcs(
-                    &params,
-                    &schedule(FoldingGrinding::uniform(5))
-                ))
-                .map(|felts| felts.map(|felt| felt.as_canonical_u64())),
+                pack(&ProtocolParams { log_blowup, ..params }),
                 Ok([0x0004_0302_0100_9600 | u64::from(log_blowup), (31 << 55) | 5])
             );
         }
         let below = RECURSIVE_LOG_BLOWUPS.start() - 1;
         let above = RECURSIVE_LOG_BLOWUPS.end() + 1;
-        for (log_blowup, log_arity, log_final_degree, queries) in [
+        for (log_blowup, log_folding_arity, log_final_degree, num_queries) in [
             (below, 2, 7, 19),
             (above, 2, 7, 19),
             (3, 3, 7, 19),
@@ -361,31 +358,26 @@ mod tests {
             (3, 2, 7, 6),
             (3, 2, 7, 151),
         ] {
-            let params = PcsParams::new(log_blowup, log_arity, log_final_degree, queries).unwrap();
-            assert_eq!(
-                packed_proof_parameters(&crate::ProtocolParams::from_pcs(
-                    &params,
-                    &schedule(FoldingGrinding::uniform(5))
-                )),
-                Err(AdviceError::UnsupportedParameters)
-            );
+            let unsupported = ProtocolParams {
+                log_blowup,
+                log_folding_arity,
+                log_final_degree,
+                num_queries,
+                ..params
+            };
+            unsupported.validate::<Felt>().unwrap();
+            assert_eq!(pack(&unsupported), Err(AdviceError::UnsupportedParameters));
         }
 
         // The layout tag, rather than either packed felt, selects the blinded parameters.
-        let grinding = schedule(FoldingGrinding::uniform(5));
-        let blinded = params.with_mode(blinded_mode(16, 4)).unwrap();
-        assert_eq!(
-            packed_proof_parameters(&crate::ProtocolParams::from_pcs(&blinded, &grinding)),
-            packed_proof_parameters(&crate::ProtocolParams::from_pcs(&params, &grinding))
-        );
+        let blinded = ProtocolParams { mode: blinded_mode(16, 4), ..params };
+        assert_eq!(pack(&blinded), pack(&params));
         // Matching the remainder length alone does not identify the transcript.
+        let bound = blinded.validate::<Felt>().unwrap().coefficient_bound(16);
         for mode in [blinded_mode(15, 4), blinded_mode(16, 0), blinded_mode(16, 2)] {
-            let unsupported = params.with_mode(mode).unwrap();
-            assert_eq!(unsupported.coefficient_bound(16), blinded.coefficient_bound(16));
-            assert_eq!(
-                packed_proof_parameters(&crate::ProtocolParams::from_pcs(&unsupported, &grinding)),
-                Err(AdviceError::UnsupportedParameters)
-            );
+            let unsupported = ProtocolParams { mode, ..params };
+            assert_eq!(unsupported.validate::<Felt>().unwrap().coefficient_bound(16), bound);
+            assert_eq!(pack(&unsupported), Err(AdviceError::UnsupportedParameters));
         }
     }
 

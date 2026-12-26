@@ -63,19 +63,21 @@ pub(crate) fn blinded_mode(extra: u32, salt_width: u8) -> crate::ProofMode {
     }
 }
 
-/// PCS parameters for unit tests (fast, minimal security).
+/// Protocol for fast unit tests with no grinding.
 ///
 /// `log_blowup = 3` supports AIRs with symbolic degree up to 9
 /// (`log_quotient_degree = 3`).
-pub const TEST_PCS_PARAMS: PcsParams = PcsParams {
-    log_blowup: 3,
-    fri: FriParams {
-        mode: crate::ProofMode::Clear,
-        fold: FRI_FOLD_ARITY_4,
+#[cfg(test)]
+pub(crate) const fn test_params() -> crate::ProtocolParams {
+    crate::ProtocolParams {
+        log_blowup: 3,
+        log_folding_arity: FRI_FOLD_ARITY_4.log_arity(),
         log_final_degree: 2,
-    },
-    num_queries: 2,
-};
+        mode: crate::ProofMode::Clear,
+        num_queries: 2,
+        grinding: crate::grinding::GrindingSchedule::NONE,
+    }
+}
 
 /// PCS parameters for benchmarks (realistic security, zero PoW).
 pub const BENCH_PCS_PARAMS: PcsParams = PcsParams {
@@ -108,9 +110,4 @@ pub(crate) fn test_limits() -> crate::VerifierLimits {
         max_salt_width: u8::MAX,
         ..Default::default()
     })
-}
-
-#[cfg(test)]
-pub(crate) fn test_params() -> crate::ProtocolParams {
-    crate::ProtocolParams::from_pcs(&TEST_PCS_PARAMS, &crate::grinding::GrindingSchedule::NONE)
 }

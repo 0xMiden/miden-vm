@@ -27,18 +27,6 @@ pub struct ProtocolParams {
 }
 
 impl ProtocolParams {
-    /// Collect the protocol choices used by the PCS and STARK.
-    pub fn from_pcs(pcs: &PcsParams, grinding: &GrindingSchedule) -> Self {
-        Self {
-            log_blowup: pcs.log_blowup(),
-            log_folding_arity: pcs.log_folding_arity(),
-            log_final_degree: pcs.log_final_degree(),
-            mode: pcs.mode(),
-            num_queries: pcs.num_queries,
-            grinding: *grinding,
-        }
-    }
-
     /// Check the protocol before computing budgets, selecting setup or deriving challenges.
     /// Domain-dependent requirements (including explicit schedule coverage) are checked
     /// once the encoded heights are known.

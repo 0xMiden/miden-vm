@@ -57,8 +57,8 @@ pub trait StarkConfig<F: TwoAdicField, EF: ExtensionField<F>>: Clone {
 
 /// Starts a transcript with the relation seed, PCS geometry and full grinding schedule.
 ///
-/// Proving, verification and structured parsing call this internally. It is also useful for
-/// comparing the native transcript to a recursive implementation.
+/// This reproduces the prefix that proving, verification and structured parsing bind
+/// internally. Use it to compare native and recursive transcript implementations.
 pub fn protocol_challenger<F, EF, SC>(
     config: &SC,
     params: &crate::ProtocolParams,
@@ -181,7 +181,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        ProtocolParams, grinding::GrindingSchedule, lmcs::LmcsTree, pcs::PcsParams,
+        ProofMode, ProtocolParams, grinding::GrindingSchedule, lmcs::LmcsTree,
         testing::params::blinded_mode,
     };
 
@@ -191,7 +191,7 @@ mod tests {
     fn protocol_challenger_binds_geometry_and_grinding() {
         use crate::grinding::FoldingGrinding;
 
-        let params = PcsParams::new(4, 3, 6, 19).unwrap();
+        let config = blake3_256_config([Felt::ONE; 4]);
         for (folding, uniform_bits, explicit_flag, length_and_entries) in [
             (FoldingGrinding::uniform(5), 5, 0, &[0][..]),
             (FoldingGrinding::per_round(&[]).unwrap(), 0, 1, &[0]),
@@ -200,16 +200,21 @@ mod tests {
             (FoldingGrinding::per_round(&[1, 2, 3]).unwrap(), 0, 1, &[3, 1, 2, 3]),
             (FoldingGrinding::per_round(&[1, 2, 3, 4]).unwrap(), 0, 1, &[4, 1, 2, 3, 4]),
         ] {
-            let grinding = GrindingSchedule {
-                auxiliary: 2,
-                composition: 3,
-                ood: 7,
-                deep: 11,
-                folding,
-                query: 13,
+            let protocol = ProtocolParams {
+                log_blowup: 4,
+                log_folding_arity: 3,
+                log_final_degree: 6,
+                num_queries: 19,
+                mode: ProofMode::Clear,
+                grinding: GrindingSchedule {
+                    auxiliary: 2,
+                    composition: 3,
+                    ood: 7,
+                    deep: 11,
+                    folding,
+                    query: 13,
+                },
             };
-            let config = blake3_256_config([Felt::ONE; 4]);
-            let protocol = ProtocolParams::from_pcs(&params, &grinding);
             let mut expected_challenger = config.challenger();
             let prefix = [19, 13, 11, uniform_bits, 4, 6, 8, explicit_flag, 2, 3, 7];
             for value in prefix.into_iter().chain(length_and_entries.iter().copied()) {
@@ -254,25 +259,28 @@ mod tests {
 
         // This trace needs two folds. The transcript binds even the last entry of a 63-entry
         // schedule.
-        let protocol = |last_fold| {
-            let pcs = PcsParams::new(3, 2, 2, 4).unwrap();
-            let mut entries = [0; 63];
-            *entries.last_mut().unwrap() = last_fold;
-            let folding = FoldingGrinding::per_round(&entries).unwrap();
-            let grinding = GrindingSchedule { folding, ..GrindingSchedule::NONE };
-            ProtocolParams::from_pcs(&pcs, &grinding)
+        let mut entries = [0; 63];
+        entries[62] = 7;
+        let protocol = ProtocolParams {
+            num_queries: 4,
+            grinding: GrindingSchedule {
+                folding: FoldingGrinding::per_round(&entries).unwrap(),
+                ..GrindingSchedule::NONE
+            },
+            ..crate::testing::params::test_params()
         };
         let original = blake3_256_config([Felt::ONE; 4]);
         let airs = TestMultiAir::new(vec![DummyMidenAir::new(9, 1)]);
         let statement = Statement::new(airs, vec![], vec![]).unwrap();
         let trace = RowMajorMatrix::new(vec![Felt::ZERO; 64 * 9], 9);
         let input = ProverStatement::new(statement, vec![trace]).unwrap();
-        let (output, statement) = prove(&original, &protocol(7), input, None).unwrap();
+        let (output, statement) = prove(&original, &protocol, input, None).unwrap();
         let instance = VerifierInstance::new(&original, &statement, None).unwrap();
         let limits = crate::testing::params::test_limits();
         assert_eq!(instance.verify(&output.proof, &limits).unwrap().0, output.digest);
         let mut altered = output.proof;
-        altered.params.grinding = protocol(8).grinding;
+        entries[62] = 8;
+        altered.params.grinding.folding = FoldingGrinding::per_round(&entries).unwrap();
         assert!(instance.verify(&altered, &limits).is_err());
     }
 

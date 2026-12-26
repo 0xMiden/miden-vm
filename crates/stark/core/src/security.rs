@@ -733,16 +733,20 @@ mod tests {
 
     use super::*;
     use crate::{
+        ProofMode,
         grinding::{FoldingGrinding, GrindingSchedule},
-        pcs::PcsParams,
         testing::params::blinded_mode,
     };
 
     fn parameters() -> ProofSecurityParameters {
         ProofSecurityParameters {
-            protocol_params: ProtocolParams::from_pcs(
-                &PcsParams::new(3, 2, 7, 150).unwrap(),
-                &GrindingSchedule {
+            protocol_params: ProtocolParams {
+                log_blowup: 3,
+                log_folding_arity: 2,
+                log_final_degree: 7,
+                num_queries: 150,
+                mode: ProofMode::Clear,
+                grinding: GrindingSchedule {
                     auxiliary: 31,
                     composition: 31,
                     ood: 31,
@@ -750,7 +754,7 @@ mod tests {
                     folding: FoldingGrinding::uniform(20),
                     query: 31,
                 },
-            ),
+            },
             instance_shape: InstanceShape {
                 log_max_height: 29,
                 field_bits: CHALLENGE_FIELD_BITS,
@@ -799,7 +803,11 @@ mod tests {
 
     #[test]
     fn protocol_elements_bind_long_schedules_coefficient_count_and_salt_width() {
-        let pcs = PcsParams::new(3, 2, 7, 29).unwrap();
+        let params = ProtocolParams {
+            num_queries: 29,
+            ..parameters().protocol_params
+        };
+        let pcs = params.validate::<Felt>().unwrap();
         let first = pcs.with_mode(blinded_mode(15, 4)).unwrap();
         let second = pcs.with_mode(blinded_mode(16, 4)).unwrap();
         // At height 2^16 both remainders have 72 coefficients. The transcript still
@@ -818,19 +826,18 @@ mod tests {
             };
             let mut expected = [29, 13, 11, 0, 3, 7, 4, 1, 0, 0, 0, entries.len() as u32].to_vec();
             expected.extend(entries.iter().copied().map(u32::from));
-            let elements = |params: &PcsParams| {
-                ProtocolParams::from_pcs(params, &grinding)
-                    .transcript_words()
-                    .collect::<Vec<_>>()
-            };
-            assert_eq!(elements(&pcs), expected);
+            let protocol = ProtocolParams { grinding, ..params };
+            assert_eq!(protocol.transcript_words().collect::<Vec<_>>(), expected);
 
-            let unsalted = pcs.with_mode(blinded_mode(16, 0)).unwrap();
-            for (params, extra, width) in [(first, 15, 4), (second, 16, 4), (unsalted, 16, 0)] {
+            for (extra, width) in [(15, 4), (16, 4), (16, 0)] {
+                let candidate = ProtocolParams {
+                    mode: blinded_mode(extra, width),
+                    ..protocol
+                };
                 let mut blinded = expected.clone();
-                blinded.extend([extra, width]);
+                blinded.extend([extra, u32::from(width)]);
                 blinded.resize(padded_len, 0);
-                assert_eq!(elements(&params), blinded);
+                assert_eq!(candidate.transcript_words().collect::<Vec<_>>(), blinded);
             }
         }
     }
@@ -847,9 +854,15 @@ mod tests {
     fn folding_degree_bound_matches_the_pcs() {
         use crate::{domain::LiftedDomain, pcs::PcsParamsError};
 
-        let pcs = PcsParams::new(3, 3, 1, 20).unwrap();
         let mut parameters = parameters();
-        parameters.protocol_params = ProtocolParams::from_pcs(&pcs, &GrindingSchedule::NONE);
+        parameters.protocol_params = ProtocolParams {
+            log_folding_arity: 3,
+            log_final_degree: 1,
+            num_queries: 20,
+            grinding: GrindingSchedule::NONE,
+            ..parameters.protocol_params
+        };
+        let pcs = parameters.protocol_params.validate::<Felt>().unwrap();
 
         // At height 256, full folds reduce the coefficient bound to 32 and then 4.
         // Neither fits the two-coefficient cap, and another arity-eight fold exceeds the bound.
@@ -1065,16 +1078,14 @@ mod tests {
     fn composition_grinding_can_change_the_winning_multiplicity() {
         let ldr = |composition: u8| {
             let mut parameters = parameters();
-            parameters.protocol_params = ProtocolParams::from_pcs(
-                &PcsParams::new(3, 2, 7, 60).unwrap(),
-                &GrindingSchedule {
-                    composition,
-                    ood: 31,
-                    deep: 31,
-                    folding: FoldingGrinding::uniform(31),
-                    ..GrindingSchedule::NONE
-                },
-            );
+            parameters.protocol_params.num_queries = 60;
+            parameters.protocol_params.grinding = GrindingSchedule {
+                composition,
+                ood: 31,
+                deep: 31,
+                folding: FoldingGrinding::uniform(31),
+                ..GrindingSchedule::NONE
+            };
             parameters.instance_shape.log_max_height = 20;
             parameters.air_shape.num_composed_constraints = u32::MAX;
             parameters.air_shape.num_deep_terms = None;
