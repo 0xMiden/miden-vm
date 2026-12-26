@@ -43,29 +43,36 @@ pub proc validate(ptr: ptr<types::ProtocolParams>)
     swap
     if.true
         assertz.err="invalid uniform folding difficulty"
-    else
-        drop
-        dup assertz.err="invalid FRI schedule length"
-    end
 
-    # Check every declared entry, including entries for folds that will not be needed.
-    # All remaining cells committed in the security record must be zero.
-    swap add.FOLD_SCHEDULE_OFFSET
-    dup add.FOLD_SLOTS movdn.2
-    # => [cursor, len, end, ...]
-    dup movup.2 add swap
-    # => [cursor, declared_end, end, ...]
-    dup dup.2 neq
-    while.true
-        dup mem_load u32lte.POW_BITS_MAX assert.err="invalid folding difficulty"
-        add.1 dup dup.2 neq
+        # Check every declared entry, including entries for folds that will not be needed.
+        # All remaining cells committed in the security record must be zero.
+        swap add.FOLD_SCHEDULE_OFFSET
+        dup add.FOLD_SLOTS movdn.2
+        # => [cursor, len, end, ...]
+        dup movup.2 add swap
+        # => [cursor, declared_end, end, ...]
+        dup dup.2 neq
+        while.true
+            dup mem_load u32lte.POW_BITS_MAX assert.err="invalid folding difficulty"
+            add.1 dup dup.2 neq
+        end
+        drop
+        # => [declared_end, end, ...]
+        dup dup.2 neq
+        while.true
+            dup mem_load assertz.err="unused FRI fold slots must be zero"
+            add.1 dup dup.2 neq
+        end
+        drop drop
+    else
+        drop assertz.err="invalid FRI schedule length"
+        # Uniform grinding always has eleven zero slots. Avoid a dynamic loop for this
+        # common case, both when loading proofs and when opening security parameters.
+        add.FOLD_SCHEDULE_OFFSET
+        repeat.FOLD_SLOTS
+            dup mem_load assertz.err="unused FRI fold slots must be zero"
+            add.1
+        end
+        drop
     end
-    drop
-    # => [declared_end, end, ...]
-    dup dup.2 neq
-    while.true
-        dup mem_load assertz.err="unused FRI fold slots must be zero"
-        add.1 dup dup.2 neq
-    end
-    drop drop
 end
