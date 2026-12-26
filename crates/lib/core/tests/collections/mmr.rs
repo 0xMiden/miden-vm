@@ -709,18 +709,23 @@ fn test_mmr_add_rejects_invalid_leaf_count(#[case] count: u64) {
 
 #[test]
 fn test_mmr_add_accepts_last_leaf() {
-    let source = "
-        use miden::core::collections::mmr
-        begin
-            mem_store.1000
-            push.8.7.6.5 mem_storew_le.1132 dropw
-            push.1000.4.3.2.1 exec.mmr::add
-        end
-    ";
-    let test = build_test!(source, &[u32::MAX as u64 - 1]);
+    let mut source = String::from("use miden::core::collections::mmr begin mem_store.1000");
     let mut memory = vec![u32::MAX as u64, 0, 0, 0];
-    // The append leaves the 31 existing peaks alone and writes the 32nd at 1128.
-    memory.extend([0; 31 * 4]);
+    for peak in 0..31 {
+        let value = 100 + peak * 4;
+        let address = 1004 + peak * 4;
+        source.push_str(&format!(
+            " push.{}.{}.{}.{} mem_storew_le.{address} dropw",
+            value + 3,
+            value + 2,
+            value + 1,
+            value,
+        ));
+        memory.extend(value..value + 4);
+    }
+    source.push_str(" push.8.7.6.5 mem_storew_le.1132 dropw push.1000.4.3.2.1 exec.mmr::add end");
+    let test = build_test!(&source, &[u32::MAX as u64 - 1]);
+    // Preserve each existing peak, append the 32nd at 1128, and retain the sentinel.
     memory.extend([1, 2, 3, 4, 5, 6, 7, 8]);
     test.expect_stack_and_memory(&[], 1000, &memory);
 }
@@ -963,4 +968,27 @@ fn mmr_commitment_from_elements(num_leaves: u64, padded_peak_elements: &[Felt]) 
     }
 
     cv
+}
+
+#[test]
+fn test_mmr_add_cycle_baselines() {
+    let clock_delta = |count: u64, routine: &str| {
+        let source = format!(
+            "use miden::core::collections::mmr
+             {TRUNCATE_STACK_PROC}
+             proc consume dropw drop end
+             proc empty nop end
+             begin push.{count} mem_store.1000
+                clk mem_store.512 {routine} clk mem_load.512 sub exec.truncate_stack end"
+        );
+        let test = build_test!(&source, &[1, 2, 3, 4, 1000]);
+        test.get_last_stack_state()[0].as_canonical_u64()
+    };
+    // Setup precedes the first clk; stack cleanup follows the second clk.
+    // One nop and five drops independently isolate the same four instrumentation cycles.
+    assert_eq!(clock_delta(0, "exec.empty"), 5);
+    assert_eq!(clock_delta(0, "exec.consume"), 9);
+    for (count, expected) in [(0, 154), (1, 202), (3, 251), (7, 301), (15, 351), (31, 401)] {
+        assert_eq!(clock_delta(count, "exec.mmr::add") - 4, expected, "leaf count {count}");
+    }
 }
