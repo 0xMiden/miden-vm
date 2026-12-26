@@ -260,6 +260,14 @@ impl<'a, 'b: 'a> ast::TypeResolver<LinkerError> for Resolver<'a, 'b> {
             });
         }
 
+        // Bound declaration expansion as well as nesting within a single declaration.
+        if self.cache.evaluating_types.len() >= 128 {
+            return Err(LinkerError::TypeExpansionDepthExceeded {
+                span: context,
+                source_file: self.get_source_file_for(context),
+            });
+        }
+
         // An aggregate declaration becomes a definition of the group under construction, and is
         // referred to by key until the group is built. Anything else is expanded in place, as it
         // always was.
