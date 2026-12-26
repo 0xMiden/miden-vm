@@ -146,7 +146,8 @@ fn custom_vm_protocol_survives_transport_and_recursive_verification() {
     let transported = ExecutionProof::read_from_bytes(&proof.to_bytes()).unwrap();
     assert!(Verifier::new().verify(&claim, &transported).is_err());
     let verifier = Verifier::new().with_stark_policy(StarkPolicy::shared(
-        VerifierLimits::Recursive, SecurityRequirement::Conjectured(96),
+        VerifierLimits::Recursive,
+        SecurityRequirement::Conjectured(96),
     ));
     let outcome = verifier.verify(&claim, &transported).unwrap();
     assert_eq!(outcome.vm_security_parameters().protocol(), &params);
@@ -375,8 +376,8 @@ mod prover_api_lifecycle {
     use miden_vm::{
         DefaultHost, ExecutionClaim, ExecutionOptions, ExecutionProof, ExecutionWitness,
         HashFunction, PrecompileLimits, PrecompileProof, PrecompileStatus, PrecompileWitness,
-        Processor, Program, Prover, ProverError, SecurityRequirement, StackInputs, StackOutputs, StarkPolicy, StarkProof,
-        VerificationError, VerificationOutcome, Verifier, WitnessOutput,
+        Processor, Program, Prover, ProverError, SecurityRequirement, StackInputs, StackOutputs,
+        StarkPolicy, StarkProof, VerificationError, VerificationOutcome, Verifier, WitnessOutput,
     };
 
     use super::minimum_conjectured_security_level;
@@ -641,7 +642,9 @@ mod prover_api_lifecycle {
         let actual = root_one_security_parameters.conjectured_security_level();
         for required in [0, actual - 1, actual, actual + 1] {
             let result = Verifier::new()
-                .with_stark_policy(StarkPolicy::Presets(Some(SecurityRequirement::Conjectured(required))))
+                .with_stark_policy(StarkPolicy::Presets(Some(SecurityRequirement::Conjectured(
+                    required,
+                ))))
                 .verify_precompile(&shared_precompile, one_root);
             if required > actual {
                 assert!(matches!(
@@ -877,7 +880,7 @@ mod execution_witness_serialization {
             prop_assert_eq!(restored.claim(), expected_claim);
             prop_assert_eq!(restored.to_bytes(), witness_bytes);
 
-            let budget = Prover::new().trace_budget();
+            let budget = Prover::new().trace_budget().unwrap();
             let original_trace = witness.into_parts().0.build_trace(&budget)
                 .expect("original witness should build a trace");
             let restored_trace = restored.into_parts().0.build_trace(&budget)

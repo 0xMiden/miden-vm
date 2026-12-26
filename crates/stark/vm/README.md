@@ -24,6 +24,12 @@ let proof = miden_vm_stark::prover::prove(trace, hash_function, hash_lde_blocks)
 Set `hash_lde_blocks` to `true` to hash completed blocks during the final trace LDE when the
 commitment scheme supports it.
 
+For a custom protocol, call `prover::validate_params(&protocol, hash_function)` and use the
+returned PCS settings with `memory::memory_model` to derive the trace budget. Pass the same
+protocol to `prover::prove_with_parameters(trace, hash_function, &protocol, strategy)`.
+Use `ProvingStrategy::Eager` or `ProvingStrategy::HashLdeBlocks` for ordinary proofs and
+`ProvingStrategy::Blinded(&mut rng)` for blinded proofs.
+
 `memory::default_budget()` uses a 64 GiB limit. The supplied value carries a shared
 `miden_stark::memory::ProverMemoryModel` and the caller's byte limit. Processor applies an early
 chiplet cap, a raw fragment-buffer check, and a budget check on the final padded heights.

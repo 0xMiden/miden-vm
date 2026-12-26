@@ -10,8 +10,11 @@ prover implementation dependencies. The default `std` feature exposes
 `recursive::PvmRecursiveVerifierInputs`, which adapts Eidos proofs for the in-VM PVM verifier.
 Neither path symbolically captures AIRs at runtime.
 
-Enable `prover` for `prover::prove_precompiles(Vec<PrecompileWitness>, HashFunction)` and its
-variants that accept explicit work limits and memory budgets. Witnesses are prepared and admitted
+Enable `prover` for `prover::prove_precompiles(Vec<PrecompileWitness>, HashFunction)`.
+To select a protocol, per-witness verification limits and a batch memory budget, use
+`prover::PrecompileProvingOptions`. Call `options.prove_batch(witnesses, hash)` for a
+standalone batch or `options.prove_for_root(witness, expected_root, hash)` to bind a single
+witness to an execution root before creating the session. Witnesses are prepared and admitted
 independently, then combined in a proving session that shares repeated computations.
 Root order and repetitions are preserved, and empty batches or batches above `MAX_PRECOMPILE_ROOTS`
 are rejected. The memory budget bounds conservative reservations for preparation and session

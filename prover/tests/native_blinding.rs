@@ -93,8 +93,21 @@ fn native_eidos_blinded_execution() {
         let (vm, _) = witness(7).witness.into_parts();
         vm.build_trace(&budget)
     };
-    let heights = preflight(prover.trace_budget()).unwrap().trace_len_summary().padded_heights();
+    let ordinary_budget = prover.trace_budget().unwrap();
+    let blinded_budget = prover.zk_trace_budget().unwrap();
+    let trace = preflight(ordinary_budget).unwrap();
+    let heights = trace.trace_len_summary().padded_heights();
     assert_eq!(heights, [64, 64, 64, 65_536]);
+    // A backend caller can supply a completed trace directly, bypassing the facade.
+    assert!(matches!(
+        miden_vm_stark::prover::prove_with_parameters(
+            trace,
+            HashFunction::Eidos,
+            &miden_prover::zk_vm_params(),
+            miden_vm_stark::prover::ProvingStrategy::Eager,
+        ),
+        Err(miden_prover::VmProvingError::ModeMismatch)
+    ));
     // Pin the limits independently of the estimator. The private widths in base elements
     // are [56, 32, 142, 15]. Blinding repeats the traces to [8192, 8192, 512, 65536].
     // Core and Chiplets each need 2 * 1024 scratch rows for a 696-coefficient tail.
@@ -102,14 +115,17 @@ fn native_eidos_blinded_execution() {
     // and one quadratic DEEP mask add 58_720_256 bytes before the 5/4 safety factor.
     let ordinary_peak = 591_148_800;
     let zk_peak = 728_661_760;
-    assert_eq!(prover.trace_budget().prover_peak_bytes(&heights), Some(ordinary_peak));
-    assert_eq!(prover.zk_trace_budget().prover_peak_bytes(&heights), Some(zk_peak));
+    assert_eq!(ordinary_budget.prover_peak_bytes(&heights), Some(ordinary_peak));
+    assert_eq!(blinded_budget.prover_peak_bytes(&heights), Some(zk_peak));
 
     // Both budgets admit the same trace at their respective peaks.
-    let ordinary_prover = prover.clone().with_max_prover_memory_bytes(ordinary_peak);
-    let zk_prover = prover.clone().with_max_prover_memory_bytes(zk_peak);
-    let ordinary = preflight(ordinary_prover.trace_budget()).unwrap();
-    let blinded = preflight(zk_prover.zk_trace_budget()).unwrap();
+    let ordinary_prover = prover
+        .clone()
+        .with_max_prover_memory_bytes(ordinary_peak)
+        .with_hash_lde_blocks(true);
+    let zk_prover = prover.clone().with_max_prover_memory_bytes(zk_peak).with_hash_lde_blocks(true);
+    let ordinary = preflight(ordinary_prover.trace_budget().unwrap()).unwrap();
+    let blinded = preflight(zk_prover.zk_trace_budget().unwrap()).unwrap();
     assert_eq!(heights, blinded.trace_len_summary().padded_heights());
     assert_eq!(ordinary.into_air_matrices(), blinded.into_air_matrices());
     let ordinary_proof = ordinary_prover.prove(witness(7).witness).unwrap();
@@ -122,7 +138,8 @@ fn native_eidos_blinded_execution() {
             limited.zk_trace_budget()
         } else {
             limited.trace_budget()
-        };
+        }
+        .unwrap();
         let result = if blinded {
             limited.prove_zk(witness(7).witness, &mut rng)
         } else {
@@ -171,7 +188,8 @@ fn native_blinding_with_byte_hashes() {
         assert_eq!(params.proven_security_level(), 58);
         assert_eq!(params.log_capacity(), 16);
         let recursive = Verifier::new().with_stark_policy(StarkPolicy::shared(
-            VerifierLimits::Recursive, SecurityRequirement::Proven(58),
+            VerifierLimits::Recursive,
+            SecurityRequirement::Proven(58),
         ));
         assert!(recursive.verify(&claim, &proof).is_err());
     }
@@ -310,7 +328,8 @@ fn independent_protocols_survive_complete_and_standalone_verification() {
     assert!(
         Verifier::new()
             .with_stark_policy(StarkPolicy::shared(
-                VerifierLimits::Recursive, SecurityRequirement::Conjectured(90),
+                VerifierLimits::Recursive,
+                SecurityRequirement::Conjectured(90),
             ))
             .verify_precompile(precompile, root)
             .is_err()
@@ -325,7 +344,15 @@ fn independent_protocols_survive_complete_and_standalone_verification() {
 
     let wrong_mode = Prover::new().with_vm_params(zk_vm_params()).unwrap();
     assert!(matches!(
+        wrong_mode.trace_budget(),
+        Err(ProverError::VmProofGeneration(miden_prover::VmProvingError::ModeMismatch))
+    ));
+    assert!(matches!(
         wrong_mode.prove(record().witness),
+        Err(ProverError::VmProofGeneration(miden_prover::VmProvingError::ModeMismatch))
+    ));
+    assert!(matches!(
+        prover.zk_trace_budget(),
         Err(ProverError::VmProofGeneration(miden_prover::VmProvingError::ModeMismatch))
     ));
     assert!(matches!(
@@ -333,6 +360,10 @@ fn independent_protocols_survive_complete_and_standalone_verification() {
         Err(ProverError::VmProofGeneration(miden_prover::VmProvingError::ModeMismatch))
     ));
     let unsupported = prover.with_hash_fn(HashFunction::Keccak);
+    assert!(matches!(
+        unsupported.trace_budget(),
+        Err(ProverError::VmProofGeneration(miden_prover::VmProvingError::UnsupportedSetup))
+    ));
     assert!(matches!(
         unsupported.prove(record().witness),
         Err(ProverError::VmProofGeneration(miden_prover::VmProvingError::UnsupportedSetup))

@@ -37,6 +37,32 @@ pub enum ProvingError {
     MemoryEstimateOverflow,
 }
 
+/// How to commit the VM traces. Scheduling remains local to the prover.
+pub enum ProvingStrategy<'a> {
+    /// Commit ordinary traces after the LDE completes.
+    Eager,
+    /// Hash completed blocks during the final ordinary LDE when supported by the backend.
+    HashLdeBlocks,
+    /// Blind the traces with fresh private randomness for masks and leaf salts.
+    Blinded(&'a mut dyn CryptoRng),
+}
+
+impl ProvingStrategy<'_> {
+    /// Select the commitment schedule for an ordinary proof.
+    pub const fn ordinary(hash_lde_blocks: bool) -> Self {
+        if hash_lde_blocks {
+            Self::HashLdeBlocks
+        } else {
+            Self::Eager
+        }
+    }
+
+    /// Whether this strategy requires a blinded protocol and trace budget.
+    pub const fn is_blinded(&self) -> bool {
+        matches!(self, Self::Blinded(_))
+    }
+}
+
 /// Proves a completed VM trace with the selected commitment hash and the deployed PCS parameters
 /// and grinding schedule.
 ///
@@ -47,7 +73,12 @@ pub fn prove(
     hash_fn: HashFunction,
     hash_lde_blocks: bool,
 ) -> Result<VmProof, ProvingError> {
-    prove_with_parameters(trace, hash_fn, hash_lde_blocks, &config::default_params(), None)
+    prove_with_parameters(
+        trace,
+        hash_fn,
+        &config::default_params(),
+        ProvingStrategy::ordinary(hash_lde_blocks),
+    )
 }
 
 /// Proves a completed VM trace using fresh private randomness for masks and leaf salts.
@@ -65,7 +96,7 @@ pub fn prove_zk(
     hash_fn: HashFunction,
     rng: &mut dyn CryptoRng,
 ) -> Result<VmProof, ProvingError> {
-    prove_with_parameters(trace, hash_fn, false, &config::zk_params(), Some(rng))
+    prove_with_parameters(trace, hash_fn, &config::zk_params(), ProvingStrategy::Blinded(rng))
 }
 
 /// Check protocol geometry and the availability of trusted setup before building traces.
@@ -83,17 +114,16 @@ pub fn validate_params(
 }
 
 /// Prove a completed trace with explicit protocol choices. The caller admits the trace
-/// against its memory budget. Supply fresh private randomness exactly for blinded mode.
+/// against its memory budget. The selected strategy must agree with the protocol mode.
 #[instrument(target = "miden::vm::prove", level = "trace", skip_all)]
 pub fn prove_with_parameters(
     trace: VmTrace,
     hash_fn: HashFunction,
-    hash_lde_blocks: bool,
     protocol: &ProtocolParams,
-    rng: Option<&mut dyn CryptoRng>,
+    strategy: ProvingStrategy<'_>,
 ) -> Result<VmProof, ProvingError> {
     let params = validate_params(protocol, hash_fn)?;
-    if protocol.mode.is_blinded() != rng.is_some() {
+    if protocol.mode.is_blinded() != strategy.is_blinded() {
         return Err(ProvingError::ModeMismatch);
     }
     let trace_len_summary = trace.trace_len_summary();
@@ -128,15 +158,15 @@ pub fn prove_with_parameters(
     let proof_bytes = match hash_fn {
         HashFunction::Blake3_256 => {
             let config = blake3_256_config(config::RELATION_DIGEST);
-            prove_stark(&config, protocol, witness, hash_lde_blocks, rng)
+            prove_stark(&config, protocol, witness, strategy)
         },
         HashFunction::Keccak => {
             let config = keccak_config(config::RELATION_DIGEST);
-            prove_stark(&config, protocol, witness, hash_lde_blocks, rng)
+            prove_stark(&config, protocol, witness, strategy)
         },
         HashFunction::Eidos => {
             let config = eidos_config(config::RELATION_DIGEST);
-            prove_stark(&config, protocol, witness, hash_lde_blocks, rng)
+            prove_stark(&config, protocol, witness, strategy)
         },
     }?;
 
@@ -159,8 +189,7 @@ fn prove_stark<SC>(
     config: &SC,
     protocol: &ProtocolParams,
     witness: ProverStatement<Felt, QuadFelt, MidenMultiAir>,
-    hash_lde_blocks: bool,
-    rng: Option<&mut dyn CryptoRng>,
+    strategy: ProvingStrategy<'_>,
 ) -> Result<Vec<u8>, ProvingError>
 where
     SC: StarkConfig<Felt, QuadFelt> + 'static,
@@ -172,12 +201,14 @@ where
         preprocessed::setup(config, protocol.log_blowup).map_err(ProverError::from)?;
     let setup = Some(&*preprocessed);
 
-    let (output, _) = match rng {
-        Some(rng) => miden_stark::prove_zk(config, protocol, witness, setup, rng),
-        None if hash_lde_blocks => {
+    let (output, _) = match strategy {
+        ProvingStrategy::Eager => miden_stark::prove(config, protocol, witness, setup),
+        ProvingStrategy::HashLdeBlocks => {
             miden_stark::prover::prove_with_block_hashing(config, protocol, witness, setup)
         },
-        None => miden_stark::prove(config, protocol, witness, setup),
+        ProvingStrategy::Blinded(rng) => {
+            miden_stark::prove_zk(config, protocol, witness, setup, rng)
+        },
     }?;
     let bytes = output.proof.to_bytes()?;
     Ok(bytes)
@@ -200,14 +231,7 @@ mod tests {
         let bound = Felt::TWO_ADICITY.min((usize::BITS - 1) as usize);
         let log_core_height = LOG_AND8_LOOKUP_TRACE_HEIGHT + 1;
         let log_blowup = bound as u8 + 1 - LOG_AND8_LOOKUP_TRACE_HEIGHT;
-        let preset = config::pcs_params();
-        let params = PcsParams::new(
-            log_blowup,
-            preset.log_folding_arity(),
-            preset.log_final_degree(),
-            preset.num_queries(),
-        )
-        .expect("valid PCS parameters");
+        let params = ProtocolParams { log_blowup, ..config::default_params() };
         let config = eidos_config(config::RELATION_DIGEST);
         let zeros = |air: usize, height: usize| {
             let width = BaseAir::<Felt>::width(&AIRS[air]);
@@ -230,14 +254,8 @@ mod tests {
             ],
         )
         .unwrap();
-        let error = prove_stark(
-            &config,
-            &ProtocolParams::from_pcs(&params, &config::grinding()),
-            witness,
-            false,
-            None,
-        )
-        .expect_err("the LDE of the core trace exceeds the field's two-adicity");
+        let error = prove_stark(&config, &params, witness, ProvingStrategy::Eager)
+            .expect_err("the LDE of the core trace exceeds the field's two-adicity");
 
         let expected = DomainError::LdeOrderTooLarge { log_lde_order: bound + 2, bound };
         assert!(matches!(error, ProvingError::Prover(ProverError::Domain(err)) if err == expected));
