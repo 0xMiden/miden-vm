@@ -37,6 +37,7 @@
 - Fixed RocksDB subtree writes to remove the cached root hash when a top-level subtree loses its root node ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
 - [BREAKING] Added `LargeSmtError::InconsistentStorage`. `LargeSmt::new` rejects nonzero counts in storage with no leaves. `load` and `load_with_root` check the stored counts against leaf presence and capacity, and require top-level subtree roots when leaves are present ([#4287](https://github.com/0xMiden/miden-vm/pull/4287)).
 - Fixed `MemoryStorage` and `RocksDbStorage` to reject keys and leaves written at the wrong index and report misplaced leaves on reads ([#4294](https://github.com/0xMiden/miden-vm/pull/4294)).
+- Fixed `Package::to_toml()` in `miden-project` to preserve linkage overrides and workspace-relative dependency paths when reloading a member manifest.
 
 ## v1.0.0-rc.2 (2026-12-04)
 

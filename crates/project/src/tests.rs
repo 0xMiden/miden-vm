@@ -9,7 +9,8 @@ use miden_assembly_syntax::{
 use tempfile::TempDir;
 
 use crate::{
-    DependencyVersionScheme, Linkage, Project, TargetType, Uri, Workspace, ast::ProjectFile,
+    DependencyVersionScheme, Linkage, Package, Project, TargetType, Uri, Workspace,
+    ast::{ProjectFile, WorkspaceFile},
 };
 
 struct TestContext {
@@ -134,6 +135,24 @@ fn can_load_protocol_example_project() -> Result<(), Report> {
     assert_matches!(userspace_project.dependencies()[1].scheme(), DependencyVersionScheme::Workspace { member, .. } if member.path() == "utils");
     assert_eq!(userspace_project.dependencies()[1].linkage(), Linkage::Dynamic);
 
+    Ok(())
+}
+
+#[test]
+fn to_toml_preserves_workspace_linkage_override() -> Result<(), Report> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/protocol");
+    let manager = DefaultSourceManager::default();
+    let workspace = WorkspaceFile::parse(
+        manager.load_file(&root.join("miden-project.toml")).map_err(Report::msg)?,
+    )?;
+    let member = manager
+        .load_file(&root.join("userspace/miden-project.toml"))
+        .map_err(Report::msg)?;
+    let package = Package::load_from_workspace(member, &workspace)?;
+    let source = manager.load_anonymous(SourceLanguage::Other("toml"), package.to_toml()?);
+    let reloaded = Package::load_from_workspace(source, &workspace)?;
+
+    assert_eq!(reloaded.dependencies(), package.dependencies());
     Ok(())
 }
 

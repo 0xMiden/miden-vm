@@ -388,7 +388,9 @@ impl Package {
     ///
     /// The output of this function is not guaranteed to be identical to the way the original
     /// manifest (if one exists) was written, i.e. it may emit keys that are optional or that
-    /// contain default or inherited values.
+    /// contain default or inherited values. For [DependencyVersionScheme::Workspace] and
+    /// [DependencyVersionScheme::WorkspacePath], it emits `workspace = true` and the effective
+    /// linkage explicitly.
     pub fn to_toml(&self) -> Result<String, Report> {
         let manifest_ast = ast::ProjectFile {
             source_file: None,
@@ -417,26 +419,18 @@ impl Package {
                             Some(Span::unknown(dep.linkage()))
                         };
                         let spec = match dep.scheme() {
-                            DependencyVersionScheme::Workspace { .. } => ast::DependencySpec {
-                                name: name.clone(),
-                                version_or_digest: None,
-                                workspace: true,
-                                path: None,
-                                git: None,
-                                branch: None,
-                                rev: None,
-                                linkage,
-                            },
-                            DependencyVersionScheme::WorkspacePath { path, version } => {
+                            DependencyVersionScheme::Workspace { .. }
+                            | DependencyVersionScheme::WorkspacePath { .. } => {
                                 ast::DependencySpec {
                                     name: name.clone(),
-                                    version_or_digest: version.clone(),
-                                    workspace: false,
-                                    path: Some(path.clone()),
+                                    version_or_digest: None,
+                                    workspace: true,
+                                    path: None,
                                     git: None,
                                     branch: None,
                                     rev: None,
-                                    linkage,
+                                    // Dynamic can override static linkage in the workspace.
+                                    linkage: Some(Span::unknown(dep.linkage())),
                                 }
                             },
                             DependencyVersionScheme::Registry(req) => ast::DependencySpec {

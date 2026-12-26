@@ -2081,6 +2081,14 @@ mod tests {
                 ..
             })
         );
+
+        // Saving the member manifest must keep vendor/dep relative to the workspace root.
+        let app = crate::Project::load(&app_manifest, &DefaultSourceManager::default()).unwrap();
+        write_file(&app_manifest, &app.package().to_toml().unwrap());
+        let reloaded = builder(&registry, &tempdir.path().join("git-cache"))
+            .build_from_path(&app_manifest)
+            .unwrap();
+        assert_eq!(reloaded, graph);
     }
 
     #[test]
