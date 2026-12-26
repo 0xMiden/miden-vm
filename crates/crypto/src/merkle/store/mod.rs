@@ -250,7 +250,7 @@ impl MerkleStore {
         index: u64,
     ) -> Result<u8, MerkleError> {
         // validate depth and index
-        if tree_depth > 64 {
+        if tree_depth > NodeIndex::MAX_DEPTH {
             return Err(MerkleError::DepthTooBig(tree_depth as u64));
         }
         NodeIndex::new(tree_depth, index)?;
@@ -313,9 +313,7 @@ impl MerkleStore {
         root_index: NodeIndex,
         tree_depth: u8,
     ) -> Result<Option<(NodeIndex, Word)>, MerkleError> {
-        // we set max depth at u64::BITS as this is the largest meaningful value for a 64-bit index
-        const MAX_DEPTH: u8 = u64::BITS as u8;
-        if tree_depth > MAX_DEPTH {
+        if tree_depth > NodeIndex::MAX_DEPTH {
             return Err(MerkleError::DepthTooBig(tree_depth as u64));
         }
         let empty = EmptySubtreeRoots::empty_hashes(tree_depth);
@@ -391,14 +389,15 @@ impl MerkleStore {
     /// Iterates over the non-empty leaves of the Merkle tree at `root`.
     ///
     /// Nodes at `max_depth` or depth 64, the deepest level a [NodeIndex] can address, are
-    /// treated as leaves even if the store contains their children.
+    /// treated as leaves even if the store contains their children. When `max_depth` is zero,
+    /// the iterator returns `root` unchanged, even when it is empty.
     pub fn non_empty_leaves(
         &self,
         root: Word,
         max_depth: u8,
     ) -> impl Iterator<Item = (NodeIndex, Word)> + '_ {
         let empty_roots = EmptySubtreeRoots::empty_hashes(max_depth);
-        let terminal_depth = max_depth.min(u64::BITS as u8);
+        let terminal_depth = max_depth.min(NodeIndex::MAX_DEPTH);
         let mut stack = Vec::new();
         stack.push((NodeIndex::new_unchecked(0, 0), root));
 

@@ -750,6 +750,17 @@ fn node_path_should_be_truncated_by_midtier_insert() {
 // ================================================================================================
 
 #[test]
+fn non_empty_leaves_at_depth_zero_returns_the_root_unchanged() {
+    let store = MerkleStore::new();
+    let empty_root = EmptySubtreeRoots::empty_hashes(0)[0];
+    let internal_root = EmptySubtreeRoots::empty_hashes(1)[0];
+    assert_ne!(empty_root, VALUES4[0]);
+    for root in [empty_root, VALUES4[0], internal_root] {
+        assert!(store.non_empty_leaves(root, 0).eq([(NodeIndex::root(), root)]));
+    }
+}
+
+#[test]
 fn non_empty_leaves_stops_at_maximum_index_depth() -> Result<(), MerkleError> {
     let mut store = MerkleStore::new();
     // The last addressable leaf is itself the root of another tree in the store.

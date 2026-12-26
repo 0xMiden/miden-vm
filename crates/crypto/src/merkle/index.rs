@@ -35,6 +35,9 @@ pub struct NodeIndex {
 }
 
 impl NodeIndex {
+    /// Maximum depth supported by the 64-bit node position.
+    pub(super) const MAX_DEPTH: u8 = u64::BITS as u8;
+
     // CONSTRUCTORS
     // --------------------------------------------------------------------------------------------
 
@@ -45,9 +48,9 @@ impl NodeIndex {
     /// - `depth` is greater than 64.
     /// - `position` is greater than or equal to 2^{depth}.
     pub const fn new(depth: u8, position: u64) -> Result<Self, MerkleError> {
-        if depth > 64 {
+        if depth > Self::MAX_DEPTH {
             Err(MerkleError::DepthTooBig(depth as u64))
-        } else if (64 - position.leading_zeros()) > depth as u32 {
+        } else if (u64::BITS - position.leading_zeros()) > depth as u32 {
             Err(MerkleError::InvalidNodeIndex { depth, position })
         } else {
             Ok(Self { depth, position })
@@ -56,8 +59,8 @@ impl NodeIndex {
 
     /// Creates a new node index without checking its validity.
     pub const fn new_unchecked(depth: u8, position: u64) -> Self {
-        debug_assert!(depth <= 64);
-        debug_assert!((64 - position.leading_zeros()) <= depth as u32);
+        debug_assert!(depth <= Self::MAX_DEPTH);
+        debug_assert!((u64::BITS - position.leading_zeros()) <= depth as u32);
         Self { depth, position }
     }
 
