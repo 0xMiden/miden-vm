@@ -250,7 +250,7 @@ fn sanity_check_ace_inputs(read: &impl Fn(u32) -> Felt, inputs: &[QuadFelt], lay
     assert_eq!(get(InputKey::Weight0), QuadFelt::from(quotient.first_weight));
     assert_eq!(get(InputKey::F), QuadFelt::from(quotient.shift_ratio));
     assert_eq!(get(InputKey::S0), QuadFelt::from(quotient.first_shift));
-    if log_blowup == config::pcs_params().log_blowup() {
+    if log_blowup == config::LOG_BLOWUP {
         // The preset's values, so that a change to the native derivation is visible here.
         assert_eq!(
             [quotient.first_weight, quotient.shift_ratio, quotient.first_shift],
@@ -504,7 +504,7 @@ fn lifted_selectors_match_native_domains_at_every_supported_height(#[case] full_
     const FIRST_SELECTOR_OFFSET: u32 = 20;
     const SELECTOR_STRIDE: u32 = 6;
 
-    let log_blowup = config::pcs_params().log_blowup();
+    let log_blowup = config::LOG_BLOWUP;
     let max_log_height = Felt::TWO_ADICITY as u8 - log_blowup;
     let z = QuadFelt::new([Felt::from_u32(7), Felt::from_u32(11)]);
     let quotient = quotient_recomposition_inputs::<Felt>(log_blowup, log_blowup).unwrap();

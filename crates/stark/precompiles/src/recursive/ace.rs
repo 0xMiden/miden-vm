@@ -81,7 +81,7 @@ mod tests {
     use alloc::{format, string::String, vec::Vec};
 
     use miden_ace::InputKey;
-    use miden_air::precompiles::policy::precompile_pcs_params;
+    use miden_air::precompiles::policy;
     use miden_air_definitions::precompiles::ace::LMCS_ALIGNMENT;
     use miden_core::{
         Felt, Word,
@@ -668,7 +668,7 @@ mod tests {
         assert!(num_chunks.is_power_of_two());
         let expected = miden_stark::quotient_recomposition_inputs::<Felt>(
             num_chunks.ilog2() as u8,
-            precompile_pcs_params().log_blowup(),
+            policy::LOG_BLOWUP,
         )
         .expect("PVM quotient degree fits the PCS blowup");
 

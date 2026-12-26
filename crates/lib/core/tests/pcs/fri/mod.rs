@@ -276,8 +276,8 @@ fn fri_verifier_matches_rust(#[case] height_offset: i8, #[values(3, 4, 5, 6)] lo
     use miden_core::events::EventName;
     use miden_processor::ProcessorState;
 
-    let log_poly_degree = miden_air::vm::config::pcs_params()
-        .log_final_degree()
+    let log_poly_degree = miden_air::vm::config::default_params()
+        .log_final_degree
         .checked_add_signed(height_offset)
         .unwrap();
     let mut t = build_fri_test(log_poly_degree, log_blowup);
@@ -358,7 +358,7 @@ fn fri_query_evaluates_remainder_without_query_layers(
     use crate::helpers::{read_memory_felt, stark_constant};
 
     const REMAINDER_PTR: u32 = 100_000;
-    let max = 1u32 << miden_air::vm::config::pcs_params().log_final_degree();
+    let max = 1u32 << miden_air::vm::config::default_params().log_final_degree;
     let remainder_size = if half { max / 2 } else { max };
     // Coefficients are in descending degree order. The last two are (3, 5) and (11, 13),
     // so evaluation at a base-field point x gives (3x + 11, 5x + 13).
@@ -446,7 +446,7 @@ fn fri_fold4_ext2_rejects_tampered_remainder(
     #[case] height_offset: u8,
     #[values(3, 4, 5, 6)] log_blowup: u8,
 ) {
-    let log_poly_degree = miden_air::vm::config::pcs_params().log_final_degree() + height_offset;
+    let log_poly_degree = miden_air::vm::config::default_params().log_final_degree + height_offset;
     let t = build_fri_test(log_poly_degree, log_blowup);
     // Changing the constant coefficient isolates each final equality check.
     for lane in 0..EXTENSION_DEGREE {
@@ -468,7 +468,7 @@ fn fri_fold4_ext2_rejects_tampered_remainder(
 /// authenticated Merkle leaf.
 #[rstest::rstest]
 fn fri_fold4_ext2_rejects_tampered_leaf(#[values(3, 4, 5, 6)] log_blowup: u8) {
-    let log_poly_degree = miden_air::vm::config::pcs_params().log_final_degree() + 7;
+    let log_poly_degree = miden_air::vm::config::default_params().log_final_degree + 7;
     let t = build_fri_test(log_poly_degree, log_blowup);
     for lane in 0..FOLD_ARITY * EXTENSION_DEGREE {
         let mut advice_map = t.advice_map.clone();

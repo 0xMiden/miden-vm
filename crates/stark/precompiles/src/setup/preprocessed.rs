@@ -28,7 +28,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use miden_air::precompiles::{policy::precompile_pcs_params, protocol};
+    use miden_air::precompiles::{policy, protocol};
     use miden_stark::{
         config::{blake3_256_config, keccak_config},
         recursive::advice::RECURSIVE_LOG_BLOWUPS,
@@ -42,11 +42,10 @@ mod tests {
 
     #[test]
     fn preprocessed_commitments_match_the_pins() {
-        let preset = precompile_pcs_params();
         let digest = PRECOMPILE_RELATION_DIGEST;
 
-        let blake3 = setup(&blake3_256_config(digest), preset.log_blowup()).unwrap();
-        let keccak = setup(&keccak_config(digest), preset.log_blowup()).unwrap();
+        let blake3 = setup(&blake3_256_config(digest), policy::LOG_BLOWUP).unwrap();
+        let keccak = setup(&keccak_config(digest), policy::LOG_BLOWUP).unwrap();
         assert_eq!(
             <[u8; 32]>::from(blake3.commitment()),
             protocol::PVM_BLAKE3_PREPROCESSED_COMMITMENT,

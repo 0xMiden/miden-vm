@@ -70,7 +70,7 @@ pub(super) fn fri_prove_verify_fold4_ext2(log_poly_degree: u8, log_blowup: u8) -
             &stark_config.challenger(),
             log_poly_degree,
             log_blowup,
-            config::pcs_params().log_final_degree(),
+            config::default_params().log_final_degree,
             NUM_DISTINCT_QUERIES,
             TEST_SEED,
             |commitment| {
@@ -165,7 +165,7 @@ pub(super) fn fri_prove_verify_fold4_ext2(log_poly_degree: u8, log_blowup: u8) -
         "remainder must contain complete extension-field coefficients"
     );
     let remainder_coefficients = remainder.len() / EXTENSION_DEGREE;
-    let max_coefficients = 1 << config::pcs_params().log_final_degree();
+    let max_coefficients = 1 << config::default_params().log_final_degree;
     assert!(
         [max_coefficients / 2, max_coefficients].contains(&remainder_coefficients),
         "remainder must match one of the two MASM specializations"

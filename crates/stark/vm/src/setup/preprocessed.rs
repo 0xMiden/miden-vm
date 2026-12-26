@@ -42,11 +42,10 @@ mod tests {
 
     #[test]
     fn preprocessed_commitments_match_the_pins() {
-        let preset = config::pcs_params();
         let digest = config::RELATION_DIGEST;
 
-        let blake3 = setup(&blake3_256_config(digest), preset.log_blowup()).unwrap();
-        let keccak = setup(&keccak_config(digest), preset.log_blowup()).unwrap();
+        let blake3 = setup(&blake3_256_config(digest), config::LOG_BLOWUP).unwrap();
+        let keccak = setup(&keccak_config(digest), config::LOG_BLOWUP).unwrap();
         assert_eq!(
             <[u8; 32]>::from(blake3.commitment()),
             config::BLAKE3_PREPROCESSED_COMMITMENT,
