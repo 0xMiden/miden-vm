@@ -14,7 +14,7 @@ use miden_stark::{
     air::Statement,
     config::{blake3_256_config, keccak_config},
     lmcs::Lmcs as LmcsTrait,
-    proof::{ProofDecodingError, ProofHeader, WireCommitment},
+    proof::{ProofHeader, WireCommitment},
     security::ProofSecurityParameters,
 };
 
@@ -53,7 +53,7 @@ pub fn verify_deferred_with_limits(
         });
     }
 
-    let header = ProofHeader::read(proof.bytes())?;
+    let header = ProofHeader::read(proof.bytes()).map_err(VerifierError::from)?;
     let protocol = *header.params();
     if protocol.mode.is_blinded() {
         return Err(VerifierError::from(miden_stark::ShapeError::UnsupportedBlinding).into());
@@ -125,9 +125,8 @@ where
     )
     .expect("chiplet statement inputs are valid");
 
-    let proof = header.decode(limits, statement.airs().len())?;
     let verifier = VerifierInstance::new(config, &statement, Some(preprocessed_commitment))?;
-    let (_, verified) = verifier.verify(&proof, limits)?;
+    let (_, verified) = verifier.verify_encoded(header, limits)?;
 
     Ok(security::proof_security_parameters(
         &verified,
@@ -141,9 +140,6 @@ where
 pub enum VerifyError {
     #[error("unsupported precompile STARK protocol or preprocessing commitment")]
     UnsupportedProtocol,
-    /// The serialized STARK proof bytes could not be decoded for the selected hash function.
-    #[error("failed to deserialize STARK proof: {0}")]
-    Deserialization(#[from] ProofDecodingError),
     /// The serialized STARK proof exceeds the verifier's byte size limit.
     #[error("STARK proof is too large: {size} bytes exceeds the {max} byte limit")]
     ProofTooLarge { size: usize, max: usize },

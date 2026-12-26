@@ -47,6 +47,7 @@ use alloc::vec::Vec;
 use core::marker::PhantomData;
 
 use constraints::ConstraintFolder;
+use miden_core::Felt;
 use p3_field::{ExtensionField, TwoAdicField};
 use p3_matrix::Matrix;
 use periodic::PeriodicPolys;
@@ -60,7 +61,9 @@ use crate::{
     order::ShapeError,
     pcs::verifier::{PcsError, verify_aligned},
     preprocessed::PreprocessedValidationError,
-    proof::{Commitment, StarkDigest, StarkProofData},
+    proof::{
+        Commitment, ProofDecodingError, ProofHeader, StarkDigest, StarkProofData, WireCommitment,
+    },
     transcript::TranscriptError,
     util::packing::row_to_packed_ext,
 };
@@ -164,6 +167,25 @@ where
     }
 }
 
+impl<EF, MA, SC> VerifierInstance<'_, Felt, EF, MA, SC>
+where
+    EF: ExtensionField<Felt>,
+    MA: MultiAir<Felt, EF>,
+    SC: StarkConfig<Felt, EF>,
+    Commitment<Felt, EF, SC>: WireCommitment,
+{
+    /// Decode and verify a Miden proof after selecting trusted setup from the header.
+    /// Use the statement's AIR count and apply the same limits at both boundaries.
+    pub fn verify_encoded(
+        &self,
+        header: ProofHeader<'_>,
+        limits: &crate::VerifierLimits,
+    ) -> Result<(StarkDigest<Felt, EF, SC>, VerifierParams), VerifierError> {
+        let proof = header.decode(limits, self.statement.airs().len())?;
+        self.verify(&proof, limits)
+    }
+}
+
 /// Errors that can occur during verification.
 ///
 /// Returned exclusively for runtime instance / proof-shape failures or
@@ -172,6 +194,8 @@ where
 /// [`crate::air::debug::assert_multi_air_valid`]) from tests.
 #[derive(Debug, Error)]
 pub enum VerifierError {
+    #[error("failed to decode STARK proof: {0}")]
+    Decoding(#[from] ProofDecodingError),
     #[error(transparent)]
     Parameters(#[from] crate::pcs::PcsParamsError),
     #[error(transparent)]

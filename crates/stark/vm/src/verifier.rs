@@ -14,7 +14,7 @@ use miden_stark::{
     air::Statement,
     config::{blake3_256_config, keccak_config},
     lmcs::Lmcs,
-    proof::{ProofDecodingError, ProofHeader, WireCommitment},
+    proof::{ProofHeader, WireCommitment},
     security::ProofSecurityParameters,
     verifier::VerifierError,
 };
@@ -42,7 +42,7 @@ pub fn verify(
     proof: &VmProof,
 ) -> Result<ProofSecurityParameters, VerificationError> {
     preflight(proof)?;
-    let header = ProofHeader::read(proof.proof.bytes())?;
+    let header = ProofHeader::read(proof.proof.bytes()).map_err(VerifierError::from)?;
     let preset = if header.params().mode.is_blinded() {
         config::zk_params()
     } else {
@@ -58,7 +58,12 @@ pub fn verify_with_limits(
     limits: &VerifierLimits,
 ) -> Result<ProofSecurityParameters, VerificationError> {
     preflight(proof)?;
-    verify_header(claim, proof, ProofHeader::read(proof.proof.bytes())?, limits)
+    verify_header(
+        claim,
+        proof,
+        ProofHeader::read(proof.proof.bytes()).map_err(VerifierError::from)?,
+        limits,
+    )
 }
 
 fn verify_header(
@@ -154,9 +159,8 @@ where
     SC: StarkConfig<Felt, QuadFelt>,
     PreprocessedCommitment<SC>: WireCommitment,
 {
-    let proof = header.decode(limits, statement.airs().len())?;
     let (_, verified) = VerifierInstance::new(config, statement, Some(preprocessed_commitment))?
-        .verify(&proof, limits)?;
+        .verify_encoded(header, limits)?;
 
     Ok(security::proof_security_parameters(
         &verified,
@@ -171,8 +175,6 @@ where
 pub enum VerificationError {
     #[error("unsupported VM STARK protocol or preprocessing commitment")]
     UnsupportedProtocol,
-    #[error("failed to deserialize proof: {0}")]
-    Deserialization(#[from] ProofDecodingError),
     #[error("STARK proof is too large: {size} bytes exceeds the {max} byte limit")]
     ProofTooLarge { size: usize, max: usize },
     #[error(transparent)]

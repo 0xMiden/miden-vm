@@ -457,9 +457,9 @@ fn keccak_deferred_state_proof_verifies_and_rejects_trailing_bytes() {
         .expect_err("trailing proof bytes must be rejected");
     assert!(matches!(
         err,
-        VerifyError::Deserialization(miden_stark::proof::ProofDecodingError::Transcript(
+        VerifyError::Verifier(miden_stark::VerifierError::Decoding(miden_stark::proof::ProofDecodingError::Transcript(
             wincode::error::ReadError::TrailingBytes
-        ))
+        )))
     ));
 }
 
