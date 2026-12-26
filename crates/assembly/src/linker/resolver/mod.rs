@@ -23,6 +23,8 @@ use crate::{
     module::ItemInfo,
 };
 
+const MAX_ACTIVE_TYPE_DECLARATIONS: usize = 128;
+
 /// A [Resolver] is used to perform symbol resolution in the context of a specific module.
 ///
 /// It is instantiated along with a [ResolverCache] to cache frequently-referenced symbols, and a
@@ -213,6 +215,7 @@ impl<'a, 'b: 'a> ast::TypeResolver<LinkerError> for Resolver<'a, 'b> {
         &mut self,
         context: SourceSpan,
         gid: GlobalItemIndex,
+        depth: usize,
     ) -> Result<Option<types::TypeTemplate>, LinkerError> {
         // A referenced declaration's body belongs to its defining module. Reborrow the shared
         // cache so nested references and recursive groups retain their state, while the caller's
@@ -223,7 +226,7 @@ impl<'a, 'b: 'a> ast::TypeResolver<LinkerError> for Resolver<'a, 'b> {
                 cache: self.cache,
                 current_module: gid.module,
             }
-            .get_type(context, gid);
+            .get_type(context, gid, depth);
         }
 
         if let Some(cached) = self.cache.types.get(&gid) {
@@ -248,7 +251,7 @@ impl<'a, 'b: 'a> ast::TypeResolver<LinkerError> for Resolver<'a, 'b> {
             let broken_by_aggregate =
                 self.cache.evaluating_types[position + 1..].iter().any(|e| e.is_aggregate);
             if broken_by_aggregate && self.cache.reexpanding_types.insert(gid) {
-                let expanded = self.expand_alias_body(context, gid);
+                let expanded = self.expand_alias_body(context, gid, depth);
                 self.cache.reexpanding_types.remove(&gid);
                 return expanded;
             }
@@ -260,29 +263,19 @@ impl<'a, 'b: 'a> ast::TypeResolver<LinkerError> for Resolver<'a, 'b> {
             });
         }
 
-        // Bound declaration expansion as well as nesting within a single declaration.
-        if self.cache.evaluating_types.len() >= 128 {
-            return Err(LinkerError::TypeExpansionDepthExceeded {
-                span: context,
-                source_file: self.get_source_file_for(context),
-            });
-        }
-
         // An aggregate declaration becomes a definition of the group under construction, and is
         // referred to by key until the group is built. Anything else is expanded in place, as it
         // always was.
         let Some(kind) = self.aggregate_kind(gid) else {
-            return self.resolve_alias_template(context, gid);
+            return self.resolve_alias_template(context, gid, depth);
         };
 
         if self.cache.pending_types.iter().any(|def| def.gid == gid) {
             return Ok(Some(types::TypeTemplate::Rec(key)));
         }
 
-        self.cache
-            .evaluating_types
-            .push(EvaluatingType { gid, span: context, is_aggregate: true });
-        let resolved = self.resolve_aggregate_template(context, gid);
+        self.push_type_declaration(context, gid, true)?;
+        let resolved = self.resolve_aggregate_template(context, gid, depth);
         self.cache.evaluating_types.pop();
 
         let template = resolved?;
@@ -296,8 +289,9 @@ impl<'a, 'b: 'a> ast::TypeResolver<LinkerError> for Resolver<'a, 'b> {
         &mut self,
         context: SourceSpan,
         id: ItemIndex,
+        depth: usize,
     ) -> Result<Option<types::TypeTemplate>, LinkerError> {
-        self.get_type(context, self.current_module + id)
+        self.get_type(context, self.current_module + id, depth)
     }
 
     fn resolve_type_ref(&mut self, ty: Span<&Path>) -> Result<SymbolResolution, LinkerError> {
@@ -393,6 +387,25 @@ impl<'a, 'b: 'a> Resolver<'a, 'b> {
         }
     }
 
+    fn push_type_declaration(
+        &mut self,
+        context: SourceSpan,
+        gid: GlobalItemIndex,
+        is_aggregate: bool,
+    ) -> Result<(), LinkerError> {
+        if self.cache.evaluating_types.len() >= MAX_ACTIVE_TYPE_DECLARATIONS {
+            return Err(LinkerError::TypeExpansionDepthExceeded {
+                span: context,
+                source_file: self.get_source_file_for(context),
+                max_depth: MAX_ACTIVE_TYPE_DECLARATIONS,
+            });
+        }
+        self.cache
+            .evaluating_types
+            .push(EvaluatingType { gid, span: context, is_aggregate });
+        Ok(())
+    }
+
     /// Expand an alias declaration's body in place.
     ///
     /// Kept separate from [`Self::resolve_alias_template`] so that re-entering an alias which is
@@ -401,11 +414,12 @@ impl<'a, 'b: 'a> Resolver<'a, 'b> {
         &mut self,
         context: SourceSpan,
         gid: GlobalItemIndex,
+        depth: usize,
     ) -> Result<Option<types::TypeTemplate>, LinkerError> {
         match self.resolver.linker()[gid].item() {
             SymbolItem::Type(ast::TypeDecl::Alias(ty)) => {
                 let body = ty.ty.clone();
-                body.resolve_template(self)
+                body.resolve_template_with_depth(self, depth)
             },
             _ => Err(LinkerError::InvalidTypeRef {
                 span: context,
@@ -419,18 +433,15 @@ impl<'a, 'b: 'a> Resolver<'a, 'b> {
         &mut self,
         context: SourceSpan,
         gid: GlobalItemIndex,
+        depth: usize,
     ) -> Result<Option<types::TypeTemplate>, LinkerError> {
         match self.resolver.linker()[gid].item() {
             SymbolItem::Compiled(ItemInfo::Type(info)) => {
                 Ok(Some(types::TypeTemplate::Type(info.ty.clone())))
             },
             SymbolItem::Type(ast::TypeDecl::Alias(_)) => {
-                self.cache.evaluating_types.push(EvaluatingType {
-                    gid,
-                    span: context,
-                    is_aggregate: false,
-                });
-                let resolved = self.expand_alias_body(context, gid);
+                self.push_type_declaration(context, gid, false)?;
+                let resolved = self.expand_alias_body(context, gid, depth);
                 self.cache.evaluating_types.pop();
                 resolved
             },
@@ -449,6 +460,7 @@ impl<'a, 'b: 'a> Resolver<'a, 'b> {
         &mut self,
         context: SourceSpan,
         gid: GlobalItemIndex,
+        depth: usize,
     ) -> Result<types::TypeTemplate, LinkerError> {
         match self.resolver.linker()[gid].item() {
             SymbolItem::Type(ast::TypeDecl::Enum(ty)) => {
@@ -477,7 +489,7 @@ impl<'a, 'b: 'a> Resolver<'a, 'b> {
                     variants.push(types::VariantTemplate {
                         name: variant.name.clone().into_inner(),
                         value: match variant.value_ty.as_ref() {
-                            Some(t) => t.resolve_template(self)?,
+                            Some(t) => t.resolve_template_with_depth(self, depth)?,
                             None => None,
                         },
                         discriminant_value,
@@ -491,9 +503,11 @@ impl<'a, 'b: 'a> Resolver<'a, 'b> {
             },
             SymbolItem::Type(ast::TypeDecl::Alias(ty)) => {
                 let body = ty.ty.clone();
-                body.resolve_template(self)?.ok_or_else(|| LinkerError::UndefinedType {
-                    span: context,
-                    source_file: self.get_source_file_for(context),
+                body.resolve_template_with_depth(self, depth)?.ok_or_else(|| {
+                    LinkerError::UndefinedType {
+                        span: context,
+                        source_file: self.get_source_file_for(context),
+                    }
                 })
             },
             _ => Err(LinkerError::InvalidTypeRef {

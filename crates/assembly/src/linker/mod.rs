@@ -1033,10 +1033,11 @@ impl Linker {
             current_module: gid.module,
         };
 
-        let template = resolver.get_type(span, gid)?.ok_or_else(|| LinkerError::UndefinedType {
-            span,
-            source_file: resolver.get_source_file_for(span),
-        })?;
+        let template =
+            resolver.get_type(span, gid, 0)?.ok_or_else(|| LinkerError::UndefinedType {
+                span,
+                source_file: resolver.get_source_file_for(span),
+            })?;
         resolver.finalize(span, template)
     }
 

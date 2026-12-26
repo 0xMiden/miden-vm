@@ -45,12 +45,14 @@ pub trait TypeResolver<E> {
         &mut self,
         context: SourceSpan,
         gid: GlobalItemIndex,
+        depth: usize,
     ) -> Result<Option<TypeTemplate>, E>;
     /// Resolve the item in the current module given by `id` to a type template.
     fn get_local_type(
         &mut self,
         context: SourceSpan,
         id: ItemIndex,
+        depth: usize,
     ) -> Result<Option<TypeTemplate>, E>;
     /// Attempt to resolve a symbol path, given by a `TypeExpr::Ref`, to an item
     fn resolve_type_ref(&mut self, ty: Span<&Path>) -> Result<SymbolResolution, E>;
@@ -334,7 +336,8 @@ impl TypeExpr {
         self.resolve_template_with_depth(resolver, 0)
     }
 
-    fn resolve_template_with_depth<E, R>(
+    /// Resolve a template while retaining the depth of enclosing declaration expansions.
+    pub fn resolve_template_with_depth<E, R>(
         &self,
         resolver: &mut R,
         depth: usize,
@@ -359,7 +362,11 @@ impl TypeExpr {
                 loop {
                     match resolver.resolve_type_ref(current_path.as_deref())? {
                         SymbolResolution::Local(item) => {
-                            return resolver.get_local_type(current_path.span(), item.into_inner());
+                            return resolver.get_local_type(
+                                current_path.span(),
+                                item.into_inner(),
+                                depth + 1,
+                            );
                         },
                         SymbolResolution::External(path) => {
                             // We don't have a definition for this type yet
@@ -369,7 +376,7 @@ impl TypeExpr {
                             current_path = path;
                         },
                         SymbolResolution::Exact { gid, .. } => {
-                            return resolver.get_type(current_path.span(), gid);
+                            return resolver.get_type(current_path.span(), gid, depth + 1);
                         },
                         SymbolResolution::Module { path: module_path, .. } => {
                             break Err(resolver.resolve_local_failed(
@@ -1318,6 +1325,7 @@ mod tests {
             &mut self,
             context: SourceSpan,
             _gid: GlobalItemIndex,
+            _depth: usize,
         ) -> Result<Option<TypeTemplate>, SymbolResolutionError> {
             Err(SymbolResolutionError::undefined(context, self.source_manager.as_ref()))
         }
@@ -1326,6 +1334,7 @@ mod tests {
             &mut self,
             _context: SourceSpan,
             _id: ItemIndex,
+            _depth: usize,
         ) -> Result<Option<TypeTemplate>, SymbolResolutionError> {
             Ok(None)
         }

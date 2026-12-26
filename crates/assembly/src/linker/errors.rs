@@ -244,12 +244,15 @@ pub enum LinkerError {
         source_file: Option<Arc<SourceFile>>,
     },
     #[error("alias expansion depth exceeded")]
-    #[diagnostic(help("type declarations may expand through at most 128 declarations"))]
+    #[diagnostic(help(
+        "type declarations may expand through at most {max_depth} active declarations"
+    ))]
     TypeExpansionDepthExceeded {
         #[label]
         span: SourceSpan,
         #[source_code]
         source_file: Option<Arc<SourceFile>>,
+        max_depth: usize,
     },
     #[error("recursive type definition")]
     #[diagnostic(help(
