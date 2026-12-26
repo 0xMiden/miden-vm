@@ -22,7 +22,6 @@ concurrent = [
     "miden-processor/concurrent",
 ]
 std = [
-    "miden-precompiles/std",
     "miden-precompiles-stark/std",
     "miden-vm-stark/std",
     "miden-processor/std",
@@ -35,7 +34,6 @@ rand.workspace = true
 # Miden dependencies
 miden-core.workspace = true
 miden-stark.workspace = true
-miden-precompiles.workspace = true
 miden-precompiles-stark = { workspace = true, features = ["prover"] }
 miden-vm-stark = { workspace = true, features = ["prover"] }
 miden-processor.workspace = true

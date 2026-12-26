@@ -21,11 +21,14 @@ use proptest::prelude::*;
 
 use crate::{
     prover::{
-        PrecompileProvingError, SessionInputError, WitnessLocation,
+        PrecompileProvingError, PrecompileProvingOptions, SessionInputError, WitnessLocation,
         deferred::{
             capacity,
             capacity::{IMPORT_BYTES_PER_NODE, SESSION_BYTES},
-            session::{import_witnesses, import_witnesses_with_roots, session_from_witnesses},
+            session::{
+                import_witnesses, import_witnesses_with_roots, session_from_witnesses,
+                standalone_batch,
+            },
         },
         hash::keccak::sponge::trace::keccak_oracle,
     },
@@ -560,10 +563,16 @@ fn preparation_and_root_binding_precede_semantic_import() {
             PrecompileProvingError::Input(SessionInputError::Preparation { witness: 1, .. })
         ));
     }
+    let error = PrecompileProvingOptions::default()
+        .prove_for_root(valid.clone(), TRUE_DIGEST, HashFunction::Blake3_256)
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        PrecompileProvingError::Input(SessionInputError::RootMismatch { witness: 0, .. })
+    ));
     let error = import_witnesses_with_roots(
-        vec![false_witness, valid],
+        [(false_witness, None), (valid, Some(TRUE_DIGEST))].into_iter(),
         &limits,
-        Some(&[false_claim, TRUE_DIGEST]),
         crate::prover::DEFAULT_MAX_PRECOMPILE_PROVER_MEMORY_BYTES,
     )
     .err()
@@ -572,6 +581,18 @@ fn preparation_and_root_binding_precede_semantic_import() {
         error,
         PrecompileProvingError::Input(SessionInputError::RootMismatch { witness: 1, .. })
     ));
+}
+
+fn batch_error(
+    witnesses: Vec<PrecompileWitness>,
+    max_prover_memory_bytes: u64,
+) -> PrecompileProvingError {
+    PrecompileProvingOptions {
+        max_prover_memory_bytes,
+        ..Default::default()
+    }
+    .prove_batch(witnesses, HashFunction::Blake3_256)
+    .unwrap_err()
 }
 
 #[test]
@@ -584,9 +605,7 @@ fn capacity_is_checked_before_preparing_a_witness() {
         rhs: 0,
     }])
     .unwrap();
-    let error =
-        crate::prover::prove_precompiles_with_budget(vec![witness], HashFunction::Blake3_256, 0)
-            .unwrap_err();
+    let error = batch_error(vec![witness], 0);
     assert!(matches!(error, PrecompileProvingError::MemoryBudgetExceeded { .. }), "{error}");
 }
 
@@ -619,12 +638,7 @@ fn preparation_capacity_counts_repeated_inputs_before_a_later_invalid_witness() 
     let prepared = capacity::preparation_bytes(&witness).unwrap();
     let mut witnesses = vec![witness; MAX_PRECOMPILE_ROOTS - 1];
     witnesses.push(PrecompileWitness::from_entries(vec![]).unwrap());
-    let error = crate::prover::prove_precompiles_with_budget(
-        witnesses,
-        HashFunction::Blake3_256,
-        2 * prepared,
-    )
-    .unwrap_err();
+    let error = batch_error(witnesses, 2 * prepared);
     assert_eq!(reserved_at_rejection(error), 3 * prepared);
 }
 
@@ -637,12 +651,7 @@ fn import_capacity_is_checked_before_semantic_evaluation() {
     let witness = fixture.open(false_claim);
     // Both values fit. Recording the false equality must be rejected before evaluating it.
     let budget = fixed_import_bytes(&witness) - IMPORT_BYTES_PER_NODE;
-    let error = crate::prover::prove_precompiles_with_budget(
-        vec![witness],
-        HashFunction::Blake3_256,
-        budget,
-    )
-    .unwrap_err();
+    let error = batch_error(vec![witness], budget);
     assert_eq!(reserved_at_rejection(error), budget + IMPORT_BYTES_PER_NODE);
 }
 
@@ -659,12 +668,7 @@ fn import_capacity_reserves_hash_expansion_before_evaluation() {
     // must be rejected before evaluating the deliberately false assertion and retaining its
     // round states.
     let budget = fixed_import_bytes(&witness);
-    let error = crate::prover::prove_precompiles_with_budget(
-        vec![witness],
-        HashFunction::Blake3_256,
-        budget,
-    )
-    .unwrap_err();
+    let error = batch_error(vec![witness], budget);
     assert!(reserved_at_rejection(error) > budget);
 }
 
@@ -683,12 +687,7 @@ fn import_capacity_reserves_msm_expansion_before_evaluation() {
         .unwrap();
     let witness = fixture.open(msm);
     let budget = fixed_import_bytes(&witness);
-    let error = crate::prover::prove_precompiles_with_budget(
-        vec![witness],
-        HashFunction::Blake3_256,
-        budget,
-    )
-    .unwrap_err();
+    let error = batch_error(vec![witness], budget);
     assert!(reserved_at_rejection(error) > budget);
 }
 
@@ -710,30 +709,21 @@ fn preparation_errors_still_precede_import_capacity_errors() {
     let witnesses =
         vec![fixture.open(false_claim), PrecompileWitness::from_entries(vec![]).unwrap()];
     let budget = prepared(&witnesses);
-    let error = crate::prover::deferred::session::prove(
-        witnesses,
-        HashFunction::Blake3_256,
-        &crate::default_params(),
-        &limits,
-        None,
-        budget,
-    )
-    .unwrap_err();
+    let error = batch_error(witnesses, budget);
     assert!(matches!(
         error,
         PrecompileProvingError::Input(SessionInputError::Preparation { witness: 1, .. })
     ));
-    let witnesses = vec![fixture.open(false_claim), fixture.open(false_claim)];
+    let witnesses = [fixture.open(false_claim), fixture.open(false_claim)];
     let budget = prepared(&witnesses);
-    let error = crate::prover::deferred::session::prove(
-        witnesses,
-        HashFunction::Blake3_256,
-        &crate::default_params(),
+    let [first, second] = witnesses;
+    let error = import_witnesses_with_roots(
+        [(first, Some(false_claim)), (second, Some(TRUE_DIGEST))].into_iter(),
         &limits,
-        Some(&[false_claim, TRUE_DIGEST]),
         budget,
     )
-    .unwrap_err();
+    .err()
+    .unwrap();
     assert!(matches!(
         error,
         PrecompileProvingError::Input(SessionInputError::RootMismatch { witness: 1, .. })
@@ -759,9 +749,12 @@ fn import_capacity_accumulates_across_independent_witnesses() {
         .sum();
     let budget = prepared + SESSION_BYTES + 2 * IMPORT_BYTES_PER_NODE;
     for witness in &witnesses {
-        import_witnesses_with_roots(vec![witness.clone()], &limits, None, budget).unwrap();
+        import_witnesses_with_roots(standalone_batch(vec![witness.clone()]), &limits, budget)
+            .unwrap();
     }
-    let error = import_witnesses_with_roots(witnesses, &limits, None, budget).err().unwrap();
+    let error = import_witnesses_with_roots(standalone_batch(witnesses), &limits, budget)
+        .err()
+        .unwrap();
     assert_eq!(reserved_at_rejection(error), budget + IMPORT_BYTES_PER_NODE);
 }
 
@@ -780,10 +773,12 @@ fn import_capacity_reuses_shared_nodes_but_charges_aggregate_folds() {
     let required = SESSION_BYTES
         + roots * (capacity::preparation_bytes(&witness).unwrap() + IMPORT_BYTES_PER_NODE);
     let witnesses = vec![witness; MAX_PRECOMPILE_ROOTS];
-    let imported = import_witnesses_with_roots(witnesses.clone(), &limits, None, required).unwrap();
+    let imported =
+        import_witnesses_with_roots(standalone_batch(witnesses.clone()), &limits, required)
+            .unwrap();
     assert_eq!(imported.roots().len(), MAX_PRECOMPILE_ROOTS);
     imported.finish().check();
-    let error = import_witnesses_with_roots(witnesses, &limits, None, required - 1)
+    let error = import_witnesses_with_roots(standalone_batch(witnesses), &limits, required - 1)
         .err()
         .unwrap();
     assert_eq!(reserved_at_rejection(error), required);
@@ -849,17 +844,18 @@ fn import_reservations_fit_the_trace_estimate_of_admitted_batches() {
     let batches: [Vec<PrecompileWitness>; 2] =
         [(0..4).map(|w| uint_chain(10 * w + 7)).collect(), (0..4).map(msms).collect()];
     for witnesses in batches {
-        let heights = import_witnesses_with_roots(witnesses.clone(), &limits, None, u64::MAX)
-            .unwrap()
-            .trace_heights()
-            .unwrap();
+        let heights =
+            import_witnesses_with_roots(standalone_batch(witnesses.clone()), &limits, u64::MAX)
+                .unwrap()
+                .trace_heights()
+                .unwrap();
         let peak = memory::prover_peak_bytes::<Felt, QuadFelt, _>(
             &ChipletMultiAir::new(),
             &heights,
             &precompile_pcs_params(),
         )
         .unwrap();
-        import_witnesses_with_roots(witnesses, &limits, None, peak).unwrap();
+        import_witnesses_with_roots(standalone_batch(witnesses), &limits, peak).unwrap();
     }
 }
 

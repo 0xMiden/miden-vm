@@ -28,7 +28,7 @@ use miden_stark::{memory, pcs::PcsParams};
 
 use super::capacity::{self, MemoryBudget};
 use crate::prover::{
-    PrecompileProvingError,
+    PrecompileProvingError, PrecompileProvingOptions,
     ec::{msm::trace::EcExprPtr, trace::EcPointPtr},
     math::{U256, from_limbs32, to_limbs32},
     session::{EcNode, Session, Truthy, UintNode, strategies},
@@ -163,36 +163,39 @@ pub(crate) fn session_from_witnesses(
     import_witnesses(witnesses, &miden_precompiles::default_verification_precompile_limits())
 }
 
-pub(crate) fn prove(
+/// A standalone batch derives its public roots from the witnesses in input order.
+pub(in crate::prover) fn standalone_batch(
     witnesses: Vec<PrecompileWitness>,
+) -> impl ExactSizeIterator<Item = (PrecompileWitness, Option<Digest>)> {
+    witnesses.into_iter().map(|witness| (witness, None))
+}
+
+pub(in crate::prover) fn prove(
+    witnesses: impl ExactSizeIterator<Item = (PrecompileWitness, Option<Digest>)>,
     hash_fn: miden_core::proof::HashFunction,
-    protocol: &miden_stark::ProtocolParams,
-    verification_limits: &PrecompileLimits,
-    expected_roots: Option<&[Digest]>,
-    max_prover_memory_bytes: u64,
+    options: &PrecompileProvingOptions,
 ) -> Result<miden_core::proof::PrecompileProof, PrecompileProvingError> {
-    let params = crate::prover::validate_params(protocol, hash_fn)?;
+    let params = crate::prover::validate_params(&options.protocol, hash_fn)?;
     let imported = {
         let _span = tracing::trace_span!(target: "miden::vm::trace", "build_session").entered();
         import_witnesses_with_roots(
             witnesses,
-            verification_limits,
-            expected_roots,
-            max_prover_memory_bytes,
+            &options.verification_limits,
+            options.max_prover_memory_bytes,
         )?
     };
     let heights = imported
         .session
         .trace_heights()
         .ok_or(PrecompileProvingError::MemoryEstimateOverflow)?;
-    check_proving_budget(&heights, params, max_prover_memory_bytes)?;
+    check_proving_budget(&heights, params, options.max_prover_memory_bytes)?;
 
     let traces = {
         let _span = tracing::trace_span!(target: "miden::vm::trace", "build_trace").entered();
         imported.session.finish(imported.root)
     };
     Ok(miden_core::proof::PrecompileProof {
-        proof: traces.prove_stark_with_parameters(hash_fn, protocol)?,
+        proof: traces.prove_stark_with_parameters(hash_fn, &options.protocol)?,
         roots: imported.roots,
     })
 }
@@ -224,7 +227,9 @@ pub mod testing {
     };
     use miden_stark::ProtocolParams;
 
-    use super::{WitnessSession, check_proving_budget, import_witnesses_with_roots};
+    use super::{
+        WitnessSession, check_proving_budget, import_witnesses_with_roots, standalone_batch,
+    };
     use crate::prover::{
         DEFAULT_MAX_PRECOMPILE_PROVER_MEMORY_BYTES, PrecompileProvingError, session::SessionTraces,
     };
@@ -261,9 +266,8 @@ pub mod testing {
     ) -> Result<PreparedSession, PrecompileProvingError> {
         let pcs = params.validate::<miden_core::Felt>()?;
         let imported = import_witnesses_with_roots(
-            witnesses,
+            standalone_batch(witnesses),
             limits,
-            None,
             DEFAULT_MAX_PRECOMPILE_PROVER_MEMORY_BYTES,
         )?;
         let heights = imported
@@ -315,34 +319,26 @@ pub(crate) fn import_witnesses(
     verification_limits: &PrecompileLimits,
 ) -> Result<WitnessSession, PrecompileProvingError> {
     import_witnesses_with_roots(
-        witnesses,
+        standalone_batch(witnesses),
         verification_limits,
-        None,
         crate::prover::DEFAULT_MAX_PRECOMPILE_PROVER_MEMORY_BYTES,
     )
 }
 
-pub(crate) fn import_witnesses_with_roots(
-    witnesses: Vec<PrecompileWitness>,
+pub(in crate::prover) fn import_witnesses_with_roots(
+    witnesses: impl ExactSizeIterator<Item = (PrecompileWitness, Option<Digest>)>,
     verification_limits: &PrecompileLimits,
-    expected_roots: Option<&[Digest]>,
     max_prover_memory_bytes: u64,
 ) -> Result<WitnessSession, PrecompileProvingError> {
-    if witnesses.is_empty() {
+    let count = witnesses.len();
+    if count == 0 {
         return Err(SessionInputError::Empty.into());
     }
-    if witnesses.len() > MAX_PRECOMPILE_ROOTS {
+    if count > MAX_PRECOMPILE_ROOTS {
         return Err(PrecompileProvingError::BatchTooLarge {
-            witnesses: witnesses.len(),
+            witnesses: count,
             max: MAX_PRECOMPILE_ROOTS,
         });
-    }
-    if expected_roots.is_some_and(|roots| roots.len() != witnesses.len()) {
-        return Err(SessionInputError::Invalid {
-            location: WitnessLocation::Batch,
-            reason: "expected root count does not match witness count",
-        }
-        .into());
     }
 
     // Consume and admit every input independently, including repetitions. Root binding also
@@ -350,15 +346,13 @@ pub(crate) fn import_witnesses_with_roots(
     let mut memory_budget = MemoryBudget::new(max_prover_memory_bytes);
     let registry = Arc::new(miden_precompiles::registry());
     let prepared = witnesses
-        .into_iter()
         .enumerate()
-        .map(|(witness, input)| {
+        .map(|(witness, (input, expected))| {
             memory_budget.reserve(capacity::preparation_bytes(&input))?;
             let prepared = input
                 .prepare(Arc::clone(&registry), verification_limits)
                 .map_err(|source| SessionInputError::Preparation { witness, source })?;
-            if let Some(roots) = expected_roots {
-                let expected = roots[witness];
+            if let Some(expected) = expected {
                 let actual = prepared.root();
                 if actual != expected {
                     return Err(

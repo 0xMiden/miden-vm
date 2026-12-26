@@ -1,20 +1,17 @@
 use alloc::vec::Vec;
 
 use miden_core::{
-    Word,
     deferred::{PrecompileLimits, PrecompileWitness},
     proof::{
         CompleteProof, ExecutionProof, HashFunction, PrecompileProof, PrecompileStatus, VmProof,
     },
 };
+use miden_precompiles_stark::prover::PrecompileProvingOptions;
 use miden_processor::{ExecutionWitness, TraceGenerationError, VmWitness, trace::VmTraceBudget};
 use miden_utils_diagnostics::Diagnostic;
 use rand::CryptoRng;
 
-use crate::{
-    PrecompileProvingError, ProtocolParams, VmProvingError, default_precompile_params,
-    default_vm_params, zk_vm_params,
-};
+use crate::{PrecompileProvingError, ProtocolParams, VmProvingError, default_vm_params, zk_vm_params};
 
 /// A synchronous, configurable prover for Miden VM execution witnesses.
 ///
@@ -26,10 +23,8 @@ pub struct Prover {
     hash_fn: HashFunction,
     hash_lde_blocks: bool,
     vm_params: Option<ProtocolParams>,
-    precompile_params: ProtocolParams,
+    precompile: PrecompileProvingOptions,
     max_prover_memory_bytes: u64,
-    max_precompile_prover_memory_bytes: u64,
-    verification_precompile_limits: PrecompileLimits,
 }
 
 impl Prover {
@@ -52,11 +47,8 @@ impl Prover {
             hash_fn: HashFunction::Eidos,
             hash_lde_blocks: false,
             vm_params: None,
-            precompile_params: default_precompile_params(),
+            precompile: PrecompileProvingOptions::default(),
             max_prover_memory_bytes: Self::DEFAULT_MAX_PROVER_MEMORY_BYTES,
-            max_precompile_prover_memory_bytes: Self::DEFAULT_MAX_PRECOMPILE_PROVER_MEMORY_BYTES,
-            verification_precompile_limits:
-                miden_precompiles::default_verification_precompile_limits(),
         }
     }
 
@@ -76,14 +68,14 @@ impl Prover {
     pub fn with_precompile_params(mut self, params: ProtocolParams) -> Result<Self, ProverError> {
         miden_precompiles_stark::prover::validate_params(&params, self.hash_fn)
             .map_err(ProverError::PrecompileProofGeneration)?;
-        self.precompile_params = params;
+        self.precompile.protocol = params;
         Ok(self)
     }
 
     /// Sets the verification policy applied independently to each precompile witness.
     #[must_use]
     pub fn with_verification_precompile_limits(mut self, limits: PrecompileLimits) -> Self {
-        self.verification_precompile_limits = limits;
+        self.precompile.verification_limits = limits;
         self
     }
 
@@ -150,13 +142,13 @@ impl Prover {
         mut self,
         max_precompile_prover_memory_bytes: u64,
     ) -> Self {
-        self.max_precompile_prover_memory_bytes = max_precompile_prover_memory_bytes;
+        self.precompile.max_prover_memory_bytes = max_precompile_prover_memory_bytes;
         self
     }
 
     /// Returns the maximum modelled peak memory, in bytes, for proving a precompile witness.
     pub const fn max_precompile_prover_memory_bytes(&self) -> u64 {
-        self.max_precompile_prover_memory_bytes
+        self.precompile.max_prover_memory_bytes
     }
 
     /// Proves the VM portion of a recorded execution witness.
@@ -208,8 +200,9 @@ impl Prover {
         let (vm, precompile) = witness.into_parts();
         let vm = self.prove_vm(vm, None)?;
         let precompile = precompile
-            .map(|witness| self.prove_precompile_for_root(witness, vm.precompile_root))
-            .transpose()?;
+            .map(|witness| self.precompile.prove_for_root(witness, vm.precompile_root, self.hash_fn))
+            .transpose()
+            .map_err(ProverError::PrecompileProofGeneration)?;
         Ok(CompleteProof::new(vm, precompile))
     }
 
@@ -241,30 +234,9 @@ impl Prover {
         &self,
         witnesses: Vec<PrecompileWitness>,
     ) -> Result<PrecompileProof, ProverError> {
-        miden_precompiles_stark::prover::prove_with_parameters(
-            witnesses,
-            self.hash_fn,
-            &self.precompile_params,
-            &self.verification_precompile_limits,
-            self.max_precompile_prover_memory_bytes,
-        )
-        .map_err(ProverError::PrecompileProofGeneration)
-    }
-
-    fn prove_precompile_for_root(
-        &self,
-        witness: PrecompileWitness,
-        expected_root: Word,
-    ) -> Result<PrecompileProof, ProverError> {
-        miden_precompiles_stark::prover::prove_for_root(
-            witness,
-            expected_root,
-            self.hash_fn,
-            &self.precompile_params,
-            &self.verification_precompile_limits,
-            self.max_precompile_prover_memory_bytes,
-        )
-        .map_err(ProverError::PrecompileProofGeneration)
+        self.precompile
+            .prove_batch(witnesses, self.hash_fn)
+            .map_err(ProverError::PrecompileProofGeneration)
     }
 
     fn prove_vm(
