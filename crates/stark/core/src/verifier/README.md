@@ -10,7 +10,8 @@ Protocol-level overview lives in `miden-stark/README.md`.
 
 | Item | Purpose |
 |------|---------|
-| `VerifierInstance::verify` | Verify a proof against a `Statement` and return the transcript digest and `VerifierParams` |
+| `VerifierInstance::verify` | Verify in-memory proof data and return the transcript digest and `VerifierParams` |
+| `VerifierInstance::verify_encoded` | Decode a Miden proof with the statement's AIR count and verify it under the same limits |
 | `VerifierParams` | Authenticated protocol settings and log₂ of the largest encoded height for security reporting |
 | `Statement` | A `MultiAir` plus the per-proof inputs (`air_inputs`, optional `aux_inputs`) |
 | `MultiAir` | Trusted statement definition: AIR instances, cross-AIR assertions, and a Fiat-Shamir `observe` hook |
@@ -19,6 +20,16 @@ Protocol-level overview lives in `miden-stark/README.md`.
 ```text
 let verifier = VerifierInstance::new(config, &statement, preprocessed_commitment)?;
 let (digest, verified) = verifier.verify(&proof, &limits)?;
+```
+
+For a serialized Miden proof, inspect the header to select trusted setup before decoding
+the transcript. Only use the returned parameters for reporting once verification succeeds.
+
+```text
+let header = ProofHeader::read(bytes)?;
+let commitment = trusted_commitment(header.params().log_blowup)?;
+let verifier = VerifierInstance::new(config, &statement, Some(commitment))?;
+let (digest, verified) = verifier.verify_encoded(header, &limits)?;
 ```
 
 The `statement` carries its `MultiAir` (the AIRs and the cross-AIR assertions

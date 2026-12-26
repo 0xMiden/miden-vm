@@ -96,9 +96,11 @@ precompile proofs. Both decoders reject those versions.
 
 `ProofHeader::read` reads the bounded prefix without allocating the body. Its fields
 are untrusted. Select the preprocessing commitment from the trusted relation, hash
-and blowup. `ProofHeader::decode` checks the policy, expected AIR count, vector lengths
-and exact byte consumption. `VerifierInstance::verify` authenticates the protocol and
-derives the largest encoded height and commitment order from the AIRs and original heights.
+and blowup. Pass the header and limits to `VerifierInstance::verify_encoded`. It
+decodes with the statement's AIR count, checks vector lengths and exact byte consumption,
+then verifies the proof. The codec accepts only fixed-width Miden commitments (32 bytes).
+For in-memory proofs, `VerifierInstance::verify` rechecks the current limits. Both paths
+derive the largest encoded height and commitment order from the AIRs and original heights.
 The proof carries neither a preprocessing root nor a separate capacity.
 
 ### Blinded polynomial bounds
