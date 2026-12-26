@@ -112,15 +112,25 @@ impl PcsParams {
         log_final_degree: u8,
         num_queries: usize,
     ) -> Result<Self, PcsParamsError> {
-        let fri = FriParams::new(log_folding_arity, log_final_degree, ProofMode::Clear)?;
+        let num_queries =
+            u32::try_from(num_queries).map_err(|_| PcsParamsError::TooManyQueries(num_queries))?;
+        Self::new_with_mode(log_blowup, log_folding_arity, log_final_degree, num_queries, ProofMode::Clear)
+    }
+
+    pub(crate) fn new_with_mode(
+        log_blowup: u8,
+        log_folding_arity: u8,
+        log_final_degree: u8,
+        num_queries: u32,
+        mode: ProofMode,
+    ) -> Result<Self, PcsParamsError> {
+        let fri = FriParams::new(log_folding_arity, log_final_degree, mode)?;
         if log_blowup == 0 {
             return Err(PcsParamsError::ZeroBlowup);
         }
         if num_queries == 0 {
             return Err(PcsParamsError::ZeroQueries);
         }
-        let num_queries =
-            u32::try_from(num_queries).map_err(|_| PcsParamsError::TooManyQueries(num_queries))?;
         Ok(Self { log_blowup, fri, num_queries })
     }
 

@@ -229,7 +229,7 @@ where
     let heights =
         TraceShape::from_log_heights::<F, EF, _>(statement.airs(), data.log_trace_heights.clone())?;
     let shape =
-        ProofShape::new::<EF, _>(&params, statement.airs(), heights, blinded).map_err(|err| {
+        ProofShape::new::<EF, _>(&params, statement.airs(), heights).map_err(|err| {
             match err {
                 ShapeError::Domain(domain) => VerifierError::Domain(domain),
                 other => VerifierError::Shape(other),

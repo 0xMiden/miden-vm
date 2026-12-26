@@ -285,15 +285,12 @@ fn original_domains_match_direct_lifting_in_commitment_order() {
     // and lifted to the larger common domain.
     let airs = [PowerAir { power: 9 }, PowerAir { power: 2 }];
     let [blinded, _] = blinded_params();
-    for (params, masked, logs) in
-        [(crate::testing::params::test_params(), false, [3, 4]), (blinded, true, [4, 3])]
-    {
+    for (params, logs) in [(crate::testing::params::test_params(), [3, 4]), (blinded, [4, 3])] {
         let heights = TraceShape::from_log_heights::<Felt, QuadFelt, _>(&airs, vec![3, 4]).unwrap();
         let shape = ProofShape::<Felt>::new::<QuadFelt, _>(
             &params.validate::<Felt>().unwrap(),
             &airs,
             heights,
-            masked,
         )
         .unwrap();
         let common = shape.reconstruction.lifted();

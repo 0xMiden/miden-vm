@@ -108,7 +108,6 @@ impl<F: TwoAdicField> ProofShape<F> {
         params: &PcsParams,
         airs: &[A],
         trace_shape: TraceShape,
-        blinded: bool,
     ) -> Result<Self, ShapeError> {
         let blowup = params.log_blowup();
         // Infer per-AIR quotient degrees. The default `constraint_degree` runs symbolic
@@ -123,12 +122,9 @@ impl<F: TwoAdicField> ProofShape<F> {
             }
             .into());
         }
-        if blinded != params.mode().is_blinded() {
-            return Err(ShapeError::UnsupportedBlinding);
-        }
         let mut encoded_heights = trace_shape.log_heights().to_vec();
         let mut tails = alloc::vec![0; airs.len()];
-        if blinded {
+        if params.mode().is_blinded() {
             let mask = Masking::new::<F, EF>(params).ok_or(ShapeError::BlindingCapacity)?;
             for (i, log) in encoded_heights.iter_mut().enumerate() {
                 let (m, tail) = mask

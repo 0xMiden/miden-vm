@@ -44,13 +44,13 @@ impl ProtocolParams {
     /// once the encoded heights are known.
     pub fn validate<F: p3_field::TwoAdicField>(&self) -> Result<PcsParams, PcsParamsError> {
         self.grinding.validate_field::<F>()?;
-        let pcs = PcsParams::new(
+        let pcs = PcsParams::new_with_mode(
             self.log_blowup,
             self.log_folding_arity,
             self.log_final_degree,
-            self.num_queries as usize,
-        )?
-        .with_mode(self.mode)?;
+            self.num_queries,
+            self.mode,
+        )?;
         if usize::from(self.log_blowup) >= F::TWO_ADICITY.min(usize::BITS as usize)
             || usize::from(self.log_final_degree) >= usize::BITS as usize
         {

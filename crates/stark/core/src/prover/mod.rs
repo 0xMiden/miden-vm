@@ -215,6 +215,9 @@ where
     <MA::Air as LiftedAir<F, EF>>::EvalData<F::Packing, EF::ExtensionPacking>: Sync,
 {
     let pcs = params.validate::<F>()?;
+    if pcs.mode().is_blinded() != blinding.is_some() {
+        return Err(crate::ShapeError::UnsupportedBlinding.into());
+    }
     let airs = witness.statement().airs();
     let expected = airs.iter().any(|air| air.preprocessed_width() != 0);
     if expected != preprocessed.is_some() {
@@ -227,7 +230,7 @@ where
     let heights: Vec<_> = witness.traces().iter().map(Matrix::height).collect();
     let trace_shape = TraceShape::from_trace_heights::<F, EF, _>(airs, &heights)
         .map_err(PreprocessedValidationError::from)?;
-    let shape = ProofShape::new::<EF, _>(&pcs, airs, trace_shape, blinding.is_some())?;
+    let shape = ProofShape::new::<EF, _>(&pcs, airs, trace_shape)?;
     if let Some(setup) = preprocessed {
         validate_preprocessed(config, shape.pcs.log_blowup(), &witness, setup)?;
     }

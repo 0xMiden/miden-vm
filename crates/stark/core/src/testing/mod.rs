@@ -79,8 +79,11 @@ where
     EF: ExtensionField<F>,
     A: crate::air::LiftedAir<F, EF>,
 {
+    if !params.mode().is_blinded() {
+        return Err(crate::ShapeError::UnsupportedBlinding);
+    }
     let heights = crate::TraceShape::from_log_heights::<F, EF, A>(airs, log_heights)?;
-    let shape = crate::shape::ProofShape::<F>::new::<EF, _>(params, airs, heights, true)?;
+    let shape = crate::shape::ProofShape::<F>::new::<EF, _>(params, airs, heights)?;
     Ok(shape.commitment_order.instance_indices().to_vec())
 }
 
