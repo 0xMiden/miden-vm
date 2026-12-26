@@ -438,6 +438,163 @@ fn alias_expression_depth_is_cumulative() -> TestResult {
     Ok(())
 }
 
+fn resolve_uncached_type(
+    context: &TestContext,
+    mut root: Box<Module>,
+    support: impl IntoIterator<Item = Box<Module>>,
+    name: &str,
+) -> Result<crate::ast::types::Type, crate::linker::LinkerError> {
+    let mut linker = crate::linker::Linker::new(context.source_manager());
+    let root_module = linker.link_module(&mut root)?;
+    for mut module in support {
+        linker.link_module(&mut module)?;
+    }
+    let item = linker[root_module]
+        .symbols()
+        .position(|symbol| symbol.name().as_str() == name)
+        .expect("the requested type must be registered");
+    linker.resolve_type(SourceSpan::UNKNOWN, root_module + crate::ast::ItemIndex::new(item))
+}
+
+fn singleton_array_element(
+    mut ty: &crate::ast::types::Type,
+    layers: usize,
+) -> &crate::ast::types::Type {
+    for layer in 0..layers {
+        let crate::ast::types::Type::Array(array) = ty else {
+            panic!("expected an array at layer {layer}, got {ty}");
+        };
+        assert_eq!(array.len(), 1);
+        ty = array.element_type();
+    }
+    ty
+}
+
+#[test]
+fn cross_module_expression_depth_is_cumulative() -> TestResult {
+    use crate::ast::types::Type;
+
+    // The reference between the 127/128 outer arrays and 128 base arrays adds one level.
+    for (outer_depth, should_resolve) in [(127, true), (128, false)] {
+        let context = TestContext::new();
+        let definitions = context.parse_module(source_file!(
+            &context,
+            format!(
+                "namespace lib::definitions\npub type Base = {}felt{}\n",
+                "[".repeat(128),
+                "; 1]".repeat(128),
+            )
+        ))?;
+        let consumer = context.parse_module(source_file!(
+            &context,
+            format!(
+                "namespace lib::consumer\nuse lib::definitions\npub type Outer = {}definitions::Base{}\n",
+                "[".repeat(outer_depth),
+                "; 1]".repeat(outer_depth),
+            )
+        ))?;
+        let result = resolve_uncached_type(&context, consumer, [definitions], "Outer");
+        if should_resolve {
+            let ty = result?;
+            assert_eq!(singleton_array_element(&ty, outer_depth + 128), &Type::Felt);
+        } else {
+            assert_matches!(
+                result.expect_err("cross-module expansion must retain depth 257"),
+                crate::linker::LinkerError::SymbolResolution(error)
+                    if matches!(*error, crate::ast::SymbolResolutionError::TypeExpressionDepthExceeded { max_depth: 256, .. })
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn recursive_alias_reexpansion_retains_expression_depth() -> TestResult {
+    use crate::ast::types::Type;
+
+    // Re-expanding A crosses its 125 arrays twice. The extra field array changes 256 to 257.
+    for (field, should_resolve) in [("A", true), ("[A; 1]", false)] {
+        let context = TestContext::new();
+        let module = context.parse_module(source_file!(
+            &context,
+            format!(
+                "namespace lib::recursive\npub type Outer = A\npub type A = {}ptr<B, addrspace(byte)>{}\npub type B = struct {{ next: {field} }}\n",
+                "[".repeat(125),
+                "; 1]".repeat(125),
+            )
+        ))?;
+        let result = resolve_uncached_type(&context, module, [], "Outer");
+        if should_resolve {
+            let ty = result?;
+            let Type::Ptr(pointer) = singleton_array_element(&ty, 125) else {
+                panic!("the alias must retain its pointer");
+            };
+            let Type::Struct(record) = pointer.pointee() else {
+                panic!("the pointer must target B");
+            };
+            assert!(record.is_recursive());
+            assert_eq!(record.get().fields()[0].ty, ty);
+        } else {
+            assert_matches!(
+                result.expect_err("alias re-expansion must retain depth 257"),
+                crate::linker::LinkerError::SymbolResolution(error)
+                    if matches!(*error, crate::ast::SymbolResolutionError::TypeExpressionDepthExceeded { max_depth: 256, .. })
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn enum_payload_retains_expression_depth() -> TestResult {
+    use crate::ast::{ArrayType, TypeDecl, TypeExpr, types::Type};
+
+    // The reference to Choice adds one level before its AST-only payload's 128 arrays.
+    for (outer_depth, should_resolve) in [(127, true), (128, false)] {
+        let context = TestContext::new();
+        let mut module = context.parse_module(source_file!(
+            &context,
+            format!(
+                "namespace lib::payload\npub type Outer = {}Choice{}\npub enum Choice : u8 {{ VALUE = 0 }}\n",
+                "[".repeat(outer_depth),
+                "; 1]".repeat(outer_depth),
+            )
+        ))?;
+        let mut payload = TypeExpr::Primitive(Span::unknown(Type::Felt));
+        for _ in 0..128 {
+            payload = TypeExpr::Array(ArrayType::new(payload, 1));
+        }
+        let TypeDecl::Enum(choice) = module
+            .types_mut()
+            .find(|ty| ty.name().as_str() == "Choice")
+            .expect("Choice must be declared")
+        else {
+            panic!("Choice must be an enum");
+        };
+        choice.variants_mut()[0].value_ty = Some(payload);
+        let result = resolve_uncached_type(&context, module, [], "Outer");
+        if should_resolve {
+            let ty = result?;
+            let Type::Enum(choice) = singleton_array_element(&ty, outer_depth) else {
+                panic!("the alias must retain its enum");
+            };
+            let body = choice.get();
+            assert_eq!(body.discriminant(), &Type::U8);
+            assert_eq!(body.variants().len(), 1);
+            assert_eq!(body.variants()[0].discriminant_value, Some(0));
+            let value = body.variants()[0].value.as_ref().expect("VALUE must retain its payload");
+            assert_eq!(singleton_array_element(value, 128), &Type::Felt);
+        } else {
+            assert_matches!(
+                result.expect_err("enum payload expansion must retain depth 257"),
+                crate::linker::LinkerError::SymbolResolution(error)
+                    if matches!(*error, crate::ast::SymbolResolutionError::TypeExpressionDepthExceeded { max_depth: 256, .. })
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn alias_chain_at_limit_can_reference_a_compiled_type() -> TestResult {
     let context = TestContext::new();
