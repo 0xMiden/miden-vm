@@ -239,7 +239,7 @@ fn vm_security_descriptor(
     num_kernel_procedures: u32,
 ) -> [u64; 12] {
     SecurityDescriptor {
-        log_blowup: u64::from(miden_air::vm::config::pcs_params().log_blowup()),
+        log_blowup: u64::from(miden_air::vm::config::LOG_BLOWUP),
         num_queries: u64::from(num_queries),
         query_pow_bits: u64::from(query_pow_bits),
         auxiliary_pow_bits: 0,
@@ -362,7 +362,7 @@ fn blinded_layout_accounts_for_rate_and_deep_mask(#[values(3, 4, 5, 6)] log_blow
         query_pow_bits: 0,
         ..minimal_synthetic_shape()
     });
-    parameters.protocol_params.mode = miden_air::vm::config::zk_pcs_params().mode();
+    parameters.protocol_params.mode = miden_air::vm::config::zk_params().mode;
     let report = parameters.conjectured_security_report();
     let query = report
         .terms()
@@ -407,7 +407,7 @@ fn blinded_layout_accounts_for_rate_and_deep_mask(#[values(3, 4, 5, 6)] log_blow
                 level
             };
             let ordinary = estimate(&params);
-            params.protocol_params.mode = miden_air::vm::config::zk_pcs_params().mode();
+            params.protocol_params.mode = miden_air::vm::config::zk_params().mode;
             let blinded = estimate(&params);
             assert!(blinded < ordinary);
         }
@@ -1312,20 +1312,14 @@ fn proven_security_estimator_cycles_and_caller_state() {
 #[test]
 fn proven_estimator_protocol_assumptions_match_both_verifiers() {
     let vm = miden_vm_stark::security::security_parameters(
-        miden_stark::ProtocolParams::from_pcs(
-            &miden_air::vm::config::pcs_params(),
-            &miden_air::vm::config::grinding(),
-        ),
+        miden_air::vm::config::default_params(),
         20,
         0,
         vm_metadata::COMMITMENT_ALIGNMENT,
         miden_core::proof::HashFunction::Eidos,
     );
     let pvm = miden_precompiles_stark::setup::security::security_parameters(
-        miden_stark::ProtocolParams::from_pcs(
-            &miden_air::precompiles::policy::precompile_pcs_params(),
-            &miden_air::precompiles::policy::precompile_grinding(),
-        ),
+        miden_air::precompiles::policy::default_params(),
         20,
         vm_metadata::COMMITMENT_ALIGNMENT,
         miden_core::proof::HashFunction::Eidos,

@@ -12,7 +12,7 @@ use super::security::{CONJECTURED, PROVEN, descriptor, estimator_grid};
 use crate::support::security::{
     ESTIMATOR_LOG_HEIGHT_MIN, LOG_BLOWUPS, LOG_HEIGHT_MAX, MAX_COMPOSED_CONSTRAINTS,
     MAX_CONSTRAINT_DEGREE, MAX_DEEP_TERMS, NUM_QUERIES_MAX, POW_BITS_MAX, PVM_LOG_HEIGHT_MIN,
-    at_log_blowup, log_height_max,
+    log_height_max,
 };
 
 /// The log blowup of both deployed presets.
@@ -22,10 +22,10 @@ const PRESET_LOG_BLOWUP: u64 = config::LOG_BLOWUP as u64;
 /// other PCS parameters and its grinding.
 fn vm_parameters(log_blowup: u64, height: u32) -> security::ProofSecurityParameters {
     security::security_parameters(
-        miden_stark::ProtocolParams::from_pcs(
-            &at_log_blowup(config::pcs_params(), log_blowup as u8),
-            &config::grinding(),
-        ),
+        ProtocolParams {
+            log_blowup: log_blowup as u8,
+            ..config::default_params()
+        },
         height,
         0,
         COMMITMENT_ALIGNMENT,
@@ -35,10 +35,10 @@ fn vm_parameters(log_blowup: u64, height: u32) -> security::ProofSecurityParamet
 
 fn blinded_parameters(log_blowup: u64, height: u32) -> security::ProofSecurityParameters {
     security::ProofSecurityParameters {
-        protocol_params: miden_stark::ProtocolParams::from_pcs(
-            &at_log_blowup(config::zk_pcs_params(), log_blowup as u8),
-            &config::grinding(),
-        ),
+        protocol_params: ProtocolParams {
+            log_blowup: log_blowup as u8,
+            ..config::zk_params()
+        },
         ..vm_parameters(log_blowup, height)
     }
 }
@@ -56,13 +56,10 @@ fn deployed_preset_selects_the_complete_list_decoding_bound() {
 /// other PCS parameters and its grinding.
 fn pvm_parameters(log_blowup: u64, height: u32) -> security::ProofSecurityParameters {
     miden_precompiles_stark::setup::security::security_parameters(
-        miden_stark::ProtocolParams::from_pcs(
-            &at_log_blowup(
-                miden_air::precompiles::policy::precompile_pcs_params(),
-                log_blowup as u8,
-            ),
-            &miden_air::precompiles::policy::precompile_grinding(),
-        ),
+        ProtocolParams {
+            log_blowup: log_blowup as u8,
+            ..miden_air::precompiles::policy::default_params()
+        },
         height,
         COMMITMENT_ALIGNMENT,
         HashFunction::Eidos,

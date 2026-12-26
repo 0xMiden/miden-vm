@@ -3,10 +3,8 @@
 //! Behavioral boundary tests pin these values to the MASM validators. Estimator tests consume the
 //! same constants, so changing the verifier envelope requires one explicit review of both sides.
 
-use miden_air::vm::config;
 use miden_stark::{
     grinding::{FoldingGrinding, GrindingSchedule},
-    pcs::PcsParams,
     recursive::advice::packed_proof_parameters,
     security::ProtocolParams,
 };
@@ -41,22 +39,9 @@ pub(crate) const MAX_CONSTRAINT_DEGREE: u32 = (1 << *LOG_BLOWUPS.start()) + 1;
 pub(crate) const MAX_COMPOSED_CONSTRAINTS: u32 = 8192;
 pub(crate) const MAX_DEEP_TERMS: u32 = 8192;
 
-/// Returns `preset` with `log_blowup` in place of its log blowup.
-pub(crate) fn at_log_blowup(preset: PcsParams, log_blowup: u8) -> PcsParams {
-    PcsParams::new(
-        log_blowup,
-        preset.log_folding_arity(),
-        preset.log_final_degree(),
-        preset.num_queries(),
-    )
-    .expect("the native PCS accepts a nonzero log blowup")
-    .with_mode(preset.mode())
-    .expect("the proof mode supports this blowup")
-}
-
-/// Encodes the PCS parameters with the VM grinding schedule for `utils::load_proof_parameters`.
-pub(crate) fn vm_proof_parameter_advice(params: PcsParams) -> [u64; 2] {
-    packed_proof_parameters(&miden_stark::ProtocolParams::from_pcs(&params, &config::grinding()))
+/// Encodes the VM protocol for the recursive parameter loader.
+pub(crate) fn vm_proof_parameter_advice(params: ProtocolParams) -> [u64; 2] {
+    packed_proof_parameters(&params)
         .expect("the MVM preset fits the recursive verifier at every accepted log blowup")
         .map(|felt| felt.as_canonical_u64())
 }

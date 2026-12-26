@@ -11,8 +11,8 @@ use miden_core::{
 use miden_crypto::hash::eidos::EidosChallenger;
 use miden_processor::ExecutionOutput;
 use miden_stark::{
+    ProtocolParams,
     grinding::{FoldingGrinding, GrindingSchedule},
-    pcs::PcsParams,
     recursive::advice::packed_proof_parameters,
     testing::{
         Coset, canonical_domain, fri_final_poly_len, fri_num_rounds, sample_ood_point_and_next,
@@ -29,9 +29,7 @@ use crate::{
     helpers::{
         masm_push_word, masm_store_felts, read_memory_felt, read_memory_word, stark_constant,
     },
-    support::security::{
-        LOG_HEIGHT_MAX, NUM_QUERIES_MAX, NUM_QUERIES_MIN, POW_BITS_MAX, at_log_blowup,
-    },
+    support::security::{LOG_HEIGHT_MAX, NUM_QUERIES_MAX, NUM_QUERIES_MIN, POW_BITS_MAX},
 };
 
 type Challenger = EidosChallenger;
@@ -582,8 +580,7 @@ fn ood_rejection_matches_rust_and_preserves_the_transcript(
         );
         let (source, advice) = init_seed_source(
             &[Felt::ZERO; 4],
-            at_log_blowup(config::pcs_params(), log_blowup),
-            &config::grinding(),
+            ProtocolParams { log_blowup, ..config::default_params() },
             log_height,
             "use {RANDOM_COIN_CV_PTR, RANDOM_COIN_COUNTER_PTR, RANDOM_COIN_OUTPUT_LENGTH_PTR}
                 from miden::core::stark::constants",
@@ -634,7 +631,7 @@ fn ood_point_matches_the_rust_sampler_at_every_supported_height() {
     // A sampled point has a nonzero extension coordinate except with negligible probability, and
     // the procedure reads the LDE domain only for a base-field candidate. The preset's log blowup
     // therefore stands for all of them here.
-    let log_blowup = config::pcs_params().log_blowup();
+    let log_blowup = config::LOG_BLOWUP;
     let min_height = MIN_TRACE_LEN.ilog2() as u8;
     let cases = supported_log_heights(log_blowup)
         .map(|height| (height, 1 + usize::from((height - min_height) % 4)))
@@ -722,8 +719,7 @@ fn ood_point_matches_the_rust_sampler_at_every_supported_height() {
 /// Return the MASM program and the three advice elements it reads before running `extra`.
 fn init_seed_source(
     relation_digest: &[Felt; 4],
-    params: PcsParams,
-    grinding: &GrindingSchedule,
+    params: ProtocolParams,
     log_height: u8,
     imports: &str,
     extra: &str,
@@ -749,21 +745,19 @@ fn init_seed_source(
         ",
         digest = masm_push_word(&Word::from(*relation_digest)),
     );
-    let advice = packed_proof_parameters(&miden_stark::ProtocolParams::from_pcs(&params, grinding))
-        .unwrap()
-        .map(|f| f.as_canonical_u64());
-    let layout = if params.mode().is_blinded() { 2 } else { 0 };
+    let advice = packed_proof_parameters(&params).unwrap().map(|f| f.as_canonical_u64());
+    let layout = u64::from(params.mode.layout_tag());
     (source, [advice[0], advice[1], layout])
 }
 
 /// Check every position at which the schedule can end in an Eidos block. In blinded
 /// proofs the extra coefficient count and salt width follow the last fold difficulty.
 #[rstest]
-#[case::ordinary(0, config::pcs_params())]
-#[case::blinded(2, config::zk_pcs_params())]
+#[case::ordinary(0, config::default_params())]
+#[case::blinded(2, config::zk_params())]
 fn init_seed_binds_the_proof_parameters_like_the_native_challenger(
     #[case] layout: u64,
-    #[case] preset: PcsParams,
+    #[case] preset: ProtocolParams,
 ) {
     let relation = Word::new([2, 3, 5, 7].map(Felt::from_u8));
     let setup = Word::new([11, 13, 17, 19].map(Felt::from_u8));
@@ -795,11 +789,11 @@ fn init_seed_binds_the_proof_parameters_like_the_native_challenger(
         folding,
         query: 31,
     };
-    let queries = preset.num_queries();
+    let queries = preset.num_queries;
     let mut cases = vec![
         (queries, schedule(FoldingGrinding::uniform(5))),
         (queries, schedule(FoldingGrinding::per_round(&[3, 0]).unwrap())),
-        (queries, config::grinding()),
+        (queries, preset.grinding),
     ];
     // Exercise every Eidos buffer position after the preprocessed commitment.
     let entries = [1, 2, 3, 7, 11, 9, 31, 19, 23, 29, 30];
@@ -817,26 +811,22 @@ fn init_seed_binds_the_proof_parameters_like_the_native_challenger(
         query: max,
     };
     for queries in [NUM_QUERIES_MIN, NUM_QUERIES_MAX] {
-        cases.push((queries as usize, max_schedule));
+        cases.push((queries as u32, max_schedule));
     }
     let log_blowups = miden_stark::recursive::advice::RECURSIVE_LOG_BLOWUPS;
     let cases = log_blowups.flat_map(|log_blowup| {
         cases.iter().map(move |&(queries, schedule)| (log_blowup, queries, schedule))
     });
     for (log_blowup, queries, schedule) in cases {
-        let params = PcsParams::new(log_blowup, 2, 7, queries)
-            .unwrap()
-            .with_mode(preset.mode())
-            .unwrap();
-        let [stark_params, fri_grinding] =
-            packed_proof_parameters(&miden_stark::ProtocolParams::from_pcs(&params, &schedule))
-                .unwrap();
+        let params = ProtocolParams {
+            log_blowup,
+            num_queries: queries,
+            grinding: schedule,
+            ..preset
+        };
+        let [stark_params, fri_grinding] = packed_proof_parameters(&params).unwrap();
         let config = eidos_config(relation.into());
-        let mut native = miden_stark::config::protocol_challenger(
-            &config,
-            &miden_stark::ProtocolParams::from_pcs(&params, &schedule),
-        )
-        .unwrap();
+        let mut native = miden_stark::config::protocol_challenger(&config, &params).unwrap();
         native.observe_slice(setup.as_slice());
         let expected: [Felt; 4] = core::array::from_fn(|_| native.sample_algebra_element::<Felt>());
         let advice = [stark_params.as_canonical_u64(), fri_grinding.as_canonical_u64(), layout];
@@ -860,7 +850,7 @@ fn init_seed_binds_the_proof_parameters_like_the_native_challenger(
             ("COMPOSITION_POW_BITS_PTR", u64::from(schedule.composition)),
             ("AUXILIARY_POW_BITS_PTR", u64::from(schedule.auxiliary)),
             ("NUM_QUERIES_PTR", queries as u64),
-            ("LOG_BLOWUP_FACTOR_PTR", u64::from(params.log_blowup())),
+            ("LOG_BLOWUP_FACTOR_PTR", u64::from(params.log_blowup)),
         ];
         for (name, value) in decoded {
             let stored = read_memory_felt(&output, stark_constant(name)).as_canonical_u64();
@@ -876,20 +866,16 @@ fn fri_layer_challenges_match_native_across_all_eleven_folds() {
     const BITS: [u8; 11] = [3, 0, 1, 5, 0, 4, 9, 1, 0, 6, 8];
     let folds = FoldingGrinding::per_round(&BITS).unwrap();
     let grinding = GrindingSchedule { folding: folds, ..GrindingSchedule::NONE };
+    let params = ProtocolParams { grinding, ..config::default_params() };
     let native_config = eidos_config(config::RELATION_DIGEST);
-    let mut challenger = miden_stark::config::protocol_challenger(
-        &native_config,
-        &miden_stark::ProtocolParams::from_pcs(&config::pcs_params(), &grinding),
-    )
-    .unwrap();
+    let mut challenger = miden_stark::config::protocol_challenger(&native_config, &params).unwrap();
     // Match the zero preprocessed commitment in `init_seed_source` and consume one sample
     // to flush the absorb buffer before the first FRI commitment.
     challenger.observe_slice(&[Felt::ZERO; 4]);
     challenger.sample_algebra_element::<Felt>();
     let (source, parameters) = init_seed_source(
         &config::RELATION_DIGEST,
-        config::pcs_params(),
-        &grinding,
+        params,
         LOG_HEIGHT_MAX as u8,
         "use miden::core::pcs::fri::helper",
         &format!(
@@ -938,19 +924,19 @@ fn fri_layer_challenges_match_native_across_all_eleven_folds() {
 /// `init_seed` and `generate_fri_parameters` derive the native domains and FRI parameters at
 /// every accepted log blowup and every height it supports.
 #[rstest]
-#[case::ordinary(config::pcs_params())]
-#[case::blinded(config::zk_pcs_params())]
+#[case::ordinary(config::default_params())]
+#[case::blinded(config::zk_params())]
 fn domain_and_fri_parameters_match_rust_at_every_supported_height(
-    #[case] preset: PcsParams,
+    #[case] preset: ProtocolParams,
     #[values(3, 4, 5, 6)] log_blowup: u8,
 ) {
-    let params = at_log_blowup(preset, log_blowup);
+    let params = ProtocolParams { log_blowup, ..preset };
+    let pcs = params.validate::<Felt>().unwrap();
     let relation_digest = [Felt::ZERO; 4];
     for log_height in supported_log_heights(log_blowup) {
         let (source, advice) = init_seed_source(
             &relation_digest,
             params,
-            &config::grinding(),
             log_height,
             "use miden::core::pcs::fri::helper",
             "exec.helper::generate_fri_parameters",
@@ -961,7 +947,7 @@ fn domain_and_fri_parameters_match_rust_at_every_supported_height(
             });
         let read = |name: &str| read_memory_felt(&output, stark_constant(name));
 
-        let domain = canonical_domain::<Felt>(log_height, params.log_blowup());
+        let domain = canonical_domain::<Felt>(log_height, params.log_blowup);
         let expected = [
             ("TRACE_LENGTH_PTR", Felt::from_usize(domain.trace_height())),
             ("TRACE_DOMAIN_GENERATOR_PTR", domain.trace_subgroup().generator()),
@@ -970,11 +956,8 @@ fn domain_and_fri_parameters_match_rust_at_every_supported_height(
             ("LDE_DOMAIN_GENERATOR_PTR", domain.lde_coset().generator()),
             ("DOMAIN_OFFSET_PTR", domain.lde_shift()),
             ("DOMAIN_OFFSET_INV_PTR", domain.lde_shift().inverse()),
-            ("NUM_FRI_LAYERS_PTR", Felt::from_usize(fri_num_rounds(&params, &domain))),
-            (
-                "REMAINDER_POLY_SIZE_PTR",
-                Felt::from_usize(fri_final_poly_len(&params, &domain)),
-            ),
+            ("NUM_FRI_LAYERS_PTR", Felt::from_usize(fri_num_rounds(&pcs, &domain))),
+            ("REMAINDER_POLY_SIZE_PTR", Felt::from_usize(fri_final_poly_len(&pcs, &domain))),
         ];
         for (name, expected) in expected {
             assert_eq!(read(name), expected, "height 2^{log_height}: {name}");
