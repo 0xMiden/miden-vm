@@ -388,21 +388,23 @@ impl MerkleStore {
             .map(|(r, n)| InnerNodeInfo { value: *r, left: n.left, right: n.right })
     }
 
-    /// Iterator over the non-empty leaves of the Merkle tree associated with the specified `root`
-    /// and `max_depth`.
+    /// Iterates over the non-empty leaves of the Merkle tree at `root`.
+    ///
+    /// Nodes at `max_depth` or depth 64, the deepest level a [NodeIndex] can address, are
+    /// treated as leaves even if the store contains their children.
     pub fn non_empty_leaves(
         &self,
         root: Word,
         max_depth: u8,
     ) -> impl Iterator<Item = (NodeIndex, Word)> + '_ {
         let empty_roots = EmptySubtreeRoots::empty_hashes(max_depth);
+        let terminal_depth = max_depth.min(u64::BITS as u8);
         let mut stack = Vec::new();
         stack.push((NodeIndex::new_unchecked(0, 0), root));
 
         core::iter::from_fn(move || {
             while let Some((index, node_hash)) = stack.pop() {
-                // if we are at the max depth then we have reached a leaf
-                if index.depth() == max_depth {
+                if index.depth() == terminal_depth {
                     return Some((index, node_hash));
                 }
 
