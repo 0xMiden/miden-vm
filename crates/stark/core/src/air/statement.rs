@@ -144,8 +144,8 @@ where
     /// flattened public inputs, [`MultiAir::max_aux_inputs`], the auxiliary input count
     /// and the auxiliary inputs.
     ///
-    /// After the hook returns, this method always absorbs the AIR count and each original
-    /// log₂ height in instance order, including for blinded proofs.
+    /// The protocol header already binds the AIR count. After the hook returns, this method
+    /// absorbs each original log₂ height in instance order, including for blinded proofs.
     ///
     /// # Examples
     ///
@@ -245,7 +245,6 @@ where
     ///         Felt::new_unchecked(2),
     ///         Felt::new_unchecked(20),
     ///         Felt::new_unchecked(21),
-    ///         Felt::new_unchecked(1), // AIR count
     ///         Felt::new_unchecked(3), // log₂ of the original height
     ///     ],
     /// );

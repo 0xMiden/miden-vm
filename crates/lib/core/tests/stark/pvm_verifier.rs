@@ -38,10 +38,8 @@ use miden_processor::{
     DefaultHost, ExecutionError, Processor, ProcessorError, StackInputs, operation::OperationError,
 };
 use miden_stark::{
-    ProtocolParams, VerifierLimits,
-    air::LiftedAir,
-    grinding::GrindingSchedule,
-    recursive::advice::{RECURSIVE_LOG_BLOWUPS, packed_proof_parameters},
+    ProtocolParams, VerifierLimits, air::LiftedAir, grinding::GrindingSchedule,
+    recursive::advice::RECURSIVE_LOG_BLOWUPS,
 };
 
 use super::{
@@ -56,8 +54,8 @@ use crate::{
     },
 };
 
-/// The proof stream starts with the two proof-parameter felts.
-const PROOF_PARAMETER_COUNT: usize = 2;
+/// The proof stream starts with the protocol record.
+const PROOF_PARAMETER_COUNT: usize = ProtocolParams::RECURSIVE_ELEMENTS;
 
 /// A Keccak-only proof still pays every chiplet's fixed verifier cost, which bounds its recursive
 /// trace at 2^19 rows. Tightening this to 2^18 is tracked in
@@ -278,8 +276,8 @@ fn pvm_verifies_a_session_mixing_every_precompile() {
 }
 
 /// `pvm::verify_proof` accepts a native proof that grinds before every challenge with an explicit
-/// fold schedule, which has a zero entry and later entries below earlier ones. The descriptor it
-/// returns carries that schedule, both estimators grade it as the native estimator does, and the
+/// fold schedule, which has a zero entry and later entries below earlier ones. The record it
+/// publishes carries that schedule, both estimators grade it as the native estimator does, and the
 /// claim, shape, and header checks reject tampering as they do for the preset.
 #[test]
 fn pvm_verifies_grinding_before_every_challenge() {
@@ -295,7 +293,7 @@ fn pvm_verifies_grinding_before_every_challenge() {
 }
 
 /// `pvm::verify_proof` accepts a native proof at each supported log blowup.
-/// The descriptor it returns carries the proof's log blowup, and both estimators grade it as the
+/// The record it publishes carries the proof's log blowup, and both estimators grade it as the
 /// native estimator does.
 ///
 /// The proof is bound to its log blowup: the verifier and the host adapter both reject it under
@@ -310,7 +308,8 @@ fn pvm_verifies_proofs_at_every_log_blowup(#[values(3, 4, 5, 6)] log_blowup: u8)
 
     for other in RECURSIVE_LOG_BLOWUPS.filter(|other| *other != log_blowup) {
         let other_params = ProtocolParams { log_blowup: other, ..params };
-        let felts = packed_proof_parameters(&other_params)
+        let felts = other_params
+            .to_recursive_elements()
             .expect("the parameters fit the recursive verifier");
         let mut advice = inputs.advice().clone();
         mutate_proof_stream(&inputs, &mut advice, |stream| {
@@ -388,7 +387,7 @@ fn pvm_checks_each_grinding_witness_before_its_challenge() {
 }
 
 /// The grinding witnesses of a PVM proof stream, whose payload starts after
-/// `[stark_params, fri_grinding]` and the chiplet heights.
+/// the protocol record and the chiplet heights.
 fn pvm_grinding_sites(
     inputs: &PvmRecursiveVerifierInputs,
     schedule: &GrindingSchedule,
@@ -509,7 +508,17 @@ fn assert_pvm_rejects_tampering(inputs: &PvmRecursiveVerifierInputs) {
         mutate_proof_stream(inputs, &mut wrong_params, |stream| {
             stream[index] += Felt::ONE;
         });
-        assert_pvm_rejects(&wrong_params, inputs.claim_commitment());
+        // A changed difficulty can pass its own work check and change the following
+        // challenges. In that case the constraint circuit can reject the altered inputs.
+        let error = run_pvm_verifier_with_advice(&wrong_params, inputs.claim_commitment())
+            .expect_err("PVM verifier accepted a changed protocol field");
+        assert!(
+            matches!(
+                error.kind(),
+                ProcessorError::Operation(OperationError::FailedAssertion { .. })
+            ) || matches!(error.kind(), ProcessorError::Ace(err) if err.0 == "circuit does not evaluate to zero"),
+            "unexpected rejection for field {index}: {error:?}",
+        );
     }
 
     let (stack, mut map, store) = inputs.advice().clone().into_parts();
@@ -624,7 +633,7 @@ fn run_pvm_verifier_with_advice(
             exec.sys::build_proof_request_key
             adv.push_mapval dropw
             exec.pvm::verify_proof
-            # => [security_descriptor(12), ...]
+            # => [S, ...]
             trace.VERIFIER_RETURN
             exec.sys::truncate_stack
         end
@@ -655,7 +664,7 @@ fn check_pvm_descriptor(
     let verifier_stack = run_pvm_verifier_with_advice(inputs.advice(), inputs.claim_commitment())
         .expect("PVM MASM verifier rejected a valid proof");
     let descriptor = super::security::descriptor(parameters);
-    verifier_stack.assert_outputs_and_caller(&descriptor);
+    verifier_stack.assert_outputs_and_caller(parameters, &[]);
     super::security::assert_estimates_match_native(&descriptor, parameters);
 }
 
@@ -674,7 +683,7 @@ fn assert_pvm_verifies_with(
     native
 }
 
-/// The largest log trace height among the chiplet heights after `[stark_params, fri_grinding]`.
+/// The largest log trace height among the chiplet heights after the protocol record.
 fn pvm_log_max_height(inputs: &PvmRecursiveVerifierInputs) -> u64 {
     proof_stream(inputs)[PROOF_PARAMETER_COUNT..PROOF_PARAMETER_COUNT + NUM_CHIPLETS]
         .iter()

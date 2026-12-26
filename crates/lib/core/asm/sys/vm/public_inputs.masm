@@ -3,13 +3,13 @@ use {
     AUX_ALPHA_C1_PTR,
     AUX_BETA_C1_PTR,
     AUX_RAND_ELEM_PTR,
+    LOG_AIR_TRACE_LENGTHS_PTR,
 } from miden::core::stark::constants
 use miden::core::stark::types
 use miden::core::stark::public_inputs
 use miden::core::stark::random_coin
-use miden::core::sys::vm::layout
 use miden::core::sys::vm::parameters
-use {AND8_LOOKUP_LOG_HEIGHT, PUBLIC_INPUTS_PTR} from miden::core::sys::vm::parameters
+use {PUBLIC_INPUTS_PTR} from miden::core::sys::vm::parameters
 use {
     BOUNDARY_INPUTS_DEFERRED_OFFSET,
     BOUNDARY_INPUTS_PROGRAM_OFFSET,
@@ -55,7 +55,7 @@ use {
 #
 # The statement appends CLAIM_HASH followed by the deferred root (eight felts total) to the
 # buffered Fiat-Shamir stream. The generic verifier has already bound the relation digest,
-# protocol parameters and trusted preprocessed commitment. The AIR count and original heights
+# trusted preprocessed commitment and geometry, including the AIR count. The original heights
 # follow the statement in instance order for both layouts.
 # CLAIM_HASH binds the authenticated claim's program digest, kernel commitment and stack I/O;
 # raw stack values and kernel digests are used by the constraint checks without a separate
@@ -73,9 +73,6 @@ use {
 # CONSTANTS
 # =================================================================================================
 
-# Number of AIR instances in the Miden VM statement.
-const NUM_MIDEN_AIRS = 4
-
 # Bus prefix scale factors: `prefix_id = α + (BusId + 1)·γ`.
 const BUS_ID_KERNEL_ROM_INIT_PLUS_ONE           = 1   # KernelRomInit (0) + 1
 const BUS_ID_BLOCK_HASH_TABLE_PLUS_ONE          = 2   # BlockHashTable (1) + 1
@@ -88,11 +85,8 @@ const BUS_ID_LOG_DEFERRED_ROOT_PLUS_ONE         = 3   # LogDeferredRoot (2) + 1
 #!
 #! See the module banner for the memory layout and canonical Fiat-Shamir schedule.
 #!
-#! Precondition:  `random_coin::init_seed` has observed the trusted preprocessed-trace
-#!                commitment.
-#! Postcondition: the challenger has observed the claim hash, deferred root, AIR count, and four
-#!                heights. The verifier then observes the main commitment and, when auxiliary
-#!                grinding is enabled, its witness before sampling.
+#! After `random_coin::init_seed`, observe the claim hash, deferred root and four heights.
+#! The verifier then observes the main commitment, auxiliary difficulty and witness.
 #!
 #! Input:  [...]
 #! Output: [...]
@@ -107,14 +101,9 @@ pub proc process_public_inputs()
     exec.load_public_inputs
     # => [...]
 
-    # Observe the AIR count and original heights in the order used by `TraceShape::observe`.
-    exec.layout::get_eidos_compression_trace_length_log
-    exec.layout::get_chiplets_trace_length_log
-    exec.layout::get_core_trace_length_log
-    push.NUM_MIDEN_AIRS
-    # => [num_airs, log_core, log_chiplets, log_eidos, ...]
+    # Bind the original heights in instance order, including the fixed And8 height.
+    padw mem_loadw_le.LOG_AIR_TRACE_LENGTHS_PTR
     exec.random_coin::observe_word
-    push.AND8_LOOKUP_LOG_HEIGHT exec.random_coin::observe_felt
     # => [...]
 end
 
@@ -321,7 +310,7 @@ pub proc compute_outer_logup_correction() -> types::QuadFelt
 end
 
 #! Observes `[CLAIM_HASH | D]` through the FS stream, mirroring `MidenMultiAir::observe` after the
-#! framework-bound preprocessed commitment. `D` is read from the boundary-inputs window.
+#! framework-bound geometry. `D` is read from the boundary-inputs window.
 #!
 #! Input:  [CLAIM_HASH(4), ...]
 #! Output: [...]

@@ -858,7 +858,7 @@ mod tests {
     }
 
     #[test]
-    fn protocol_elements_bind_long_schedules_coefficient_count_and_salt_width() {
+    fn masked_lengths_can_coincide_at_the_same_height() {
         let params = ProtocolParams {
             num_queries: 29,
             ..parameters().protocol_params
@@ -870,32 +870,6 @@ mod tests {
         // distinguishes their respective full lengths of 143 and 144.
         assert_eq!(first.coefficient_bound(16), second.coefficient_bound(16));
         assert_ne!(first.coefficient_bound(17), second.coefficient_bound(17));
-
-        // Ten entries leave two slots in the third block. Eleven push the width into the fourth.
-        for (entries, padded_len) in [(&[3; 10][..], 24), (&[3; 11][..], 32), (&[7; 63][..], 80)] {
-            let folding = FoldingGrinding::per_round(entries).unwrap();
-            let grinding = GrindingSchedule {
-                deep: 11,
-                folding,
-                query: 13,
-                ..GrindingSchedule::NONE
-            };
-            let mut expected = [29, 13, 11, 0, 3, 7, 4, 1, 0, 0, 0, entries.len() as u32].to_vec();
-            expected.extend(entries.iter().copied().map(u32::from));
-            let protocol = ProtocolParams { grinding, ..params };
-            assert_eq!(protocol.transcript_words().collect::<Vec<_>>(), expected);
-
-            for (extra, width) in [(15, 4), (16, 4), (16, 0)] {
-                let candidate = ProtocolParams {
-                    mode: blinded_mode(extra, width),
-                    ..protocol
-                };
-                let mut blinded = expected.clone();
-                blinded.extend([extra, u32::from(width)]);
-                blinded.resize(padded_len, 0);
-                assert_eq!(candidate.transcript_words().collect::<Vec<_>>(), blinded);
-            }
-        }
     }
 
     #[test]

@@ -41,7 +41,7 @@ fn native_eidos_blinded_execution() {
     let WitnessOutput { claim, witness: first, .. } = witness(7);
     let mut rng = StdRng::seed_from_u64(5);
     let proof = prover.prove_zk(first, &mut rng).unwrap();
-    assert_eq!(proof.vm().proof.bytes()[..2], [3, 2]);
+    assert_eq!(proof.vm().proof.bytes()[..2], [4, 2]);
     let outcome = verifier.verify(&claim, &proof).unwrap();
     let params = outcome.vm_security_parameters();
     assert!(outcome.is_complete());
@@ -77,7 +77,7 @@ fn native_eidos_blinded_execution() {
     };
     assert!(verifier.verify(&claim, &altered(vec![])).is_err());
     let mut bytes = proof.vm().proof.bytes().to_vec();
-    for tag in [0, 1, 2, 0xff] {
+    for tag in [0, 1, 2, 3, 0xff] {
         bytes[0] = tag;
         assert!(verifier.verify(&claim, &altered(bytes.clone())).is_err());
     }
@@ -129,7 +129,7 @@ fn native_eidos_blinded_execution() {
     assert_eq!(heights, blinded.trace_len_summary().padded_heights());
     assert_eq!(ordinary.into_air_matrices(), blinded.into_air_matrices());
     let ordinary_proof = ordinary_prover.prove(witness(7).witness).unwrap();
-    assert_eq!(ordinary_proof.vm().proof.bytes()[..2], [3, 0]);
+    assert_eq!(ordinary_proof.vm().proof.bytes()[..2], [4, 0]);
 
     // At one byte below each peak, diagnostics and proving must report the same shortfall.
     for (blinded, peak) in [(false, ordinary_peak), (true, zk_peak)] {

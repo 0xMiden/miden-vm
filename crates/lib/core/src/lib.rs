@@ -162,10 +162,9 @@ impl CoreLibrary {
 
     /// Returns the MAST root of the common recursive conjectured security estimator.
     ///
-    /// The MVM and PVM verifiers return relation-specific descriptors consumed by this one
-    /// procedure. Its root does not encode an acceptance threshold; each consumer compares the
-    /// returned level with its own threshold. The estimator does not verify proofs or authenticate
-    /// descriptors assembled by the caller.
+    /// Both recursive verifiers return a descriptor commitment. The estimator authenticates
+    /// the opening against that commitment and returns a level for the caller to compare with
+    /// its own threshold. The commitment must come from successful verification.
     pub fn conjectured_security_estimator_root(&self) -> Word {
         self.package
             .get_procedure_root_by_path(
@@ -176,8 +175,8 @@ impl CoreLibrary {
 
     /// Returns the MAST root of the common recursive proven security estimator.
     ///
-    /// Like the conjectured estimator, it encodes no acceptance threshold and does not
-    /// authenticate caller-assembled descriptors.
+    /// Like the conjectured estimator, it opens a verifier's descriptor commitment and
+    /// leaves the acceptance threshold to the caller.
     pub fn proven_security_estimator_root(&self) -> Word {
         self.package
             .get_procedure_root_by_path(

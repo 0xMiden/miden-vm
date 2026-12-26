@@ -11,12 +11,6 @@ use {
     PUBLIC_INPUT_3_C0_PTR,
 } from miden::core::sys::pvm::layout
 
-# Statement schema derived from ChipletMultiAir and SessionTraces::air_inputs.
-const NUM_PUBLIC_VALUES = 4
-const MAX_AUX_INPUTS = 0
-const NUM_AUX_INPUTS = 0
-const NUM_CHIPLETS = 12
-
 #! Stores the deferred root as the PVM's four base-field public values.
 #!
 #! The ACE READ layout represents each base value as a quadratic-extension element, so the root
@@ -33,45 +27,22 @@ pub proc stage_public_root(root: types::Digest)
     mem_storew_le.PUBLIC_INPUT_2_C0_PTR dropw
 end
 
-#! Observes the PVM statement and instance shape (step I of the verifier).
-#!
-#! This mirrors the lifted verifier's exact order:
-#!
-#! 1. default statement encoding `[4, D0, D1, D2, D3, 0, 0]`, where the final zeroes are
-#!    `max_aux_inputs` and `aux_inputs.len()`;
-#! 2. instance shape `[12, h0, ..., h11]` in `ChipletAir::all()` order.
-#!
-#! `random_coin::init_seed` has already absorbed the relation digest, the proof parameters, and
-#! the trusted preprocessed commitment into the transcript. This procedure absorbs the 7
-#! statement felts and the 13 shape felts listed above directly after them, 20 felts in total.
-#! The generic verifier then absorbs the main commitment and, when auxiliary grinding is
-#! enabled, the grinding witness, before it samples the first challenge.
-#!
-#! The challenger absorbs eight felts at a time and buffers the rest. With `n` felts buffered on
-#! entry, `(n + 20) mod 8` stay buffered on return, and output_len is zero. `n` is zero for a
-#! uniform fold schedule; an explicit schedule adds one felt per entry.
+#! Observe the four deferred-root elements followed by the twelve original AIR heights
+#! in ChipletAir order. The geometry block already included the AIR count.
 #!
 #! Inputs:  [...]
 #! Outputs: [...]
 pub proc process_public_inputs()
-    # Observe consecutive words of the statement-and-shape stream through the streaming API.
+    mem_load.PUBLIC_INPUT_3_C0_PTR
     mem_load.PUBLIC_INPUT_2_C0_PTR
     mem_load.PUBLIC_INPUT_1_C0_PTR
     mem_load.PUBLIC_INPUTS_PTR
-    push.NUM_PUBLIC_VALUES
-    # => [num_public_values, D0, D1, D2, ...]
     exec.random_coin::observe_word
 
-    push.NUM_CHIPLETS.NUM_AUX_INPUTS.MAX_AUX_INPUTS
-    mem_load.PUBLIC_INPUT_3_C0_PTR
-    # => [D3, max_aux_inputs, num_aux_inputs, num_chiplets, ...]
-    exec.random_coin::observe_word
-
-    # Instance heights in canonical ChipletAir order.
     push.LOG_AIR_TRACE_LENGTHS_PTR
-    repeat.NUM_CHIPLETS
-        dup mem_load exec.random_coin::observe_felt
-        add.1
+    repeat.3
+        padw dup.4 mem_loadw_le exec.random_coin::observe_word
+        add.4
     end
     drop
 

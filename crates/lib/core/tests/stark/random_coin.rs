@@ -13,7 +13,6 @@ use miden_processor::ExecutionOutput;
 use miden_stark::{
     ProtocolParams,
     grinding::{FoldingGrinding, GrindingSchedule},
-    recursive::advice::packed_proof_parameters,
     testing::{
         Coset, canonical_domain, fri_final_poly_len, fri_num_rounds, sample_ood_point_and_next,
     },
@@ -166,6 +165,7 @@ fn boundary_steps(rng: &mut ChaCha20Rng, state: [Felt; 4]) -> Vec<Step> {
         let mut challenger = challenger_with(state, 0);
         replay_steps(&mut challenger, &steps);
         commitment.into_iter().for_each(|x| challenger.observe(x));
+        challenger.observe(Felt::from_u8(bits));
         let witness = challenger.grind(bits as usize);
         steps.push(Step::FoldingPow { commitment, witness, bits });
         steps.push(Step::SampleFelt);
@@ -249,7 +249,13 @@ fn replay_steps(challenger: &mut Challenger, steps: &[Step]) -> Vec<Felt> {
             },
             Step::FoldingPow { commitment, witness, bits } => {
                 commitment.into_iter().for_each(|x| challenger.observe(x));
-                assert!(challenger.check_witness(bits as usize, witness));
+                challenger.observe(Felt::from_u8(bits));
+                if bits == 0 {
+                    assert_eq!(witness, Felt::ZERO);
+                    challenger.observe(witness);
+                } else {
+                    assert!(challenger.check_witness(bits as usize, witness));
+                }
                 let alpha: QuadFelt = challenger.sample_algebra_element();
                 samples.extend_from_slice(alpha.as_basis_coefficients_slice());
             },
@@ -330,12 +336,16 @@ fn word_observations_match_scalar_and_native(
 
 /// Select a witness that passes at eight bits and fails at nine. Each native check advances
 /// the challenger, so both must start from a clone of the same transcript state.
-fn witness_at_boundary(challenger: &(impl GrindingChallenger<Witness = Felt> + Clone)) -> Felt {
+fn witness_at_boundary(
+    challenger: &(impl GrindingChallenger<Witness = Felt> + CanObserve<Felt> + Clone),
+) -> Felt {
+    let mut eight = challenger.clone();
+    let mut nine = challenger.clone();
+    eight.observe(Felt::from_u8(8));
+    nine.observe(Felt::from_u8(9));
     (0..65_536)
         .map(Felt::from_u32)
-        .find(|&w| {
-            challenger.clone().check_witness(8, w) && !challenger.clone().check_witness(9, w)
-        })
+        .find(|&w| eight.clone().check_witness(8, w) && !nine.clone().check_witness(9, w))
         .expect("the test transcript has a witness valid at eight bits but not nine")
 }
 
@@ -397,11 +407,15 @@ fn folding_difficulty_matches_native_at_the_bit_boundary(#[case] combined: bool)
 #[rstest]
 fn folding_reseed_matches_native(#[values(0, 1)] bits: u8) {
     let state = [131, 127, 113, 109].map(Felt::from_u32);
+    let commitment = [23, 29, 31, 41].map(Felt::from_u32);
+    let mut challenger = challenger_with(state, 0);
+    challenger.observe_slice(&commitment);
+    challenger.observe(Felt::from_u8(bits));
     assert_steps_match_native(
         state,
         &[Step::FoldingPow {
-            commitment: [23, 29, 31, 41].map(Felt::from_u32),
-            witness: Felt::ZERO,
+            commitment,
+            witness: challenger.grind(usize::from(bits)),
             bits,
         }],
     );
@@ -422,6 +436,7 @@ fn folding_pow_with_pending_input_matches_native(#[values(0, 1, 2, 3, 4, 5, 6, 7
     let mut challenger = challenger_with(state, 0);
     replay_steps(&mut challenger, &prefix);
     commitment.into_iter().for_each(|x| challenger.observe(x));
+    challenger.observe(Felt::from_u8(4));
     let witness = challenger.grind(4);
 
     let fused = [prefix.as_slice(), &[Step::FoldingPow { commitment, witness, bits: 4 }]].concat();
@@ -429,6 +444,7 @@ fn folding_pow_with_pending_input_matches_native(#[values(0, 1, 2, 3, 4, 5, 6, 7
         prefix.as_slice(),
         &[
             Step::ObserveWord(commitment),
+            Step::ObserveFelt(Felt::from_u8(4)),
             Step::ObserveFelt(witness),
             Step::SampleBits(4),
             Step::SampleExt,
@@ -716,26 +732,25 @@ fn ood_point_matches_the_rust_sampler_at_every_supported_height() {
 // ================================================================================================
 
 /// Seed the transcript with the given proof parameters and a zero preprocessed commitment.
-/// Return the MASM program and the three advice elements it reads before running `extra`.
+/// Return the MASM program and the protocol record it reads before running `extra`.
 fn init_seed_source(
     relation_digest: &[Felt; 4],
     params: ProtocolParams,
     log_height: u8,
     imports: &str,
     extra: &str,
-) -> (String, [u64; 3]) {
+) -> (String, [u64; 24]) {
     let source = format!(
         "
-        use miden::core::sys::vm
         use miden::core::stark::random_coin
         use miden::core::stark::utils
         {imports}
         use {{
-            LOG_TRACE_LENGTH_PTR, PREPROCESSED_TRACE_COM_PTR, RELATION_DIGEST_PTR
+            NUM_AIRS_PTR, LOG_TRACE_LENGTH_PTR, PREPROCESSED_TRACE_COM_PTR, RELATION_DIGEST_PTR
         }} from miden::core::stark::constants
         begin
             exec.utils::load_proof_parameters
-            exec.vm::load_proof_layout
+            push.4 mem_store.NUM_AIRS_PTR
             {digest} mem_storew_le.RELATION_DIGEST_PTR dropw
             push.{log_height} mem_store.LOG_TRACE_LENGTH_PTR
             padw mem_storew_le.PREPROCESSED_TRACE_COM_PTR dropw
@@ -745,32 +760,25 @@ fn init_seed_source(
         ",
         digest = masm_push_word(&Word::from(*relation_digest)),
     );
-    let advice = packed_proof_parameters(&params).unwrap().map(|f| f.as_canonical_u64());
-    let layout = u64::from(params.mode.layout_tag());
-    (source, [advice[0], advice[1], layout])
+    (source, params.to_recursive_elements().unwrap().map(|f| f.as_canonical_u64()))
 }
 
-/// Check every position at which the schedule can end in an Eidos block. In blinded
-/// proofs the extra coefficient count and salt width follow the last fold difficulty.
+/// The two seed blocks depend on geometry and mode, independently of grinding.
 #[rstest]
-#[case::ordinary(0, config::default_params())]
-#[case::blinded(2, config::zk_params())]
-fn init_seed_binds_the_proof_parameters_like_the_native_challenger(
-    #[case] layout: u64,
-    #[case] preset: ProtocolParams,
-) {
+#[case::ordinary(config::default_params())]
+#[case::blinded(config::zk_params())]
+fn init_seed_binds_the_proof_parameters_like_the_native_challenger(#[case] preset: ProtocolParams) {
     let relation = Word::new([2, 3, 5, 7].map(Felt::from_u8));
     let setup = Word::new([11, 13, 17, 19].map(Felt::from_u8));
     let source = format!(
         "use miden::core::stark::random_coin
          use miden::core::stark::utils
-         use miden::core::sys::vm
          use {{
-            LOG_TRACE_LENGTH_PTR, PREPROCESSED_TRACE_COM_PTR, RELATION_DIGEST_PTR
+            NUM_AIRS_PTR, LOG_TRACE_LENGTH_PTR, PREPROCESSED_TRACE_COM_PTR, RELATION_DIGEST_PTR
          }} from miden::core::stark::constants
          begin
             exec.utils::load_proof_parameters
-            exec.vm::load_proof_layout
+            push.4 mem_store.NUM_AIRS_PTR
             {relation} mem_storew_le.RELATION_DIGEST_PTR dropw
             {setup} mem_storew_le.PREPROCESSED_TRACE_COM_PTR dropw
             push.10 mem_store.LOG_TRACE_LENGTH_PTR
@@ -795,7 +803,7 @@ fn init_seed_binds_the_proof_parameters_like_the_native_challenger(
         (queries, schedule(FoldingGrinding::per_round(&[3, 0]).unwrap())),
         (queries, preset.grinding),
     ];
-    // Exercise every Eidos buffer position after the preprocessed commitment.
+    // An explicit declaration of any length leaves the seed unchanged.
     let entries = [1, 2, 3, 7, 11, 9, 31, 19, 23, 29, 30];
     for len in 0..=entries.len() {
         cases.push((queries, schedule(FoldingGrinding::per_round(&entries[..len]).unwrap())));
@@ -824,12 +832,16 @@ fn init_seed_binds_the_proof_parameters_like_the_native_challenger(
             grinding: schedule,
             ..preset
         };
-        let [stark_params, fri_grinding] = packed_proof_parameters(&params).unwrap();
         let config = eidos_config(relation.into());
-        let mut native = miden_stark::config::protocol_challenger(&config, &params).unwrap();
-        native.observe_slice(setup.as_slice());
+        let mut native = miden_stark::config::protocol_challenger(
+            &config,
+            &params,
+            4,
+            Some(<[u64; 4]>::from(setup).into()),
+        )
+        .unwrap();
         let expected: [Felt; 4] = core::array::from_fn(|_| native.sample_algebra_element::<Felt>());
-        let advice = [stark_params.as_canonical_u64(), fri_grinding.as_canonical_u64(), layout];
+        let advice = params.to_recursive_elements().unwrap().map(|f| f.as_canonical_u64());
         let (output, _) = build_test!(&source, &[], &advice).execute_for_output().unwrap();
         assert_eq!(
             read_memory_word(&output, SAMPLES_PTR),
@@ -837,24 +849,10 @@ fn init_seed_binds_the_proof_parameters_like_the_native_challenger(
             "log blowup {log_blowup}, {schedule:?}"
         );
 
-        // The loader stores all eleven fold slots in one cursor and the schedule tag in a
-        // separate cell. Compare the other cells with the original schedule and PCS parameters.
-        let slots = fri_grinding.as_canonical_u64() & ((1 << 55) - 1);
-        let tag = stark_params.as_canonical_u64() >> 56;
-        let decoded = [
-            ("FOLD_SCHEDULE_PTR", slots),
-            ("QUERY_POW_BITS_PTR", u64::from(schedule.query)),
-            ("DEEP_POW_BITS_PTR", u64::from(schedule.deep)),
-            ("FOLD_SCHEDULE_TAG_PTR", tag),
-            ("OOD_POW_BITS_PTR", u64::from(schedule.ood)),
-            ("COMPOSITION_POW_BITS_PTR", u64::from(schedule.composition)),
-            ("AUXILIARY_POW_BITS_PTR", u64::from(schedule.auxiliary)),
-            ("NUM_QUERIES_PTR", queries as u64),
-            ("LOG_BLOWUP_FACTOR_PTR", u64::from(params.log_blowup)),
-        ];
-        for (name, value) in decoded {
-            let stored = read_memory_felt(&output, stark_constant(name)).as_canonical_u64();
-            assert_eq!(stored, value, "{name} for {schedule:?}");
+        let base = stark_constant("SECURITY_PARAMS_PTR");
+        for (i, value) in advice.into_iter().enumerate() {
+            let stored = read_memory_felt(&output, base + i as u32).as_canonical_u64();
+            assert_eq!(stored, value, "field {i} for {schedule:?}");
         }
     }
 }
@@ -868,10 +866,13 @@ fn fri_layer_challenges_match_native_across_all_eleven_folds() {
     let grinding = GrindingSchedule { folding: folds, ..GrindingSchedule::NONE };
     let params = ProtocolParams { grinding, ..config::default_params() };
     let native_config = eidos_config(config::RELATION_DIGEST);
-    let mut challenger = miden_stark::config::protocol_challenger(&native_config, &params).unwrap();
-    // Match the zero preprocessed commitment in `init_seed_source` and consume one sample
-    // to flush the absorb buffer before the first FRI commitment.
-    challenger.observe_slice(&[Felt::ZERO; 4]);
+    let mut challenger = miden_stark::config::protocol_challenger(
+        &native_config,
+        &params,
+        4,
+        Some([0u64; 4].into()),
+    )
+    .unwrap();
     challenger.sample_algebra_element::<Felt>();
     let (source, parameters) = init_seed_source(
         &config::RELATION_DIGEST,
@@ -894,8 +895,7 @@ fn fri_layer_challenges_match_native_across_all_eleven_folds() {
         challenger.observe_slice(&commitment);
         advice.extend(commitment.map(|felt| felt.as_canonical_u64()));
         if round == 6 {
-            // The seventh slot spans bits 30..=34. Reading only the low limb would reduce
-            // nine bits to one. End the advice here so no later fold can cause the rejection.
+            // End the advice here so no later fold can cause the rejection.
             let mut prefix = advice.clone();
             prefix.push(witness_at_boundary(&challenger).as_canonical_u64());
             expect_assert_error_code_from_msg!(
@@ -903,7 +903,12 @@ fn fri_layer_challenges_match_native_across_all_eleven_folds() {
                 "per-round FRI folding grinding check failed"
             );
         }
-        advice.push(challenger.grind(usize::from(bits)).as_canonical_u64());
+        challenger.observe(Felt::from_u8(bits));
+        let witness = challenger.grind(usize::from(bits));
+        if bits == 0 {
+            challenger.observe(witness);
+        }
+        advice.push(witness.as_canonical_u64());
         challenges.push(challenger.sample_algebra_element());
     }
 

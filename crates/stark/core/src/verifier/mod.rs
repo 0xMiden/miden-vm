@@ -3,14 +3,11 @@
 //! This module provides:
 //! - [`VerifierInstance::verify`](crate::VerifierInstance::verify): Verify a [`Statement`].
 //!
-//! Verification starts with the relation seed from the configuration, binds all protocol
-//! parameters and the optional trusted setup root, then observes the statement. See the
-//! [prover module](crate::prover) for the full transcript order.
-//!
-//! The proof's per-AIR log trace heights are carried on [`StarkProofData`] (in
-//! instance order); [`VerifierInstance::verify`](crate::VerifierInstance::verify)
-//! observes the derived instance count and those heights at the protocol layer.
-//! Callers must not pre-observe them.
+//! The transcript starts with the configuration's relation seed, optional trusted setup root,
+//! AIR count and geometry. The verifier then observes statement inputs and the original log
+//! trace heights from [`StarkProofData`] in instance order. Callers must leave these observations
+//! to the verifier. Grinding difficulties enter the transcript at their respective challenges.
+//! See the [prover module](crate::prover) for the full transcript order.
 //!
 //! # Trace heights
 //!

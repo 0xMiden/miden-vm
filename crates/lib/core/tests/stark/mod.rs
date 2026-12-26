@@ -13,9 +13,8 @@ use miden_processor::{
     operation::OperationError,
 };
 use miden_stark::{
-    ProtocolParams, VerifierLimits,
-    grinding::GrindingSchedule,
-    recursive::advice::{RECURSIVE_LOG_BLOWUPS, packed_proof_parameters},
+    ProtocolParams, VerifierLimits, grinding::GrindingSchedule,
+    recursive::advice::RECURSIVE_LOG_BLOWUPS,
 };
 use miden_utils_testing::{
     Prover, Test,
@@ -53,19 +52,16 @@ mod vm_sigma_scatter;
 
 use verifier_stack::{CALLER_WORD, VERIFIER_RETURN, VerifierStack};
 
-// The VM proof stream starts with two proof-parameter felts, the layout tag, the deferred
+// The VM proof stream starts with the protocol record, the deferred
 // root and the execution-dependent heights. And8Lookup has a fixed setup height.
-const PROOF_LAYOUT_OFFSET: usize = 2;
+const PROOF_LAYOUT_OFFSET: usize = ProtocolParams::RECURSIVE_ELEMENTS - 1;
 const DEFERRED_ROOT_OFFSET: usize = PROOF_LAYOUT_OFFSET + 1;
 const FIRST_LOG_HEIGHT: usize = DEFERRED_ROOT_OFFSET + WORD_SIZE;
 const ADVICE_SUPPLIED_HEIGHTS: usize = MIDEN_AIR_COUNT - 1;
 
 /// Advice consumed by the shared parameter loader and the VM layout check.
 fn vm_security_header(params: ProtocolParams) -> Vec<u64> {
-    let header = packed_proof_parameters(&params).expect("valid VM parameters");
-    let mut advice = header.map(|felt| felt.as_canonical_u64()).to_vec();
-    advice.push(u64::from(params.mode.layout_tag()));
-    advice
+    crate::support::security::vm_proof_parameter_advice(params).to_vec()
 }
 
 pub(crate) fn pvm_layout_const(name: &str) -> u32 {
@@ -139,8 +135,8 @@ fn stark_verifier_e2f4_blinded() {
         begin
             exec.vm::verify_proof
             trace.VERIFIER_RETURN
-            # Give each estimator a copy of the three descriptor words above D.
-            dupw.2 dupw.2 dupw.2
+            # Give each estimator a copy of the commitment above D.
+            dupw
             exec.security::compute_proven_security_level
             mem_store.0
             exec.security::compute_conjectured_security_level
@@ -150,9 +146,7 @@ fn stark_verifier_e2f4_blinded() {
     );
     let (test, verifier_stack) = traced_verifier_test(&honest, &consumer);
     let (output, _) = test.execute_for_output().expect("valid blinded proof must verify and grade");
-    let mut expected = security::descriptor(parameters).to_vec();
-    expected.extend([0; WORD_SIZE]);
-    verifier_stack.assert_outputs_and_caller(&expected);
+    verifier_stack.assert_outputs_and_caller(parameters, &[0; WORD_SIZE]);
     assert_eq!(crate::helpers::read_memory_felt(&output, 0), Felt::from_u32(proven_bits));
     assert_eq!(output.stack[0], Felt::from_u32(expected_bits));
     assert_eq!(output.stack.get_num_elements(5)[1..], [Felt::ZERO; WORD_SIZE]);
@@ -371,7 +365,6 @@ fn verifier_rejects_a_non_identity_order_when_scatter_destinations_are_swapped()
             push.CLAIM_PTR exec.claim::materialize_claim
 
             exec.utils::load_proof_parameters
-            exec.vm::load_proof_layout
             exec.materialize_kernel_witness
             exec.public_inputs::stage_boundary_inputs
             exec.vm::load_air_context
@@ -564,10 +557,10 @@ fn request_consumer_source(bound: &str, target: u32) -> String {
             adv.push_mapval dropw
             # => [CLAIM_COMMITMENT]
 
-            # 3) Verify the claim; vm::verify_proof returns the common security descriptor followed
+            # 3) Verify the claim; vm::verify_proof returns the security parameter commitment followed
             #    by the deferred obligation.
             exec.vm::verify_proof
-            # => [security_descriptor(12), D]
+            # => [S, D]
 
             # 4) Compute the security level and enforce the consumer's threshold.
             exec.security::compute_{bound}_security_level
@@ -680,7 +673,7 @@ fn stark_verifier_e2f4_request_multi_proof() {
             dupw
             procref.vm::verify_proof exec.sys::build_proof_request_key
             adv.push_mapval dropw                        # => [CLAIM_COMMITMENT]
-            exec.vm::verify_proof                        # => [security_descriptor(12), D]
+            exec.vm::verify_proof                        # => [S, D]
             exec.security::compute_conjectured_security_level # => [level, D]
             u32lt.96 assertz.err=\"proof security level is below the accepted target\"
             # => [D]
@@ -708,7 +701,7 @@ fn vm_verify_proof_program() -> String {
 
         begin
             exec.vm::verify_proof
-            # => [security_descriptor(12), D, ...]
+            # => [S, D, ...]
             trace.VERIFIER_RETURN
             exec.sys::truncate_stack
         end
@@ -766,9 +759,10 @@ fn assert_vm_outputs(
 ) {
     let descriptor = security::descriptor(parameters);
     security::assert_estimates_match_native(&descriptor, parameters);
-    let mut expected = descriptor.to_vec();
-    expected.extend_from_slice(&data.proof_stream[DEFERRED_ROOT_OFFSET..FIRST_LOG_HEIGHT]);
-    verifier_stack.assert_outputs_and_caller(&expected);
+    verifier_stack.assert_outputs_and_caller(
+        parameters,
+        &data.proof_stream[DEFERRED_ROOT_OFFSET..FIRST_LOG_HEIGHT],
+    );
 }
 
 /// Derives the expected proof order from the log heights carried in the proof stream.
@@ -823,60 +817,58 @@ fn check_grinding_proof(
     (data, parameters)
 }
 
-/// Every field of the two proof-parameter felts, `proof_stream[0..2]`, is absorbed into the
-/// Fiat-Shamir transcript, so forging any one of them diverges the transcript and fails
-/// verification.
+/// The transcript binds each difficulty, the schedule kind, its length and unused entries.
+/// An explicit schedule matching every active uniform fold changes only the declaration
+/// before the query challenge.
 #[test]
 fn each_proof_parameter_is_transcript_bound() {
     let base = generate_recursive_verifier_data(EXAMPLE_FIB_SMALL, fib_stack_inputs(), None);
-    let [stark_params, fri_grinding] = [base.proof_stream[0], base.proof_stream[1]];
-    // The preset's uniform difficulty as an explicit schedule for every fold of this proof. The
-    // same nonces satisfy both schedules, so only the transcript binding can reject it.
-    let folds = vm_num_folds(&base);
-    let uniform = fri_grinding & 31;
-    let explicit_slots = (0..folds).fold(0, |slots, _| (slots << 5) | uniform);
-    let explicit = [stark_params | ((folds + 1) << 56), (fri_grinding & !31) | explicit_slots];
+    let protocol =
+        |data: &VerifierData| -> [u64; 24] { data.proof_stream[..24].try_into().unwrap() };
+    let change = |mut fields: [u64; 24], i: usize, value: u64| {
+        fields[i] = value;
+        fields
+    };
+    let fields = protocol(&base);
+    let folds = vm_num_folds(&base) as usize;
+    let mut explicit = fields;
+    explicit[9..12].copy_from_slice(&[0, 1, folds as u64]);
+    explicit[12..12 + folds].fill(fields[9]);
     assert_proof_parameter_changes_are_rejected(
         &base,
         &[
-            // Lowering the query count or a difficulty keeps the proof's nonces valid, so
-            // rejection must come from the changed transcript.
-            ("query count", [stark_params - (1 << 8), fri_grinding]),
-            ("DEEP difficulty", [stark_params - (1 << 48), fri_grinding]),
-            ("query difficulty", [stark_params, fri_grinding - (1 << 55)]),
-            ("fold difficulty", [stark_params, fri_grinding - 1]),
+            ("query count", change(fields, 3, fields[3] - 1)),
+            ("DEEP difficulty", change(fields, 7, fields[7] - 1)),
+            ("query difficulty", change(fields, 8, fields[8] - 1)),
+            ("fold difficulty", change(fields, 9, fields[9] - 1)),
             ("explicit schedule", explicit),
         ],
     );
-
-    // Every difficulty of the nonuniform schedule is zero or at least eight bits, so lowering a
-    // nonzero one keeps its nonce valid. Entries past the proof's folds have no witness, so only
-    // the transcript can reject a change to one, or a shorter schedule that still covers the folds.
     let base = generate_grinding_verifier_data(nonuniform_grinding());
-    let [stark_params, fri_grinding] = [base.proof_stream[0], base.proof_stream[1]];
-    let folds = vm_num_folds(&base);
-    assert!(
-        (3..10).contains(&folds),
-        "the fixture must have a later fold and unused entries"
-    );
+    let fields = protocol(&base);
+    let folds = vm_num_folds(&base) as usize;
+    assert!((3..10).contains(&folds));
     assert_proof_parameter_changes_are_rejected(
         &base,
         &[
-            ("auxiliary difficulty", [stark_params - (1 << 24), fri_grinding]),
-            ("composition difficulty", [stark_params - (1 << 32), fri_grinding]),
-            ("OOD difficulty", [stark_params - (1 << 40), fri_grinding]),
-            ("later fold difficulty", [stark_params, fri_grinding - (1 << 10)]),
-            ("first unused schedule entry", [stark_params, fri_grinding + (1 << (5 * folds))]),
-            ("last schedule entry", [stark_params, fri_grinding + (1 << 50)]),
-            ("shorter schedule", [stark_params - (1 << 56), fri_grinding]),
+            ("auxiliary difficulty", change(fields, 4, fields[4] - 1)),
+            ("composition difficulty", change(fields, 5, fields[5] - 1)),
+            ("OOD difficulty", change(fields, 6, fields[6] - 1)),
+            ("later fold difficulty", change(fields, 14, fields[14] - 1)),
+            (
+                "first unused schedule entry",
+                change(fields, 12 + folds, fields[12 + folds] + 1),
+            ),
+            ("last schedule entry", change(fields, 22, 1)),
+            ("shorter schedule", change(fields, 11, 10)),
         ],
     );
 }
 
-fn assert_proof_parameter_changes_are_rejected(base: &VerifierData, changes: &[(&str, [u64; 2])]) {
+fn assert_proof_parameter_changes_are_rejected(base: &VerifierData, changes: &[(&str, [u64; 24])]) {
     for (name, felts) in changes {
         let mut data = base.clone();
-        data.proof_stream[..2].copy_from_slice(felts);
+        data.proof_stream[..felts.len()].copy_from_slice(felts);
         let error = verifier_test(data)
             .execute()
             .expect_err(&format!("a proof verified with a changed {name}"));
@@ -918,7 +910,7 @@ fn vm_verifies_grinding_before_every_challenge(#[case] preset: ProtocolParams) {
 }
 
 /// `vm::verify_proof` accepts ordinary and blinded proofs at every supported log blowup.
-/// The descriptor it returns carries the proof's log blowup, and both estimators grade it as the
+/// The record it publishes carries the proof's log blowup, and both estimators grade it as the
 /// native estimator does.
 ///
 /// The proof is bound to its log blowup: the verifier and the host adapter both reject it under
@@ -936,7 +928,8 @@ fn vm_verifies_proofs_at_every_log_blowup(
 
     for other in RECURSIVE_LOG_BLOWUPS.filter(|other| *other != log_blowup) {
         let other_params = ProtocolParams { log_blowup: other, ..params };
-        let felts = packed_proof_parameters(&other_params)
+        let felts = other_params
+            .to_recursive_elements()
             .expect("the parameters fit the recursive verifier")
             .map(|felt| felt.as_canonical_u64());
         assert_proof_parameter_changes_are_rejected(&data, &[("log blowup", felts)]);

@@ -15,6 +15,7 @@ use miden_stark::{
         ReductionError,
     },
 };
+use p3_challenger::CanObserve;
 
 include!(concat!(env!("OUT_DIR"), "/pvm_degrees.rs"));
 
@@ -219,6 +220,18 @@ impl MultiAir<Felt, QuadFelt> for ChipletMultiAir {
     fn airs(&self) -> &[ChipletAir] {
         &self.airs
     }
+
+    // The fixed PVM schema has one four-felt public root and no auxiliary inputs.
+    fn observe<C: CanObserve<Felt>>(
+        &self,
+        challenger: &mut C,
+        air_inputs: &[Vec<Felt>],
+        _aux_inputs: &[Felt],
+        _shape: &TraceShape,
+    ) {
+        challenger.observe_slice(&air_inputs[ChipletAir::TRANSCRIPT_EVAL_INDEX]);
+    }
+
     fn eval_external(
         &self,
         challenges: &[QuadFelt],

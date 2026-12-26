@@ -84,18 +84,19 @@ fn load_air_context_stores_shape_and_max_height() {
     assert_eq!(read_memory(&output, stark_constant("LOG_TRACE_LENGTH_PTR")), 16);
 }
 
-/// Runs `utils::load_proof_parameters` on the two proof-parameter felts given as advice.
+/// Runs `utils::load_proof_parameters` on the protocol record given as advice.
 const LOAD_PROOF_PARAMETERS: &str =
     "use miden::core::stark::utils begin exec.utils::load_proof_parameters end";
 
 #[test]
 fn load_proof_parameters_accepts_query_count_and_difficulty_boundaries() {
-    let difficulties = POW_BITS_MAX * ((1 << 24) | (1 << 32) | (1 << 40) | (1 << 48));
-    let fri_grinding = POW_BITS_MAX | (POW_BITS_MAX << 55);
     for log_blowup in LOG_BLOWUPS {
         for num_queries in [NUM_QUERIES_MIN, NUM_QUERIES_MAX] {
-            let stark_params = log_blowup | (num_queries << 8) | difficulties;
-            build_test!(LOAD_PROOF_PARAMETERS, &[], &[stark_params, fri_grinding])
+            let mut advice = vm_proof_parameter_advice(config::default_params());
+            advice[0] = log_blowup;
+            advice[3] = num_queries;
+            advice[4..10].fill(POW_BITS_MAX);
+            build_test!(LOAD_PROOF_PARAMETERS, &[], &advice)
                 .execute()
                 .unwrap_or_else(|err| {
                     panic!("log_blowup={log_blowup}, num_queries={num_queries}: {err}")
@@ -106,38 +107,36 @@ fn load_proof_parameters_accepts_query_count_and_difficulty_boundaries() {
 
 #[test]
 fn load_proof_parameters_rejects_noncanonical_or_unsupported_parameters() {
-    let base = 3 | (27 << 8);
     let above = POW_BITS_MAX + 1;
-    for (stark_params, fri_grinding, reason) in [
-        (
-            (LOG_BLOWUPS.start() - 1) | (27 << 8),
-            0,
-            "unsupported recursive verification blowup",
-        ),
-        (
-            (LOG_BLOWUPS.end() + 1) | (27 << 8),
-            0,
-            "unsupported recursive verification blowup",
-        ),
-        (3 | ((NUM_QUERIES_MIN - 1) << 8), 0, "query count below verifier minimum"),
-        (3 | ((NUM_QUERIES_MAX + 1) << 8), 0, "query count exceeds verifier limit"),
-        (base | (above << 24), 0, "invalid auxiliary difficulty"),
-        (base | (above << 32), 0, "invalid composition difficulty"),
-        (base | (above << 40), 0, "invalid OOD difficulty"),
-        (base | (above << 48), 0, "invalid DEEP difficulty"),
-        (base | (13 << 56), 0, "invalid FRI schedule tag"),
-        (base, 1 << 60, "reserved fri_grinding bits must be zero"),
-        (base, 1 << 5, "unused FRI fold slots must be zero"),
-        (base | (2 << 56), 1 << 5, "unused FRI fold slots must be zero"),
+    for (offset, value, reason) in [
+        (0, LOG_BLOWUPS.start() - 1, "unsupported recursive verification blowup"),
+        (0, LOG_BLOWUPS.end() + 1, "unsupported recursive verification blowup"),
+        (1, 3, "invalid recursive folding arity"),
+        (2, 8, "invalid recursive final degree"),
+        (3, NUM_QUERIES_MIN - 1, "query count below verifier minimum"),
+        (3, NUM_QUERIES_MAX + 1, "query count exceeds verifier limit"),
+        (4, above, "invalid auxiliary difficulty"),
+        (5, above, "invalid composition difficulty"),
+        (6, above, "invalid OOD difficulty"),
+        (7, above, "invalid DEEP difficulty"),
+        (8, above, "invalid query difficulty"),
+        (9, above, "invalid folding difficulty"),
+        (10, 2, "invalid FRI schedule flag"),
+        (11, 12, "invalid FRI schedule length"),
+        (11, 1, "invalid FRI schedule length"),
+        (12, 1, "unused FRI fold slots must be zero"),
+        (22, 1, "unused FRI fold slots must be zero"),
     ] {
-        let test = build_test!(LOAD_PROOF_PARAMETERS, &[], &[stark_params, fri_grinding]);
+        let mut advice = vm_proof_parameter_advice(config::default_params());
+        advice[offset] = value;
+        let test = build_test!(LOAD_PROOF_PARAMETERS, &[], &advice);
         expect_assert_error_code_from_msg!(test, reason);
     }
 }
 
 #[test]
 fn explicit_fold_schedule_must_cover_every_fold() {
-    // Tag 2 denotes an explicit schedule with one entry. A half-sized remainder has log height
+    // A half-sized remainder has log height
     // log_final_degree - 1. Add two to the starting log height for each fold of arity four.
     let log_final_degree = u64::from(config::default_params().log_final_degree);
     let source = |layers: u64, after: &str| {
@@ -145,10 +144,11 @@ fn explicit_fold_schedule_must_cover_every_fold() {
         format!(
             "
             use miden::core::pcs::fri::helper
-            use {{FOLD_SCHEDULE_TAG_PTR, LOG_TRACE_LENGTH_PTR}} from miden::core::stark::constants
+            use {{EXPLICIT_SCHEDULE_PTR, SCHEDULE_LEN_PTR, LOG_TRACE_LENGTH_PTR}} from miden::core::stark::constants
             begin
                 push.{log_height} mem_store.LOG_TRACE_LENGTH_PTR
-                push.2 mem_store.FOLD_SCHEDULE_TAG_PTR
+                push.1 mem_store.EXPLICIT_SCHEDULE_PTR
+                push.1 mem_store.SCHEDULE_LEN_PTR
                 exec.helper::generate_fri_parameters
                 {after}
             end
@@ -282,9 +282,9 @@ fn check_pow_invalid_has_message() {
             exec.random_coin::check_query_pow
         end
     ";
-    let [stark_params, fri_grinding] = vm_proof_parameter_advice(config::default_params());
-    let nonce = 0;
-    let test = build_test!(source, &[], &[stark_params, fri_grinding, nonce]);
+    let mut advice = vm_proof_parameter_advice(config::default_params()).to_vec();
+    advice.push(0);
+    let test = build_test!(source, &[], &advice);
     expect_assert_error_code_from_msg!(test, "proof-of-work check failed");
 }
 

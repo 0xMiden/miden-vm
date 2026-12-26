@@ -86,55 +86,6 @@ pub type ProofSecurityParameters = struct @align(32) {
     reserved: felt,
 }
 
-#! The two packed proof-parameter felts, decoded by `proof_parameters::decode`.
-#!
-#! `stark_params` holds the log blowup, query count, auxiliary, constraint-composition, OOD and DEEP
-#! difficulties, and the FRI schedule tag. `fri_grinding` holds the five-bit fold difficulties and
-#! the query difficulty.
-pub type ProofParameters = struct { stark_params: felt, fri_grinding: felt }
-
-#! Security metadata returned by a successfully verified recursive proof: the validated
-#! proof-parameter felts, then relation and trace fields. The reserved felts are zero.
-pub type SecurityDescriptor = struct {
-    stark_params: felt,
-    fri_grinding: felt,
-    num_composed_constraints: u16,
-    max_constraint_degree: u8,
-    num_deep_terms: u16,
-    max_message_width: u32,
-    num_lookup_boundary_terms: u16,
-    lookup_fractions_per_row: u32,
-    log_max_height: u8,
-    layout: u8,
-    reserved: [felt; 2],
-}
-
-#! The Fast-convention representation of ProofParameters. Both fields already occupy one felt.
-pub type StackProofParameters = ProofParameters
-
-#! The twelve-felt Fast-convention representation of SecurityDescriptor.
-#! Use this for exec signatures to keep each narrow field in its own felt. The unpadded record is
-#! appropriate for component-model flattening.
-pub type StackSecurityDescriptor = struct {
-    stark_params: felt,
-    fri_grinding: felt,
-    num_composed_constraints: u16,
-    num_composed_constraints_padding: [u8; 2],
-    max_constraint_degree: u8,
-    max_constraint_degree_padding: [u8; 3],
-    num_deep_terms: u16,
-    num_deep_terms_padding: [u8; 2],
-    max_message_width: u32,
-    num_lookup_boundary_terms: u16,
-    num_lookup_boundary_terms_padding: [u8; 2],
-    lookup_fractions_per_row: u32,
-    log_max_height: u8,
-    log_max_height_padding: [u8; 3],
-    layout: u8,
-    layout_padding: [u8; 3],
-    reserved: [felt; 2],
-}
-
 #! Cursor state retained while computing a DEEP query.
 pub type DeepQueryCursor = struct { point: felt, index: u32, query: ptr<word>, end: ptr<word> }
 

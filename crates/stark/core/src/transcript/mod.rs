@@ -41,11 +41,13 @@ mod tests {
     use crate::testing::configs::goldilocks_poseidon2::{Commitment, Felt, test_challenger};
 
     #[test]
-    fn zero_difficulty_preserves_the_challenger_and_requires_zero() {
+    fn zero_difficulty_binds_two_zeros_without_a_pow_draw() {
         let challenger = test_challenger();
         let mut prover = ProverTranscript::<Felt, Commitment, _>::new(challenger.clone());
         assert_eq!(prover.grind(0), Felt::ZERO);
-        let expected: Felt = challenger.clone().sample();
+        let mut expected = challenger.clone();
+        expected.observe_slice(&[Felt::ZERO; 2]);
+        let expected: Felt = expected.sample();
         assert_eq!(Channel::sample(&mut prover), expected);
         let (_, data) = prover.finalize();
         assert_eq!(data.as_slices().0, &[Felt::ZERO]);
@@ -66,7 +68,9 @@ mod tests {
             .find_map(|seed| {
                 let mut challenger = test_challenger();
                 challenger.observe(Felt::from_u64(seed));
-                challenger.clone().check_witness(1, Felt::ZERO).then_some(challenger)
+                let mut candidate = challenger.clone();
+                candidate.observe(Felt::ONE);
+                candidate.check_witness(1, Felt::ZERO).then_some(challenger)
             })
             .expect("a seeded state accepts zero at one-bit difficulty");
         let data = TranscriptData::new(alloc::vec![Felt::ZERO], alloc::vec![]);

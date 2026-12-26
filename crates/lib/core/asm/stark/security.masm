@@ -1,6 +1,41 @@
-use miden::core::stark::proof_parameters
+use miden::core::stark::protocol_params
+use miden::core::stark::security_params
 use miden::core::stark::types
-use {LOG_FINAL_DEGREE, LOG_LDE_SIZE_MAX} from miden::core::stark::constants
+use {
+    AUXILIARY_POW_BITS_OFFSET,
+    BLINDED_EXTRA_FINAL_COEFFICIENTS,
+    BLINDED_LAYOUT,
+    BLINDED_PARAMS_OFFSET,
+    BLINDED_SALT_WIDTH,
+    COMPOSITION_POW_BITS_OFFSET,
+    DEEP_POW_BITS_OFFSET,
+    EXPLICIT_SCHEDULE_OFFSET,
+    FIELD_BITS_OFFSET,
+    FOLD_SCHEDULE_OFFSET,
+    LOG_FINAL_DEGREE,
+    LOG_LDE_SIZE_MAX,
+    LOG_TRACE_LENGTH_OFFSET,
+    LOOKUP_FRACTIONS_PER_ROW_OFFSET,
+    MAX_CONSTRAINT_DEGREE_OFFSET,
+    MAX_MESSAGE_WIDTH_OFFSET,
+    NUM_COMPOSED_CONSTRAINTS_OFFSET,
+    NUM_DEEP_TERMS_OFFSET,
+    NUM_LOOKUP_BOUNDARY_TERMS_OFFSET,
+    NUM_QUERIES_OFFSET,
+    OOD_POW_BITS_OFFSET,
+    PROOF_LAYOUT_OFFSET,
+    QUERY_POW_BITS_OFFSET,
+    SCHEDULE_LEN_OFFSET,
+    UNIFORM_FOLDING_POW_BITS_OFFSET,
+} from miden::core::stark::constants
+
+# Supported native instance metadata. The challenge field size in Q16 differs from the
+# effective support of Eidos sampling.
+const EIDOS_HASH_FN = 6
+const FIELD_BITS_FP = 8388606
+const NUM_OOD_POINTS = 2
+const MAX_COMBO = 2
+
 # Shared Q16 constants for the MVM and PVM conjectured security estimators.
 # Eidos samples each quadratic-extension challenge from a set of size 2^126. Polynomial
 # root-counting bounds use that support; the FRI query rate uses the full extension-field size.
@@ -111,7 +146,7 @@ proc conjectured_bits_per_query(log_blowup: u8, blinded: u32) -> u32
     movup.2 cdrop
 end
 
-#! Computes a proof's conjectured security level from the descriptor returned by the MVM or PVM
+#! Computes a proof's conjectured security level from the commitment returned by the MVM or PVM
 #! recursive verifier:
 #!
 #!   level = min(lookup, composition, ood, deep, folding, query, 126).
@@ -211,209 +246,160 @@ end
 #!
 #! # Contract
 #!
-#! The input must be the unmodified descriptor returned by a successful MVM or PVM recursive
-#! verifier. This is not a general-purpose estimator for caller-assembled parameters.
+#! For proof acceptance, supply the commitment returned by a successful MVM or PVM verification.
+#! Anyone can commit to hypothetical parameters. The opening authenticates the parameters
+#! against the supplied commitment and checks the supported estimator envelope.
 #!
-#! Every descriptor field is checked against the estimator envelope before it is used or discarded,
-#! and the reserved fields must be zero. `proof_parameters::decode` checks the two proof-parameter
-#! felts by their encoding rules. Both layouts accept log blowups 3 through 6 and log LDE
-#! heights up to 32. Layout 0 allows log heights 6 through 29. The blinded VM layout (2) allows
-#! at most 28. Unlike the verifier, it accepts every query count up to 150; an
-#! explicit schedule must cover every fold. The bounds on height, coefficient, and boundary terms
-#! keep the arithmetic in range, including the lookup subtraction after the correction. The
-#! procedure traps for descriptors outside this envelope instead of returning a security level.
-#!
-#! The cost is bounded for every accepted descriptor; the only loop grades at most eleven folds.
+#! Both layouts accept log blowups 3 through 6 and log LDE heights up to 32. Layout 0 allows
+#! log heights 6 through 29. The blinded VM layout (2) allows at most 28. The estimator accepts
+#! every query count up to 150. An explicit schedule must cover every fold. The height, lookup
+#! coefficient and boundary term bounds keep the arithmetic in range.
 #!
 #! `num_lookup_boundary_terms` counts boundary fractions in addition to the per-row fractions.
 #! Each fraction contributes `(max_message_width + 2) / |S|`, where `S` is the lookup challenge's
 #! sampling support. The caller compares the returned security level with the threshold required
 #! by its application.
 #!
-#! Inputs:  [stark_params, fri_grinding, num_composed_constraints, max_constraint_degree,
-#!          num_deep_terms, max_message_width, num_lookup_boundary_terms,
-#!          lookup_fractions_per_row, log_max_height, layout, 0, 0, ...]
+#! Inputs:  [commitment(4), ...]
 #! Outputs: [level, ...]
 #!
 #! Invocation: exec
-pub proc compute_conjectured_security_level(descriptor: types::StackSecurityDescriptor) -> u32
-    exec.unpack_descriptor
-    exec.proof_parameters::decode
+@locals(44)
+pub proc compute_conjectured_security_level(commitment: types::Digest) -> u32
+    # Locals are word aligned. The first eight-felt-aligned record starts at offset 0 or 4.
+    locaddr.4 push.0xfffffff8 u32and movdn.4
+    exec.open_parameters
     exec.conjectured_from_parameters
 end
 
-#! Checks the descriptor's shape and layout. Both estimators use the DEEP term count
-#! including the mask and a boolean indicating which query rate to use. The two packed
-#! felts and the lookup fields are checked by `proof_parameters::decode` and
-#! `lookup_security_level`, respectively.
-#!
-#! Inputs:  [stark_params, fri_grinding, composed, degree, raw_terms, width, boundary_terms,
-#!           fractions_per_row, log_height, layout, 0, 0, ...]
-#! Outputs: [stark_params, fri_grinding, composed, degree, terms, width, boundary_terms,
-#!           fractions_per_row, log_height, 0, 0, blinded, ...]
-proc unpack_descriptor
-    dup.2 dup eq.0 assertz.err="num_composed_constraints must be positive"
-    u32lte.MAX_COMPOSED_CONSTRAINTS assert.err="num_composed_constraints exceeds the estimator envelope"
-    dup.3 u32lte.MAX_CONSTRAINT_DEGREE
-    assert.err="max_constraint_degree exceeds the estimator envelope"
-    dup.4 dup eq.0 assertz.err="num_deep_terms must be positive"
-    u32lte.MAX_DEEP_TERMS assert.err="num_deep_terms exceeds the estimator envelope"
-    dup.8 u32gte.MIN_LOG_HEIGHT assert.err="log trace height below the estimator envelope"
-    dup.10 assertz.err="reserved descriptor fields must be zero"
-    dup.11 assertz.err="reserved descriptor fields must be zero"
+#! Authenticate before interpreting any fields. The lookup factors are checked together by
+#! lookup_security_level, and conjectured_from_parameters checks the number of active folds.
+#! Inputs:  [commitment(4), dst, ...]
+#! Outputs: [dst, blinded, ...]
+proc open_parameters(
+    commitment: types::Digest,
+    dst: ptr<types::ProofSecurityParameters>,
+) -> (ptr<types::ProofSecurityParameters>, u32)
+    dup.4 movdn.5 exec.security_params::open
+    dup exec.protocol_params::validate
 
-    movup.9 dup eq.2
+    dup add.PROOF_LAYOUT_OFFSET mem_load dup eq.BLINDED_LAYOUT
     if.true
-        drop
-        dup.8 u32lte.BLINDED_MAX_LOG_HEIGHT assert.err="blinded log trace height exceeds the estimator envelope"
-        movup.4 add.1 movdn.4
-        push.1
+        drop push.1
     else
-        assertz.err="unsupported security descriptor layout"
-        dup.8 u32lte.MAX_LOG_HEIGHT assert.err="log trace height exceeds the estimator envelope"
-        push.0
+        assertz.err="unsupported security descriptor layout" push.0
     end
-    movdn.11
-end
 
-#! Computes the conjectured security level from decoded proof parameters and the relation fields
-#! returned by `unpack_descriptor`.
-#!
-#! The nineteen inputs exceed the sixteen stack elements of the Fast calling convention, which
-#! every typed signature uses, so this procedure and its two branches are untyped.
-#!
-#! Inputs:  [fold_slots, query_pow, deep_pow, tag, ood_pow, composition_pow, auxiliary_pow,
-#!          num_queries, log_blowup, num_composed_constraints, max_constraint_degree,
-#!          num_deep_terms, max_message_width, num_lookup_boundary_terms,
-#!          lookup_fractions_per_row, log_max_height, 0, 0, blinded, ...]
-#! Outputs: [level, ...]
-proc conjectured_from_parameters
-    dup.15 dup.9 add u32lte.LOG_LDE_SIZE_MAX
+    padw dup.5 add.BLINDED_PARAMS_OFFSET mem_loadw_le
+    # => [extra, salt, height, hash, blinded, dst, ...]
+    dup.4 mul.BLINDED_EXTRA_FINAL_COEFFICIENTS assert_eq.err="invalid extra final coefficients"
+    dup.3 mul.BLINDED_SALT_WIDTH assert_eq.err="invalid salt width"
+    dup u32gte.MIN_LOG_HEIGHT assert.err="log trace height below the estimator envelope"
+    dup.2
+    if.true
+        dup u32lte.BLINDED_MAX_LOG_HEIGHT assert.err="blinded log trace height exceeds the estimator envelope"
+    else
+        dup u32lte.MAX_LOG_HEIGHT assert.err="log trace height exceeds the estimator envelope"
+    end
+    dup.3 mem_load add u32lte.LOG_LDE_SIZE_MAX
     assert.err="log LDE height exceeds the estimator envelope"
+    eq.EIDOS_HASH_FN assert.err="unsupported estimator hash function"
 
-    # A uniform schedule without auxiliary grinding needs only the lookup, DEEP, and query rounds.
-    dup.3 dup.7 add eq.0
-    if.true
-        exec.conjectured_with_lookup_deep_query
-    else
-        exec.conjectured_with_all_rounds
-    end
+    padw dup.5 add.FIELD_BITS_OFFSET mem_loadw_le
+    eq.FIELD_BITS_FP assert.err="unsupported estimator field size"
+    eq.SECURITY_CAP_BITS assert.err="unsupported estimator collision resistance"
+    eq.NUM_OOD_POINTS assert.err="unsupported number of OOD points"
+    drop
+
+    padw dup.5 add.NUM_COMPOSED_CONSTRAINTS_OFFSET mem_loadw_le
+    dup eq.0 assertz.err="num_composed_constraints must be positive"
+    u32lte.MAX_COMPOSED_CONSTRAINTS assert.err="num_composed_constraints exceeds the estimator envelope"
+    dup u32lte.MAX_CONSTRAINT_DEGREE assert.err="max_constraint_degree exceeds the estimator envelope"
+    # The OOD bound assumes next_power_of_two(max(degree - 1, 1)) quotient chunks.
+    # Within the degree bound the exponent increases at 3, 4 and 6.
+    dup u32gte.3 dup.1 u32gte.4 add swap u32gte.6 add pow2
+    assert_eq.err="unsupported number of quotient chunks"
+    eq.MAX_COMBO assert.err="unsupported maximum combination"
+
+    padw dup.5 add.NUM_DEEP_TERMS_OFFSET mem_loadw_le
+    dup eq.0 assertz.err="num_deep_terms must be positive"
+    u32lte.MAX_DEEP_TERMS assert.err="num_deep_terms exceeds the estimator envelope"
+    drop drop assertz.err="reserved descriptor fields must be zero"
+    swap
 end
 
-#! `conjectured_from_parameters` for a uniform schedule without auxiliary grinding, with the same
-#! inputs and outputs.
-#!
-#! Without auxiliary grinding, A >= 257 gives q >= 9, so x = 126 - q - log_height is at most
-#! 117 - log_height <= 111 bits, and the lookup round is at most x. Composition, OOD, and folding
-#! each meet or exceed this bound:
-#! composition >= 126 - ceil(log2(8192)) = 113, OOD >= 126 - log_height - 4 (k <= 4), and each
-#! fold >= 123 - log_blowup - log_height >= 117 - log_height, because the log blowup is at most
-#! 6. Their grinding only raises them, so the minimum is the lookup, DEEP, or query round, as in
-#! `conjectured_with_all_rounds`.
-proc conjectured_with_lookup_deep_query
-    drop movup.2 drop movup.2 drop movup.2 drop movup.2 drop
-    # => [query_pow, deep_pow, num_queries, log_blowup, composed, degree, deep_terms, width,
-    #     boundary_terms, fractions_per_row, log_height, reserved(2), blinded, ...]
-    # The blinded flag stays on the stack until the result replaces it.
-    movup.4 drop movup.4 drop movup.9 drop movup.9 drop
-    # => [query_pow, deep_pow, num_queries, log_blowup, deep_terms, width, boundary_terms,
-    #     fractions_per_row, log_height, blinded, ...]
-
-    # DEEP, over the LDE domain of log height log_height + log_blowup.
-    dup.3 dup.9 add
-    movup.5 movup.3 movdn.2 exec.deep_security_level
-    # => [deep_level, query_pow, num_queries, log_blowup, width, boundary_terms,
-    #     fractions_per_row, log_height, blinded, ...]
-
-    # FRI queries.
-    dup.8 movup.4 exec.conjectured_bits_per_query
-    movup.3 mul u32shr.FP_SHIFT movup.2 add u32min
-    # => [level, width, boundary_terms, fractions_per_row, log_height, blinded, ...]
-
-    movdn.5 push.0 movdn.4
-    exec.lookup_security_level
-    movup.2 u32min
-    swap drop
+#! Gather the lookup shape and instance data in calculation order for both estimates.
+#! Inputs:  [params, ...]
+#! Outputs: [max_message_width, boundary_terms, fractions_per_row, log_height, ...]
+proc lookup_inputs(params: ptr<types::ProofSecurityParameters>) -> (u32, u32, u32, u32)
+    dup add.LOG_TRACE_LENGTH_OFFSET mem_load
+    dup.1 add.LOOKUP_FRACTIONS_PER_ROW_OFFSET mem_load
+    dup.2 add.NUM_LOOKUP_BOUNDARY_TERMS_OFFSET mem_load
+    movup.3 add.MAX_MESSAGE_WIDTH_OFFSET mem_load
 end
 
-#! `conjectured_from_parameters` for any accepted schedule and grinding, with the same inputs and
-#! outputs.
-@locals(9)
-proc conjectured_with_all_rounds
-    # Locals: 0 fold slots, 1 query pow, 2 DEEP pow, 3 schedule tag, 4 OOD pow,
-    # 5 composition pow, 6 auxiliary pow, 7 queries, 8 log blowup.
-    loc_storew_le.0 dropw loc_storew_le.4 dropw loc_store.8
-    # => [composed, degree, deep_terms, width, boundary_terms, fractions_per_row, log_height,
-    #     reserved(2), blinded, ...]
-    # The blinded flag stays on the stack until the result replaces it. Consuming every
-    # input before pushing the result would leave a caller at the minimum stack depth with one
-    # extra element.
-    movup.7 drop movup.7 drop movup.6
-    # => [log_height, composed, degree, deep_terms, width, boundary_terms, fractions_per_row,
-    #     blinded, ...]
+#! Inputs:  [params, blinded, ...]
+#! Outputs: [level, ...]
+proc conjectured_from_parameters(params: ptr<types::ProofSecurityParameters>, blinded: u32) -> u32
+    dup add.AUXILIARY_POW_BITS_OFFSET mem_load
+    dup.1 exec.lookup_inputs exec.lookup_security_level
+    # => [lookup, params, blinded, ...]
 
-    # Composition: 126 + composition_pow - ceil(log2(composed)), capped.
-    swap sub.1 u32clz push.32 swap sub
-    push.CHALLENGE_SAMPLE_BITS loc_load.5 add swap sub
-    push.SECURITY_CAP_BITS u32min
-    # => [composition, log_height, degree, deep_terms, ...]
+    # FRI queries. The log blowup occupies the first cell of the protocol prefix.
+    dup.2 dup.2 mem_load exec.conjectured_bits_per_query
+    dup.2 add.NUM_QUERIES_OFFSET mem_load mul u32shr.FP_SHIFT
+    dup.2 add.QUERY_POW_BITS_OFFSET mem_load add u32min
+    # => [level, params, blinded, ...]
 
-    # Out-of-domain: k = 2 + [degree >= 3] + [degree >= 6] for the accepted degrees.
-    movup.2 dup u32gte.3 swap u32gte.6 add add.2
-    push.CHALLENGE_SAMPLE_BITS loc_load.4 add swap sub dup.2 sub
-    push.OOD_CAP_BITS u32min u32min
-    # => [term_min, log_height, deep_terms, ...]
+    # Add the blinded mask once to the raw DEEP term count.
+    dup.1 add.DEEP_POW_BITS_OFFSET mem_load
+    dup.2 add.LOG_TRACE_LENGTH_OFFSET mem_load dup.3 mem_load add
+    dup.3 add.NUM_DEEP_TERMS_OFFSET mem_load dup.5 add
+    exec.deep_security_level u32min
 
-    # Folding over R = (log_height - 6) / 2 active folds; without folds there is no folding round.
-    # Each fold's base subtracts the log blowup with its layer's log height.
-    dup.1 sub.FOLD_START_LOG_HEIGHT u32div.2
-    dup eq.0
+    # Without auxiliary grinding, A >= 257 gives q >= 9, so lookup <= 117 - h <= 111.
+    # Composition >= 113, OOD >= 122 - h and every fold >= 123 - log_blowup - h >= 117 - h.
+    # An explicit schedule still has to cover all active folds.
+    dup.1 add.EXPLICIT_SCHEDULE_OFFSET mem_load dup.2 add.AUXILIARY_POW_BITS_OFFSET mem_load add neq.0
     if.true
-        drop
-    else
-        loc_load.3 eq.0
+        # Composition. The running minimum already includes the collision cap.
+        dup.1 add.NUM_COMPOSED_CONSTRAINTS_OFFSET mem_load sub.1 u32clz push.32 swap sub
+        push.CHALLENGE_SAMPLE_BITS dup.3 add.COMPOSITION_POW_BITS_OFFSET mem_load add swap sub u32min
+
+        # Out-of-domain: k = 2 + [degree >= 3] + [degree >= 6] for the accepted degrees.
+        dup.1 add.MAX_CONSTRAINT_DEGREE_OFFSET mem_load dup u32gte.3 swap u32gte.6 add add.2
+        push.CHALLENGE_SAMPLE_BITS dup.3 add.OOD_POW_BITS_OFFSET mem_load add swap sub
+        dup.2 add.LOG_TRACE_LENGTH_OFFSET mem_load sub push.OOD_CAP_BITS u32min u32min
+
+        # Fold i starts two bits above the previous layer, before grinding.
+        dup.1 add.LOG_TRACE_LENGTH_OFFSET mem_load
+        push.FOLDING_BITS_BEFORE_DOMAIN dup.1 sub dup.3 mem_load sub
+        swap sub.FOLD_START_LOG_HEIGHT u32div.2
+        # => [folds, layer_base, level, params, blinded, ...]
+        dup neq.0
         if.true
-            # A uniform schedule binds at its first fold, which folds the largest layer.
-            drop
-            push.FOLDING_BITS_BEFORE_DOMAIN dup.2 sub loc_load.8 sub loc_load.0 add
-        else
-            # An explicit schedule must cover every fold. The verifier checks this before it reads
-            # the fold witnesses; the estimator checks the descriptor it is given before grading
-            # each fold on its own layer.
-            dup loc_load.3 sub.1 u32lte assert.err="FRI schedule does not cover every fold"
-            loc_load.0
-            push.FOLDING_BITS_BEFORE_DOMAIN dup.4 sub loc_load.8 sub
-            push.SECURITY_CAP_BITS
-            push.1
-            while.true
-                # => [fold_min, layer_base, cursor, folds_left, ...]
-                movup.2 exec.proof_parameters::next_fold
-                dup.3 add movup.2 u32min
-                movup.2 add.2 swap
-                movup.3 sub.1 dup movdn.4 neq.0
+            dup.3 add.EXPLICIT_SCHEDULE_OFFSET mem_load
+            if.true
+                dup dup.4 add.SCHEDULE_LEN_OFFSET mem_load u32lte
+                assert.err="FRI schedule does not cover every fold"
+                dup.3 add.FOLD_SCHEDULE_OFFSET
+                push.1
+                while.true
+                    # => [cursor, folds_left, layer_base, level, params, blinded, ...]
+                    dup mem_load dup.3 add movup.4 u32min movdn.3
+                    movup.2 add.2 movdn.2 add.1
+                    swap sub.1 dup movdn.2 neq.0
+                end
+                drop drop drop
+            else
+                # A uniform schedule binds at the first fold.
+                drop dup.2 add.UNIFORM_FOLDING_POW_BITS_OFFSET mem_load add u32min
             end
-            movdn.3 drop drop drop
+        else
+            drop drop
         end
-        u32min
     end
-    # => [term_min, log_height, deep_terms, width, boundary_terms, fractions_per_row,
-    #     blinded, ...]
-
-    # DEEP, over the LDE domain of log height log_height + log_blowup.
-    swap movup.2
-    loc_load.2 dup.2 loc_load.8 add movup.2 exec.deep_security_level
-    movup.2 u32min
-    # => [term_min, log_height, width, boundary_terms, fractions_per_row, blinded, ...]
-
-    movdn.5 movdn.3 loc_load.6 movdn.4
-    exec.lookup_security_level
-    # => [lookup, blinded, term_min, ...]
-
-    # FRI queries.
-    dup.1 loc_load.8 exec.conjectured_bits_per_query
-    loc_load.7 mul u32shr.FP_SHIFT loc_load.1 add
-    u32min movup.2 u32min
-    swap drop
+    movdn.2 drop drop
 end
 
 #! The whole-bit lookup round of `compute_conjectured_security_level`, with its envelope checks.
@@ -607,12 +593,12 @@ end
 #!
 #! Inputs:  [cursor, num_folds, log_height, ...] with num_folds >= 1
 #! Outputs: [ldr_fold, ...]
-proc proven_ldr_fold_bound(cursor: felt, num_folds: u8, log_height: u8) -> u32
+proc proven_ldr_fold_bound(cursor: types::Address, num_folds: u8, log_height: u8) -> u32
     push.NO_ROUND_FP
     push.1
     while.true
         # => [ldr_fold, cursor, folds_left, layer_height, ...]
-        swap exec.proof_parameters::next_fold
+        swap dup add.1 swap mem_load
         mul.FP_ONE add.PROVEN_SAMPLE_BITS_FP dup.4 mul.FP_ONE sub
         push.LOG2_E_FP sub.1 dup.5 pow2 sub.1 u32div add.1 sub
         # => [fold_i, cursor', ldr_fold, folds_left, layer_height, ...]
@@ -624,7 +610,7 @@ proc proven_ldr_fold_bound(cursor: felt, num_folds: u8, log_height: u8) -> u32
 end
 
 #! Computes the proven security level: the better of the unique-decoding (UDR) and
-#! list-decoding (LDR) bounds for the descriptor returned by a successful MVM or PVM recursive
+#! list-decoding (LDR) bounds for the commitment returned by a successful MVM or PVM recursive
 #! verifier. It grades log blowups 3 through 6. As in the native proven report, the other
 #! assumptions are log folding arity 2, final degree log 7, two OOD points, and 125-bit challenge
 #! support.
@@ -651,46 +637,49 @@ end
 #!
 #! Unsupported descriptors trap. Caller stack values and memory are preserved.
 #!
-#! Inputs: [stark_params, fri_grinding, num_composed_constraints, max_constraint_degree,
-#!          num_deep_terms, max_message_width, num_lookup_boundary_terms,
-#!          lookup_fractions_per_row, log_max_height, layout, 0, 0, ...]
+#! Inputs: [commitment(4), ...]
 #! Outputs: [level, ...]
 #! Invocation: exec
-@locals(25)
-pub proc compute_proven_security_level(descriptor: types::StackSecurityDescriptor) -> u32
-    exec.unpack_descriptor
-    # Work on a stack copy. The blinded flag stays as the result's placeholder, so dropping below
-    # the minimum stack depth adds no output padding.
-    repeat.3 dupw.2 end
-    # One copy of the decoded parameters fills the locals below; the other feeds the conjectured
-    # bound.
-    exec.proof_parameters::decode
-    dup.8 loc_store.4
-    dupw.1 dupw.1
-    loc_store.5 mul.FP_ONE loc_store.16 loc_store.10 loc_store.9
-    loc_store.6 loc_store.8 loc_store.0 loc_store.15
+@locals(72)
+pub proc compute_proven_security_level(commitment: types::Digest) -> u32
+    # Arithmetic scratch occupies [0, 25). The aligned opening fits in [28, 72).
+    locaddr.32 push.0xfffffff8 u32and movdn.4
+    exec.open_parameters
+    dup.1 dup.1 exec.conjectured_from_parameters mul.FP_ONE loc_store.12
+    # => [params, blinded, ...]
+
     # Locals: 0 auxiliary pow, 1 composed constraints, 2 lookup round before list-size loss,
-    # 3 DEEP terms, 4 log blowup, 5 fold slots, 6 OOD pow, 7 log height, 8 composition pow,
-    # 9 schedule tag, 10 DEEP pow, 12 conjectured cap K, 13 E, 14 G, 15 queries, 16 query
-    # grinding in Q16 and then the list-decoding query constant, 17 trace height, 19 level,
-    # 20 through 24 the list-decoding search state.
-    exec.conjectured_from_parameters mul.FP_ONE loc_store.12
-    # => [stark_params, fri_grinding, num_composed_constraints, max_constraint_degree,
-    #     num_deep_terms, ...]
-    drop drop
-    loc_store.1 drop loc_store.3
-    # => [max_message_width, boundary_terms, fractions_per_row, log_height, reserved(2), blinded, ...]
+    # 3 DEEP terms, 4 log blowup, 5 uniform difficulty or schedule cursor, 6 OOD pow,
+    # 7 log height, 8 composition pow, 9 explicit schedule flag, 10 DEEP pow,
+    # 12 conjectured cap K, 13 E, 14 G, 15 queries, 16 query grinding in Q16 and then the
+    # list-decoding query constant, 17 trace height, 19 level, 20 through 24 search state.
+    padw dup.4 add.AUXILIARY_POW_BITS_OFFSET mem_loadw_le
+    loc_store.0 loc_store.8 loc_store.6 loc_store.10
+    padw dup.4 mem_loadw_le
+    loc_store.4 drop drop loc_store.15
+    dup add.QUERY_POW_BITS_OFFSET mem_load mul.FP_ONE loc_store.16
+    dup add.EXPLICIT_SCHEDULE_OFFSET mem_load dup loc_store.9
+    if.true
+        dup add.FOLD_SCHEDULE_OFFSET
+    else
+        dup add.UNIFORM_FOLDING_POW_BITS_OFFSET mem_load
+    end
+    loc_store.5
+    dup add.NUM_COMPOSED_CONSTRAINTS_OFFSET mem_load loc_store.1
+    dup add.NUM_DEEP_TERMS_OFFSET mem_load dup.2 add loc_store.3
+    exec.lookup_inputs
+    # => [max_message_width, boundary_terms, fractions_per_row, log_height, blinded, ...]
 
     # Lookup with its grinding: min(126 - U(A) - h + auxiliary_pow, 126) - R, before any list-size
     # loss. It exceeds U(2M+1)+2 by over three bits, and the list size costs at most U(2M+1)+2
     # bits, so the list-scaled subtractions cannot underflow.
     add.2 dup.2 mul exec.proven_log2_upper movdn.3
     exec.lookup_boundary_correction
-    # => [R, log_height, U(A), reserved(2), blinded, ...]
+    # => [R, log_height, U(A), blinded, ...]
     movup.2 dup.2 mul.FP_ONE add
     loc_load.0 mul.FP_ONE push.SECURITY_CAP_FP add swap sub
     push.SECURITY_CAP_FP u32min swap sub loc_store.2
-    loc_store.7 drop drop
+    loc_store.7
     loc_load.7 pow2 loc_store.17
 
     # Composition and OOD with their grinding, before any list-size loss. OOD bounds

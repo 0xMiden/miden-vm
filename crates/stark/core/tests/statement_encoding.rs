@@ -33,5 +33,5 @@ fn statement_encoding_preserves_exact_lengths_and_field_order() {
     assert_eq!(nested_recorder.0, recorder.0);
 
     assert_eq!(encoding.statement_len(), 6);
-    assert_eq!(encoding.shape_len(), 10);
+    assert_eq!(encoding.shape_len(), 9);
 }

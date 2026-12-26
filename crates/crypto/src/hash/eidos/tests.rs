@@ -289,6 +289,8 @@ fn frozen_merge_and_challenger_vectors() {
     );
 
     let mut challenger = MidenEidosChallenger::new(word([1, 2, 3, 4]), word([10, 11, 12, 13]));
+    // The frozen input stream includes four zeros after the relation digest.
+    challenger.observe([Felt::new_unchecked(0); 4]);
     for value in 20..=24 {
         challenger.observe(Felt::new_unchecked(value));
     }

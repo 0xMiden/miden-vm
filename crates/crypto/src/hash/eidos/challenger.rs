@@ -130,12 +130,6 @@ impl EidosChallenger {
         output
     }
 
-    fn absorb_full_block(&mut self, block: [Felt; BLOCK_LEN]) {
-        assert_eq!(self.buffer_len, 0, "full-block absorb requires an empty scalar buffer");
-        self.enter_absorbing_mode();
-        self.cv = Eidos::compress(self.cv, block);
-    }
-
     fn enter_absorbing_mode(&mut self) {
         self.mode = EidosChallengerMode::Absorbing;
         self.counter = 0;
@@ -176,8 +170,8 @@ impl EidosChallenger {
 /// Eidos challenger adapter for Miden transcripts.
 ///
 /// The adapter exposes the generic scalar observation and sampling traits required by the STARK
-/// transcript. Scalar observations share an eight-felt buffer. Construction binds the relation
-/// digest as one dedicated full block before that stream begins.
+/// transcript. The relation digest starts the scalar observation stream. A following
+/// preprocessing commitment shares its eight-felt block.
 #[derive(Clone, Debug)]
 pub struct MidenEidosChallenger {
     inner: EidosChallenger,
@@ -187,16 +181,7 @@ impl MidenEidosChallenger {
     /// Initializes the transcript from a precomputed init CV and relation digest.
     pub fn new(transcript_init_cv: Word, relation_digest: Word) -> Self {
         let mut inner = EidosChallenger::new(transcript_init_cv);
-        inner.absorb_full_block([
-            relation_digest[0],
-            relation_digest[1],
-            relation_digest[2],
-            relation_digest[3],
-            ZERO,
-            ZERO,
-            ZERO,
-            ZERO,
-        ]);
+        inner.observe_slice(relation_digest.as_elements());
         Self { inner }
     }
 }
@@ -525,26 +510,15 @@ mod tests {
     }
 
     #[test]
-    fn miden_init_absorbs_relation_digest_as_one_full_block() {
+    fn miden_relation_and_preprocessing_share_the_first_block() {
         let init = word([1, 2, 3, 4]);
-        let relation_digest = word([10, 11, 12, 13]);
+        let mut challenger = MidenEidosChallenger::new(init, word([10, 11, 12, 13]));
+        let pending = miden_snapshot(&challenger);
+        assert_eq!(pending.cv, init);
+        assert_eq!(pending.buffer_len, 4);
 
-        let challenger = MidenEidosChallenger::new(init, relation_digest);
-
-        let expected = Eidos::compress(
-            init,
-            [
-                relation_digest[0],
-                relation_digest[1],
-                relation_digest[2],
-                relation_digest[3],
-                ZERO,
-                ZERO,
-                ZERO,
-                ZERO,
-            ],
-        );
-
+        challenger.observe([14, 15, 16, 17].map(felt));
+        let expected = Eidos::compress(init, [10, 11, 12, 13, 14, 15, 16, 17].map(felt));
         let snapshot = miden_snapshot(&challenger);
         assert_eq!(snapshot.cv, expected);
         assert_eq!(snapshot.mode, EidosChallengerMode::Absorbing);

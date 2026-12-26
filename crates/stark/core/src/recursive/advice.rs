@@ -77,57 +77,6 @@ const RECURSIVE_QUERIES: core::ops::RangeInclusive<u32> = 7..=150;
 // takes (29 - 7) / 2 folds of arity four.
 const FOLD_SLOTS: usize = 11;
 
-/// Packs the proof parameters for the recursive verifier into two felts.
-///
-/// Both layouts use four-way FRI folds and a log blowup in [`RECURSIVE_LOG_BLOWUPS`].
-/// The VM passes the layout tag separately.
-/// For blinded proofs the tag raises the ordinary remainder cap from 128 to
-/// 144 coefficients and specifies four salt elements per private leaf.
-///
-/// The `stark_params` felt contains the log blowup, little-endian query count, auxiliary,
-/// composition, OOD and DEEP difficulties, and the schedule tag, in that byte order. Tag zero
-/// denotes uniform grinding. An explicit schedule of length `n` has tag `n + 1`. The
-/// `fri_grinding` felt holds eleven five-bit fold slots followed by the query difficulty. Unused
-/// slots are zero. The core library's `proof_parameters::decode` validates both felts, and
-/// `random_coin::init_seed` absorbs the decoded values in the native preamble's order.
-///
-/// # Errors
-///
-/// Returns [`AdviceError::UnsupportedParameters`] if the geometry, proof mode or query count
-/// is unsupported, or [`AdviceError::UnsupportedGrinding`] if an explicit schedule has more
-/// than eleven entries.
-pub fn packed_proof_parameters(params: &crate::ProtocolParams) -> Result<[Felt; 2], AdviceError> {
-    const SLOT_BITS: usize = 5;
-
-    validate_recursive_geometry(params)?;
-    let grinding = &params.grinding;
-    params.validate::<Felt>().map_err(|_| AdviceError::UnsupportedParameters)?;
-    let (tag, folds) = match grinding.folding.per_round_bits() {
-        Some(entries) => {
-            let folds = entries
-                .iter()
-                .rev()
-                .fold(0u64, |acc, &bits| (acc << SLOT_BITS) | u64::from(bits));
-            (entries.len() as u8 + 1, folds)
-        },
-        None => (0, grinding.folding.uniform_bits().expect("uniform schedule") as u64),
-    };
-    let [queries_lo, queries_hi] = (params.num_queries as u16).to_le_bytes();
-    let stark_params = u64::from_le_bytes([
-        params.log_blowup,
-        queries_lo,
-        queries_hi,
-        grinding.auxiliary,
-        grinding.composition,
-        grinding.ood,
-        grinding.deep,
-        tag,
-    ]);
-    let fri_grinding = folds | ((u64::from(grinding.query)) << (FOLD_SLOTS * SLOT_BITS));
-    // The tag is at most 12 and the query difficulty occupies bits 55..60. Both fit in 60 bits.
-    Ok([Felt::new_unchecked(stark_params), Felt::new_unchecked(fri_grinding)])
-}
-
 pub(crate) fn validate_recursive_geometry(
     params: &crate::ProtocolParams,
 ) -> Result<(), AdviceError> {
@@ -153,7 +102,7 @@ pub(crate) fn validate_recursive_geometry(
 
 /// Builds request-keyed advice for an Eidos proof, leaving the advice stack empty.
 ///
-/// The adapter supplies the packed parameters, relation-specific fields and original heights
+/// The adapter supplies the 24 protocol elements, relation-specific fields and original heights
 /// in `proof_stream`, plus the ACE circuit and any claim witnesses in `relation_entries`.
 /// The verifier loads the completed stream from the map using [`proof_request_key`].
 ///
@@ -303,11 +252,8 @@ mod tests {
         );
     }
 
-    /// The two felts describe the supplied parameters, independently of either relation preset,
-    /// at every accepted log blowup, and settings the recursive verifier does not implement are
-    /// rejected.
     #[test]
-    fn packed_proof_parameters_encode_the_supplied_parameters() {
+    fn recursive_elements_encode_supported_protocols() {
         use crate::{
             ProtocolParams,
             grinding::{FoldingGrinding, GrindingSchedule},
@@ -329,30 +275,37 @@ mod tests {
                 query: 31,
             },
         };
-        let pack = |params: &ProtocolParams| {
-            packed_proof_parameters(params).map(|felts| felts.map(|felt| felt.as_canonical_u64()))
+        let encode = |params: &ProtocolParams| {
+            params
+                .to_recursive_elements()
+                .map(|felts| felts.map(|felt| felt.as_canonical_u64()))
         };
-        // Bytes from the lowest: log blowup, the query count, four difficulties, and the tag.
-        assert_eq!(pack(&params), Ok([0x0004_0302_0100_9603, (31 << 55) | 5]));
+        let uniform = [3, 2, 7, 150, 1, 2, 3, 4, 31, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(encode(&params), Ok(uniform));
         let mut altered = params;
         altered.grinding.folding = FoldingGrinding::uniform(32);
-        assert_eq!(pack(&altered), Err(AdviceError::UnsupportedParameters));
-        // The first and last fold slots exercise both ends of an explicit schedule.
-        let bits = [17, 0, 0, 0, 0, 0, 0, 0, 0, 0, 29];
-        altered.grinding.folding = FoldingGrinding::per_round(&bits).unwrap();
-        assert_eq!(pack(&altered), Ok([0x0c04_0302_0100_9603, (31 << 55) | (29 << 50) | 17]));
+        assert_eq!(encode(&altered), Err(AdviceError::UnsupportedParameters));
+        let entries = [17, 0, 3, 5, 1, 2, 9, 8, 7, 0, 29];
+        for len in 0..=entries.len() {
+            altered.grinding.folding = FoldingGrinding::per_round(&entries[..len]).unwrap();
+            let mut expected = uniform;
+            expected[9..12].copy_from_slice(&[0, 1, len as u64]);
+            for (slot, &bits) in expected[12..].iter_mut().zip(&entries[..len]) {
+                *slot = u64::from(bits);
+            }
+            assert_eq!(encode(&altered), Ok(expected));
+        }
         altered.grinding.folding = FoldingGrinding::per_round(&[0; 12]).unwrap();
-        let error = pack(&altered).unwrap_err();
+        let error = encode(&altered).unwrap_err();
         assert_eq!(error, AdviceError::UnsupportedGrinding { provided: 12, max: 11 });
         assert_eq!(
             error.to_string(),
             "FRI grinding schedule has 12 entries, but the recursive limit is 11"
         );
         for log_blowup in RECURSIVE_LOG_BLOWUPS {
-            assert_eq!(
-                pack(&ProtocolParams { log_blowup, ..params }),
-                Ok([0x0004_0302_0100_9600 | u64::from(log_blowup), (31 << 55) | 5])
-            );
+            let mut expected = uniform;
+            expected[0] = u64::from(log_blowup);
+            assert_eq!(encode(&ProtocolParams { log_blowup, ..params }), Ok(expected));
         }
         let below = RECURSIVE_LOG_BLOWUPS.start() - 1;
         let above = RECURSIVE_LOG_BLOWUPS.end() + 1;
@@ -372,18 +325,19 @@ mod tests {
                 ..params
             };
             unsupported.validate::<Felt>().unwrap();
-            assert_eq!(pack(&unsupported), Err(AdviceError::UnsupportedParameters));
+            assert_eq!(encode(&unsupported), Err(AdviceError::UnsupportedParameters));
         }
 
-        // The layout tag, rather than either packed felt, selects the blinded parameters.
         let blinded = ProtocolParams { mode: blinded_mode(16, 4), ..params };
-        assert_eq!(pack(&blinded), pack(&params));
+        let mut expected = uniform;
+        expected[23] = 2;
+        assert_eq!(encode(&blinded), Ok(expected));
         // Matching the remainder length alone does not identify the transcript.
         let bound = blinded.validate::<Felt>().unwrap().coefficient_bound(16);
         for mode in [blinded_mode(15, 4), blinded_mode(16, 0), blinded_mode(16, 2)] {
             let unsupported = ProtocolParams { mode, ..params };
             assert_eq!(unsupported.validate::<Felt>().unwrap().coefficient_bound(16), bound);
-            assert_eq!(pack(&unsupported), Err(AdviceError::UnsupportedParameters));
+            assert_eq!(encode(&unsupported), Err(AdviceError::UnsupportedParameters));
         }
     }
 

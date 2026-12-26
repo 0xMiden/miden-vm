@@ -1,6 +1,10 @@
 use {
+    BLINDED_EXTRA_FINAL_COEFFICIENTS,
+    BLINDED_LAYOUT,
+    BLINDED_PARAMS_PTR,
+    BLINDED_PTR,
+    BLINDED_SALT_WIDTH,
     BLOWUP_CONSTANTS_PTR,
-    FOLD_SCHEDULE_PTR,
     HOOK_COMPUTE_DEEP_COMPOSITION_POLYNOMIAL_QUERIES_PTR,
     HOOK_EXECUTE_CONSTRAINT_EVALUATION_CHECK_PTR,
     HOOK_OBSERVE_AUX_TRACE_PTR,
@@ -11,46 +15,40 @@ use {
     LOG_LDE_SIZE_MAX,
     LOG_TRACE_LENGTH_PTR,
     NUM_QUERIES_MIN,
-    OOD_POW_BITS_PTR,
+    NUM_QUERIES_PTR,
     PREPROCESSED_TRACE_COM_PTR,
-    PROOF_FRI_GRINDING_PTR,
-    PROOF_STARK_PARAMS_PTR,
+    PROOF_LAYOUT_PTR,
     ROOT_UNITY,
+    SALT_WIDTH_PTR,
+    SECURITY_PARAMS_PTR,
 } from miden::core::stark::constants
-use miden::core::stark::proof_parameters
+use miden::core::stark::protocol_params
 use miden::core::stark::types
 
 # Smallest maximum log trace height. With no folds, the trace is as long as the half-sized
 # remainder.
 const LOG_TRACE_LENGTH_MIN = LOG_FINAL_DEGREE - 1
 
-#! Loads the proof's two packed proof-parameter felts from advice, checks them, and stores them
-#! with their decoded values in the generic verifier context.
+#! Loads the three blocks of ProtocolParams from advice directly into the security record.
+#! Validates the geometry, all grinding difficulties, the query count, and the proof mode.
+#! The relation wrapper checks that the mode is supported for this relation.
 #!
-#! `proof_parameters::decode` checks the encoding of the two felts. Verification also requires at
-#! least `NUM_QUERIES_MIN` queries.
-#!
-#! Stores the felts at `PROOF_STARK_PARAMS_PTR` and `PROOF_FRI_GRINDING_PTR`, and the log blowup
-#! at `LOG_BLOWUP_FACTOR_PTR`. The other eight decoded felts are stored as two words at
-#! `FOLD_SCHEDULE_PTR` and `OOD_POW_BITS_PTR`. They give the query count, the fold schedule and
-#! its tag, and the difficulty before each other challenge.
-#!
-#! Advice order: [stark_params, fri_grinding].
 #! Inputs:  [...]
 #! Outputs: [...]
 pub proc load_proof_parameters()
-    adv_push dup mem_store.PROOF_STARK_PARAMS_PTR
-    adv_push dup mem_store.PROOF_FRI_GRINDING_PTR
-    swap
-    # => [stark_params, fri_grinding, ...]
-    exec.proof_parameters::decode
-    # => [fold_slots, query_pow, deep_pow, tag, ood_pow, composition_pow, auxiliary_pow,
-    #     num_queries, log_blowup, ...]
-    dup.7 u32gte.NUM_QUERIES_MIN assert.err="query count below verifier minimum"
+    push.SECURITY_PARAMS_PTR padw padw padw
+    repeat.3 adv_pipe end
+    dropw dropw dropw drop
 
-    mem_storew_le.FOLD_SCHEDULE_PTR dropw
-    mem_storew_le.OOD_POW_BITS_PTR dropw
-    mem_store.LOG_BLOWUP_FACTOR_PTR
+    push.SECURITY_PARAMS_PTR exec.protocol_params::validate
+    mem_load.NUM_QUERIES_PTR u32gte.NUM_QUERIES_MIN assert.err="query count below verifier minimum"
+
+    mem_load.PROOF_LAYOUT_PTR dup eq.BLINDED_LAYOUT
+    swap eq.0 dup.1 or assert.err="unsupported VM proof layout"
+    # => [blinded, ...]
+    dup mem_store.BLINDED_PTR
+    dup mul.BLINDED_EXTRA_FINAL_COEFFICIENTS mem_store.BLINDED_PARAMS_PTR
+    mul.BLINDED_SALT_WIDTH mem_store.SALT_WIDTH_PTR
 end
 
 #! Stores a relation's constants for the proof's log blowup.

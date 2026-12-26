@@ -30,7 +30,6 @@ const LOAD_VM_SHAPE: &str = "
     use miden::core::sys::vm
     begin
         exec.utils::load_proof_parameters
-        exec.vm::load_proof_layout
         exec.vm::load_air_context
     end
 ";
@@ -89,7 +88,8 @@ fn vm_commitment_order_matches_native_and_preserves_original_heights() {
 
 #[test]
 fn vm_rejects_invalid_blinded_capacity_and_query_count() {
-    let over_capacity = [3 | (29 << 8), 0, 2, 29, 8, 8];
+    let mut over_capacity = vm_security_header(config::zk_params());
+    over_capacity.extend([29, 8, 8]);
     let test = build_test!(LOAD_VM_SHAPE, &[], &over_capacity);
     expect_assert_error_code_from_msg!(test, "blinded capacity exceeds maximum");
 
@@ -98,7 +98,9 @@ fn vm_rejects_invalid_blinded_capacity_and_query_count() {
         (6, "query count below verifier minimum"),
         (151, "query count exceeds verifier limit"),
     ] {
-        let advice = [3 | (q << 8), 0, 2, 19, 8, 8];
+        let mut advice = vm_security_header(config::zk_params());
+        advice[3] = q;
+        advice.extend([19, 8, 8]);
         let test = build_test!(LOAD_VM_SHAPE, &[], &advice);
         expect_assert_error_code_from_msg!(test, message);
     }

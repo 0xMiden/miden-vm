@@ -252,11 +252,11 @@ fn verifier_signatures_match_operand_stack_layout() {
     let core_lib = CoreLibrary::default();
     let package = core_lib.package();
     for (path, inputs, outputs) in [
-        ("::miden::core::stark::verifier::verify", 20, 2),
-        ("::miden::core::stark::security::compute_conjectured_security_level", 12, 1),
-        ("::miden::core::stark::security::compute_proven_security_level", 12, 1),
-        ("::miden::core::sys::vm::verify_proof", 4, 16),
-        ("::miden::core::sys::pvm::verify_proof", 4, 12),
+        ("::miden::core::stark::verifier::verify", 20, 0),
+        ("::miden::core::stark::security::compute_conjectured_security_level", 4, 1),
+        ("::miden::core::stark::security::compute_proven_security_level", 4, 1),
+        ("::miden::core::sys::vm::verify_proof", 4, 8),
+        ("::miden::core::sys::pvm::verify_proof", 4, 4),
     ] {
         let Some(PackageExport::Procedure(export)) = package.manifest.get_export(path) else {
             panic!("missing procedure: {path}");
@@ -274,10 +274,14 @@ fn verifier_signatures_match_operand_stack_layout() {
         );
     }
 
-    // Total arity alone would miss padding moved to the end of a record.
-    for (name, expected) in [
-        ("StackProofParameters", &[0, 4][..]),
-        ("StackSecurityDescriptor", &[0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40][..]),
+    // MASM memory offsets are expressed in bytes. Each scalar occupies one felt.
+    for (name, size, expected) in [
+        ("ProtocolParams", 24, (0..=12).chain([23]).map(|i| i * 4).collect::<Vec<_>>()),
+        (
+            "ProofSecurityParameters",
+            40,
+            core::iter::once(0).chain(24..40).map(|i| i * 4).collect(),
+        ),
     ] {
         let path = format!("::miden::core::stark::types::{name}");
         let Some(PackageExport::Type(export)) = package.manifest.get_export(path.as_str()) else {
@@ -286,13 +290,9 @@ fn verifier_signatures_match_operand_stack_layout() {
         let Type::Struct(record) = &export.ty else {
             panic!("expected struct: {path}");
         };
-        let offsets: Vec<_> = record
-            .get()
-            .fields()
-            .iter()
-            .filter(|field| !field.name.as_deref().unwrap().ends_with("_padding"))
-            .map(|field| field.offset)
-            .collect();
+        assert_eq!(export.ty.size_in_felts(), size);
+        assert_eq!(export.ty.min_alignment(), 32);
+        let offsets: Vec<_> = record.get().fields().iter().map(|field| field.offset).collect();
         assert_eq!(offsets, expected, "{path}");
     }
 

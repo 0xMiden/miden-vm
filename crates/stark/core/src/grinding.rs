@@ -3,11 +3,14 @@
 //! The STARK and PCS share one [`GrindingSchedule`].
 //!
 //! Configured difficulties are in `0..=31`. At difficulty zero the prover writes a zero witness,
-//! which the verifier requires and the challenger does not absorb.
+//! which the verifier requires. Both sides absorb the difficulty and witness before the challenge.
 
 use core::fmt;
 
-use crate::pcs::PcsParamsError;
+use p3_challenger::CanObserve;
+use p3_field::Field;
+
+use crate::{pcs::PcsParamsError, transcript::observe_words};
 
 /// Largest supported difficulty. A 31-bit challenge mask fits a `usize` on 32- and 64-bit targets.
 const MAX_GRINDING_BITS: u8 = 31;
@@ -24,8 +27,7 @@ const MAX_FOLDING_ROUNDS: usize = 63;
 /// The STARK grinds before the auxiliary challenges (including the LogUp challenges), before the
 /// constraint-composition challenges `alpha` and `beta`, and before the OOD point. The PCS part
 /// covers the DEEP challenges, each FRI fold, and query sampling.
-/// [`protocol_challenger`](crate::config::protocol_challenger) binds the complete schedule to the
-/// Miden transcript.
+/// Each round binds its difficulty immediately before grinding.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GrindingSchedule {
     /// Before auxiliary challenges, including LogUp.
@@ -57,7 +59,7 @@ impl GrindingSchedule {
     ///
     /// Sampling `d` bits from a field element requires `2^d < |F|`. The implementation
     /// additionally caps the difficulty at 31 so the mask fits on 32-bit hosts.
-    pub fn validate_field<F: p3_field::Field>(&self) -> Result<(), PcsParamsError> {
+    pub fn validate_field<F: Field>(&self) -> Result<(), PcsParamsError> {
         self.validate_field_bits(F::bits())
     }
 
@@ -82,8 +84,8 @@ impl GrindingSchedule {
 ///
 /// A uniform schedule uses one difficulty for every fold. An explicit schedule lists up to 63
 /// difficulties and must cover every fold of a proof.
-/// [`protocol_challenger`](crate::config::protocol_challenger) binds even the unused suffix. Only
-/// active folds contribute to the security estimate.
+/// The transcript binds the unused suffix after the FRI remainder. Only active folds
+/// contribute to the security estimate.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct FoldingGrinding(Folds);
 
@@ -148,6 +150,25 @@ impl FoldingGrinding {
         match &self.0 {
             Folds::Uniform(bits) => core::slice::from_ref(bits),
             Folds::PerRound { len, bits } => &bits[..usize::from(*len)],
+        }
+    }
+
+    /// Complete the declaration after the FRI remainder and before query grinding.
+    /// Active explicit entries were already observed, one at each fold.
+    pub(crate) fn observe_declaration<F: Field>(
+        &self,
+        rounds: usize,
+        channel: &mut impl CanObserve<F>,
+    ) {
+        match &self.0 {
+            Folds::Uniform(bits) => observe_words(channel, [0, u32::from(*bits)]),
+            Folds::PerRound { len, bits } => {
+                let unused = &bits[rounds..usize::from(*len)];
+                observe_words(
+                    channel,
+                    [1, u32::from(*len)].into_iter().chain(unused.iter().copied().map(u32::from)),
+                );
+            },
         }
     }
 
@@ -241,6 +262,31 @@ mod tests {
             Err(PcsParamsError::InvalidGrindingBits { bits: 31, max: 30 })
         ));
         assert!(schedule(31).validate_field::<miden_core::Felt>().is_ok());
+    }
+
+    #[test]
+    fn declaration_binds_only_the_mode_length_and_unused_entries() {
+        use miden_core::Felt;
+
+        #[derive(Default)]
+        struct Recorder(alloc::vec::Vec<Felt>);
+        impl CanObserve<Felt> for Recorder {
+            fn observe(&mut self, value: Felt) {
+                self.0.push(value);
+            }
+        }
+        for (folding, rounds, expected) in [
+            (FoldingGrinding::uniform(0), 0, &[0, 0][..]),
+            (FoldingGrinding::uniform(3), 2, &[0, 3]),
+            (FoldingGrinding::per_round(&[]).unwrap(), 0, &[1, 0]),
+            (FoldingGrinding::per_round(&[3, 0]).unwrap(), 0, &[1, 2, 3, 0]),
+            (FoldingGrinding::per_round(&[3, 0]).unwrap(), 1, &[1, 2, 0]),
+            (FoldingGrinding::per_round(&[3, 0]).unwrap(), 2, &[1, 2]),
+        ] {
+            let mut recorder = Recorder::default();
+            folding.observe_declaration(rounds, &mut recorder);
+            assert!(recorder.0.into_iter().eq(expected.iter().copied().map(Felt::new_unchecked)));
+        }
     }
 
     #[test]

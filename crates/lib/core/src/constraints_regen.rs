@@ -49,7 +49,6 @@ const VM_PARAMETERS_PATH: &str = "asm/sys/vm/parameters.masm";
 const FRI_HELPER_PATH: &str = "asm/pcs/fri/helper.masm";
 const FRI_VERIFIER_PATH: &str = "asm/pcs/fri/frie2f4.masm";
 const FRI_PARAMETERS_PATH: &str = "asm/pcs/fri/parameters.masm";
-const VM_PUBLIC_INPUTS_PATH: &str = "asm/sys/vm/public_inputs.masm";
 const SECURITY_ESTIMATOR_PATH: &str = "asm/stark/security.masm";
 /// Per-AIR trace regions are padded to the LMCS sponge rate before concatenation.
 const LMCS_ALIGNMENT: usize = config::SPONGE_RATE;
@@ -900,11 +899,10 @@ fn relation_digest_matches_artifact(artifact: &ComputedArtifacts) -> Result<(), 
 
 /// Verify that Miden VM public-input constants match the current AIR set.
 pub(crate) fn public_inputs_masm_matches_air() -> Result<(), String> {
-    let public_inputs = read_file(VM_PUBLIC_INPUTS_PATH).map_err(|e| e.to_string())?;
-    let num_miden_airs =
-        parse_masm_const::<usize>(&public_inputs, "NUM_MIDEN_AIRS", VM_PUBLIC_INPUTS_PATH)?;
+    let wrapper = read_file(VM_WRAPPER_PATH).map_err(|e| e.to_string())?;
+    let num_miden_airs = parse_masm_const::<usize>(&wrapper, "NUM_MIDEN_AIRS", VM_WRAPPER_PATH)?;
     if num_miden_airs != MIDEN_AIR_COUNT {
-        return Err("NUM_MIDEN_AIRS in sys/vm/public_inputs.masm is stale".into());
+        return Err("NUM_MIDEN_AIRS in sys/vm/mod.masm is stale".into());
     }
 
     Ok(())

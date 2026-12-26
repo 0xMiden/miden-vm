@@ -5,7 +5,6 @@
 
 use miden_stark::{
     grinding::{FoldingGrinding, GrindingSchedule},
-    recursive::advice::packed_proof_parameters,
     security::ProtocolParams,
 };
 
@@ -40,31 +39,13 @@ pub(crate) const MAX_COMPOSED_CONSTRAINTS: u32 = 8192;
 pub(crate) const MAX_DEEP_TERMS: u32 = 8192;
 
 /// Encodes the VM protocol for the recursive parameter loader.
-pub(crate) fn vm_proof_parameter_advice(params: ProtocolParams) -> [u64; 2] {
-    packed_proof_parameters(&params)
+pub(crate) fn vm_proof_parameter_advice(
+    params: ProtocolParams,
+) -> [u64; ProtocolParams::RECURSIVE_ELEMENTS] {
+    params
+        .to_recursive_elements()
         .expect("the MVM preset fits the recursive verifier at every accepted log blowup")
         .map(|felt| felt.as_canonical_u64())
-}
-
-/// Packs the two felts as `miden_stark::recursive::advice::packed_proof_parameters` does,
-/// without validating any field. Tests can therefore also build descriptors outside the
-/// verifier's envelope.
-pub(crate) fn pack_unchecked(params: &ProtocolParams) -> [u64; 2] {
-    let (tag, slots) = match params.grinding.folding.per_round_bits() {
-        Some(entries) => (
-            entries.len() as u64 + 1,
-            entries.iter().rev().fold(0, |acc, &bits| (acc << 5) | u64::from(bits)),
-        ),
-        None => (0, params.grinding.folding.uniform_bits().expect("a uniform schedule") as u64),
-    };
-    let stark_params = u64::from(params.log_blowup)
-        | (u64::from(params.num_queries) << 8)
-        | (u64::from(params.grinding.auxiliary) << 24)
-        | (u64::from(params.grinding.composition) << 32)
-        | (u64::from(params.grinding.ood) << 40)
-        | (u64::from(params.grinding.deep) << 48)
-        | (tag << 56);
-    [stark_params, slots | (u64::from(params.grinding.query) << 55)]
 }
 
 /// With 27 queries, 21 bits of query grinding give the query round 100 whole bits. The MVM and

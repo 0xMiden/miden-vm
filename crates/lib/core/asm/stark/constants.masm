@@ -213,75 +213,78 @@ pub const HOOK_PROCESS_ROW_OOD_EVALUATIONS_PTR = 3223322720
 pub const HOOK_PROCESS_PUBLIC_INPUTS_PTR = 3223322724
 pub const HOOK_OBSERVE_AUX_TRACE_PTR = 3223322728
 
-### Relation metadata for this verifier instance.
-pub const RELATION_DIGEST_PTR = 3223322732
 ### Authenticated quotient mask [m0, m1, 0, 0] for the current blinded DEEP query.
-pub const DEEP_MASK_PTR = 3223322736
+pub const DEEP_MASK_PTR = 3223322732
 pub const DEEP_MASK_HI_PTR = DEEP_MASK_PTR + 1
-pub const PREPROCESSED_TRACE_COM_PTR = 3223322740
-
-### Per-AIR log-height scratch, with sixteen scalar cells. Each relation assigns meaning to
-### its AIR indices. The proof-order renderer supports the count bound in
-### miden_ace::MAX_ORDER_AIRS (u32 permutation tags).
-pub const LOG_AIR_TRACE_LENGTHS_PTR = 3223322744
 
 ### Blinded DEEP challenge sampled after the column and point challenges.
-pub const DEEP_MASK_SCALE_PTR = 3223322760
+pub const DEEP_MASK_SCALE_PTR = 3223322736
 pub const DEEP_MASK_SCALE_HI_PTR = DEEP_MASK_SCALE_PTR + 1
 
-### Verified log capacity for lifted-domain math.
-pub const LOG_TRACE_LENGTH_PTR = 3223322762
-
-### The log blowup decoded by `utils::load_proof_parameters`.
-pub const LOG_BLOWUP_FACTOR_PTR = 3223322763
-
-### The two packed proof-parameter felts from advice. The generic verifier returns them
-### unchanged after checking the proof against the decoded parameters.
-pub const PROOF_STARK_PARAMS_PTR = 3223322764
-pub const PROOF_FRI_GRINDING_PTR = 3223322765
-
-### Difficulty of the FRI fold being processed.
-pub const FOLDING_POW_BITS_PTR = 3223322766
-
-### The blinded transcript suffix, derived from the VM layout tag.
-pub const BLINDED_PARAMS_PTR = 3223322768
-pub const SALT_WIDTH_PTR = BLINDED_PARAMS_PTR + 1
-
-### The decoded proof parameters: the first eight felts that `proof_parameters::decode` returns,
-### which `utils::load_proof_parameters` stores as two words. `PROOF_PARAMETER_WORDS_PTR` is the
-### base of the block, and `FOLD_SCHEDULE_PTR` names its first cell. That cell holds a uniform
-### schedule's difficulty, or the five-bit difficulties of an explicit schedule, first fold in the
-### low bits. `load_fri_layer_commitments` consumes an explicit schedule in place, one entry per
-### fold. The tag is zero for a uniform schedule and n + 1 for n explicit entries.
-pub const PROOF_PARAMETER_WORDS_PTR = 3223322772
-pub const FOLD_SCHEDULE_PTR = 3223322772
-pub const QUERY_POW_BITS_PTR = 3223322773
-pub const DEEP_POW_BITS_PTR = 3223322774
-pub const FOLD_SCHEDULE_TAG_PTR = 3223322775
-pub const OOD_POW_BITS_PTR = 3223322776
-pub const COMPOSITION_POW_BITS_PTR = 3223322777
-pub const AUXILIARY_POW_BITS_PTR = 3223322778
-pub const NUM_QUERIES_PTR = 3223322779
-
-### Proof-order maps, with sixteen scalar cells each.
-### The positions map sends canonical AIR ids to proof positions; the ids map is its inverse.
-### The verifier derives these maps from encoded heights, which include any trace repetition.
-pub const PROOF_ORDER_POSITIONS_PTR = 3223322780
-pub const PROOF_ORDER_IDS_PTR = 3223322796
+### The mutable FRI cursor and current difficulty are outside the immutable protocol record.
+pub const FOLDING_POW_BITS_PTR = 3223322738
+pub const FOLD_CURSOR_PTR = 3223322739
 
 ### The quotient's first coset shift and first recomposition weight, followed by the preprocessed
-### tree's index mask and depth. `utils::store_blowup_constants` stores the preprocessed commitment
-### separately at `PREPROCESSED_TRACE_COM_PTR`.
-pub const BLOWUP_CONSTANTS_PTR = 3223322812
+### tree's index mask and depth.
+pub const BLOWUP_CONSTANTS_PTR = 3223322740
 pub const QUOTIENT_FIRST_SHIFT_PTR = BLOWUP_CONSTANTS_PTR
 pub const QUOTIENT_FIRST_WEIGHT_PTR = BLOWUP_CONSTANTS_PTR + 1
 pub const PREPROCESSED_INDEX_MASK_PTR = BLOWUP_CONSTANTS_PTR + 2
 pub const PREPROCESSED_TREE_DEPTH_PTR = BLOWUP_CONSTANTS_PTR + 3
 
+### Original AIR heights in instance order. The proof-order renderer supports at most twelve
+### AIRs (miden_ace::MAX_ORDER_AIRS), leaving the last cell for the count.
+pub const LOG_AIR_TRACE_LENGTHS_PTR = 3223322744
+pub const NUM_AIRS_PTR = LOG_AIR_TRACE_LENGTHS_PTR + 15
+
+### The first Eidos block of the transcript.
+pub const RELATION_DIGEST_PTR = 3223322760
+pub const PREPROCESSED_TRACE_COM_PTR = 3223322764
+
+### The verifier loads the first 24 fields from advice and fills the remaining 16 during verification.
+pub const SECURITY_PARAMS_PTR = 3223322768
+pub const LOG_BLOWUP_FACTOR_PTR = SECURITY_PARAMS_PTR + LOG_BLOWUP_FACTOR_OFFSET
+pub const LOG_FOLDING_ARITY_PTR = SECURITY_PARAMS_PTR + LOG_FOLDING_ARITY_OFFSET
+pub const LOG_FINAL_DEGREE_PTR = SECURITY_PARAMS_PTR + LOG_FINAL_DEGREE_OFFSET
+pub const NUM_QUERIES_PTR = SECURITY_PARAMS_PTR + NUM_QUERIES_OFFSET
+pub const AUXILIARY_POW_BITS_PTR = SECURITY_PARAMS_PTR + AUXILIARY_POW_BITS_OFFSET
+pub const COMPOSITION_POW_BITS_PTR = SECURITY_PARAMS_PTR + COMPOSITION_POW_BITS_OFFSET
+pub const OOD_POW_BITS_PTR = SECURITY_PARAMS_PTR + OOD_POW_BITS_OFFSET
+pub const DEEP_POW_BITS_PTR = SECURITY_PARAMS_PTR + DEEP_POW_BITS_OFFSET
+pub const QUERY_POW_BITS_PTR = SECURITY_PARAMS_PTR + QUERY_POW_BITS_OFFSET
+pub const UNIFORM_FOLDING_POW_BITS_PTR = SECURITY_PARAMS_PTR + UNIFORM_FOLDING_POW_BITS_OFFSET
+pub const EXPLICIT_SCHEDULE_PTR = SECURITY_PARAMS_PTR + EXPLICIT_SCHEDULE_OFFSET
+pub const SCHEDULE_LEN_PTR = SECURITY_PARAMS_PTR + SCHEDULE_LEN_OFFSET
+pub const FOLD_SCHEDULE_PTR = SECURITY_PARAMS_PTR + FOLD_SCHEDULE_OFFSET
+pub const PROOF_LAYOUT_PTR = SECURITY_PARAMS_PTR + PROOF_LAYOUT_OFFSET
+pub const BLINDED_PARAMS_PTR = SECURITY_PARAMS_PTR + BLINDED_PARAMS_OFFSET
+pub const SALT_WIDTH_PTR = SECURITY_PARAMS_PTR + SALT_WIDTH_OFFSET
+pub const LOG_TRACE_LENGTH_PTR = SECURITY_PARAMS_PTR + LOG_TRACE_LENGTH_OFFSET
+pub const HASH_FN_PTR = SECURITY_PARAMS_PTR + HASH_FN_OFFSET
+pub const FIELD_BITS_PTR = SECURITY_PARAMS_PTR + FIELD_BITS_OFFSET
+pub const COLLISION_RESISTANCE_PTR = SECURITY_PARAMS_PTR + COLLISION_RESISTANCE_OFFSET
+pub const NUM_OOD_POINTS_PTR = SECURITY_PARAMS_PTR + NUM_OOD_POINTS_OFFSET
+pub const NUM_LOOKUP_BOUNDARY_TERMS_PTR = SECURITY_PARAMS_PTR + NUM_LOOKUP_BOUNDARY_TERMS_OFFSET
+pub const NUM_COMPOSED_CONSTRAINTS_PTR = SECURITY_PARAMS_PTR + NUM_COMPOSED_CONSTRAINTS_OFFSET
+pub const MAX_CONSTRAINT_DEGREE_PTR = SECURITY_PARAMS_PTR + MAX_CONSTRAINT_DEGREE_OFFSET
+pub const NUM_QUOTIENT_CHUNKS_PTR = SECURITY_PARAMS_PTR + NUM_QUOTIENT_CHUNKS_OFFSET
+pub const MAX_COMBO_PTR = SECURITY_PARAMS_PTR + MAX_COMBO_OFFSET
+pub const NUM_DEEP_TERMS_PTR = SECURITY_PARAMS_PTR + NUM_DEEP_TERMS_OFFSET
+pub const MAX_MESSAGE_WIDTH_PTR = SECURITY_PARAMS_PTR + MAX_MESSAGE_WIDTH_OFFSET
+pub const LOOKUP_FRACTIONS_PER_ROW_PTR = SECURITY_PARAMS_PTR + LOOKUP_FRACTIONS_PER_ROW_OFFSET
+pub const RESERVED_PTR = SECURITY_PARAMS_PTR + RESERVED_OFFSET
+
+### Proof-order maps, with sixteen scalar cells each.
+### The positions map sends canonical AIR ids to proof positions; the ids map is its inverse.
+### The verifier derives these maps from encoded heights, which include any trace repetition.
+pub const PROOF_ORDER_POSITIONS_PTR = 3223322808
+pub const PROOF_ORDER_IDS_PTR = 3223322824
+
 ### OOD dispatch storage: row pointer, packed destination/pipe pairs, then pipe-procedure digests.
 ### Occupies the rest of the generic frame, up to RELATION_STATE_START. Each generator checks
 ### its scatter plan fits this reservation, independently of the relation's AIR count.
-pub const OOD_SCATTER_TABLE_PTR = 3223322816
+pub const OOD_SCATTER_TABLE_PTR = 3223322840
 
 ## FRI
 ##

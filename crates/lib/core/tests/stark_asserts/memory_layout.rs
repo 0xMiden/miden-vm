@@ -74,25 +74,13 @@ const GENERIC_REGIONS: &[(&str, i64, u64)] = &[
     ("PREPROCESSED_TRACE_COM_PTR", 0, 4),
     ("RANDOM_COIN_COUNTER_PTR", 0, 1),
     ("DEEP_MASK_SCALE_PTR", 0, 2),
-    ("LOG_TRACE_LENGTH_PTR", 0, 1),
-    ("LOG_BLOWUP_FACTOR_PTR", 0, 1),
-    ("PROOF_STARK_PARAMS_PTR", 0, 1),
-    ("PROOF_FRI_GRINDING_PTR", 0, 1),
-    ("FOLDING_POW_BITS_PTR", 0, 2),
-    ("BLINDED_PARAMS_PTR", 0, 4),
-    ("PROOF_PARAMETER_WORDS_PTR", 0, 8),
-    ("FOLD_SCHEDULE_PTR", 0, 1),
-    ("QUERY_POW_BITS_PTR", 0, 1),
-    ("DEEP_POW_BITS_PTR", 0, 1),
-    ("FOLD_SCHEDULE_TAG_PTR", 0, 1),
-    ("OOD_POW_BITS_PTR", 0, 1),
-    ("COMPOSITION_POW_BITS_PTR", 0, 1),
-    ("AUXILIARY_POW_BITS_PTR", 0, 1),
-    ("NUM_QUERIES_PTR", 0, 1),
+    ("FOLDING_POW_BITS_PTR", 0, 1),
+    ("FOLD_CURSOR_PTR", 0, 1),
+    ("SECURITY_PARAMS_PTR", 0, 40),
     ("PROOF_ORDER_POSITIONS_PTR", 0, 16),
     ("PROOF_ORDER_IDS_PTR", 0, 16),
     ("BLOWUP_CONSTANTS_PTR", 0, 4),
-    ("OOD_SCATTER_TABLE_PTR", 0, 320),
+    ("OOD_SCATTER_TABLE_PTR", 0, 296),
     ("AUX_RAND_ELEM_PTR", 0, 8),
     // One word per accepted query grows backward; FRI layers and the remainder grow forward.
     (
@@ -103,20 +91,11 @@ const GENERIC_REGIONS: &[(&str, i64, u64)] = &[
 ];
 
 // `(alias, container, offset)`: these declarations name the felt at a fixed offset of a word
-// allocation rather than distinct storage. The proof-parameter offsets follow the output order of
-// `proof_parameters::decode`, whose first two words `utils::load_proof_parameters` stores.
+// allocation.
 const GENERIC_ALIASES: &[(&str, &str, u64)] = &[
     ("LDE_DOMAIN_SIZE_PTR", "LDE_DOMAIN_INFO_PTR", 0),
     ("LOG_LDE_DOMAIN_SIZE_PTR", "LDE_DOMAIN_INFO_PTR", 1),
     ("LDE_DOMAIN_GENERATOR_PTR", "LDE_DOMAIN_INFO_PTR", 2),
-    ("FOLD_SCHEDULE_PTR", "PROOF_PARAMETER_WORDS_PTR", 0),
-    ("QUERY_POW_BITS_PTR", "PROOF_PARAMETER_WORDS_PTR", 1),
-    ("DEEP_POW_BITS_PTR", "PROOF_PARAMETER_WORDS_PTR", 2),
-    ("FOLD_SCHEDULE_TAG_PTR", "PROOF_PARAMETER_WORDS_PTR", 3),
-    ("OOD_POW_BITS_PTR", "PROOF_PARAMETER_WORDS_PTR", 4),
-    ("COMPOSITION_POW_BITS_PTR", "PROOF_PARAMETER_WORDS_PTR", 5),
-    ("AUXILIARY_POW_BITS_PTR", "PROOF_PARAMETER_WORDS_PTR", 6),
-    ("NUM_QUERIES_PTR", "PROOF_PARAMETER_WORDS_PTR", 7),
 ];
 
 const GENERIC_FRAME_START: u64 = 3_223_322_496;
@@ -606,8 +585,50 @@ fn verifier_memory_layout_is_complete_dense_and_disjoint() {
 
     assert_eq!(anchors.len(), MEMORY_ANCHORS.len(), "missing memory anchor");
     assert_eq!(u64::from(stark_constant("NUM_QUERIES_MAX")), NUM_QUERIES_MAX);
-    for name in ["PROOF_PARAMETER_WORDS_PTR", "BLINDED_PARAMS_PTR"] {
-        assert_eq!(generic_addresses[name] % 4, 0, "{name} must support word loads and stores");
+    let record = generic_addresses["SECURITY_PARAMS_PTR"];
+    assert_eq!(record % 8, 0);
+    assert_eq!(generic_addresses["RELATION_DIGEST_PTR"] % 8, 0);
+    assert_eq!(
+        generic_addresses["PREPROCESSED_TRACE_COM_PTR"],
+        generic_addresses["RELATION_DIGEST_PTR"] + 4
+    );
+    assert_eq!(
+        generic_addresses["NUM_AIRS_PTR"],
+        generic_addresses["LOG_AIR_TRACE_LENGTHS_PTR"] + 15
+    );
+    for (name, offset) in [
+        ("LOG_BLOWUP_FACTOR_PTR", 0),
+        ("LOG_FOLDING_ARITY_PTR", 1),
+        ("LOG_FINAL_DEGREE_PTR", 2),
+        ("NUM_QUERIES_PTR", 3),
+        ("AUXILIARY_POW_BITS_PTR", 4),
+        ("COMPOSITION_POW_BITS_PTR", 5),
+        ("OOD_POW_BITS_PTR", 6),
+        ("DEEP_POW_BITS_PTR", 7),
+        ("QUERY_POW_BITS_PTR", 8),
+        ("UNIFORM_FOLDING_POW_BITS_PTR", 9),
+        ("EXPLICIT_SCHEDULE_PTR", 10),
+        ("SCHEDULE_LEN_PTR", 11),
+        ("FOLD_SCHEDULE_PTR", 12),
+        ("PROOF_LAYOUT_PTR", 23),
+        ("BLINDED_PARAMS_PTR", 24),
+        ("SALT_WIDTH_PTR", 25),
+        ("LOG_TRACE_LENGTH_PTR", 26),
+        ("HASH_FN_PTR", 27),
+        ("FIELD_BITS_PTR", 28),
+        ("COLLISION_RESISTANCE_PTR", 29),
+        ("NUM_OOD_POINTS_PTR", 30),
+        ("NUM_LOOKUP_BOUNDARY_TERMS_PTR", 31),
+        ("NUM_COMPOSED_CONSTRAINTS_PTR", 32),
+        ("MAX_CONSTRAINT_DEGREE_PTR", 33),
+        ("NUM_QUOTIENT_CHUNKS_PTR", 34),
+        ("MAX_COMBO_PTR", 35),
+        ("NUM_DEEP_TERMS_PTR", 36),
+        ("MAX_MESSAGE_WIDTH_PTR", 37),
+        ("LOOKUP_FRACTIONS_PER_ROW_PTR", 38),
+        ("RESERVED_PTR", 39),
+    ] {
+        assert_eq!(generic_addresses[name], record + offset, "{name}");
     }
     let state_start = anchors["RELATION_STATE_START"];
     let challenges_start = generic_addresses["AUX_RAND_ELEM_PTR"];

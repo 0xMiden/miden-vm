@@ -18,7 +18,7 @@ use crate::{
 };
 
 // Legacy payloads started with a layout (0 or 2). Never interpret one as a version.
-const VERSION: u8 = 3;
+const VERSION: u8 = 4;
 const HEADER_LEN: usize = 15;
 const EXPLICIT: u8 = 0x80;
 const COMMITMENT_BYTES: usize = 32;
@@ -289,7 +289,7 @@ mod tests {
         for prefix in 0..bytes.len() {
             assert!(decode(&bytes[..prefix], NativeLimits::default()).is_err());
         }
-        for (index, value) in [(0, 0), (0, 2), (1, 1), (9, 32), (14, 32), (14, 0xc0)] {
+        for (index, value) in [(0, 0), (0, 2), (0, 3), (1, 1), (9, 32), (14, 32), (14, 0xc0)] {
             let mut invalid = bytes.clone();
             invalid[index] = value;
             assert!(decode(&invalid, NativeLimits::default()).is_err());

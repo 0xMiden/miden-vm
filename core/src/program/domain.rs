@@ -58,10 +58,10 @@ miden_crypto::eidos_domain_registry! {
             }
             pub STARK_TRANSCRIPT: StarkTranscriptDomain {
                 local_id: 0x0005,
-                version: DomainVersion::numbered(1),
+                version: DomainVersion::numbered(2),
                 encoding: Transcript,
                 description: "Miden VM and Precompile VM STARK transcript.",
-                schema: "params = [0, 0, 0]; absorb the relation digest before sampling transcript challenges",
+                schema: "params = [0, 0, 0]; STARK v4 streams the relation, optional preprocessing, geometry and statement before round-local grinding",
             }
             pub KECCAK256_PRECOMPILE: Keccak256PrecompileDomain {
                 local_id: 0x0006,

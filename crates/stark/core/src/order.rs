@@ -146,9 +146,8 @@ impl TraceShape {
         1 << self.log_heights[air]
     }
 
-    /// Bind the count and original log heights after the statement in both proof layouts.
+    /// Bind the original log heights after the statement in both proof layouts.
     pub(crate) fn observe<F: Field, C: CanObserve<F>>(&self, challenger: &mut C) {
-        challenger.observe(F::from_usize(self.num_airs()));
         for &log_height in self.log_heights() {
             challenger.observe(F::from_u8(log_height));
         }
