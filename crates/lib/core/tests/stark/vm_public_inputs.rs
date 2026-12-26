@@ -38,14 +38,14 @@ fn public_input_transcript_matches_rust_challenger(
     // staged for `stage_boundary_inputs`/`load_public_inputs` to read.
     let claim: [u64; NUM_CLAIM_ELEMENTS] = array::from_fn(|_| rng.next_u32() as u64);
     let claim_hash: [u64; WORD_SIZE] = array::from_fn(|_| rng.next_u32() as u64);
-    let (params, layout, deferred_root) = if blinded {
-        (config::zk_pcs_params(), 2, [0; WORD_SIZE])
+    let (params, deferred_root) = if blinded {
+        (config::zk_params(), [0; WORD_SIZE])
     } else {
-        (config::pcs_params(), 0, array::from_fn(|_| rng.next_u32() as u64))
+        (config::default_params(), array::from_fn(|_| rng.next_u32() as u64))
     };
     let main_trace_commitment: [u64; WORD_SIZE] = array::from_fn(|_| rng.next_u32() as u64);
 
-    let mut advice_stack = vm_security_header(params, layout);
+    let mut advice_stack = vm_security_header(params);
     advice_stack.extend(log_heights);
     advice_stack.extend_from_slice(&claim);
     advice_stack.extend_from_slice(&deferred_root);
@@ -97,11 +97,7 @@ fn public_input_transcript_matches_rust_challenger(
 
     // Rust mirror over the identical observation stream.
     let config = eidos_config(config::RELATION_DIGEST);
-    let mut challenger = miden_stark::config::protocol_challenger(
-        &config,
-        &miden_stark::ProtocolParams::from_pcs(&params, &config::grinding()),
-    )
-    .unwrap();
+    let mut challenger = miden_stark::config::protocol_challenger(&config, &params).unwrap();
     for element in config::EIDOS_PREPROCESSED_COMMITMENT.map(Felt::new_unchecked) {
         challenger.observe(element);
     }
@@ -135,7 +131,7 @@ fn public_input_transcript_matches_rust_challenger(
 fn eidos_init_seed_matches_rust_challenger() {
     const SQUEEZED_WORD_PTR: u32 = 1000;
 
-    let params = config::pcs_params();
+    let params = config::default_params();
     let source = format!(
         "
         use miden::core::sys::vm
@@ -154,17 +150,13 @@ fn eidos_init_seed_matches_rust_challenger() {
         ",
     );
 
-    let mut advice = vm_security_header(params, 0);
+    let mut advice = vm_security_header(params);
     advice.extend([10, 11, 12]);
     let test = build_test!(source.as_str(), &[], &advice);
     let (output, _host) = test.execute_for_output().expect("execution failed");
 
     let config = eidos_config(config::RELATION_DIGEST);
-    let mut challenger = miden_stark::config::protocol_challenger(
-        &config,
-        &miden_stark::ProtocolParams::from_pcs(&params, &config::grinding()),
-    )
-    .unwrap();
+    let mut challenger = miden_stark::config::protocol_challenger(&config, &params).unwrap();
     // `init_seed` absorbs the pinned preprocessed commitment next.
     for element in config::EIDOS_PREPROCESSED_COMMITMENT.map(Felt::new_unchecked) {
         challenger.observe(element);
@@ -246,7 +238,7 @@ fn boundary_inputs_and_outer_logup_boundary(#[case] num_kernel_procedures: usize
             .into_elements()
             .map(|felt| felt.as_canonical_u64());
 
-    let mut advice_stack = vm_security_header(config::pcs_params(), 0);
+    let mut advice_stack = vm_security_header(config::default_params());
     advice_stack.extend_from_slice(&kernel_digest_felts);
     advice_stack.extend_from_slice(&program_digest);
     advice_stack.extend(expected_kernel_h.iter().map(Felt::as_canonical_u64));
