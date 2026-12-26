@@ -10,7 +10,8 @@ use assert_matches::assert_matches;
 use seq_macro::seq;
 
 use super::{
-    EmptySubtreeRoots, MerkleError, MerklePath, MerkleStore, NodeIndex, PartialMerkleTree,
+    EmptySubtreeRoots, InnerNodeInfo, MerkleError, MerklePath, MerkleStore, NodeIndex,
+    PartialMerkleTree,
 };
 #[cfg(feature = "std")]
 use crate::utils::Deserializable;
@@ -994,6 +995,51 @@ fn subset_copies_shared_children_and_ignores_missing_roots() -> Result<(), Merkl
     assert_eq!(store.subset([tree.root(), a].iter()), expected);
     assert_eq!(store.subset([a, tree.root()].iter()), expected);
     Ok(())
+}
+
+#[test]
+fn subset_copies_a_bounded_deep_node_chain() {
+    const LENGTH: u64 = 1024;
+
+    // Explicit store links form a bounded chain beyond normal tree depth.
+    let expected: MerkleStore = (1..=LENGTH)
+        .map(|value| InnerNodeInfo {
+            value: int_to_node(value),
+            left: int_to_node(value + 1),
+            right: int_to_node(LENGTH + 2),
+        })
+        .collect();
+    assert_eq!(expected.nodes.len(), MerkleStore::new().nodes.len() + LENGTH as usize);
+    let mut source = expected.clone();
+    source.extend([InnerNodeInfo {
+        value: int_to_node(LENGTH + 3),
+        left: int_to_node(LENGTH + 4),
+        right: int_to_node(LENGTH + 5),
+    }]);
+
+    assert_eq!(source.subset([int_to_node(1)].iter()), expected);
+}
+
+#[test]
+fn subset_copies_each_reachable_node_in_a_cycle() {
+    let [a, b, c, unrelated] = VALUES4;
+    let leaf = int_to_node(5);
+    let expected: MerkleStore = [
+        InnerNodeInfo { value: a, left: b, right: c },
+        InnerNodeInfo { value: b, left: a, right: c },
+        InnerNodeInfo { value: c, left: c, right: leaf },
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(expected.nodes.len(), MerkleStore::new().nodes.len() + 3);
+    let mut source = expected.clone();
+    source.extend([InnerNodeInfo {
+        value: unrelated,
+        left: leaf,
+        right: leaf,
+    }]);
+
+    assert_eq!(source.subset([a, b, a].iter()), expected);
 }
 
 #[test]
