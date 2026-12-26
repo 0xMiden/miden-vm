@@ -22,6 +22,16 @@ pub const LOG_LDE_SIZE_MAX = 32
 pub const LOG_HEIGHT_MAX = LOG_LDE_SIZE_MAX - LOG_BLOWUP_MIN
 
 pub use {LOG_FINAL_DEGREE, FRI_FOLD_ARITY} from miden::core::pcs::fri::parameters
+use {
+    BLINDED_REMAINDER_MAX_COEFFICIENTS,
+    REMAINDER_MAX_COEFFICIENTS,
+} from miden::core::pcs::fri::parameters
+
+# The mode binds the extra count at the full cap even for a half-length remainder.
+# Each private leaf ends in a salt word.
+pub const BLINDED_LAYOUT = 2
+pub const BLINDED_EXTRA_FINAL_COEFFICIENTS = BLINDED_REMAINDER_MAX_COEFFICIENTS - REMAINDER_MAX_COEFFICIENTS
+pub const BLINDED_SALT_WIDTH = 4
 
 # Minimum query count accepted by the recursive verifier. The security estimators accept fewer.
 pub const NUM_QUERIES_MIN = 7
@@ -31,6 +41,38 @@ pub const NUM_QUERIES_MAX = 150
 
 # Largest accepted grinding difficulty. A proof-of-work check computes 2^bits as a u32.
 pub const POW_BITS_MAX = 31
+
+### Field offsets in types::ProofSecurityParameters. The estimators use the same offsets in locals.
+pub const LOG_BLOWUP_FACTOR_OFFSET = 0
+pub const LOG_FOLDING_ARITY_OFFSET = 1
+pub const LOG_FINAL_DEGREE_OFFSET = 2
+pub const NUM_QUERIES_OFFSET = 3
+pub const AUXILIARY_POW_BITS_OFFSET = 4
+pub const COMPOSITION_POW_BITS_OFFSET = 5
+pub const OOD_POW_BITS_OFFSET = 6
+pub const DEEP_POW_BITS_OFFSET = 7
+pub const QUERY_POW_BITS_OFFSET = 8
+pub const UNIFORM_FOLDING_POW_BITS_OFFSET = 9
+pub const EXPLICIT_SCHEDULE_OFFSET = 10
+pub const SCHEDULE_LEN_OFFSET = 11
+pub const FOLD_SCHEDULE_OFFSET = 12
+pub const PROOF_LAYOUT_OFFSET = 23
+pub const BLINDED_PARAMS_OFFSET = 24
+pub const SALT_WIDTH_OFFSET = 25
+pub const LOG_TRACE_LENGTH_OFFSET = 26
+pub const HASH_FN_OFFSET = 27
+pub const FIELD_BITS_OFFSET = 28
+pub const COLLISION_RESISTANCE_OFFSET = 29
+pub const NUM_OOD_POINTS_OFFSET = 30
+pub const NUM_LOOKUP_BOUNDARY_TERMS_OFFSET = 31
+pub const NUM_COMPOSED_CONSTRAINTS_OFFSET = 32
+pub const MAX_CONSTRAINT_DEGREE_OFFSET = 33
+pub const NUM_QUOTIENT_CHUNKS_OFFSET = 34
+pub const MAX_COMBO_OFFSET = 35
+pub const NUM_DEEP_TERMS_OFFSET = 36
+pub const MAX_MESSAGE_WIDTH_OFFSET = 37
+pub const LOOKUP_FRACTIONS_PER_ROW_OFFSET = 38
+pub const RESERVED_OFFSET = 39
 
 # MEMORY POINTERS
 # =================================================================================================

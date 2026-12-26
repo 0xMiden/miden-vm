@@ -1,0 +1,39 @@
+use miden::core::crypto::hashes::eidos
+use miden::core::stark::types
+
+const NUM_ELEMENTS = 40
+# Eidos::init_chaining_word(SECURITY_DESCRIPTOR = 0x01000e03, 40).
+const PARAMS_INIT_CV = [13503953893964385795, 11912009168875159592, 11170449401267093504, 6620516959492505600]
+
+#! Commits all 40 security parameters at the eight-felt-aligned address `src` and publishes
+#! the same range under the returned digest in the advice map. The caller must initialize the
+#! complete record, including the unused schedule slots and reserved field.
+#!
+#! Inputs:  [src, ...]
+#! Outputs: [commitment(4), ...]
+pub proc commit(src: ptr<types::ProofSecurityParameters>) -> types::Digest
+    dup push.PARAMS_INIT_CV padw padw
+    repeat.5 mem_stream compress end
+    exec.eidos::digest
+    # => [commitment, end, src, ...]
+    movup.5 movdn.4
+    adv.insert_mem
+    # => [commitment, src, end, ...]
+    movup.4 drop movup.4 drop
+end
+
+#! Opens a security parameter commitment at the eight-felt-aligned address `dst`.
+#! Authenticates all five blocks against the supplied digest. The estimators separately
+#! check the supported parameter envelope after this procedure returns.
+#!
+#! Inputs:  [commitment(4), dst, ...]
+#! Outputs: [...]
+pub proc open(commitment: types::Digest, dst: ptr<types::ProofSecurityParameters>)
+    adv.push_mapvaln adv_push
+    eq.NUM_ELEMENTS assert.err="invalid security parameter length"
+    movup.4 push.PARAMS_INIT_CV padw padw
+    repeat.5 adv_pipe compress end
+    exec.eidos::digest
+    movup.4 drop
+    assert_eqw.err="security parameter commitment mismatch"
+end

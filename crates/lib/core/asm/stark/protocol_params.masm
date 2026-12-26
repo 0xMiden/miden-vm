@@ -1,0 +1,71 @@
+use {
+    AUXILIARY_POW_BITS_OFFSET,
+    FOLD_SCHEDULE_OFFSET,
+    LOG_BLOWUP_MAX,
+    LOG_BLOWUP_MIN,
+    LOG_FINAL_DEGREE,
+    NUM_QUERIES_MAX,
+    POW_BITS_MAX,
+    QUERY_POW_BITS_OFFSET,
+} from miden::core::stark::constants
+use miden::core::stark::types
+
+# At the minimum blowup, a 2^29-row trace reaches the 2^7 remainder in eleven four-way folds.
+const LOG_FOLDING_ARITY = 2
+const FOLD_SLOTS = 11
+
+#! Checks geometry and grinding at the start of a ProtocolParams record. Verification adds
+#! a minimum query count. The verifier and estimators check their respective mode requirements
+#! and require the declared schedule to cover all active folds once the capacity is known.
+#!
+#! Inputs:  [ptr, ...]
+#! Outputs: [...]
+pub proc validate(ptr: ptr<types::ProtocolParams>)
+    padw dup.4 mem_loadw_le
+    dup u32gte.LOG_BLOWUP_MIN swap u32lte.LOG_BLOWUP_MAX and
+    assert.err="unsupported recursive verification blowup"
+    eq.LOG_FOLDING_ARITY assert.err="invalid recursive folding arity"
+    eq.LOG_FINAL_DEGREE assert.err="invalid recursive final degree"
+    u32lte.NUM_QUERIES_MAX assert.err="query count exceeds verifier limit"
+
+    padw dup.4 add.AUXILIARY_POW_BITS_OFFSET mem_loadw_le
+    u32lte.POW_BITS_MAX assert.err="invalid auxiliary difficulty"
+    u32lte.POW_BITS_MAX assert.err="invalid composition difficulty"
+    u32lte.POW_BITS_MAX assert.err="invalid OOD difficulty"
+    u32lte.POW_BITS_MAX assert.err="invalid DEEP difficulty"
+
+    padw dup.4 add.QUERY_POW_BITS_OFFSET mem_loadw_le
+    u32lte.POW_BITS_MAX assert.err="invalid query difficulty"
+    dup u32lte.POW_BITS_MAX assert.err="invalid folding difficulty"
+    dup.1 u32lte.1 assert.err="invalid FRI schedule flag"
+    dup.2 u32lte.FOLD_SLOTS assert.err="invalid FRI schedule length"
+    # => [uniform, explicit, len, ptr, ...]
+    swap
+    if.true
+        assertz.err="invalid uniform folding difficulty"
+    else
+        drop
+        dup assertz.err="invalid FRI schedule length"
+    end
+
+    # Check every declared entry, including entries for folds that will not be needed.
+    # All remaining cells committed in the security record must be zero.
+    swap add.FOLD_SCHEDULE_OFFSET
+    dup add.FOLD_SLOTS movdn.2
+    # => [cursor, len, end, ...]
+    dup movup.2 add swap
+    # => [cursor, declared_end, end, ...]
+    dup dup.2 neq
+    while.true
+        dup mem_load u32lte.POW_BITS_MAX assert.err="invalid folding difficulty"
+        add.1 dup dup.2 neq
+    end
+    drop
+    # => [declared_end, end, ...]
+    dup dup.2 neq
+    while.true
+        dup mem_load assertz.err="unused FRI fold slots must be zero"
+        add.1 dup dup.2 neq
+    end
+    drop drop
+end

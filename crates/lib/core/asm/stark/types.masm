@@ -1,4 +1,4 @@
-#! Shared stack representations used by the recursive STARK verifier.
+#! Shared memory and stack representations used by the recursive STARK verifier.
 
 use {State} from miden::core::crypto::hashes::eidos
 
@@ -37,6 +37,54 @@ pub type HornerState = struct { coefficients: Address, alpha: ptr<QuadFelt>, acc
 
 #! A FRI query, including its domain point, index, and extension-field evaluation.
 pub type FriQuery = struct { point: felt, index: u32, evaluation: QuadFelt }
+
+#! Three Eidos blocks in recursive advice order, with one felt per scalar. The schedule
+#! contains the declared entries followed by zeros. A uniform schedule uses no entries.
+pub type ProtocolParams = struct @align(32) {
+    log_blowup: felt,
+    log_folding_arity: felt,
+    log_final_degree: felt,
+    num_queries: felt,
+
+    auxiliary_pow_bits: felt,
+    composition_pow_bits: felt,
+    ood_pow_bits: felt,
+    deep_pow_bits: felt,
+
+    query_pow_bits: felt,
+    folding_pow_bits: felt,
+    explicit_schedule: felt,
+    schedule_len: felt,
+
+    folding_schedule: [felt; 11],
+    mode: felt,
+}
+
+#! Five Eidos blocks published by the recursive verifiers. The final two blocks add the
+#! validated masking parameters, capacity, commitment scheme, AIR and lookup geometry.
+pub type ProofSecurityParameters = struct @align(32) {
+    protocol: ProtocolParams,
+
+    extra_final_coefficients: felt,
+    salt_width: felt,
+    log_capacity: felt,
+    hash_fn: felt,
+
+    field_bits: felt,
+    collision_resistance: felt,
+    num_ood_points: felt,
+    num_lookup_boundary_terms: felt,
+
+    num_composed_constraints: felt,
+    max_constraint_degree: felt,
+    num_quotient_chunks: felt,
+    max_combo: felt,
+
+    num_deep_terms: felt,
+    max_message_width: felt,
+    lookup_fractions_per_row: felt,
+    reserved: felt,
+}
 
 #! The two packed proof-parameter felts, decoded by `proof_parameters::decode`.
 #!
