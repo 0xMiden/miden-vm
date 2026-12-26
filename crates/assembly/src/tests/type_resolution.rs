@@ -498,10 +498,8 @@ fn cross_module_expression_depth_is_cumulative() -> TestResult {
             let ty = result?;
             assert_eq!(singleton_array_element(&ty, outer_depth + 128), &Type::Felt);
         } else {
-            assert_matches!(
+            assert_type_expression_depth_exceeded(
                 result.expect_err("cross-module expansion must retain depth 257"),
-                crate::linker::LinkerError::SymbolResolution(error)
-                    if matches!(*error, crate::ast::SymbolResolutionError::TypeExpressionDepthExceeded { max_depth: 256, .. })
             );
         }
     }
@@ -529,16 +527,15 @@ fn recursive_alias_reexpansion_retains_expression_depth() -> TestResult {
             let Type::Ptr(pointer) = singleton_array_element(&ty, 125) else {
                 panic!("the alias must retain its pointer");
             };
+            assert_eq!(pointer.addrspace(), crate::ast::types::AddressSpace::Byte);
             let Type::Struct(record) = pointer.pointee() else {
                 panic!("the pointer must target B");
             };
             assert!(record.is_recursive());
             assert_eq!(record.get().fields()[0].ty, ty);
         } else {
-            assert_matches!(
+            assert_type_expression_depth_exceeded(
                 result.expect_err("alias re-expansion must retain depth 257"),
-                crate::linker::LinkerError::SymbolResolution(error)
-                    if matches!(*error, crate::ast::SymbolResolutionError::TypeExpressionDepthExceeded { max_depth: 256, .. })
             );
         }
     }
@@ -585,14 +582,20 @@ fn enum_payload_retains_expression_depth() -> TestResult {
             let value = body.variants()[0].value.as_ref().expect("VALUE must retain its payload");
             assert_eq!(singleton_array_element(value, 128), &Type::Felt);
         } else {
-            assert_matches!(
+            assert_type_expression_depth_exceeded(
                 result.expect_err("enum payload expansion must retain depth 257"),
-                crate::linker::LinkerError::SymbolResolution(error)
-                    if matches!(*error, crate::ast::SymbolResolutionError::TypeExpressionDepthExceeded { max_depth: 256, .. })
             );
         }
     }
     Ok(())
+}
+
+fn assert_type_expression_depth_exceeded(error: crate::linker::LinkerError) {
+    assert_matches!(
+        error,
+        crate::linker::LinkerError::SymbolResolution(error)
+            if matches!(*error, crate::ast::SymbolResolutionError::TypeExpressionDepthExceeded { max_depth: 256, .. })
+    );
 }
 
 #[test]
