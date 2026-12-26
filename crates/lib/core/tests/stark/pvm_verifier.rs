@@ -57,6 +57,16 @@ use crate::{
 /// The proof stream starts with the protocol record.
 const PROOF_PARAMETER_COUNT: usize = ProtocolParams::RECURSIVE_ELEMENTS;
 
+#[test]
+fn pvm_rejects_blinded_mode_before_reading_the_heights() {
+    let source = "use miden::core::stark::utils
+        use miden::core::sys::pvm
+        begin exec.utils::load_proof_parameters exec.pvm::load_air_context end";
+    let advice = super::vm_security_header(miden_air::vm::config::zk_params());
+    let test = build_test!(source, &[], &advice);
+    expect_assert_error_code_from_msg!(test, "blinded PVM proofs are unsupported");
+}
+
 /// A Keccak-only proof still pays every chiplet's fixed verifier cost, which bounds its recursive
 /// trace at 2^19 rows. Tightening this to 2^18 is tracked in
 /// <https://github.com/0xMiden/miden-vm/issues/3863>.

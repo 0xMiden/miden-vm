@@ -41,6 +41,41 @@ mod tests {
     use crate::testing::configs::goldilocks_poseidon2::{Commitment, Felt, test_challenger};
 
     #[test]
+    fn eidos_grinding_binds_one_pair_at_every_buffer_position() {
+        use miden_crypto::{
+            Felt, Word,
+            hash::eidos::{BLOCK_LEN, EidosChallenger},
+        };
+
+        for pending in 0..BLOCK_LEN {
+            for bits in [0, 1] {
+                let mut initial = EidosChallenger::new(Word::default());
+                initial.observe_slice(&[Felt::ONE; BLOCK_LEN][..pending]);
+                let mut prover = ProverTranscript::<Felt, [Felt; 4], _>::new(initial.clone());
+                let witness = prover.grind(bits);
+
+                let mut expected = initial.clone();
+                expected.observe_felt(Felt::from_u32(bits as u32));
+                expected.observe_felt(witness);
+                if bits == 0 {
+                    assert_eq!(witness, Felt::ZERO);
+                } else {
+                    assert_eq!(expected.sample_bits(bits), 0);
+                }
+                let draw = expected.sample_felt();
+                assert_eq!(Channel::sample(&mut prover), draw);
+                let (digest, proof) = prover.finalize();
+                assert_eq!(proof.as_slices().0, &[witness]);
+
+                let mut verifier = VerifierTranscript::from_data(initial, &proof);
+                assert_eq!(verifier.grind(bits), Ok(witness));
+                assert_eq!(Channel::sample(&mut verifier), draw);
+                assert_eq!(verifier.finalize().unwrap(), digest);
+            }
+        }
+    }
+
+    #[test]
     fn zero_difficulty_binds_two_zeros_without_a_pow_draw() {
         let challenger = test_challenger();
         let mut prover = ProverTranscript::<Felt, Commitment, _>::new(challenger.clone());

@@ -285,6 +285,83 @@ pub(super) fn run_estimator(
         .map(|(output, _)| output.stack.get_num_elements(1)[0].as_canonical_u64())
 }
 
+#[test]
+fn security_parameters_round_trip_preserves_all_five_blocks() {
+    use miden_core::Felt;
+
+    use crate::helpers::{masm_store_felts, read_memory_felt, read_memory_word};
+
+    for layout in [0, 2] {
+        let mut fields = vm_security_descriptor(29, 17, 12, 4, 16, 3);
+        if layout == 2 {
+            fields[23..26].copy_from_slice(&[2, 16, 4]);
+        }
+        let (digest, record) = opening(&fields);
+        let source = format!(
+            "
+            use miden::core::stark::security_params
+            begin
+                {}
+                push.123 mem_store.63 push.456 mem_store.104
+                push.0 exec.security_params::commit
+                mem_storew_le.40
+                push.64 movdn.4 exec.security_params::open
+                push.0 exec.security_params::commit
+                push.64 movdn.4 exec.security_params::open
+            end
+            ",
+            masm_store_felts(&record, 0)
+        );
+        let (output, _) = build_test!(source.as_str(), &[], &[1234]).execute_for_output().unwrap();
+        assert_eq!(output.advice.stack(), &[Felt::from_u32(1234)]);
+        assert_eq!(read_memory_word(&output, 40), digest);
+        for (i, &felt) in record.iter().enumerate() {
+            assert_eq!(read_memory_felt(&output, 64 + i as u32), felt);
+        }
+        assert_eq!(read_memory_felt(&output, 63), Felt::from_u32(123));
+        assert_eq!(read_memory_felt(&output, 104), Felt::from_u32(456));
+    }
+}
+
+#[test]
+fn estimators_authenticate_the_entire_descriptor_before_grading() {
+    use miden_core::Felt;
+
+    let fields = vm_security_descriptor(29, 16, 12, 4, 16, 3);
+    let (digest, preimage) = opening(&fields);
+    let stack: [u64; 4] = digest.into();
+    for bound in ["conjectured", "proven"] {
+        let source = format!(
+            "begin exec.::miden::core::stark::security::compute_{bound}_security_level end"
+        );
+        let make_test = |record| {
+            let mut test = build_test!(source.as_str(), &stack);
+            test.advice_inputs = test.advice_inputs.with_map([(digest, record)]);
+            test
+        };
+        make_test(preimage.clone()).execute_for_output().unwrap();
+        assert!(build_test!(source.as_str(), &stack).execute_for_output().is_err());
+
+        // A changed field must fail authentication even if it would also fail a shape check.
+        for index in 0..preimage.len() {
+            let mut changed = preimage.clone();
+            changed[index] += Felt::ONE;
+            expect_assert_error_code_from_msg!(
+                make_test(changed),
+                "security parameter commitment mismatch"
+            );
+        }
+        for len in [39, 41] {
+            let mut changed = preimage.clone();
+            changed.resize(len, Felt::ZERO);
+            expect_assert_error_code_from_msg!(
+                make_test(changed),
+                "invalid security parameter length"
+            );
+        }
+    }
+}
+
 /// Requires both MASM estimates of a verifier's descriptor to agree with the native estimator: the
 /// conjectured level exactly, and the proven level conservatively and within one bit of native and
 /// of the exhaustive reference.
@@ -971,6 +1048,33 @@ fn estimators_reject_descriptors_outside_the_envelope() {
                 rejection.matches(&result),
                 "{estimator} must reject the {bound} with {rejection:?}: {result:?}"
             );
+        }
+    }
+}
+
+/// Locals are word-aligned. Moving the frame by a word exercises both offsets of the
+/// eight-felt-aligned opening, including the proven estimator's arithmetic scratch.
+#[test]
+fn estimator_openings_preserve_adjacent_caller_locals() {
+    let record = vm_security_descriptor(27, 17, 12, 4, 16, 0);
+    for estimator in [CONJECTURED, PROVEN] {
+        let expected = run_estimator(estimator, &record).unwrap();
+        for locals in [4, 8] {
+            let source = format!(
+                "use miden::core::stark::security
+                @locals({locals})
+                proc caller
+                    push.73 loc_store.0
+                    push.91 loc_store.{last}
+                    exec.security::{estimator}
+                    loc_load.0 eq.73 assert
+                    loc_load.{last} eq.91 assert
+                end
+                begin exec.caller end",
+                last = locals - 1,
+            );
+            let (output, _) = estimator_test(&source, &record, &[]).execute_for_output().unwrap();
+            assert_eq!(output.stack[0].as_canonical_u64(), expected);
         }
     }
 }

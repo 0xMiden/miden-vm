@@ -857,6 +857,53 @@ fn init_seed_binds_the_proof_parameters_like_the_native_challenger(#[case] prese
     }
 }
 
+/// Check the declaration for every split between consumed and unused explicit entries.
+/// The challenge after zero active folds must distinguish explicit empty from uniform zero.
+#[test]
+fn query_prefix_binds_the_schedule_kind_length_and_unused_entries() {
+    let entries = [0, 1, 7, 0, 4, 3, 2, 31, 0, 9, 0];
+    let mut schedules = vec![FoldingGrinding::uniform(0), FoldingGrinding::uniform(7)];
+    for len in 0..=entries.len() {
+        schedules.push(FoldingGrinding::per_round(&entries[..len]).unwrap());
+    }
+    let source = format!(
+        "use miden::core::stark::utils
+         {RANDOM_COIN_IMPORTS}
+         use {{NUM_FRI_LAYERS_PTR}} from miden::core::stark::constants
+         begin
+             exec.utils::load_proof_parameters
+             mem_store.NUM_FRI_LAYERS_PTR
+             {initial}
+             exec.random_coin::observe_folding_schedule
+             exec.random_coin::sample_felt swap drop
+         end",
+        initial = store_random_coin(&[Felt::ONE; 4], 0),
+    );
+    for folding in schedules {
+        let mut params = config::default_params();
+        params.grinding.folding = folding;
+        let advice = params.to_recursive_elements().unwrap().map(|felt| felt.as_canonical_u64());
+        let explicit = folding.per_round_bits();
+        for active in 0..=explicit.map_or(11, <[u8]>::len) {
+            let mut native = challenger_with([Felt::ONE; 4], 0);
+            if let Some(entries) = explicit {
+                native.observe(Felt::ONE);
+                native.observe(Felt::from_u32(entries.len() as u32));
+                for &difficulty in &entries[active..] {
+                    native.observe(Felt::from_u8(difficulty));
+                }
+            } else {
+                native.observe(Felt::ZERO);
+                native.observe(Felt::from_u32(folding.uniform_bits().unwrap() as u32));
+            }
+            let (output, _) = build_test!(source.as_str(), &[active as u64], &advice)
+                .execute_for_output()
+                .unwrap();
+            assert_eq!(output.stack[0], native.sample_felt(), "{folding:?} after {active} folds");
+        }
+    }
+}
+
 /// At log height 29 all eleven folds are active. The commitment loop needs only the layer
 /// commitments and grinding witnesses, so we can check every challenge without building a trace.
 #[test]
