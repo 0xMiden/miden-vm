@@ -57,8 +57,7 @@ where
     where
         Ch: VerifierChannel<F = F>,
     {
-        let group_widths: Vec<_> = commitments.iter().map(|g| g.widths.as_slice()).collect();
-        let evals = read_eval_matrices::<F, EF, Ch>(&group_widths, num_eval_points, channel)?;
+        let evals = read_eval_matrices::<F, EF, Ch>(commitments, num_eval_points, channel)?;
 
         let pow_witness = channel.grind(pow_bits)?;
         let challenge_columns: EF = channel.sample_algebra_element();

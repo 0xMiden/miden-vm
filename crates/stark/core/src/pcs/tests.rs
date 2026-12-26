@@ -23,7 +23,6 @@ use crate::{
         },
     },
     transcript::{ProverTranscript, VerifierTranscript},
-    util::align::aligned_widths,
 };
 
 fn test_params() -> PcsParams {
@@ -62,7 +61,6 @@ fn run_pcs_case(params: PcsParams, trees: &[TestTree], seed: u64) -> Result<(), 
     let max_domain: LiftedDomain<Felt> = canonical_domain(log_lde_height - log_blowup, log_blowup);
     let eval_points: [QuadFelt; 2] = [rng.sample(StandardUniform), rng.sample(StandardUniform)];
 
-    let commitments: Vec<_> = trees.iter().map(|t| (t.root(), t.widths())).collect();
     let commitment_groups: Vec<_> = trees
         .iter()
         .map(|t| CommitmentGroup {
@@ -75,12 +73,14 @@ fn run_pcs_case(params: PcsParams, trees: &[TestTree], seed: u64) -> Result<(), 
         .collect();
     let trace_trees: Vec<&_> = trees.iter().collect();
 
-    // Prover: observe all commitments before opening.
-    let mut challenger = gl::test_challenger();
-    for (c, _) in &commitments {
-        challenger.observe(*c);
-    }
-    let mut prover_channel = ProverTranscript::new(challenger);
+    let challenger = || {
+        let mut challenger = gl::test_challenger();
+        for group in &commitment_groups {
+            challenger.observe(group.root);
+        }
+        challenger
+    };
+    let mut prover_channel = ProverTranscript::new(challenger());
 
     open_with_channel::<Felt, QuadFelt, _, _, _, 2>(
         params,
@@ -94,14 +94,8 @@ fn run_pcs_case(params: PcsParams, trees: &[TestTree], seed: u64) -> Result<(), 
     );
     let (prover_digest, transcript) = prover_channel.finalize();
 
-    // Verifier: observe commitments in the same order.
-    let mut challenger = gl::test_challenger();
-    for (c, _) in &commitments {
-        challenger.observe(*c);
-    }
-    let mut verifier_channel = VerifierTranscript::from_data(challenger, &transcript);
-
-    let result = verify_aligned::<Felt, QuadFelt, _, _, 2>(
+    let mut verifier_channel = VerifierTranscript::from_data(challenger(), &transcript);
+    let opened = verify_aligned::<Felt, QuadFelt, _, _, 2>(
         params,
         &test_grinding(),
         &lmcs,
@@ -109,49 +103,28 @@ fn run_pcs_case(params: PcsParams, trees: &[TestTree], seed: u64) -> Result<(), 
         &max_domain,
         eval_points,
         &mut verifier_channel,
-    );
+    )?;
+    assert_eq!(prover_digest, verifier_channel.finalize().unwrap());
 
-    if result.is_ok() {
-        let verifier_digest =
-            verifier_channel.finalize().expect("transcript should finalize cleanly");
-        assert_eq!(prover_digest, verifier_digest);
-
-        // Re-parse PcsProof from a fresh channel and verify digest agreement.
-        let alignment = lmcs.alignment();
-        let aligned_commitments: Vec<_> = commitment_groups
-            .iter()
-            .map(|group| CommitmentGroup {
-                root: group.root,
-                widths: aligned_widths(group.widths.clone(), alignment),
-                log_height: group.log_height,
-                mask: false,
-                salt_width: 0,
-            })
-            .collect();
-
-        let mut challenger = gl::test_challenger();
-        for (c, _) in &commitments {
-            challenger.observe(*c);
-        }
-        let mut reparse_channel = VerifierTranscript::from_data(challenger, &transcript);
-
-        PcsProof::<QuadFelt, BaseLmcs>::read_from_channel::<_, 2>(
-            params,
-            &test_grinding(),
-            &lmcs,
-            &aligned_commitments,
-            &max_domain,
-            eval_points,
-            &mut reparse_channel,
-        )
-        .expect("PcsProof re-parse should succeed");
-
-        let reparse_digest = reparse_channel
-            .finalize()
-            .expect("re-parsed transcript should finalize cleanly");
-        assert_eq!(prover_digest, reparse_digest);
+    // Structured parsing retains padding. Verification returns just the original columns.
+    let aligned: Vec<_> = commitment_groups.iter().map(|g| g.aligned(lmcs.alignment())).collect();
+    let mut reparse_channel = VerifierTranscript::from_data(challenger(), &transcript);
+    let parsed = PcsProof::<QuadFelt, BaseLmcs>::read_from_channel::<_, 2>(
+        params,
+        &test_grinding(),
+        &lmcs,
+        &aligned,
+        &max_domain,
+        eval_points,
+        &mut reparse_channel,
+    )
+    .expect("PcsProof re-parse should succeed");
+    assert_eq!(prover_digest, reparse_channel.finalize().unwrap());
+    for (i, tree) in trees.iter().enumerate() {
+        assert!(opened[i].iter().map(Matrix::width).eq(tree.widths()));
+        assert!(parsed.deep_proof.evals[i].iter().map(Matrix::width).eq(tree.aligned_widths()));
     }
-    result.map(|_| ())
+    Ok(())
 }
 
 #[test]

@@ -60,7 +60,10 @@ use p3_field::{ExtensionField, TwoAdicField};
 use p3_matrix::dense::RowMajorMatrix;
 use proof::OpenedValues;
 
-use crate::transcript::{TranscriptError, VerifierChannel};
+use crate::{
+    pcs::verifier::CommitmentGroup,
+    transcript::{TranscriptError, VerifierChannel},
+};
 
 /// Read OOD evaluation matrices from a verifier channel.
 ///
@@ -68,7 +71,7 @@ use crate::transcript::{TranscriptError, VerifierChannel};
 /// column values concatenated. This function splits by widths and reshapes into
 /// per-group, per-matrix `RowMajorMatrix<EF>` with `num_eval_points` rows each.
 fn read_eval_matrices<F, EF, Ch>(
-    group_widths: &[&[usize]],
+    groups: &[CommitmentGroup<Ch::Commitment>],
     num_eval_points: usize,
     channel: &mut Ch,
 ) -> Result<OpenedValues<EF>, TranscriptError>
@@ -77,30 +80,28 @@ where
     EF: ExtensionField<F>,
     Ch: VerifierChannel<F = F>,
 {
-    let all_widths: Vec<usize> = group_widths.iter().flat_map(|gw| gw.iter().copied()).collect();
-    let total_width: usize = all_widths.iter().sum();
-
-    let mut values: Vec<Vec<EF>> =
-        all_widths.iter().map(|&w| Vec::with_capacity(w * num_eval_points)).collect();
+    let total_width = groups.iter().flat_map(|group| &group.widths).sum();
+    let mut evals: OpenedValues<EF> = groups
+        .iter()
+        .map(|group| {
+            group
+                .widths
+                .iter()
+                .map(|&width| {
+                    RowMajorMatrix::new(Vec::with_capacity(width * num_eval_points), width)
+                })
+                .collect()
+        })
+        .collect();
 
     for _ in 0..num_eval_points {
         let flat = channel.receive_algebra_slice::<EF>(total_width)?;
         let mut offset = 0;
-        for (m, &w) in all_widths.iter().enumerate() {
-            values[m].extend_from_slice(&flat[offset..offset + w]);
-            offset += w;
+        for matrix in evals.iter_mut().flatten() {
+            matrix.values.extend_from_slice(&flat[offset..offset + matrix.width]);
+            offset += matrix.width;
         }
     }
-
-    let mut mat_iter = values
-        .into_iter()
-        .zip(&all_widths)
-        .map(|(vals, &w)| RowMajorMatrix::new(vals, w));
-    let evals = group_widths
-        .iter()
-        .map(|gw| mat_iter.by_ref().take(gw.len()).collect())
-        .collect();
-
     Ok(evals)
 }
 

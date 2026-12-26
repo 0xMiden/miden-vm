@@ -190,11 +190,9 @@ where
     let heights =
         TraceShape::from_log_heights::<F, EF, _>(statement.airs(), data.log_trace_heights.clone())?;
     let shape =
-        ProofShape::new::<EF, _>(&params, statement.airs(), heights).map_err(|err| {
-            match err {
-                ShapeError::Domain(domain) => VerifierError::Domain(domain),
-                other => VerifierError::Shape(other),
-            }
+        ProofShape::new::<EF, _>(&params, statement.airs(), heights).map_err(|err| match err {
+            ShapeError::Domain(domain) => VerifierError::Domain(domain),
+            other => VerifierError::Shape(other),
         })?;
     let pcs = shape.reconstruction.lifted();
     let grinding = &data.params.grinding;
@@ -371,8 +369,8 @@ where
 
     /// The proof's AIR ordering: position `j` holds the instance index of the
     /// AIR at proof position `j`. Derived from the heights, AIR degrees and PCS parameters.
-    pub fn air_order(&self) -> Vec<u8> {
-        self.commitment_order.instance_indices().to_vec()
+    pub fn air_order(&self) -> &[u8] {
+        self.commitment_order.instance_indices()
     }
 
     /// Parse a STARK transcript from a verifier instance and proof data.
