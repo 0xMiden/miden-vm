@@ -701,9 +701,23 @@ const ADD_TO_MMR_WITH_COUNT: &str = "
 fn test_mmr_add_rejects_invalid_leaf_count(#[case] count: u64) {
     let test = build_debug_test!(ADD_TO_MMR_WITH_COUNT, &[count]);
     let expected_code = miden_core::mast::error_code_from_msg("MMR leaf count overflow");
+    let invalid_count =
+        Felt::new_unchecked(if count == u32::MAX as u64 { count + 1 } else { count });
     expect_exec_error_matches!(
         test,
-        ProcessorError::Operation(OperationError::U32AssertionFailed { err_code, .. }) if err_code == expected_code
+        ProcessorError::Operation(OperationError::U32AssertionFailed {
+            err_code, invalid_values, ..
+        }) if err_code == expected_code && invalid_values.as_slice() == [invalid_count]
+    );
+
+    // Without source metadata, retain rejection and the offending value across execution modes.
+    let test = build_test!(ADD_TO_MMR_WITH_COUNT, &[count]);
+    expect_exec_error_matches!(
+        test,
+        ProcessorError::Operation(
+            OperationError::NotU32Values { values: invalid_values }
+            | OperationError::U32AssertionFailed { invalid_values, .. }
+        ) if invalid_values.as_slice() == [invalid_count]
     );
 }
 
