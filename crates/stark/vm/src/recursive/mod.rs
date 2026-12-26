@@ -32,18 +32,16 @@ use miden_air_definitions::vm::PublicInputs;
 use miden_core::{
     Felt, Word,
     advice::AdviceInputs,
+    deferred::TRUE_DIGEST,
     field::QuadFelt,
     program::ExecutionClaim,
     proof::{ExecutionProof, HashFunction, MAX_STARK_PROOF_BYTES},
 };
 use miden_stark::{
-    PreprocessedValidationError, StarkConfig, VerifierInstance, VerifierLimits,
+    PreprocessedValidationError, VerifierInstance, VerifierLimits,
     air::Statement,
     proof::{ProofHeader, StarkProof},
-    recursive::advice::{
-        AdviceError, MerkleAdvice, append_proof_payload, build_merkle_advice, package_for_request,
-        packed_proof_parameters,
-    },
+    recursive::advice::{AdviceError, build_request_advice, packed_proof_parameters},
     verifier::VerifierError as CryptoVerifierError,
 };
 
@@ -52,9 +50,6 @@ use crate::setup::config::eidos_config;
 // TYPES
 // ================================================================================================
 
-type Challenge = QuadFelt;
-type RecursiveConfig = miden_stark::config::EidosConfig;
-type RecursiveLmcs = <RecursiveConfig as StarkConfig<Felt, Challenge>>::Lmcs;
 /// The And8 lookup trace is the verifier-fixed full byte-pair table.
 const AND8_LOOKUP_LOG_HEIGHT: u8 = 16;
 
@@ -82,7 +77,90 @@ impl RecursiveVerifierInputs {
         proof: &ExecutionProof,
         claim: &ExecutionClaim,
     ) -> Result<Self, RecursiveVerifierInputsError> {
-        Ok(build_verifier_inputs(proof, claim)?.into_request_package(verifier_root))
+        let vm = proof.vm();
+        let stark = &vm.proof;
+        if stark.hash_fn() != HashFunction::Eidos {
+            return Err(RecursiveVerifierInputsError::UnsupportedHashFunction(stark.hash_fn()));
+        }
+        if stark.bytes().len() > MAX_STARK_PROOF_BYTES {
+            return Err(RecursiveVerifierInputsError::ProofTooLarge {
+                size: stark.bytes().len(),
+                max: MAX_STARK_PROOF_BYTES,
+            });
+        }
+        let header = ProofHeader::read(stark.bytes())
+            .map_err(|e| RecursiveVerifierInputsError::ProofDeserialization(e.to_string()))?;
+        // Check VM-specific restrictions before allocating the transcript.
+        if header.params().mode.is_blinded() && vm.precompile_root != TRUE_DIGEST {
+            return Err(RecursiveVerifierInputsError::InvalidProofShape(
+                "blinded proofs require an empty deferred root",
+            ));
+        }
+        let params = packed_proof_parameters(header.params())?;
+        let preprocessed = config::eidos_preprocessed_commitment(header.params().log_blowup)
+            .ok_or(AdviceError::UnsupportedParameters)?;
+        let proof = header
+            .decode(&VerifierLimits::Recursive, MIDEN_AIR_COUNT)
+            .map_err(|e| RecursiveVerifierInputsError::ProofDeserialization(e.to_string()))?;
+
+        let inputs = PublicInputs::new(
+            claim.to_program_info(),
+            *claim.stack_inputs(),
+            *claim.stack_outputs(),
+            vm.precompile_root,
+        );
+        let (public_values, aux_inputs) = inputs.to_air_inputs();
+        let statement = Statement::<Felt, QuadFelt, _>::new(
+            MidenMultiAir::new(),
+            vec![(0, public_values)],
+            aux_inputs,
+        )
+        .map_err(|e| RecursiveVerifierInputsError::StatementAssembly(e.to_string()))?;
+        let config = eidos_config(config::RELATION_DIGEST);
+        let verifier = VerifierInstance::new(&config, &statement, Some(preprocessed.into()))?;
+        let (stark, _) = StarkProof::from_data(&verifier, &proof, &VerifierLimits::Recursive)?;
+
+        if stark.all_aux_values.len() != MIDEN_AIR_COUNT {
+            return Err(RecursiveVerifierInputsError::InvalidProofShape(
+                "unexpected number of aux-final groups",
+            ));
+        }
+        let &[core, chiplets, eidos, and8] = stark.log_trace_heights() else {
+            return Err(RecursiveVerifierInputsError::InvalidProofShape(
+                "unexpected number of AIR log heights",
+            ));
+        };
+        if and8 != AND8_LOOKUP_LOG_HEIGHT {
+            return Err(RecursiveVerifierInputsError::InvalidProofShape(
+                "unexpected And8Lookup log height",
+            ));
+        }
+        // MASM fixes And8's height and derives the commitment order for both layouts.
+        let mut stream = params.to_vec();
+        stream.push(Felt::from_u8(proof.params().mode.layout_tag()));
+        stream.extend_from_slice(vm.precompile_root.as_elements());
+        stream.extend([core, chiplets, eidos].map(Felt::from_u8));
+
+        // One circuit serves every proof order. MASM authenticates its instructions, the
+        // claim preimage and the kernel procedure list against their respective commitments.
+        #[cfg(feature = "std")]
+        let circuit = crate::setup::ace::shared_recursive_circuit();
+        #[cfg(not(feature = "std"))]
+        let circuit = crate::setup::ace::compiled_recursive_circuit();
+        let claim_commitment = claim.commitment();
+        let kernel = claim.kernel();
+        let advice = build_request_advice(
+            verifier_root,
+            claim_commitment,
+            &stark,
+            stream,
+            [
+                (circuit.commitment, circuit.instructions.as_slice()),
+                (claim_commitment, claim.to_elements().as_slice()),
+                (kernel.commitment(), Word::words_as_elements(kernel.proc_hashes())),
+            ],
+        )?;
+        Ok(Self { advice, claim_commitment })
     }
 
     /// Returns the VM advice inputs.
@@ -99,46 +177,6 @@ impl RecursiveVerifierInputs {
     pub fn into_parts(self) -> (AdviceInputs, Word) {
         (self.advice, self.claim_commitment)
     }
-
-    /// Moves the proof stream into the advice map under
-    /// `proof_request_key(verifier_root, claim_commitment)`, leaving the advice stack empty.
-    fn into_request_package(mut self, verifier_root: Word) -> Self {
-        self.advice = package_for_request(verifier_root, self.claim_commitment, self.advice);
-        self
-    }
-}
-
-/// Builds the raw advice consumed by `vm::verify_proof` before request packaging.
-fn build_verifier_inputs(
-    proof: &ExecutionProof,
-    claim: &ExecutionClaim,
-) -> Result<RecursiveVerifierInputs, RecursiveVerifierInputsError> {
-    let vm = proof.vm();
-    let stark = &vm.proof;
-    if stark.hash_fn() != HashFunction::Eidos {
-        return Err(RecursiveVerifierInputsError::UnsupportedHashFunction(stark.hash_fn()));
-    }
-    let pub_inputs = PublicInputs::new(
-        claim.to_program_info(),
-        *claim.stack_inputs(),
-        *claim.stack_outputs(),
-        vm.precompile_root,
-    );
-
-    let claim_commitment = claim.commitment();
-    let mut inputs = build_from_proof_bytes(stark.bytes(), &pub_inputs, claim_commitment)?;
-
-    // The MASM verifier authenticates this preimage against the caller-provided commitment.
-    inputs.advice = core::mem::take(&mut inputs.advice)
-        .with_map([(claim_commitment, claim.to_elements().to_vec())]);
-
-    let kernel = claim.kernel();
-    // The MASM verifier derives the procedure count from the value length.
-    let kernel_witness = Word::words_as_elements(kernel.proc_hashes()).to_vec();
-    inputs.advice =
-        core::mem::take(&mut inputs.advice).with_map([(kernel.commitment(), kernel_witness)]);
-
-    Ok(inputs)
 }
 
 /// Errors returned while building the advice for recursive verification.
@@ -172,134 +210,6 @@ impl From<AdviceError> for RecursiveVerifierInputsError {
     }
 }
 
-// ADVICE CONSTRUCTION
-// ================================================================================================
-
-fn build_from_proof_bytes(
-    proof_bytes: &[u8],
-    pub_inputs: &PublicInputs,
-    claim_commitment: Word,
-) -> Result<RecursiveVerifierInputs, RecursiveVerifierInputsError> {
-    if proof_bytes.len() > MAX_STARK_PROOF_BYTES {
-        return Err(RecursiveVerifierInputsError::ProofTooLarge {
-            size: proof_bytes.len(),
-            max: MAX_STARK_PROOF_BYTES,
-        });
-    }
-    let header = ProofHeader::read(proof_bytes)
-        .map_err(|e| RecursiveVerifierInputsError::ProofDeserialization(e.to_string()))?;
-    // Reject unsupported recursive protocols before allocating the transcript.
-    let proof_parameters = packed_proof_parameters(header.params())?;
-    let log_blowup = header.params().log_blowup;
-    let proof = header
-        .decode(&VerifierLimits::Recursive, MIDEN_AIR_COUNT)
-        .map_err(|e| RecursiveVerifierInputsError::ProofDeserialization(e.to_string()))?;
-    if proof.is_blinded() && pub_inputs.deferred_root() != miden_core::deferred::TRUE_DIGEST {
-        return Err(RecursiveVerifierInputsError::InvalidProofShape(
-            "blinded proofs require an empty deferred root",
-        ));
-    }
-    let preprocessed_commitment = config::eidos_preprocessed_commitment(log_blowup)
-        .ok_or(AdviceError::UnsupportedParameters)?;
-    let config = eidos_config(config::RELATION_DIGEST);
-
-    let (public_values, aux_inputs) = pub_inputs.to_air_inputs();
-    let statement = Statement::<Felt, Challenge, _>::new(
-        MidenMultiAir::new(),
-        vec![(0, public_values)],
-        aux_inputs,
-    )
-    .map_err(|e| RecursiveVerifierInputsError::StatementAssembly(e.to_string()))?;
-    let verifier_instance =
-        VerifierInstance::new(&config, &statement, Some(preprocessed_commitment.into()))?;
-
-    let (stark, _digest) =
-        StarkProof::from_data(&verifier_instance, &proof, &VerifierLimits::Recursive)?;
-
-    build_advice(proof_parameters, &stark, proof.params().mode.layout_tag(), pub_inputs, claim_commitment)
-}
-
-/// Packs the parsed STARK transcript into the advice-stack stream, Merkle store, and advice map.
-fn build_advice(
-    proof_parameters: [Felt; 2],
-    stark: &StarkProof<Challenge, RecursiveLmcs>,
-    layout: u8,
-    pub_inputs: &PublicInputs,
-    claim_commitment: Word,
-) -> Result<RecursiveVerifierInputs, RecursiveVerifierInputsError> {
-    if stark.all_aux_values.len() != MIDEN_AIR_COUNT {
-        return Err(RecursiveVerifierInputsError::InvalidProofShape(
-            "unexpected number of aux-final groups",
-        ));
-    }
-
-    // This stream contains the verifier inputs derived from the proof. The claim preimage and
-    // kernel witness live in the advice map and are authenticated by the verifier against
-    // commitments supplied by the consumer.
-    //
-    // The section order below mirrors the consumption-order list in the module doc; both are
-    // pinned against the MASM verifier by the stark e2e differential tests.
-
-    let mut advice_stack = proof_parameters.to_vec();
-    advice_stack.push(Felt::from_u8(layout));
-
-    // Final deferred root, loaded by `public_inputs::stage_boundary_inputs`.
-    advice_stack.extend_from_slice(pub_inputs.deferred_root().as_ref());
-
-    let &[core, chiplets, eidos, and8] = stark.log_trace_heights() else {
-        return Err(RecursiveVerifierInputsError::InvalidProofShape(
-            "unexpected number of AIR log heights",
-        ));
-    };
-    if and8 != AND8_LOOKUP_LOG_HEIGHT {
-        return Err(RecursiveVerifierInputsError::InvalidProofShape(
-            "unexpected And8Lookup log height",
-        ));
-    }
-    // MASM fixes And8's height and derives the commitment order for both layouts.
-    advice_stack.extend([core, chiplets, eidos].map(Felt::from_u8));
-
-    append_proof_payload(&mut advice_stack, stark)?;
-
-    let (store, advice_map) = build_merkle_data(stark)?;
-
-    let advice = AdviceInputs::default()
-        .with_stack(advice_stack.into())
-        .with_map(advice_map)
-        .with_merkle_store(store);
-
-    Ok(RecursiveVerifierInputs { advice, claim_commitment })
-}
-
-// MERKLE DATA
-// ================================================================================================
-
-/// Build the Merkle store and advice map from the DEEP and FRI opening proofs.
-///
-/// Each opening proof becomes a `PartialMerkleTree` (for the store) and `leaf_hash -> leaf_data`
-/// entries (for the advice map). The verifier fetches authentication paths with `mtree_get` and
-/// leaf data with `adv.push_mapval`.
-fn build_merkle_data(
-    stark: &StarkProof<Challenge, RecursiveLmcs>,
-) -> Result<MerkleAdvice, RecursiveVerifierInputsError> {
-    let (store, mut advice_map) = build_merkle_advice(stark)?;
-
-    // One canonical circuit serves every proof order; the verifier authenticates it against the
-    // pinned circuit digest.
-    #[cfg(feature = "std")]
-    {
-        let circuit = crate::setup::ace::shared_recursive_circuit();
-        advice_map.push((circuit.commitment, circuit.instructions.clone()));
-    }
-    #[cfg(not(feature = "std"))]
-    {
-        let circuit = crate::setup::ace::compiled_recursive_circuit();
-        advice_map.push((circuit.commitment, circuit.instructions));
-    }
-
-    Ok((store, advice_map))
-}
-
 // TESTS
 // ================================================================================================
 
@@ -308,7 +218,6 @@ mod tests {
     use alloc::{vec, vec::Vec};
 
     use miden_core::{
-        crypto::merkle::{InnerNodeInfo, MerkleStore},
         program::{KernelDescriptor, ProgramInfo, StackInputs, StackOutputs, proof_request_key},
         proof::{PrecompileStatus, StarkProof as CoreStarkProof, VmProof},
     };
@@ -347,19 +256,20 @@ mod tests {
     }
 
     #[test]
-    fn proof_deserialization_rejects_unknown_layouts() {
+    fn proof_deserialization_rejects_unknown_versions_and_layouts() {
         use miden_core::serde::Deserializable;
 
         let proof =
             VmProof::read_from_bytes(include_bytes!("../../tests/fixtures/vm_eidos_v1_0.bin"))
                 .unwrap();
-        let mut bytes = proof.proof.bytes().to_vec();
-        for tag in [0, 1, 2, u8::MAX] {
-            bytes[0] = tag;
+        for (offset, tag) in [(0, 0), (0, 1), (0, 2), (0, u8::MAX), (1, 1), (1, 3), (1, u8::MAX)] {
+            let mut bytes = proof.proof.bytes().to_vec();
+            bytes[offset] = tag;
             assert!(matches!(
-                build_verifier_inputs(
-                    &proof_with(bytes.clone(), HashFunction::Eidos),
-                    &empty_claim()
+                RecursiveVerifierInputs::for_request(
+                    Word::default(),
+                    &proof_with(bytes, HashFunction::Eidos),
+                    &empty_claim(),
                 ),
                 Err(RecursiveVerifierInputsError::ProofDeserialization(_))
             ));
@@ -392,7 +302,11 @@ mod tests {
             if folding == 0x8c {
                 bytes.extend([0; 12]);
             }
-            build_verifier_inputs(&proof_with(bytes, HashFunction::Eidos), &empty_claim())
+            RecursiveVerifierInputs::for_request(
+                Word::default(),
+                &proof_with(bytes, HashFunction::Eidos),
+                &empty_claim(),
+            )
         };
         for (b, q) in [(2, 27), (7, 27), (3, 6), (3, 151)] {
             assert!(
@@ -412,43 +326,19 @@ mod tests {
     }
 
     #[test]
-    fn request_package_uses_proof_request_key() {
-        let proof_stream: Vec<Felt> = (1..=8u64).map(Felt::new_unchecked).collect();
-        let claim_commitment = Word::from([11u64, 12, 13, 14].map(Felt::new_unchecked));
-        let verifier_root = Word::from([21u64, 22, 23, 24].map(Felt::new_unchecked));
-        let query_entry = (
-            Word::from([31u64, 32, 33, 34].map(Felt::new_unchecked)),
-            vec![Felt::new_unchecked(7)],
-        );
-        let merkle_node = InnerNodeInfo {
-            value: Word::from([41u64, 42, 43, 44].map(Felt::new_unchecked)),
-            left: Word::from([51u64, 52, 53, 54].map(Felt::new_unchecked)),
-            right: Word::from([61u64, 62, 63, 64].map(Felt::new_unchecked)),
+    fn blinded_header_with_deferred_work_is_rejected_before_the_body() {
+        let header = vec![3, 2, 3, 2, 7, 29, 0, 0, 0, 0, 0, 0, 12, 17, 4, 16, 0, 0, 0, 4];
+        let vm = VmProof {
+            proof: CoreStarkProof::new(header, HashFunction::Eidos),
+            precompile_root: Word::new([Felt::new_unchecked(1); 4]),
         };
-        let store: MerkleStore = [merkle_node].into_iter().collect();
-
-        let advice = AdviceInputs::default()
-            .with_stack(proof_stream.clone().into())
-            .with_map([query_entry.clone()])
-            .with_merkle_store(store.clone());
-        let inputs = RecursiveVerifierInputs { advice, claim_commitment };
-
-        let package = inputs.into_request_package(verifier_root);
-
-        assert!(package.advice().stack().is_empty(), "the proof must leave the advice stack");
-        assert_eq!(package.claim_commitment(), claim_commitment);
-        assert_eq!(package.advice().store(), &store);
-        assert_eq!(package.advice().map().len(), 2, "existing entries stay, proof entry added");
-        assert_eq!(package.advice().map().get(&query_entry.0).unwrap().as_ref(), query_entry.1);
-        assert_eq!(
-            package
-                .advice()
-                .map()
-                .get(&proof_request_key(verifier_root, claim_commitment))
-                .unwrap()
-                .as_ref(),
-            proof_stream
-        );
+        let proof = ExecutionProof::new(vm, PrecompileStatus::Empty);
+        assert!(matches!(
+            RecursiveVerifierInputs::for_request(Word::default(), &proof, &empty_claim()),
+            Err(RecursiveVerifierInputsError::InvalidProofShape(
+                "blinded proofs require an empty deferred root"
+            ))
+        ));
     }
 
     /// Pins the complete packaged advice from a fixed, independently verified VM proof.
@@ -472,14 +362,13 @@ mod tests {
         );
         crate::verifier::verify(&claim, &vm).expect("pinned VM proof must verify");
         let proof = ExecutionProof::new(vm, PrecompileStatus::Empty);
-        let inputs = RecursiveVerifierInputs::for_request(
-            Word::new([21, 22, 23, 24].map(Felt::new_unchecked)),
-            &proof,
-            &claim,
-        )
-        .unwrap();
+        let verifier_root = Word::new([21, 22, 23, 24].map(Felt::new_unchecked));
+        let inputs = RecursiveVerifierInputs::for_request(verifier_root, &proof, &claim).unwrap();
 
         assert!(inputs.advice().stack().is_empty());
+        assert_eq!(inputs.claim_commitment(), claim.commitment());
+        let key = proof_request_key(verifier_root, claim.commitment());
+        assert!(inputs.advice().map().contains_key(&key));
         // AdviceMap is ordered; MerkleStore uses HashMap under std, so sort its complete
         // contents before hashing. The map includes the unchanged serialized proof stream.
         let mut nodes: Vec<_> = inputs

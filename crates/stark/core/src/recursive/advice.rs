@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 use miden_core::{
     Felt, Word,
-    advice::{AdviceInputs, AdviceStack},
+    advice::{AdviceInputs, AdviceMap, AdviceStack},
     crypto::merkle::{MerklePath, MerkleStore, PartialMerkleTree},
     field::QuadFelt,
     program::proof_request_key,
@@ -17,7 +17,8 @@ use miden_crypto::field::BasedVectorSpace;
 
 use crate::{
     ProofMode,
-    lmcs::{Lmcs, proof::BatchProofView},
+    config::EidosLmcs,
+    lmcs::proof::BatchProofView,
     pcs::OpenedValues,
     proof::StarkProof,
 };
@@ -59,9 +60,6 @@ impl AdviceError {
         }
     }
 }
-
-/// Merkle store and content-addressed leaf data, without a relation's ACE circuit.
-pub type MerkleAdvice = (MerkleStore, Vec<(Word, Vec<Felt>)>);
 
 /// Log blowups accepted by the recursive verifier (`LOG_BLOWUP_MIN` and `LOG_BLOWUP_MAX` in
 /// `stark/constants.masm`).
@@ -151,74 +149,72 @@ pub(crate) fn validate_recursive_geometry(
     Ok(())
 }
 
+/// Builds request-keyed advice for an Eidos proof, leaving the advice stack empty.
+///
+/// The adapter supplies the packed parameters, relation-specific fields and original heights
+/// in `proof_stream`, plus the ACE circuit and any claim witnesses in `relation_entries`.
+/// The verifier loads the completed stream from the map using [`proof_request_key`].
+///
+/// # Errors
+///
+/// Returns an error for malformed OOD matrices, openings or Merkle paths.
+pub fn build_request_advice<'a>(
+    verifier_root: Word,
+    claim_commitment: Word,
+    stark: &StarkProof<QuadFelt, EidosLmcs>,
+    mut proof_stream: Vec<Felt>,
+    relation_entries: impl IntoIterator<Item = (Word, &'a [Felt])>,
+) -> Result<AdviceInputs, AdviceError> {
+    append_proof_payload(&mut proof_stream, stark)?;
+
+    // MASM fetches authentication paths from the store and opened rows by leaf hash.
+    let mut store = MerkleStore::new();
+    let mut map = AdviceMap::default();
+    let pcs = &stark.pcs_proof;
+    for batch in pcs.deep_witnesses.iter().chain(&pcs.fri_witnesses) {
+        let (tree, entries) = batch_proof_to_merkle(batch)?;
+        store.extend(tree.inner_nodes());
+        map.extend(entries);
+    }
+    map.extend(relation_entries);
+    map.insert(proof_request_key(verifier_root, claim_commitment), proof_stream);
+    Ok(AdviceInputs::new(AdviceStack::default(), map, store))
+}
+
 /// Appends commitments, auxiliary finals, grinding witnesses, DEEP evaluations, and the FRI proof.
 ///
 /// The adapter must first append its proof parameters and relation-specific statement data and
 /// heights. Each grinding witness follows the transcript data that precedes its challenge.
 /// Auxiliary final groups and opening matrices retain the parsed proof's order.
-pub fn append_proof_payload<L>(
-    advice_stack: &mut Vec<Felt>,
-    stark: &StarkProof<QuadFelt, L>,
-) -> Result<(), AdviceError>
-where
-    L: Lmcs<F = Felt>,
-    L::Commitment: Copy + Into<[u64; 4]>,
-{
+fn append_proof_payload(
+    stream: &mut Vec<Felt>,
+    stark: &StarkProof<QuadFelt, EidosLmcs>,
+) -> Result<(), AdviceError> {
     let pcs = &stark.pcs_proof;
-    advice_stack.extend_from_slice(&commitment_felts(stark.main_commit));
-    advice_stack.push(stark.auxiliary_pow_witness);
-    advice_stack.extend_from_slice(&commitment_felts(stark.aux_commit));
+    stream.extend_from_slice(&commitment_felts(stark.main_commit));
+    stream.push(stark.auxiliary_pow_witness);
+    stream.extend_from_slice(&commitment_felts(stark.aux_commit));
     for aux_values in &stark.all_aux_values {
-        advice_stack.extend_from_slice(&challenge_felts(aux_values));
+        stream.extend_from_slice(&challenge_felts(aux_values));
     }
-    advice_stack.push(stark.composition_pow_witness);
-    advice_stack.extend_from_slice(&commitment_felts(stark.quotient_commit));
-    advice_stack.push(stark.ood_pow_witness);
+    stream.push(stark.composition_pow_witness);
+    stream.extend_from_slice(&commitment_felts(stark.quotient_commit));
+    stream.push(stark.ood_pow_witness);
 
     // The verifier consumes the DEEP alpha's two extension coordinates high-first.
     let deep_alpha = pcs.deep_proof.challenge_columns;
     let deep_coeffs: &[Felt] = deep_alpha.as_basis_coefficients_slice();
-    advice_stack.extend_from_slice(&[deep_coeffs[1], deep_coeffs[0]]);
-    append_ood_evaluations(advice_stack, &pcs.deep_proof.evals)?;
-    advice_stack.push(pcs.deep_proof.pow_witness);
+    stream.extend_from_slice(&[deep_coeffs[1], deep_coeffs[0]]);
+    append_ood_evaluations(stream, &pcs.deep_proof.evals)?;
+    stream.push(pcs.deep_proof.pow_witness);
 
     for round in &pcs.fri_proof.rounds {
-        advice_stack.extend_from_slice(&commitment_felts(round.commitment));
-        advice_stack.push(round.pow_witness);
+        stream.extend_from_slice(&commitment_felts(round.commitment));
+        stream.push(round.pow_witness);
     }
-    advice_stack.extend_from_slice(&QuadFelt::flatten_to_base(pcs.fri_proof.final_poly.to_vec()));
-    advice_stack.push(pcs.query_pow_witness);
+    stream.extend_from_slice(&QuadFelt::flatten_to_base(pcs.fri_proof.final_poly.to_vec()));
+    stream.push(pcs.query_pow_witness);
     Ok(())
-}
-
-/// Builds Merkle paths and content-addressed rows from DEEP openings followed by FRI openings.
-pub fn build_merkle_advice<L>(stark: &StarkProof<QuadFelt, L>) -> Result<MerkleAdvice, AdviceError>
-where
-    L: Lmcs<F = Felt>,
-    L::Commitment: Copy + PartialEq + Into<[u64; 4]>,
-    L::BatchProof: BatchProofView<Felt, L::Commitment>,
-{
-    let mut store = MerkleStore::new();
-    let mut advice_map = Vec::new();
-    let pcs = &stark.pcs_proof;
-    for batch_proof in pcs.deep_witnesses.iter().chain(pcs.fri_witnesses.iter()) {
-        let (tree, entries) = batch_proof_to_merkle::<L::Commitment, _>(batch_proof)?;
-        store.extend(tree.inner_nodes());
-        advice_map.extend(entries);
-    }
-    Ok((store, advice_map))
-}
-
-/// Moves the proof stream into the advice map under the verifier and claim's request key.
-pub fn package_for_request(
-    verifier_root: Word,
-    claim_commitment: Word,
-    advice: AdviceInputs,
-) -> AdviceInputs {
-    let key = proof_request_key(verifier_root, claim_commitment);
-    let (proof_stream, mut map, store) = advice.into_parts();
-    map.insert(key, proof_stream.into_elements());
-    AdviceInputs::new(AdviceStack::default(), map, store)
 }
 
 /// Encodes commitment limbs as canonical advice field elements.
@@ -233,7 +229,7 @@ fn challenge_felts(challenges: &[QuadFelt]) -> Vec<Felt> {
 
 /// Appends all local OOD rows (at z), then all next rows (at z*g).
 fn append_ood_evaluations(
-    advice_stack: &mut Vec<Felt>,
+    stream: &mut Vec<Felt>,
     evals: &OpenedValues<QuadFelt>,
 ) -> Result<(), AdviceError> {
     let mut local_values = Vec::new();
@@ -251,8 +247,8 @@ fn append_ood_evaluations(
             }
         }
     }
-    advice_stack.extend_from_slice(&QuadFelt::flatten_to_base(local_values));
-    advice_stack.extend_from_slice(&QuadFelt::flatten_to_base(next_values));
+    stream.extend_from_slice(&QuadFelt::flatten_to_base(local_values));
+    stream.extend_from_slice(&QuadFelt::flatten_to_base(next_values));
     Ok(())
 }
 
