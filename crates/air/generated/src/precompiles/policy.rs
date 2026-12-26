@@ -35,11 +35,6 @@ pub fn precompile_pcs_params() -> PcsParams {
         .expect("valid precompile preset")
 }
 
-/// Default precompile grinding schedule.
-pub const fn precompile_grinding() -> GrindingSchedule {
-    default_params().grinding
-}
-
 #[cfg(test)]
 mod tests {
     /// A reusable preset must admit full FRI folds at every trace height, so no proof height

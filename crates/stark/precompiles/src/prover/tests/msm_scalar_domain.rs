@@ -6,17 +6,19 @@ use miden_core::{Felt, deferred::Node};
 use miden_precompiles::{CurveId, CurvePoint, CurvePrecompile, UintDomain, UintPrecompile};
 use miden_stark::ProverError;
 
-use crate::prover::{
-    PrecompileProvingError, ProveError,
-    deferred::session::{SessionInputError, session_from_witnesses},
-    math::{U256, from_limbs32},
-    session::{EcNode, Session, SessionTraces, UintNode},
-    stark_config::DEFAULT_HASH_FUNCTION,
-    tests::{SessionTracesTestExt, batch_witness::WitnessFixture, verify_deferred},
-    transcript::{
-        eidos::EidosDigest,
-        eval::{COL_BOUND_PTR, COL_IS_EC_MSM, COL_MSM_IDX},
+use crate::{
+    prover::{
+        PrecompileProvingError, ProveError,
+        deferred::session::{SessionInputError, session_from_witnesses},
+        math::{U256, from_limbs32},
+        session::{EcNode, Session, SessionTraces, UintNode},
+        tests::{SessionTracesTestExt, batch_witness::WitnessFixture, verify_deferred},
+        transcript::{
+            eidos::EidosDigest,
+            eval::{COL_BOUND_PTR, COL_IS_EC_MSM, COL_MSM_IDX},
+        },
     },
+    setup::config::DEFAULT_HASH_FUNCTION,
 };
 
 fn generator(session: &mut Session, curve: CurveId) -> EcNode {

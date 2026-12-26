@@ -96,7 +96,7 @@ pub mod testing;
 
 #[cfg(test)]
 mod tests {
-    use miden_air::precompiles::policy::{precompile_grinding, precompile_pcs_params};
+    use miden_air::precompiles::policy::default_params;
     use miden_air_definitions::precompiles::geometry::derive_air_shape;
     use miden_stark::grinding::FoldingGrinding;
     use p3_security::budget::report::{LOOKUP_LABEL, QUERY_LABEL};
@@ -164,24 +164,15 @@ mod tests {
     /// Parameters built for a PVM proof must reproduce the independent PVM security report.
     #[test]
     fn proof_security_parameters_match_pvm_security_report() {
-        let pcs_params = precompile_pcs_params();
-        let expected_protocol_params =
-            ProtocolParams::from_pcs(&pcs_params, &precompile_grinding());
-        let security_parameters = security_parameters(
-            ProtocolParams::from_pcs(&pcs_params, &precompile_grinding()),
-            19,
-            COMMITMENT_ALIGNMENT,
-            HashFunction::Eidos,
-        );
+        let expected = default_params();
+        let security_parameters =
+            security_parameters(default_params(), 19, COMMITMENT_ALIGNMENT, HashFunction::Eidos);
 
         assert_eq!(
             security_parameters.conjectured_security_report(),
-            security_report(&expected_protocol_params, 19)
+            security_report(&expected, 19)
         );
-        assert_eq!(
-            security_parameters.protocol_params.log_final_degree,
-            pcs_params.log_final_degree()
-        );
+        assert_eq!(security_parameters.protocol(), &expected);
         assert_eq!(security_parameters.num_ood_points, NUM_OOD_POINTS);
     }
 
@@ -189,13 +180,8 @@ mod tests {
     /// deployed query count gives it the same final level as the MVM.
     #[test]
     fn proven_security_uses_the_precompile_air_shape() {
-        let pcs_params = precompile_pcs_params();
-        let pvm = security_parameters(
-            ProtocolParams::from_pcs(&pcs_params, &precompile_grinding()),
-            19,
-            COMMITMENT_ALIGNMENT,
-            HashFunction::Eidos,
-        );
+        let pvm =
+            security_parameters(default_params(), 19, COMMITMENT_ALIGNMENT, HashFunction::Eidos);
         let mvm = ProofSecurityParameters {
             air_shape: miden_air::vm::security::AIR_SHAPE,
             num_lookup_boundary_terms: miden_air::vm::security::CORE_BOUNDARY_LOOKUP_TERMS,

@@ -53,10 +53,8 @@ use miden_stark::{
 };
 
 use crate::{
-    prover::{
-        session::SessionTraces,
-        stark_config::{DEFAULT_HASH_FUNCTION, test_challenger},
-    },
+    prover::session::SessionTraces,
+    setup::config::{DEFAULT_HASH_FUNCTION, test_challenger},
     verifier::{VerifyError, verify_deferred as verify_precompile},
 };
 

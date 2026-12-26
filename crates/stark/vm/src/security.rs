@@ -138,31 +138,36 @@ mod tests {
             DEEP_COMPOSITION_LABEL, FOLDING_LABEL, OUT_OF_DOMAIN_LABEL,
         };
 
-        let base = PcsParams::new(3, 2, 7, 28).unwrap();
+        let base = ProtocolParams {
+            num_queries: 28,
+            ..config::default_params()
+        };
         // Both heights take five arity-four folds. With a 64-coefficient remainder, nine
         // and ten extra coefficients at the cap both round to five. At 128 they stay distinct.
         for (log_rows, extra, terminal) in
             [(16u8, 10, 69), (17, 10, 138), (16, 9, 69), (17, 9, 137)]
         {
-            let params = |pcs: &PcsParams| {
+            let params = |protocol| {
                 security_parameters(
-                    ProtocolParams::from_pcs(pcs, &config::grinding()),
+                    protocol,
                     u32::from(log_rows),
                     0,
                     COMMITMENT_ALIGNMENT,
                     HashFunction::Eidos,
                 )
             };
-            let ordinary = params(&base).conjectured_security_report();
-            let pcs = base
-                .with_mode(ProofMode::Blinded {
+            let ordinary = params(base).conjectured_security_report();
+            let blinded = ProtocolParams {
+                mode: ProofMode::Blinded {
                     extra_final_coefficients: NonZeroU32::new(extra).unwrap(),
                     salt_width: 4,
-                })
-                .unwrap();
+                },
+                ..base
+            };
             let accepted = terminal * 4usize.pow(5);
+            let pcs = blinded.validate::<miden_core::Felt>().unwrap();
             assert_eq!(pcs.coefficient_bound(log_rows), Some(accepted));
-            let masked = params(&pcs);
+            let masked = params(blinded);
             let report = masked.conjectured_security_report();
             let bits = |r: &SecurityReport, label: &str| {
                 r.terms().iter().find(|term| term.label == label).unwrap().bits
@@ -467,7 +472,11 @@ mod tests {
 
         let params = ProtocolParams {
             num_queries: 150,
-            grinding: GrindingSchedule { query: 31, deep: 0, ..config::grinding() },
+            grinding: GrindingSchedule {
+                query: 31,
+                deep: 0,
+                ..config::default_params().grinding
+            },
             ..config::default_params()
         };
         let air = AirShape {
@@ -568,22 +577,15 @@ mod tests {
     /// Parameters built for an MVM proof must reproduce the independent MVM security report.
     #[test]
     fn proof_security_parameters_match_mvm_security_report() {
-        for pcs in [config::pcs_params(), config::zk_pcs_params()] {
-            let expected = ProtocolParams::from_pcs(&pcs, &config::grinding());
-            let params = security_parameters(
-                ProtocolParams::from_pcs(&pcs, &config::grinding()),
-                22,
-                255,
-                COMMITMENT_ALIGNMENT,
-                HashFunction::Eidos,
-            );
+        for expected in [config::default_params(), config::zk_params()] {
+            let params =
+                security_parameters(expected, 22, 255, COMMITMENT_ALIGNMENT, HashFunction::Eidos);
 
             assert_eq!(
                 params.conjectured_security_report(),
                 security_report(&expected, 22, HashFunction::Eidos, 255)
             );
-            assert_eq!(params.protocol_params.log_final_degree, pcs.log_final_degree());
-            assert_eq!(params.protocol_params.mode, pcs.mode());
+            assert_eq!(params.protocol(), &expected);
             assert_eq!(params.num_ood_points, NUM_OOD_POINTS);
         }
     }
@@ -592,13 +594,13 @@ mod tests {
     /// ties the query grade in whole bits, so also check which term actually binds.
     #[test]
     fn deployed_preset_grades_by_trace_height() {
-        for (pcs, max_height, first_lookup, query_bits, proven_bits) in [
-            (config::pcs_params(), 29, 19, 96, 57),
-            (config::zk_pcs_params(), 28, 18, 97, 58),
+        for (expected, max_height, first_lookup, query_bits, proven_bits) in [
+            (config::default_params(), 29, 19, 96, 57),
+            (config::zk_params(), 28, 18, 97, 58),
         ] {
             for log_height in 16..=max_height {
                 let params = security_parameters(
-                    ProtocolParams::from_pcs(&pcs, &config::grinding()),
+                    expected,
                     log_height,
                     0,
                     COMMITMENT_ALIGNMENT,

@@ -37,7 +37,6 @@ use crate::{
         prove_precompiles,
         relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
         session::{Session, SessionTraces},
-        stark_config::DEFAULT_HASH_FUNCTION,
         tests::{
             SessionTracesTestExt, batch_witness::WitnessFixture,
             bus_balance::session_stack_residual, verify_deferred as verify_session,
@@ -47,6 +46,7 @@ use crate::{
             compression::layout::{BLOCK_PERIOD as EIDOS_COMPRESSION_CYCLE_LEN, footer_digest_col},
         },
     },
+    setup::config::DEFAULT_HASH_FUNCTION,
     verifier::{VerifyError, verify_deferred},
 };
 
@@ -457,9 +457,11 @@ fn keccak_deferred_state_proof_verifies_and_rejects_trailing_bytes() {
         .expect_err("trailing proof bytes must be rejected");
     assert!(matches!(
         err,
-        VerifyError::Verifier(miden_stark::VerifierError::Decoding(miden_stark::proof::ProofDecodingError::Transcript(
-            wincode::error::ReadError::TrailingBytes
-        )))
+        VerifyError::Verifier(miden_stark::VerifierError::Decoding(
+            miden_stark::proof::ProofDecodingError::Transcript(
+                wincode::error::ReadError::TrailingBytes
+            )
+        ))
     ));
 }
 
@@ -499,7 +501,10 @@ fn insufficient_budget_rejects_before_building_traces() {
     }
 
     let witness = synthetic_keccak_state(b"abc").state.witness();
-    let options = PrecompileProvingOptions { max_prover_memory_bytes: 0, ..Default::default() };
+    let options = PrecompileProvingOptions {
+        max_prover_memory_bytes: 0,
+        ..Default::default()
+    };
     tracing::subscriber::with_default(RejectTraceBuild, || {
         assert!(matches!(
             options.prove_batch(vec![witness], HashFunction::Blake3_256),

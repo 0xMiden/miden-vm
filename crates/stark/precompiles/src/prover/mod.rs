@@ -18,8 +18,6 @@ pub(crate) mod math;
 pub(crate) mod primitives;
 pub(crate) mod relations;
 pub(crate) mod session;
-#[cfg(test)]
-pub(crate) mod stark_config;
 pub(crate) mod transcript;
 pub(crate) mod uint;
 pub(crate) mod utils;

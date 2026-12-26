@@ -73,11 +73,6 @@ pub fn zk_pcs_params() -> PcsParams {
     zk_params().validate::<Felt>().expect("valid blinded VM preset")
 }
 
-/// Default VM grinding schedule.
-pub const fn grinding() -> GrindingSchedule {
-    default_params().grinding
-}
-
 /// Version of the VM external multi-AIR statement semantics.
 pub const PROTOCOL_ID: u64 = 1;
 
