@@ -5,11 +5,11 @@ use miden_core::{
     Word, crypto::hash::Blake3_256, proof::ExecutionProofCompatibility, serde::Serializable,
     utils::to_hex,
 };
-use miden_stark::config::{EidosConfig, protocol_challenger};
+use miden_stark::{StarkConfig, config::EidosConfig};
 use miden_vm::{HashFunction, ProgramInfo};
-use p3_challenger::CanFinalizeDigest;
+use p3_challenger::{CanFinalizeDigest, CanObserve};
 
-const TX_PROOF_CACHE_KEY_VERSION: &[u8] = b"miden-synthetic-recursive-tx-proof-cache-v7-eidos";
+const TX_PROOF_CACHE_KEY_VERSION: &[u8] = b"miden-synthetic-recursive-tx-proof-cache-v8-eidos";
 pub(super) const INNER_PROOF_HASH: HashFunction = HashFunction::Eidos;
 
 pub(super) fn tx_proof_cache_key(
@@ -52,10 +52,12 @@ pub(super) fn tx_proof_cache_key(
     to_hex(digest)
 }
 
-/// Serializes the digest that binds the cache key to the proof's transcript preamble.
+/// Bind the relation, Eidos transcript version and complete protocol, including unused folds.
 pub(super) fn protocol_digest_bytes(
     config: &EidosConfig,
     params: &miden_stark::ProtocolParams,
 ) -> [u8; Word::SERIALIZED_SIZE] {
-    Word::new(protocol_challenger(config, params).expect("valid preset").finalize()).as_bytes()
+    let mut challenger = config.challenger();
+    challenger.observe_slice(&params.to_recursive_elements().expect("recursive preset"));
+    Word::new(challenger.finalize()).as_bytes()
 }
