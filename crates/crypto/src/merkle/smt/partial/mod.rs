@@ -512,8 +512,8 @@ impl PartialSmt {
     /// # Errors
     ///
     /// - [`DeserializationError::InvalidValue`] if a leaf's map key does not match its embedded
-    ///   index, a frontier node overlaps a supplied descendant, or the reconstructed tree fails
-    ///   validation.
+    ///   index, a frontier node has a depth outside `1..SMT_DEPTH` or overlaps a supplied
+    ///   descendant, or the reconstructed tree fails validation.
     pub fn from_unique_nodes(unique_nodes: UniqueNodes) -> Result<Self, DeserializationError> {
         Self::from_unique_nodes_with_limit(unique_nodes, usize::MAX)
     }
@@ -538,6 +538,11 @@ impl PartialSmt {
             active_by_depth.entry(SMT_DEPTH).or_default().insert(index);
         }
         for &index in unique_nodes.nodes.keys() {
+            if !(1..SMT_DEPTH).contains(&index.depth()) {
+                return Err(DeserializationError::InvalidValue(
+                    "SMT frontier nodes must have depths 1..64".into(),
+                ));
+            }
             active_by_depth.entry(index.depth()).or_default().insert(index);
         }
 
