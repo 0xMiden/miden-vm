@@ -821,7 +821,16 @@ fn unique_nodes_roundtrips_at_frontier_depth_limits() {
 
 #[test]
 fn unique_nodes_rejects_root_and_leaf_frontier_depths() {
-    for index in [NodeIndex::root(), NodeIndex::make(SMT_DEPTH, 0)] {
+    for (index, expected_message) in [
+        (
+            NodeIndex::root(),
+            "SMT frontier node at depth 0, position 0 must have depth in 1..64",
+        ),
+        (
+            NodeIndex::make(SMT_DEPTH, 7),
+            "SMT frontier node at depth 64, position 7 must have depth in 1..64",
+        ),
+    ] {
         let mut unique = UniqueNodes::empty();
         unique.nodes.insert(index, Word::from([ONE; 4]));
         let bytes = unique.to_bytes();
@@ -829,12 +838,12 @@ fn unique_nodes_rejects_root_and_leaf_frontier_depths() {
         assert_matches!(
             PartialSmt::from_unique_nodes(unique),
             Err(DeserializationError::InvalidValue(message))
-                if message == "SMT frontier nodes must have depths 1..64"
+                if message == expected_message
         );
         assert_matches!(
             PartialSmt::read_from_bytes(&bytes),
             Err(DeserializationError::InvalidValue(message))
-                if message == "invalid value: SMT frontier nodes must have depths 1..64"
+                if message == format!("invalid value: {expected_message}")
         );
     }
 }

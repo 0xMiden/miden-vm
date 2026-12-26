@@ -20,6 +20,10 @@ pub use witness::SmtWitness;
 #[cfg(test)]
 mod tests;
 
+fn is_frontier_depth(depth: u8) -> bool {
+    (1..SMT_DEPTH).contains(&depth)
+}
+
 // ARBITRARY (proptest)
 // ================================================================================================
 
@@ -538,10 +542,12 @@ impl PartialSmt {
             active_by_depth.entry(SMT_DEPTH).or_default().insert(index);
         }
         for &index in unique_nodes.nodes.keys() {
-            if !(1..SMT_DEPTH).contains(&index.depth()) {
-                return Err(DeserializationError::InvalidValue(
-                    "SMT frontier nodes must have depths 1..64".into(),
-                ));
+            if !is_frontier_depth(index.depth()) {
+                return Err(DeserializationError::InvalidValue(format!(
+                    "SMT frontier node at depth {}, position {} must have depth in 1..{SMT_DEPTH}",
+                    index.depth(),
+                    index.position(),
+                )));
             }
             active_by_depth.entry(index.depth()).or_default().insert(index);
         }
