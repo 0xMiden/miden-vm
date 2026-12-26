@@ -828,11 +828,13 @@ fn unique_nodes_rejects_root_and_leaf_frontier_depths() {
 
         assert_matches!(
             PartialSmt::from_unique_nodes(unique),
-            Err(DeserializationError::InvalidValue(_))
+            Err(DeserializationError::InvalidValue(message))
+                if message == "SMT frontier nodes must have depths 1..64"
         );
         assert_matches!(
             PartialSmt::read_from_bytes(&bytes),
-            Err(DeserializationError::InvalidValue(_))
+            Err(DeserializationError::InvalidValue(message))
+                if message == "invalid value: SMT frontier nodes must have depths 1..64"
         );
     }
 }
