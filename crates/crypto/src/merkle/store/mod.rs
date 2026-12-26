@@ -250,9 +250,6 @@ impl MerkleStore {
         index: u64,
     ) -> Result<u8, MerkleError> {
         // validate depth and index
-        if tree_depth > NodeIndex::MAX_DEPTH {
-            return Err(MerkleError::DepthTooBig(tree_depth as u64));
-        }
         NodeIndex::new(tree_depth, index)?;
 
         // check if the root exists, providing the proper error report if it doesn't

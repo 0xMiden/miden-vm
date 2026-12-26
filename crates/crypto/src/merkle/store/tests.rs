@@ -790,6 +790,21 @@ fn get_leaf_depth_depth_0_reports_bare_leaf_roots_as_not_in_store() {
 }
 
 #[test]
+fn get_leaf_depth_validates_the_index_before_looking_up_the_root() {
+    let store = MerkleStore::new();
+    let root = VALUES4[0];
+    assert_matches!(store.get_leaf_depth(root, 65, 0), Err(MerkleError::DepthTooBig(65)));
+    assert_matches!(
+        store.get_leaf_depth(root, 1, 2),
+        Err(MerkleError::InvalidNodeIndex { depth: 1, position: 2 })
+    );
+    assert_matches!(
+        store.get_leaf_depth(root, 64, u64::MAX),
+        Err(MerkleError::RootNotInStore(actual)) if actual == root
+    );
+}
+
+#[test]
 fn get_leaf_depth_depth_0_does_not_overflow_the_path_shift() {
     // Regression: computing the path used to shift by the full 64-bit width for a depth-zero
     // tree, which panics in debug builds and relies on target-dependent shift masking in
