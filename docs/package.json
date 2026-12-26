@@ -6,7 +6,8 @@
     "build:dev": "docusaurus build",
     "serve:dev": "docusaurus serve build",
     "audit:ci": "node scripts/audit.mjs",
-    "test:audit": "node --test scripts/audit.test.mjs"
+    "test:audit": "node --test scripts/audit.test.mjs",
+    "test:diagrams": "node --test scripts/diagram-semantics.test.mjs"
   },
   "dependencies": {
     "@docusaurus/core": "3.10.2",
