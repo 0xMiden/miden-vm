@@ -11,11 +11,18 @@ use std::{
 
 use miden_assembly::{Assembler, DefaultSourceManager, ModuleParser, ast};
 
+#[derive(Clone, Copy, Debug)]
+enum Wrapper {
+    Array,
+    Pointer,
+    Struct,
+}
+
 // Every reference points to the previous declaration. Each local expression is shallow,
 // while resolution must compose the declarations with their nested type expressions.
 #[derive(Clone, Debug)]
 struct TypeCase {
-    layers: Vec<Vec<u8>>,
+    layers: Vec<Vec<Wrapper>>,
 }
 impl TypeCase {
     fn source(&self) -> String {
@@ -28,9 +35,9 @@ impl TypeCase {
             };
             for wrapper in wrappers {
                 ty = match wrapper {
-                    0 => format!("[{ty}; 1]"),
-                    1 => format!("ptr<{ty}>"),
-                    _ => format!("struct {{ value: {ty} }}"),
+                    Wrapper::Array => format!("[{ty}; 1]"),
+                    Wrapper::Pointer => format!("ptr<{ty}>"),
+                    Wrapper::Struct => format!("struct {{ value: {ty} }}"),
                 };
             }
             source.push_str(&format!("pub type T{index} = {ty}\n"));
@@ -51,7 +58,13 @@ fn subprocess(source: &str) -> Outcome {
     let output = tempfile::NamedTempFile::new().unwrap();
     let capture = output.reopen().unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "type_expansion_subprocess", "--nocapture", "--test-threads=1"])
+        .args([
+            "--exact",
+            "type_expansion_subprocess",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env("MIDEN_TYPE_EXPANSION_INPUT", input.path())
         .stdout(Stdio::from(capture.try_clone().unwrap()))
         .stderr(Stdio::from(capture))
@@ -77,10 +90,10 @@ fn subprocess(source: &str) -> Outcome {
     }
 }
 #[test]
+#[ignore = "invoked by the subprocess harness with an input fixture"]
 fn type_expansion_subprocess() {
-    let Some(path) = std::env::var_os("MIDEN_TYPE_EXPANSION_INPUT") else {
-        return;
-    };
+    let path = std::env::var_os("MIDEN_TYPE_EXPANSION_INPUT")
+        .expect("subprocess fixture path is required");
     let source = fs::read_to_string(path).unwrap();
     let manager = Arc::new(DefaultSourceManager::default());
     let module = ModuleParser::new(Some(ast::ModuleKind::Library))
@@ -114,7 +127,13 @@ fn type_expansion_subprocess() {
 }
 #[test]
 fn ordinary_type_expansion_controls() {
-    for layers in [vec![vec![]], vec![vec![0], vec![1], vec![2]], vec![vec![0, 1, 2]; 4]] {
+    use Wrapper::{Array, Pointer, Struct};
+
+    for layers in [
+        vec![vec![]],
+        vec![vec![Array], vec![Pointer], vec![Struct]],
+        vec![vec![Array, Pointer, Struct]; 4],
+    ] {
         let source = TypeCase { layers }.source();
         let outcome = subprocess(&source);
         assert!(

@@ -401,8 +401,88 @@ fn type_alias_chain_over_limit_is_diagnosed() -> TestResult {
         let context = TestContext::new();
         let module = context.parse_module(source_file!(&context, type_alias_chain(len)))?;
         let err = context.assemble(module).expect_err("expected a depth diagnostic");
-        assert_diagnostic!(&err, "alias expansion depth exceeded");
+        assert_matches!(
+            err.downcast_ref::<crate::linker::LinkerError>(),
+            Some(crate::linker::LinkerError::TypeExpansionDepthExceeded { .. })
+        );
     }
+    Ok(())
+}
+
+#[test]
+fn alias_expression_depth_is_cumulative() -> TestResult {
+    // The signature reference to Outer and its reference to Base each add one level.
+    for (outer_depth, should_resolve) in [(125, true), (126, true), (127, false)] {
+        let outer = format!(
+            "type Outer = {}Base{}\n",
+            "[".repeat(outer_depth),
+            "; 1]".repeat(outer_depth),
+        );
+        let base = format!("type Base = {}felt{}\n", "[".repeat(128), "; 1]".repeat(128));
+        for declarations in [format!("{outer}{base}"), format!("{base}{outer}")] {
+            let context = TestContext::new();
+            let source = format!("{declarations}proc p(v: Outer) nop end\nbegin exec.p end");
+            let result = context.assemble(source);
+            if should_resolve {
+                result?;
+            } else {
+                let error = result.expect_err("the combined expression exceeds depth 256");
+                assert_matches!(
+                    error.downcast_ref::<crate::linker::LinkerError>(),
+                    Some(crate::linker::LinkerError::SymbolResolution(error))
+                        if matches!(**error, crate::ast::SymbolResolutionError::TypeExpressionDepthExceeded { max_depth: 256, .. })
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn alias_chain_at_limit_can_reference_a_compiled_type() -> TestResult {
+    let context = TestContext::new();
+    let dependency = Assembler::new(context.source_manager()).assemble_library(
+        "dep",
+        "namespace dep\npub type Scalar = felt\npub proc marker nop end",
+        None::<String>,
+    )?;
+    let mut source = String::from("use dep\n");
+    for index in (1..128).rev() {
+        writeln!(source, "type T{index} = T{}", index - 1).unwrap();
+    }
+    source.push_str("type T0 = dep::Scalar\nproc p(v: T127) nop end\nbegin exec.p end");
+    Assembler::new(context.source_manager())
+        .with_package(Arc::from(dependency), Linkage::Dynamic)?
+        .assemble_program("test", source)?;
+    Ok(())
+}
+
+#[test]
+fn alias_chain_at_limit_can_reference_a_pending_aggregate() -> TestResult {
+    let context = TestContext::new();
+    let mut source = String::from("type Root = struct { first: Pending, second: T126 }\n");
+    for index in (1..127).rev() {
+        writeln!(source, "type T{index} = T{}", index - 1).unwrap();
+    }
+    source.push_str(
+        "type T0 = Pending\ntype Pending = struct { value: felt }\nproc p(v: Root) nop end\nbegin exec.p end",
+    );
+    context.assemble(source)?;
+    Ok(())
+}
+
+#[test]
+fn alias_chain_at_limit_can_reuse_a_cached_aggregate() -> TestResult {
+    let context = TestContext::new();
+    let mut source = String::from("type Common = struct { value: felt }\n");
+    for index in (1..128).rev() {
+        writeln!(source, "type T{index} = T{}", index - 1).unwrap();
+    }
+    // Resolving the first parameter finalizes Common before the alias chain references it.
+    source.push_str(
+        "type T0 = Common\nproc p(first: Common, second: T127) nop end\nbegin exec.p end",
+    );
+    context.assemble(source)?;
     Ok(())
 }
 
