@@ -608,6 +608,24 @@ mod tests {
         );
 
         for (name, path, expected) in [
+            ("HASH_FN", PVM_PARAMETERS_PATH, miden_core::proof::HashFunction::Eidos as u64),
+            ("FIELD_BITS", PVM_PARAMETERS_PATH, miden_stark::security::CHALLENGE_FIELD_BITS),
+            (
+                "COLLISION_RESISTANCE",
+                PVM_PARAMETERS_PATH,
+                u64::from(miden_stark::security::COLLISION_RESISTANCE),
+            ),
+            (
+                "NUM_OOD_POINTS",
+                PVM_PARAMETERS_PATH,
+                u64::from(crate::setup::security::NUM_OOD_POINTS),
+            ),
+            (
+                "NUM_QUOTIENT_CHUNKS",
+                PVM_PARAMETERS_PATH,
+                u64::from(air_shape.num_quotient_chunks),
+            ),
+            ("MAX_COMBO", PVM_PARAMETERS_PATH, u64::from(air_shape.max_combo)),
             (
                 "MAX_MESSAGE_WIDTH",
                 PVM_PARAMETERS_PATH,

@@ -6,7 +6,13 @@ pub const RELATION_DIGEST_1 = 4700417627553407333
 pub const RELATION_DIGEST_2 = 4555374998658437406
 pub const RELATION_DIGEST_3 = 5297014836982611969
 
-# Security descriptor from miden_air::precompiles::protocol.
+# Security parameters from miden_air::precompiles::protocol.
+pub const HASH_FN = 6
+pub const FIELD_BITS = 8388606
+pub const COLLISION_RESISTANCE = 126
+pub const NUM_OOD_POINTS = 2
+pub const NUM_QUOTIENT_CHUNKS = 4
+pub const MAX_COMBO = 2
 pub const MAX_MESSAGE_WIDTH = 18
 pub const NUM_COMPOSED_CONSTRAINTS = 870
 pub const MAX_CONSTRAINT_DEGREE = 5
