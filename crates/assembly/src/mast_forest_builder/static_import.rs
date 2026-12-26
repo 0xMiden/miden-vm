@@ -646,8 +646,10 @@ impl MastForestBuilder {
                 )?;
                 let (start, end) =
                     metadata.op_range.expect("package source has an operation range");
+                let exec_ref = exec_refs[&node.exec_node];
+                let is_external = source_forest[node.exec_node].is_external();
                 let source_ref = self.push_source_occurrence(
-                    exec_refs[&node.exec_node],
+                    exec_ref,
                     node.children.iter().map(|child| source_refs[child]).collect(),
                     start,
                     end,
@@ -655,9 +657,15 @@ impl MastForestBuilder {
                     metadata.debug_vars,
                     metadata.inline_calls,
                     &metadata.functions,
-                    source_forest[node.exec_node].is_external(),
+                    is_external,
                     false,
                 )?;
+                // The invocation may have resolved this external before we copied its definition.
+                if is_external
+                    && let Some(&concrete) = self.concrete_source_ref_by_node_ref.get(&exec_ref)
+                {
+                    self.remap_external_boundary_occurrences(exec_ref, concrete)?;
+                }
                 source_refs.insert(source, source_ref);
             }
         }
