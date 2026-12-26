@@ -699,7 +699,7 @@ const ADD_TO_MMR_WITH_COUNT: &str = "
 #[case::full(u32::MAX as u64)]
 #[case::invalid_header(Felt::ORDER_U64 - 1)]
 fn test_mmr_add_rejects_invalid_leaf_count(#[case] count: u64) {
-    let test = build_test!(ADD_TO_MMR_WITH_COUNT, &[count]);
+    let test = build_debug_test!(ADD_TO_MMR_WITH_COUNT, &[count]);
     let expected_code = miden_core::mast::error_code_from_msg("MMR leaf count overflow");
     expect_exec_error_matches!(
         test,
