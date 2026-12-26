@@ -68,20 +68,13 @@ where
             return Err(super::verifier::PcsError::NoCommitments);
         }
 
-        let deep_commitments: Vec<_> = commitments
-            .iter()
-            .map(|group| (group.root.clone(), group.widths.clone()))
-            .collect();
         let deep_proof = DeepProof::read_from_channel::<Ch>(
             usize::from(grinding.deep),
-            &deep_commitments,
+            commitments,
             eval_points.len(),
             channel,
         )?;
 
-        if commitments.last().is_some_and(|group| group.mask) {
-            let _: EF = channel.sample_algebra_element();
-        }
         let fri_proof =
             FriProof::read_from_channel(params.fri, &grinding.folding, domain, channel)?;
 

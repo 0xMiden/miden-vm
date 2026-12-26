@@ -38,9 +38,8 @@ where
 {
     /// Parse a [`FriProof`] from a verifier channel.
     ///
-    /// Reads commitments, verifies PoW witnesses, samples challenges, and
-    /// reads the final polynomial. Does not verify low-degree claims;
-    /// that validation happens in `FriOracle::test_low_degree`.
+    /// Reads commitments, verifies PoW witnesses, samples challenges, and reads the
+    /// final polynomial. [`Self::test_low_degree`] checks the openings and folds separately.
     pub(crate) fn read_from_channel<Ch>(
         params: FriParams,
         folding: &FoldingGrinding,

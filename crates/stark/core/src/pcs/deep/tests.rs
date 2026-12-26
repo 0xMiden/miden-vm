@@ -110,17 +110,6 @@ fn deep_quotient_end_to_end() {
 
     let verifier_digest = verifier_channel.finalize().expect("transcript should finalize cleanly");
     assert_eq!(prover_digest, verifier_digest);
-
-    // Re-parse DeepProof (DEEP phase only) from a fresh channel.
-    let reparse_commitments = vec![(commitment, tree.aligned_widths())];
-    let mut reparse_channel = verifier_channel_with_commitment(&transcript, &commitment);
-    DeepProof::<Felt, QuadFelt>::read_from_channel(
-        pow_bits,
-        &reparse_commitments,
-        2, // num_eval_points
-        &mut reparse_channel,
-    )
-    .expect("DeepProof re-parse should succeed");
 }
 
 /// Interpolating on just m points would turn X^m into the constant shift^m.
@@ -157,13 +146,15 @@ fn lifted_openings_preserve_extra_coefficients() {
     DeepPoly::from_trees::<BaseLmcs, _, 2, _>(pcs, 0, &domain, &[&tree], points, None, &mut prover);
     let (_, transcript) = prover.finalize();
     let mut reader = verifier_channel_with_commitment(&transcript, &commitment);
-    let proof = DeepProof::<Felt, QuadFelt>::read_from_channel(
-        0,
-        &[(commitment, tree.aligned_widths())],
-        2,
-        &mut reader,
-    )
-    .unwrap();
+    let group = CommitmentGroup {
+        root: commitment,
+        widths: tree.aligned_widths(),
+        log_height: domain.log_lde_height(),
+        mask: false,
+        salt_width: 0,
+    };
+    let proof =
+        DeepProof::<Felt, QuadFelt>::read_from_channel(0, &[group], 2, &mut reader).unwrap();
     for matrix in &proof.evals[0] {
         for (row, point) in points.iter().enumerate() {
             assert_eq!(matrix.values[row * matrix.width], point.exp_power_of_2(6));

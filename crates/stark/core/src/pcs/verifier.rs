@@ -28,7 +28,7 @@ use crate::{
             proof::OpenedValues,
             verifier::{DeepError, DeepOracle},
         },
-        fri::verifier::{FriError, FriOracle},
+        fri::{proof::FriProof, verifier::FriError},
         params::PcsParams,
     },
     transcript::{TranscriptError, VerifierChannel},
@@ -121,8 +121,9 @@ where
         channel,
     )?;
 
-    // Create FRI oracle (observes commitments + final poly, checks per-round PoW)
-    let fri_oracle = FriOracle::new(params.fri, &grinding.folding, domain, channel)?;
+    // Read the FRI commitments and final polynomial, checking each round's PoW.
+    let fri = FriProof::read_from_channel(params.fri, &grinding.folding, domain, channel)
+        .map_err(FriError::from)?;
 
     // Check query PoW witness and sample query indices
     channel.grind(usize::from(grinding.query))?;
@@ -137,7 +138,7 @@ where
     let deep_evals = deep_oracle.open_batch(lmcs, &tree_indices, channel)?;
 
     // Test low-degree proximity for all queries at once
-    fri_oracle.test_low_degree(lmcs, params.fri, deep_evals, tree_indices, channel)?;
+    fri.test_low_degree(lmcs, params.fri, domain, deep_evals, tree_indices, channel)?;
 
     Ok(evals)
 }

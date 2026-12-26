@@ -27,7 +27,7 @@ use super::canonical_domain;
 use crate::{
     domain::Coset,
     lmcs::{Lmcs, proof::BatchProofView, tree_indices::TreeIndices},
-    pcs::fri::{FriParams, proof::FriProof, prover::FriPolys, verifier::FriOracle},
+    pcs::fri::{FriParams, proof::FriProof, prover::FriPolys},
     testing::params::FRI_FOLD_ARITY_4,
     transcript::{ProverTranscript, TranscriptChallenger, VerifierTranscript},
 };
@@ -171,8 +171,7 @@ where
     fri_polys.prove_queries(params, lmcs, tree_indices.clone(), &mut channel);
     let (_digest, transcript) = channel.finalize();
 
-    // Verify the proof before exporting it as test vectors. The verifier consumes a fresh view of
-    // the transcript because the next pass re-parses the same data into its plain-data form.
+    // Share the commit phase, then verify and export the openings from the same channel state.
     let initial_evals: BTreeMap<usize, EF> = query_positions
         .iter()
         .map(|&position| {
@@ -180,20 +179,23 @@ where
             (position, evals[bit_reversed])
         })
         .collect();
-    let mut verify_channel = VerifierTranscript::from_data(challenger.clone(), &transcript);
-    let oracle = FriOracle::<F, EF, L>::new(params, &folding, &domain, &mut verify_channel)
+    let mut channel = VerifierTranscript::from_data(challenger.clone(), &transcript);
+    let proof = FriProof::<F, EF, _>::read_from_channel(params, &folding, &domain, &mut channel)
         .expect("FRI verifier should read the commit phase");
-    oracle
-        .test_low_degree(lmcs, params, initial_evals, tree_indices.clone(), &mut verify_channel)
+    let mut verify_channel = channel.clone();
+    proof
+        .test_low_degree(
+            lmcs,
+            params,
+            &domain,
+            initial_evals,
+            tree_indices.clone(),
+            &mut verify_channel,
+        )
         .expect("generated FRI proof should verify");
     verify_channel
         .finalize()
         .expect("verified FRI transcript should be fully consumed");
-
-    // Re-parse the transcript: commit-phase data first, then the per-round batch openings.
-    let mut channel = VerifierTranscript::from_data(challenger.clone(), &transcript);
-    let proof = FriProof::<F, EF, _>::read_from_channel(params, &folding, &domain, &mut channel)
-        .expect("commit phase should re-parse");
 
     let mut round_openings = Vec::new();
     let mut round_indices = tree_indices;
