@@ -27,6 +27,14 @@ pub enum ProofMode {
 }
 
 impl ProofMode {
+    /// Mode byte shared by the Miden proof header and recursive advice.
+    pub const fn layout_tag(self) -> u8 {
+        match self {
+            Self::Clear => 0,
+            Self::Blinded { .. } => 2,
+        }
+    }
+
     pub const fn is_blinded(self) -> bool {
         matches!(self, Self::Blinded { .. })
     }
@@ -114,7 +122,13 @@ impl PcsParams {
     ) -> Result<Self, PcsParamsError> {
         let num_queries =
             u32::try_from(num_queries).map_err(|_| PcsParamsError::TooManyQueries(num_queries))?;
-        Self::new_with_mode(log_blowup, log_folding_arity, log_final_degree, num_queries, ProofMode::Clear)
+        Self::new_with_mode(
+            log_blowup,
+            log_folding_arity,
+            log_final_degree,
+            num_queries,
+            ProofMode::Clear,
+        )
     }
 
     pub(crate) fn new_with_mode(

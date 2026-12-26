@@ -20,7 +20,6 @@ use alloc::{vec, vec::Vec};
 pub use encoding::{ProofDecodingError, ProofHeader};
 use p3_challenger::{CanFinalizeDigest, CanObserve};
 use p3_field::{ExtensionField, Field, TwoAdicField};
-use serde::{Deserialize, Serialize};
 
 // Re-exported here so the crate root does not need a dedicated `transcript` module: callers
 // reach these via `proof::` alongside the proof types they parameterize.
@@ -39,35 +38,6 @@ use crate::{
 
 /// Commitment type alias for convenience.
 pub(crate) type Commitment<F, EF, SC> = <<SC as StarkConfig<F, EF>>::Lmcs as Lmcs>::Commitment;
-
-/// Mode tag in a versioned proof and in recursive advice.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[repr(u8)]
-#[serde(try_from = "u8", into = "u8")]
-pub enum ProofLayout {
-    /// Commit the original traces.
-    Ordinary = 0,
-    /// Commit the repeated, masked traces.
-    Blinded = 2,
-}
-
-impl TryFrom<u8> for ProofLayout {
-    type Error = ShapeError;
-
-    fn try_from(tag: u8) -> Result<Self, Self::Error> {
-        match tag {
-            0 => Ok(Self::Ordinary),
-            2 => Ok(Self::Blinded),
-            _ => Err(ShapeError::InvalidLayout(tag)),
-        }
-    }
-}
-
-impl From<ProofLayout> for u8 {
-    fn from(layout: ProofLayout) -> Self {
-        layout as u8
-    }
-}
 
 /// STARK proof in wire order: protocol parameters, original log trace heights in instance order
 /// and transcript data.
@@ -89,15 +59,6 @@ pub struct StarkProofData<F, C> {
 }
 
 impl<F, C> StarkProofData<F, C> {
-    /// The proof's layout tag. Verification authenticates this choice.
-    pub fn layout(&self) -> ProofLayout {
-        if self.is_blinded() {
-            ProofLayout::Blinded
-        } else {
-            ProofLayout::Ordinary
-        }
-    }
-
     /// Whether the proof uses blinded commitments.
     pub fn is_blinded(&self) -> bool {
         self.params.mode.is_blinded()

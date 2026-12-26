@@ -39,7 +39,7 @@ use miden_core::{
 use miden_stark::{
     PreprocessedValidationError, StarkConfig, VerifierInstance, VerifierLimits,
     air::Statement,
-    proof::{ProofHeader, ProofLayout, StarkProof},
+    proof::{ProofHeader, StarkProof},
     recursive::advice::{
         AdviceError, MerkleAdvice, append_proof_payload, build_merkle_advice, package_for_request,
         packed_proof_parameters,
@@ -216,14 +216,14 @@ fn build_from_proof_bytes(
     let (stark, _digest) =
         StarkProof::from_data(&verifier_instance, &proof, &VerifierLimits::Recursive)?;
 
-    build_advice(proof_parameters, &stark, proof.layout(), pub_inputs, claim_commitment)
+    build_advice(proof_parameters, &stark, proof.params().mode.layout_tag(), pub_inputs, claim_commitment)
 }
 
 /// Packs the parsed STARK transcript into the advice-stack stream, Merkle store, and advice map.
 fn build_advice(
     proof_parameters: [Felt; 2],
     stark: &StarkProof<Challenge, RecursiveLmcs>,
-    layout: ProofLayout,
+    layout: u8,
     pub_inputs: &PublicInputs,
     claim_commitment: Word,
 ) -> Result<RecursiveVerifierInputs, RecursiveVerifierInputsError> {
@@ -241,7 +241,7 @@ fn build_advice(
     // pinned against the MASM verifier by the stark e2e differential tests.
 
     let mut advice_stack = proof_parameters.to_vec();
-    advice_stack.push(Felt::from_u8(layout.into()));
+    advice_stack.push(Felt::from_u8(layout));
 
     // Final deferred root, loaded by `public_inputs::stage_boundary_inputs`.
     advice_stack.extend_from_slice(pub_inputs.deferred_root().as_ref());

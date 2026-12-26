@@ -9,7 +9,7 @@ use miden_serde_utils::deserialize_schema_exact;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_wincode::{SerdeCompat, wincode};
 
-use super::{ProofLayout, StarkProofData, TranscriptData};
+use super::{StarkProofData, TranscriptData};
 use crate::{
     ProofMode, ProtocolParams, VerifierLimits,
     grinding::{FoldingGrinding, GrindingSchedule},
@@ -71,11 +71,9 @@ impl<'a> ProofHeader<'a> {
             },
             _ => return Err(ProofDecodingError::InvalidHeader),
         };
-        let mode = match ProofLayout::try_from(fields[0])
-            .map_err(|_| ProofDecodingError::InvalidHeader)?
-        {
-            ProofLayout::Ordinary => ProofMode::Clear,
-            ProofLayout::Blinded => {
+        let mode = match fields[0] {
+            0 => ProofMode::Clear,
+            2 => {
                 let extra = u32::from_le_bytes(take(&mut body, 4)?.try_into().unwrap());
                 ProofMode::Blinded {
                     extra_final_coefficients: NonZeroU32::new(extra)
@@ -83,6 +81,7 @@ impl<'a> ProofHeader<'a> {
                     salt_width: take(&mut body, 1)?[0],
                 }
             },
+            _ => return Err(ProofDecodingError::InvalidHeader),
         };
         let params = ProtocolParams {
             mode,
@@ -159,7 +158,7 @@ impl<C: Serialize> StarkProofData<Felt, C> {
         let params = &self.params;
         bytes.extend([
             VERSION,
-            self.layout().into(),
+            params.mode.layout_tag(),
             params.log_blowup,
             params.log_folding_arity,
             params.log_final_degree,
