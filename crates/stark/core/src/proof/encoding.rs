@@ -218,9 +218,11 @@ mod tests {
     use super::*;
     use crate::NativeLimits;
 
-    type Proof = StarkProofData<Felt, Hash<Felt, u8, 32>>;
-
-    fn proof(folding: FoldingGrinding, mode: ProofMode) -> Proof {
+    fn proof<C>(
+        folding: FoldingGrinding,
+        mode: ProofMode,
+        commitment: C,
+    ) -> StarkProofData<Felt, C> {
         StarkProofData {
             params: ProtocolParams {
                 log_blowup: 4,
@@ -238,12 +240,17 @@ mod tests {
                 },
             },
             log_trace_heights: vec![6, 16],
-            transcript: TranscriptData::new(vec![Felt::new_unchecked(42)], vec![[1; 32].into()]),
+            transcript: TranscriptData::new(vec![Felt::new_unchecked(42)], vec![commitment]),
         }
     }
 
     #[test]
     fn versioned_encoding_preserves_every_schedule_and_mode() {
+        check_encoding(Hash::<Felt, u8, 32>::from([1; 32]));
+        check_encoding(Hash::<Felt, u64, 4>::from([1, 2, 3, 4]));
+    }
+
+    fn check_encoding<C: WireCommitment + Copy + core::fmt::Debug + PartialEq>(commitment: C) {
         let blinded = ProofMode::Blinded {
             extra_final_coefficients: NonZeroU32::new(16).unwrap(),
             salt_width: 4,
@@ -255,14 +262,17 @@ mod tests {
                 FoldingGrinding::per_round(&[7, 0, 0]).unwrap(),
                 FoldingGrinding::per_round(&[31; 63]).unwrap(),
             ] {
-                let original = proof(folding, mode);
+                let original = proof(folding, mode, commitment);
                 let bytes = original.to_bytes().unwrap();
+                // Three u64 counts, two heights, one field element and one 32-byte digest.
+                assert_eq!(bytes.len(), original.params().header_size() + 3 * 8 + 2 + 8 + 32);
                 assert_eq!(bytes.len(), original.size_in_bytes());
-                let decoded: Proof = ProofHeader::read(&bytes)
+                let decoded = ProofHeader::read(&bytes)
                     .unwrap()
-                    .decode(&VerifierLimits::Native(NativeLimits::default()), 2)
+                    .decode::<C>(&VerifierLimits::Native(NativeLimits::default()), 2)
                     .unwrap();
                 assert_eq!(decoded.params(), original.params());
+                assert_eq!(decoded.transcript.commitments(), &[commitment]);
                 assert_eq!(decoded.to_bytes().unwrap(), bytes);
             }
         }
@@ -270,7 +280,8 @@ mod tests {
 
     #[test]
     fn malformed_proof_lengths_tags_and_limits_fail_closed() {
-        let proof = proof(FoldingGrinding::uniform(4), ProofMode::Clear);
+        type Proof = StarkProofData<Felt, Hash<Felt, u8, 32>>;
+        let proof: Proof = proof(FoldingGrinding::uniform(4), ProofMode::Clear, [1; 32].into());
         let mut bytes = proof.to_bytes().unwrap();
         let decode = |bytes: &[u8], limits: NativeLimits| -> Result<Proof, _> {
             ProofHeader::read(bytes)?.decode(&VerifierLimits::Native(limits), 2)
