@@ -89,6 +89,45 @@ proptest::proptest! {
     }
 }
 
+#[test]
+fn adding_internal_paths_preserves_leaves_at_depth_boundaries() {
+    use crate::merkle::smt::SimpleSmt;
+
+    for (deep_depth, shallow_depth) in
+        [(2_u8, 1_u8), (32, 1), (32, 31), (64, 1), (64, 32), (64, 63)]
+    {
+        let right_leaf_position = 1_u64 << (64 - shallow_depth);
+        let full = SimpleSmt::<64>::with_leaves([
+            (0, int_to_node(1)),
+            (1, int_to_node(2)),
+            (right_leaf_position, int_to_node(3)),
+            (right_leaf_position + 1, int_to_node(4)),
+        ])
+        .unwrap();
+        let store = MerkleStore::from(&full);
+        let mut partial = PartialMerkleTree::new();
+
+        for position in [0, 1_u64 << (deep_depth - shallow_depth)] {
+            let index = NodeIndex::new(deep_depth, position).unwrap();
+            let path = store.get_path(full.root(), index).unwrap();
+            partial.add_path(position, path.value, path.path).unwrap();
+        }
+        let leaves: Vec<_> = partial.leaves().collect();
+        assert_eq!(partial.root(), full.root());
+
+        for position in [0, 1] {
+            let index = NodeIndex::new(shallow_depth, position).unwrap();
+            assert!(!leaves.iter().any(|(leaf, _)| *leaf == index));
+            let path = store.get_path(full.root(), index).unwrap();
+            partial.add_path(position, path.value, path.path).unwrap();
+
+            assert_eq!(partial.leaves().collect::<Vec<_>>(), leaves);
+            assert_eq!(partial.root(), full.root());
+            assert_eq!(PartialMerkleTree::read_from_bytes(&partial.to_bytes()).unwrap(), partial);
+        }
+    }
+}
+
 // TESTS
 // ================================================================================================
 
