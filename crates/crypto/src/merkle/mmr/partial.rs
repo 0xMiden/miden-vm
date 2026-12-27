@@ -1780,20 +1780,46 @@ mod tests {
         let mmr = Mmr::try_from_iter(LEAVES.iter().copied()).unwrap();
         let node1 = mmr.get(1).unwrap();
         let proof1 = mmr.open(1).unwrap();
+        let node5 = mmr.get(5).unwrap();
+        let proof5 = mmr.open(5).unwrap();
 
         let mut partial_mmr: PartialMmr = mmr.peaks().into();
         partial_mmr.track(1, node1, proof1.path().merkle_path()).unwrap();
+        partial_mmr.track(5, node5, proof5.path().merkle_path()).unwrap();
 
-        let expected: Vec<_> = partial_mmr.inner_nodes([(1, node1)].iter().cloned()).collect();
+        // A valid leaf after the later invalid positions must still be reached, so an
+        // iterator that stops at the next invalid position cannot pass this.
+        let expected: Vec<_> =
+            partial_mmr.inner_nodes([(1, node1), (5, node5)].iter().cloned()).collect();
         assert!(!expected.is_empty());
 
-        let mixed = [(usize::MAX, node1), (1, node1), (usize::MAX / 2, node1), (7, node1)];
+        let mixed =
+            [(usize::MAX, node1), (1, node1), (usize::MAX / 2, node1), (5, node5), (7, node1)];
         let actual: Vec<_> = partial_mmr.inner_nodes(mixed.iter().cloned()).collect();
         assert_eq!(actual, expected);
+
+        // The yielded nodes must rebuild the authentication paths from both proofs.
+        let peaks = mmr.peaks();
+        let peaks = peaks.peaks();
+        let mut store: MerkleStore = MerkleStore::new();
+        store.extend(actual);
+        let path1 = store.get_path(peaks[0], NodeIndex::new(2, 1).unwrap()).unwrap().path;
+        assert_eq!(path1, *proof1.path().merkle_path());
+        let path5 = store.get_path(peaks[1], NodeIndex::new(1, 1).unwrap()).unwrap().path;
+        assert_eq!(path5, *proof5.path().merkle_path());
 
         // Invalid positions on their own yield nothing.
         let invalid = [(usize::MAX, node1), (usize::MAX / 2, node1)];
         assert_eq!(partial_mmr.inner_nodes(invalid.iter().cloned()).count(), 0);
+
+        // Position 7 is `num_leaves` here, so it is invalid. Tracking leaf 6 stores the
+        // sibling a filter that wrongly accepts `pos == num_leaves` would pair it with,
+        // which makes this case catch that off-by-one.
+        let node6 = mmr.get(6).unwrap();
+        let proof6 = mmr.open(6).unwrap();
+        let mut partial_mmr: PartialMmr = mmr.peaks().into();
+        partial_mmr.track(6, node6, proof6.path().merkle_path()).unwrap();
+        assert_eq!(partial_mmr.inner_nodes([(7, node6)].iter().cloned()).count(), 0);
     }
 
     #[test]
