@@ -223,7 +223,7 @@ fn blinded_vm_keeps_deferred_precompile_obligations() {
     let stripped = ExecutionProof::new(proof.vm().clone(), PrecompileStatus::Empty);
     assert!(matches!(
         verifier.verify(&claim, &stripped),
-        Err(miden_verifier::VerificationError::MissingPrecompileProof)
+        Err(VerificationError::MissingPrecompileProof)
     ));
 }
 

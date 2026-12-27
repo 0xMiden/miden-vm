@@ -321,8 +321,7 @@ fn pvm_verifies_proofs_at_every_log_blowup(#[values(3, 4, 5, 6)] log_blowup: u8)
         let mut altered = proof.clone();
         let mut bytes = altered.proof.bytes().to_vec();
         bytes[2] = other;
-        altered.proof =
-            miden_core::proof::StarkProof::new(bytes, miden_core::proof::HashFunction::Eidos);
+        altered.proof = StarkProof::new(bytes, HashFunction::Eidos);
         assert!(
             PvmRecursiveVerifierInputs::for_request(pvm_verify_proof_root(), &altered).is_err(),
             "the host adapter parsed a log blowup {log_blowup} proof at log blowup {other}"

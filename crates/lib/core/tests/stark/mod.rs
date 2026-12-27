@@ -944,8 +944,7 @@ fn vm_verifies_proofs_at_every_log_blowup(
         let mut vm = proof.vm().clone();
         let mut bytes = vm.proof.bytes().to_vec();
         bytes[2] = other;
-        vm.proof =
-            miden_core::proof::StarkProof::new(bytes, miden_core::proof::HashFunction::Eidos);
+        vm.proof = miden_core::proof::StarkProof::new(bytes, HashFunction::Eidos);
         let altered = ExecutionProof::new(vm, PrecompileStatus::Empty);
         assert!(
             RecursiveVerifierInputs::for_request(vm_verify_proof_root(), &altered, &claim).is_err(),

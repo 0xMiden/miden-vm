@@ -98,7 +98,7 @@ fn run_estimator(estimator: &str, parameters: &[security::ProofSecurityParameter
     results.into_iter().map(|(level, _)| level).collect()
 }
 
-fn cycle_budget(estimator: &str, params: &security::ProtocolParams) -> u64 {
+fn cycle_budget(estimator: &str, params: &ProtocolParams) -> u64 {
     let explicit = params.grinding.folding.per_round_bits().is_some();
     // The matrix includes all four blowups. Explicit schedules require a scan of the active
     // folds for the conjectured estimate and a second scan for proven list decoding.
@@ -561,7 +561,7 @@ impl Swept {
         }
     }
 
-    fn set(self, protocol: &mut security::ProtocolParams, value: u32) {
+    fn set(self, protocol: &mut ProtocolParams, value: u32) {
         match self {
             Self::Queries => protocol.num_queries = value,
             Self::QueryPow => protocol.grinding.query = value as u8,

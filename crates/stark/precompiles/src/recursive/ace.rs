@@ -250,7 +250,7 @@ mod tests {
         );
 
         let max = derived.iter().map(|(_, degree)| *degree).max().expect("non-empty stack");
-        assert!(max <= miden_air::precompiles::policy::LOG_BLOWUP);
+        assert!(max <= policy::LOG_BLOWUP);
         let expected_chunks = 1usize << max;
         assert_eq!(
             miden_air::precompiles::protocol::metadata().num_quotient_chunks,
