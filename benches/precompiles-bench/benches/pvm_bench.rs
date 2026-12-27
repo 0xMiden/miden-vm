@@ -7,10 +7,7 @@ use codspeed_criterion_compat::{
 };
 use miden_air::precompiles::ChipletAir;
 use miden_core::{Felt, field::QuadFelt};
-use miden_precompiles_stark::prover::{
-    DEFAULT_MAX_PRECOMPILE_PROVER_MEMORY_BYTES, HashFunction,
-    prove_precompiles_with_limits_and_budget, testing,
-};
+use miden_precompiles_stark::prover::{HashFunction, PrecompileProvingOptions, testing};
 use miden_stark::air::{BaseAir, LiftedAir};
 use miden_vm::Verifier;
 use miden_vm_precompiles_bench::{PrecompileFixture, PrecompileWorkload, benchmark_workloads};
@@ -78,8 +75,12 @@ fn pvm_bench(c: &mut Criterion) {
     for (name, workload) in workloads {
         let fixture = PrecompileFixture::generate(workload);
         let (witness, root) = fixture.precompile_witness();
-        let limits = fixture.verification_limits;
-        let traces = testing::import(vec![witness.clone()], &limits)
+        let options = PrecompileProvingOptions {
+            verification_limits: fixture.verification_limits,
+            ..Default::default()
+        };
+        let limits = &options.verification_limits;
+        let traces = testing::import(vec![witness.clone()], limits)
             .expect("import PVM workload")
             .build_trace();
         for (air, (height, width)) in ChipletAir::all().iter().zip(traces.main_trace_shapes()) {
@@ -113,7 +114,7 @@ fn pvm_bench(c: &mut Criterion) {
             group.bench_function("import", |b| {
                 b.iter_batched(
                     || vec![witness.clone()],
-                    |witnesses| black_box(testing::import(witnesses, &limits).expect("import")),
+                    |witnesses| black_box(testing::import(witnesses, limits).expect("import")),
                     BatchSize::PerIteration,
                 );
             });
@@ -121,7 +122,7 @@ fn pvm_bench(c: &mut Criterion) {
         if axes.contains("build_trace") {
             group.bench_function("build_trace", |b| {
                 b.iter_batched(
-                    || testing::import(vec![witness.clone()], &limits).expect("import"),
+                    || testing::import(vec![witness.clone()], limits).expect("import"),
                     |session| black_box(session.build_trace()),
                     BatchSize::PerIteration,
                 );
@@ -133,13 +134,7 @@ fn pvm_bench(c: &mut Criterion) {
                     || vec![witness.clone()],
                     |witnesses| {
                         black_box(
-                            prove_precompiles_with_limits_and_budget(
-                                witnesses,
-                                HashFunction::Eidos,
-                                &limits,
-                                DEFAULT_MAX_PRECOMPILE_PROVER_MEMORY_BYTES,
-                            )
-                            .expect("prove"),
+                            options.prove_batch(witnesses, HashFunction::Eidos).expect("prove"),
                         )
                     },
                     BatchSize::PerIteration,

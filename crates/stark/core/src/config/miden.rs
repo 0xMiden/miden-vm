@@ -19,10 +19,8 @@ use p3_challenger::{CanObserve, HashChallenger, SerializingChallenger64};
 use p3_dft::Radix2DitParallel;
 use p3_symmetric::{CompressionFunctionFromHasher, PaddingFreeSponge};
 
-use super::{EidosLmcs, GenericStarkConfig, StarkConfig, lmcs_config};
-use crate::{
-    grinding::GrindingSchedule, lmcs::config::LmcsConfig, pcs::PcsParams, security::protocol_params,
-};
+use super::{EidosLmcs, GenericStarkConfig, lmcs_config};
+use crate::lmcs::config::LmcsConfig;
 
 // SHARED TYPES
 // ================================================================================================
@@ -55,18 +53,6 @@ pub fn relation_digest(protocol_id: u64, circuit_digest: &Word) -> RelationDiges
     [elements[0], elements[1], elements[2], elements[3]]
 }
 
-/// Starts a Miden proof transcript by absorbing the PCS geometry and grinding schedule into the
-/// challenger initialized by `config`. The Miden config factories initialize that challenger
-/// with the relation digest.
-pub fn protocol_challenger<SC: StarkConfig<Felt, QuadFelt>>(config: &SC) -> SC::Challenger {
-    let mut challenger = config.challenger();
-    let params = protocol_params(config.pcs(), config.grinding());
-    for element in params.transcript_elements() {
-        challenger.observe(element);
-    }
-    challenger
-}
-
 // BLAKE3
 // ================================================================================================
 
@@ -91,18 +77,14 @@ type BlakeChallenger =
 pub type Blake3Config = MidenStarkConfig<BlakeLmcs, BlakeChallenger>;
 
 /// Creates a Blake3_256-based STARK configuration bound to `relation_digest`.
-pub fn blake3_256_config(
-    params: PcsParams,
-    grinding: GrindingSchedule,
-    relation_digest: RelationDigest,
-) -> Blake3Config {
+pub fn blake3_256_config(relation_digest: RelationDigest) -> Blake3Config {
     let lmcs = LmcsConfig::new(
         ChainingHasher::new(Blake3Hasher),
         CompressionFunctionFromHasher::new(Blake3Hasher),
     );
     let mut challenger = SerializingChallenger64::from_hasher(vec![], Blake3Hasher);
     challenger.observe_slice(&relation_digest);
-    GenericStarkConfig::new(params, grinding, lmcs, Radix2DitParallel::default(), challenger)
+    GenericStarkConfig::new(lmcs, Radix2DitParallel::default(), challenger)
 }
 
 // EIDOS
@@ -115,15 +97,13 @@ pub type EidosConfig = MidenStarkConfig<EidosLmcs, MidenEidosChallenger>;
 ///
 /// The caller owns the transcript domain and supplies its registered, typed value.
 pub fn eidos_config(
-    params: PcsParams,
-    grinding: GrindingSchedule,
     relation_digest: RelationDigest,
     domain: impl EidosDomain<Encoding = Transcript>,
 ) -> EidosConfig {
     let lmcs = lmcs_config();
     let transcript_init_cv = Eidos::transcript_init_cv(domain);
     let challenger = MidenEidosChallenger::new(transcript_init_cv, relation_digest.into());
-    GenericStarkConfig::new(params, grinding, lmcs, Radix2DitParallel::default(), challenger)
+    GenericStarkConfig::new(lmcs, Radix2DitParallel::default(), challenger)
 }
 
 // KECCAK
@@ -162,16 +142,12 @@ pub type KeccakConfig = MidenStarkConfig<KeccakLmcs, KeccakChallenger>;
 ///
 /// Uses the stateful binary sponge with the Keccak permutation and `[Felt; VECTOR_LEN]` packing
 /// for SIMD parallelization.
-pub fn keccak_config(
-    params: PcsParams,
-    grinding: GrindingSchedule,
-    relation_digest: RelationDigest,
-) -> KeccakConfig {
+pub fn keccak_config(relation_digest: RelationDigest) -> KeccakConfig {
     let mmcs_sponge = KeccakMmcsSponge::new(KeccakF {});
     let compress = CompressionFunctionFromHasher::new(mmcs_sponge);
     let sponge = SerializingStatefulSponge::new(StatefulSponge::new(KeccakF {}));
     let lmcs = LmcsConfig::new(sponge, compress);
     let mut challenger = SerializingChallenger64::from_hasher(vec![], Keccak256Hash {});
     challenger.observe_slice(&relation_digest);
-    GenericStarkConfig::new(params, grinding, lmcs, Radix2DitParallel::default(), challenger)
+    GenericStarkConfig::new(lmcs, Radix2DitParallel::default(), challenger)
 }

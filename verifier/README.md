@@ -22,20 +22,65 @@ parameters.
 Stack inputs are in push order (the last value is on top), while stack outputs are in pop order (the
 first value is on top).
 
-`Verifier::verify` returns a `VerificationOutcome` containing the authenticated security parameters
-of each STARK component actually verified. Use
-`Verifier::new().with_min_conjectured_security_level_per_stark(required_bits)` to require a minimum
-conjectured security level for each STARK, including standalone `verify_precompile` calls. The VM's
-authenticated parameters are checked before native deferred-witness evaluation; complete proofs
-also check the precompile STARK's authenticated parameters. A level equal to the minimum is
-accepted. Insufficient security returns
-`VerificationError::InsufficientSecurityLevel { actual, required }`.
+`Verifier::verify` returns a `VerificationOutcome` containing the authenticated parameters of
+each verified STARK. By default the verifier accepts only the deployed presets and imposes
+no additional security requirement. To keep those presets and require a minimum level, use
+`StarkPolicy::Presets(Some(SecurityRequirement::Conjectured(96)))`.
+Each call to `with_stark_policy` replaces both the protocol limits and the security requirement.
+
+The minimum applies independently to each STARK, including standalone `verify_precompile` calls.
+The verifier checks the VM before evaluating any deferred witness. A positive level equal to
+the minimum is accepted. A lower level returns
+`VerificationError::InsufficientSecurityLevel { actual, required }`. A zero estimate fails
+any configured requirement, even a floor of zero.
 
 This per-STARK minimum is not an end-to-end security guarantee. For example, a proof with two
 96-bit STARKs provides about 95 bits under the union bound. Callers that require 96 bits for the
 complete proof need extra margin.
 
-By default, no minimum is enforced. Successful results always retain the actual authenticated
+### Accepting variable protocols
+
+To accept other protocols, choose limits and a security floor together.
+`StarkPolicy::shared` applies the same limits to both relations.
+
+```rust,ignore
+use miden_verifier::{SecurityRequirement, StarkPolicy, Verifier, VerifierLimits};
+
+let verifier = Verifier::new().with_stark_policy(StarkPolicy::shared(
+    VerifierLimits::Recursive,
+    SecurityRequirement::Conjectured(96),
+));
+let outcome = verifier.verify(&claim, &proof)?;
+let vm = outcome.vm_security_parameters();
+let protocol = vm.protocol();
+let log_capacity = vm.log_capacity();
+```
+
+`Recursive` selects the Eidos protocol range supported by the recursive verifiers.
+Use `VerifierLimits::Native(bounds)` for custom upper bounds. To pin distinct protocols,
+set the VM and precompile limits separately. For example, the [custom prover](../prover/README.md#selecting-a-protocol)
+changes the VM blowup and auxiliary grinding while preserving the precompile preset.
+
+```rust,ignore
+use miden_verifier::{
+    SecurityRequirement, StarkPolicy, Verifier, VerifierLimits, default_precompile_params,
+    default_vm_params,
+};
+
+let mut vm = default_vm_params();
+vm.log_blowup = 4;
+vm.grinding.auxiliary = 3;
+let verifier = Verifier::new().with_stark_policy(StarkPolicy::Custom {
+    vm: VerifierLimits::Exact(vm),
+    precompile: VerifierLimits::Exact(default_precompile_params()),
+    requirement: SecurityRequirement::Conjectured(96),
+});
+```
+
+Standalone precompile verification uses the same precompile limits. Choose
+`SecurityRequirement::Proven(bits)` to apply the proven estimator instead.
+
+Successful results always retain the actual authenticated
 parameters, so callers can estimate the corresponding security levels themselves. Use
 `parameters.conjectured_security_level()` or `parameters.proven_security_level()` for a whole-bit
 level. `parameters.proven_security_report()` exposes both unique- and list-decoding bounds and
@@ -43,7 +88,7 @@ selects the stronger complete bound, including DEEP batching and lookup soundnes
 retain the hash and Fiat-Shamir assumptions, including Eidos pseudorandomness. Recursive consumers
 can pass the verified descriptor to `stark::security::compute_proven_security_level` and compare its
 conservative whole-bit bound with their own threshold. `miden_core_lib::proven_security_estimator_root()`
-exposes that procedure's root. The built-in native minimum policy uses conjectured security.
+exposes that procedure's root.
 Deferred verification exposes the authenticated obligation through
 `outstanding_precompile_root()`; complete verification returns no outstanding root. See the
 [deferred-proof semantics](../docs/src/design/deferred/semantics.md) for the full proof policy.

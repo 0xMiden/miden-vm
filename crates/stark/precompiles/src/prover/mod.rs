@@ -8,6 +8,7 @@ pub use deferred::session::{SessionInputError, WitnessLocation};
 use miden_core::deferred::{PrecompileLimits, PrecompileWitness};
 pub use miden_core::proof::{HashFunction, PrecompileProof, StarkProof};
 use miden_precompiles::default_verification_precompile_limits;
+use miden_stark::{ProtocolParams, pcs::PcsParams};
 
 pub(crate) mod ec;
 pub(crate) mod hash;
@@ -17,86 +18,96 @@ pub(crate) mod math;
 pub(crate) mod primitives;
 pub(crate) mod relations;
 pub(crate) mod session;
-#[cfg(test)]
-pub(crate) mod stark_config;
 pub(crate) mod transcript;
 pub(crate) mod uint;
 pub(crate) mod utils;
 
-/// Default maximum modelled peak memory, in bytes, used by [`prove_precompiles`] when no budget is
-/// given explicitly. Callers that own actual proving policy (e.g. `miden-prover`'s `Prover`) are
-/// expected to set their own via [`prove_precompiles_with_budget`].
+/// Default maximum modelled peak memory, in bytes, used by [`PrecompileProvingOptions`].
 pub const DEFAULT_MAX_PRECOMPILE_PROVER_MEMORY_BYTES: u64 = 64 << 30;
 
-/// Proves an owned batch of singleton execution obligations in one STARK.
-///
-/// The returned roots preserve input order and repetitions. Empty batches and batches exceeding
-/// [`miden_core::deferred::MAX_PRECOMPILE_ROOTS`] are rejected before preparation. Every portable
-/// witness is consumed and prepared under verification limits before a private Session shares
-/// computations. Session import does not reapply workload admission.
+/// Settings shared by batched and execution-bound precompile proofs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrecompileProvingOptions {
+    /// Clear protocol used for trace admission, preprocessing and proving.
+    pub protocol: ProtocolParams,
+    /// Logical work limits applied independently to each witness, including repetitions.
+    pub verification_limits: PrecompileLimits,
+    /// Maximum modelled peak memory for the batch, in bytes.
+    ///
+    /// The prover reserves memory before preparing each witness, constructing the Session,
+    /// and recording each new node or aggregate fold. Shared nodes are recorded once. The final
+    /// check uses actual padded chiplet heights before trace allocation. The estimate excludes
+    /// caller-owned inputs and concurrent proofs and does not bound process RSS.
+    pub max_prover_memory_bytes: u64,
+}
+
+impl Default for PrecompileProvingOptions {
+    fn default() -> Self {
+        Self {
+            protocol: crate::default_params(),
+            verification_limits: default_verification_precompile_limits(),
+            max_prover_memory_bytes: DEFAULT_MAX_PRECOMPILE_PROVER_MEMORY_BYTES,
+        }
+    }
+}
+
+impl PrecompileProvingOptions {
+    /// Proves a batch in one STARK, preserving input order and repeated roots.
+    ///
+    /// Empty batches and batches exceeding [`miden_core::deferred::MAX_PRECOMPILE_ROOTS`] are
+    /// rejected before preparation. Every witness is prepared under its own verification limits
+    /// before a private Session shares computations across the batch.
+    pub fn prove_batch(
+        &self,
+        witnesses: Vec<PrecompileWitness>,
+        hash_fn: HashFunction,
+    ) -> Result<PrecompileProof, PrecompileProvingError> {
+        deferred::session::prove(deferred::session::standalone_batch(witnesses), hash_fn, self)
+    }
+
+    /// Proves one witness after binding its prepared root to the execution-established root.
+    pub fn prove_for_root(
+        &self,
+        witness: PrecompileWitness,
+        expected_root: miden_core::Word,
+        hash_fn: HashFunction,
+    ) -> Result<PrecompileProof, PrecompileProvingError> {
+        deferred::session::prove(core::iter::once((witness, Some(expected_root))), hash_fn, self)
+    }
+}
+
+/// Proves a batch with the default [protocol and limits](PrecompileProvingOptions).
 pub fn prove_precompiles(
     witnesses: Vec<PrecompileWitness>,
     hash_fn: HashFunction,
 ) -> Result<PrecompileProof, PrecompileProvingError> {
-    prove_precompiles_with_limits_and_budget(
-        witnesses,
-        hash_fn,
-        &default_verification_precompile_limits(),
-        DEFAULT_MAX_PRECOMPILE_PROVER_MEMORY_BYTES,
-    )
+    PrecompileProvingOptions::default().prove_batch(witnesses, hash_fn)
 }
 
-/// Same as [`prove_precompiles`], but with an explicit memory budget instead of the default.
-///
-/// Checks conservative capacity estimates before preparing each witness, constructing the Session,
-/// and recording each new node or aggregate fold. Preparation counts repeated witnesses; import
-/// shares cached nodes. The final check uses the actual padded chiplet heights before allocating
-/// traces or entering the STARK pipeline. These estimates are not an allocator quota or a bound on
-/// process RSS, caller-owned inputs, or concurrent proofs. A capacity error can be addressed with
-/// a smaller batch or a larger memory budget. Per-witness verification limits remain independent.
-pub fn prove_precompiles_with_budget(
-    witnesses: Vec<PrecompileWitness>,
-    hash_fn: HashFunction,
-    max_prover_memory_bytes: u64,
-) -> Result<PrecompileProof, PrecompileProvingError> {
-    prove_precompiles_with_limits_and_budget(
-        witnesses,
-        hash_fn,
-        &default_verification_precompile_limits(),
-        max_prover_memory_bytes,
-    )
-}
+/// Check the ordinary precompile protocol and trusted preprocessing selection.
+pub fn validate_params(
+    protocol: &ProtocolParams,
+    hash: HashFunction,
+) -> Result<PcsParams, PrecompileProvingError> {
+    use miden_air::precompiles::{policy::LOG_BLOWUP, protocol::eidos_preprocessed_commitment};
 
-/// Proves a batch with explicit per-witness verification limits and a batch prover-memory budget.
-pub fn prove_precompiles_with_limits_and_budget(
-    witnesses: Vec<PrecompileWitness>,
-    hash_fn: HashFunction,
-    verification_limits: &PrecompileLimits,
-    max_prover_memory_bytes: u64,
-) -> Result<PrecompileProof, PrecompileProvingError> {
-    deferred::session::prove(witnesses, hash_fn, verification_limits, None, max_prover_memory_bytes)
-}
-
-/// Proves one witness after binding its prepared root to the execution-established root.
-pub fn prove_precompile_for_root_with_limits_and_budget(
-    witness: PrecompileWitness,
-    expected_root: miden_core::Word,
-    hash_fn: HashFunction,
-    verification_limits: &PrecompileLimits,
-    max_prover_memory_bytes: u64,
-) -> Result<PrecompileProof, PrecompileProvingError> {
-    deferred::session::prove(
-        alloc::vec![witness],
-        hash_fn,
-        verification_limits,
-        Some(core::slice::from_ref(&expected_root)),
-        max_prover_memory_bytes,
-    )
+    let pcs = protocol.validate::<miden_core::Felt>()?;
+    if protocol.mode.is_blinded()
+        || eidos_preprocessed_commitment(protocol.log_blowup).is_none()
+        || (hash != HashFunction::Eidos && protocol.log_blowup != LOG_BLOWUP)
+    {
+        return Err(PrecompileProvingError::UnsupportedProtocol);
+    }
+    Ok(pcs)
 }
 
 /// Errors produced while importing and proving portable precompile claims.
 #[derive(Debug, thiserror::Error)]
 pub enum PrecompileProvingError {
+    #[error(transparent)]
+    Parameters(#[from] miden_stark::pcs::PcsParamsError),
+    #[error("unsupported precompile STARK protocol or trusted setup")]
+    UnsupportedProtocol,
     #[error(transparent)]
     Input(#[from] SessionInputError),
     /// The requested batch exceeds the shared proof-root capacity, before witness preparation.

@@ -2,18 +2,11 @@
 //!
 //! Verifies polynomial evaluation claims against commitments.
 //!
-//! Two entry points with the same signature, differing only in alignment handling:
-//!
-//! | Function          | Alignment |
-//! |-------------------|-----------|
-//! | [`verify`]        | caller    |
-//! | [`verify_aligned`]| automatic |
-//!
 //! Callers should use
 //! [`VerifierTranscript::finalize`](crate::transcript::VerifierTranscript::finalize)
 //! after verification to check that the transcript is fully consumed.
 
-use alloc::vec::Vec;
+use alloc::{borrow::Cow, vec::Vec};
 
 use p3_field::{ExtensionField, TwoAdicField};
 use p3_matrix::{Matrix, horizontally_truncated::HorizontallyTruncated};
@@ -21,14 +14,14 @@ use thiserror::Error;
 
 use crate::{
     domain::LiftedDomain,
-    grinding::PcsGrinding,
+    grinding::GrindingSchedule,
     lmcs::{Lmcs, tree_indices::TreeIndices},
     pcs::{
         deep::{
             proof::OpenedValues,
             verifier::{DeepError, DeepOracle},
         },
-        fri::verifier::{FriError, FriOracle},
+        fri::{proof::FriProof, verifier::FriError},
         params::PcsParams,
     },
     transcript::{TranscriptError, VerifierChannel},
@@ -51,29 +44,31 @@ pub(crate) struct CommitmentGroup<C> {
     pub salt_width: usize,
 }
 
-impl<C: Clone> CommitmentGroup<C> {
-    pub(crate) fn aligned(&self, alignment: usize) -> Self {
-        Self {
-            widths: aligned_widths(self.widths.clone(), alignment),
-            ..self.clone()
-        }
+impl<C> CommitmentGroup<C> {
+    pub(crate) fn aligned(&self, alignment: usize) -> Self
+    where
+        C: Clone,
+    {
+        let mut group = self.clone();
+        group.widths = aligned_widths(group.widths, alignment);
+        group
     }
 
-    pub(crate) fn query_widths(&self, mask_width: usize) -> Vec<usize> {
-        let mut widths = self.widths.clone();
+    /// Only the masked quotient group has an extra matrix in its query openings.
+    pub(crate) fn query_widths(&self, mask_width: usize) -> Cow<'_, [usize]> {
         if self.mask {
-            widths.push(mask_width);
+            Cow::Owned(self.widths.iter().copied().chain([mask_width]).collect())
+        } else {
+            Cow::Borrowed(&self.widths)
         }
-        widths
     }
 }
 
 /// Verify polynomial evaluation claims against commitments.
 ///
-/// Commitment widths must match the committed rows (including any alignment padding
-/// from `build_aligned_tree`). The PCS is alignment-agnostic; callers that use
-/// aligned trees must pass aligned widths and handle truncation themselves.
-/// See [`verify_aligned`] for automatic alignment handling.
+/// Supply the original matrix widths. Verification includes all alignment padding in
+/// the DEEP reduction and authenticated openings, then truncates the returned matrices
+/// to the original widths.
 ///
 /// Does **not** check that the channel is fully consumed after verification.
 /// Callers should use
@@ -89,9 +84,9 @@ impl<C: Clone> CommitmentGroup<C> {
 /// # Returns
 /// `opened[group][matrix]` as a `RowMajorMatrix<EF>` with `N` rows
 /// (one per evaluation point), using the same widths that were passed in.
-pub(crate) fn verify<F, EF, L, Ch, const N: usize>(
+pub(crate) fn verify_aligned<F, EF, L, Ch, const N: usize>(
     params: PcsParams,
-    grinding: &PcsGrinding,
+    grinding: &GrindingSchedule,
     lmcs: &L,
     commitments: &[CommitmentGroup<L::Commitment>],
     domain: &LiftedDomain<F>,
@@ -100,7 +95,7 @@ pub(crate) fn verify<F, EF, L, Ch, const N: usize>(
 ) -> Result<OpenedValues<EF>, PcsError>
 where
     F: TwoAdicField,
-    EF: ExtensionField<F> + PartialEq + Clone,
+    EF: ExtensionField<F>,
     L: Lmcs<F = F>,
     Ch: VerifierChannel<F = F, Commitment = L::Commitment>,
 {
@@ -112,20 +107,22 @@ where
 
     let log_lde_height = domain.log_lde_height();
 
-    // Construct verifier's DEEP oracle (observes evals, checks PoW, samples α/β)
-    let (deep_oracle, evals) = DeepOracle::<F, EF, L>::new(
-        grinding.deep(),
+    let alignment = lmcs.alignment();
+    let aligned = commitments.iter().map(|group| group.aligned(alignment)).collect();
+    let (deep_oracle, mut evals) = DeepOracle::<F, EF, L>::new(
+        usize::from(grinding.deep),
         &eval_points,
-        commitments.to_vec(),
+        aligned,
         domain,
         channel,
     )?;
 
-    // Create FRI oracle (observes commitments + final poly, checks per-round PoW)
-    let fri_oracle = FriOracle::new(params.fri, grinding.folding(), domain, channel)?;
+    // Read the FRI commitments and final polynomial, checking each round's PoW.
+    let fri = FriProof::read_from_channel(params.fri, &grinding.folding, domain, channel)
+        .map_err(FriError::from)?;
 
     // Check query PoW witness and sample query indices
-    channel.grind(grinding.query())?;
+    channel.grind(usize::from(grinding.query))?;
 
     // Sample query indices (domain indices). The LMCS tree is indexed by domain order.
     let sampled_indices_iter =
@@ -137,55 +134,19 @@ where
     let deep_evals = deep_oracle.open_batch(lmcs, &tree_indices, channel)?;
 
     // Test low-degree proximity for all queries at once
-    fri_oracle.test_low_degree(lmcs, params.fri, deep_evals, tree_indices, channel)?;
+    fri.test_low_degree(lmcs, params.fri, domain, deep_evals, tree_indices, channel)?;
 
+    // Remove alignment padding only after verification, reusing unpadded matrices.
+    for (matrices, group) in evals.iter_mut().zip(commitments) {
+        for (matrix, &width) in matrices.iter_mut().zip(&group.widths) {
+            if matrix.width != width {
+                *matrix = HorizontallyTruncated::new(matrix.as_view(), width)
+                    .expect("original width must not exceed aligned width")
+                    .to_row_major_matrix();
+            }
+        }
+    }
     Ok(evals)
-}
-
-/// Like [`verify`], but handles LMCS alignment automatically.
-///
-/// Commitment widths should be the original (unpadded) data widths. This function:
-/// 1. Aligns widths to `lmcs.alignment()`
-/// 2. Calls [`verify`] with aligned widths
-/// 3. Truncates returned evals back to original widths
-pub(crate) fn verify_aligned<F, EF, L, Ch, const N: usize>(
-    params: PcsParams,
-    grinding: &PcsGrinding,
-    lmcs: &L,
-    commitments: &[CommitmentGroup<L::Commitment>],
-    domain: &LiftedDomain<F>,
-    eval_points: [EF; N],
-    channel: &mut Ch,
-) -> Result<OpenedValues<EF>, PcsError>
-where
-    F: TwoAdicField,
-    EF: ExtensionField<F> + PartialEq + Clone,
-    L: Lmcs<F = F>,
-    Ch: VerifierChannel<F = F, Commitment = L::Commitment>,
-{
-    let alignment = lmcs.alignment();
-    let aligned_commitments: Vec<_> = commitments.iter().map(|g| g.aligned(alignment)).collect();
-
-    let evals = verify(params, grinding, lmcs, &aligned_commitments, domain, eval_points, channel)?;
-
-    // Truncate each matrix back to original widths, removing alignment padding.
-    let truncated = evals
-        .into_iter()
-        .zip(commitments)
-        .map(|(group, g)| {
-            group
-                .into_iter()
-                .zip(&g.widths)
-                .map(|(mat, &orig_w)| {
-                    HorizontallyTruncated::new(mat, orig_w)
-                        .expect("original width must not exceed aligned width")
-                        .to_row_major_matrix()
-                })
-                .collect()
-        })
-        .collect();
-
-    Ok(truncated)
 }
 
 // ============================================================================

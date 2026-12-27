@@ -15,7 +15,7 @@ use std::time::Instant;
 
 use eidos::{Felt, QuadFelt, test_challenger, test_lmcs};
 use miden_stark::{
-    grinding::PcsGrinding,
+    grinding::GrindingSchedule,
     testing::{
         LOG_HEIGHTS, Lmcs, LmcsTree, PcsParams, RELATIVE_SPECS, canonical_domain,
         generate_matrices_from_specs, open_with_channel,
@@ -93,7 +93,7 @@ fn main() {
         let start = Instant::now();
         open_with_channel::<Felt, QuadFelt, _, _, _, 2>(
             params,
-            &PcsGrinding::NONE,
+            &GrindingSchedule::NONE,
             &lmcs,
             &domain,
             [z1, z2],

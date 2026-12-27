@@ -98,6 +98,14 @@ impl TryFrom<&str> for HashFunction {
     type Error = InvalidHashFunctionError;
 
     fn try_from(hash_fn_str: &str) -> Result<Self, Self::Error> {
+        hash_fn_str.parse()
+    }
+}
+
+impl core::str::FromStr for HashFunction {
+    type Err = InvalidHashFunctionError;
+
+    fn from_str(hash_fn_str: &str) -> Result<Self, Self::Err> {
         match hash_fn_str {
             "blake3-256" => Ok(Self::Blake3_256),
             "keccak" => Ok(Self::Keccak),
@@ -661,6 +669,7 @@ mod tests {
             assert_eq!(hash_fn.to_bytes(), [tag]);
             assert_eq!(HashFunction::read_from_bytes(&[tag]).unwrap(), hash_fn);
             assert_eq!(HashFunction::try_from(name).unwrap(), hash_fn);
+            assert_eq!(name.parse::<HashFunction>().unwrap(), hash_fn);
         }
         for (tag, name) in [(0x02, "rpo"), (0x03, "rpx"), (0x04, "poseidon2")] {
             assert!(HashFunction::read_from_bytes(&[tag]).is_err());

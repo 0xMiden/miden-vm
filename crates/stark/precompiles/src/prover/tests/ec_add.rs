@@ -25,8 +25,6 @@ use miden_stark::{
 };
 use proptest::prelude::*;
 
-// The subset MultiAir closes its trace-length-weighted bus identity during the ignored prove
-// round-trip.
 use crate::prover::{
     ec::{
         COL_IS_CERT, EcRequire,
@@ -47,7 +45,6 @@ use crate::prover::{
     primitives::byte_pair_lut::{BytePairLutAir, BytePairLutRequires, generate_trace as bpl_trace},
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
     session::ChipletAir,
-    stark_config::{test_challenger, test_config},
     tests::bus_balance::fold_balance,
     uint::{
         UintRequire,
@@ -60,6 +57,9 @@ use crate::prover::{
         trace::{UintPtr, UintStoreRequires},
     },
 };
+// The subset MultiAir closes its trace-length-weighted bus identity during the ignored prove
+// round-trip.
+use crate::setup::config::{PRECOMPILE_RELATION_DIGEST, eidos_config};
 
 /// Fixed lookup challenges for the deterministic balance checks: generic
 /// nonzero fractions, so no term cancels by symmetry.
@@ -242,9 +242,17 @@ impl EcStackTraces {
     /// Prove the subset under the test config and re-verify the proof,
     /// asserting the prover and verifier digests agree.
     fn prove_and_verify(&self) {
-        let config = test_config();
+        let config = eidos_config(PRECOMPILE_RELATION_DIGEST);
+        // Reduced query count and no grinding keep this subset test inexpensive.
+        let params = miden_stark::ProtocolParams {
+            log_folding_arity: 1,
+            log_final_degree: 3,
+            num_queries: 4,
+            grinding: miden_stark::grinding::GrindingSchedule::NONE,
+            ..crate::default_params()
+        };
         let multi_air = EcStackMultiAir::new();
-        let preprocessed = Preprocessed::build(&multi_air, &config)
+        let preprocessed = Preprocessed::build(&multi_air, &config, params.log_blowup)
             .expect("BytePairLut declares preprocessed columns");
         // The subset's AIRs have no public inputs.
         let statement = Statement::new(multi_air, Vec::new(), Vec::new())
@@ -252,13 +260,14 @@ impl EcStackTraces {
         let prover_statement = ProverStatement::new(statement, self.0.to_vec())
             .expect("subset trace shapes are valid");
         let (output, statement) =
-            miden_stark::prove(&config, prover_statement, Some(&preprocessed), test_challenger())
+            miden_stark::prove(&config, &params, prover_statement, Some(&preprocessed))
                 .expect("prove");
 
-        let digest = VerifierInstance::new(&config, &statement, Some(preprocessed.commitment()))
-            .expect("preprocessed commitment matches the declared columns")
-            .verify(&output.proof, test_challenger())
-            .expect("the arithmetic + EC subset must verify");
+        let (digest, _) =
+            VerifierInstance::new(&config, &statement, Some(preprocessed.commitment()))
+                .expect("preprocessed commitment matches the declared columns")
+                .verify(&output.proof, &miden_stark::VerifierLimits::Native(Default::default()))
+                .expect("the arithmetic + EC subset must verify");
         assert_eq!(digest, output.digest, "prover/verifier digests must agree");
     }
 }

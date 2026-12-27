@@ -1,6 +1,6 @@
 //! Proof-of-work difficulties for the verifier challenges.
 //!
-//! A STARK configuration owns a [`GrindingSchedule`] and passes its [`PcsGrinding`] to the PCS.
+//! The STARK and PCS share one [`GrindingSchedule`].
 //!
 //! Configured difficulties are in `0..=31`. At difficulty zero the prover writes a zero witness,
 //! which the verifier requires and the challenger does not absorb.
@@ -28,133 +28,50 @@ const MAX_FOLDING_ROUNDS: usize = 63;
 /// Miden transcript.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GrindingSchedule {
-    auxiliary: u8,
-    composition: u8,
-    ood: u8,
-    pcs: PcsGrinding,
+    /// Before auxiliary challenges, including LogUp.
+    pub auxiliary: u8,
+    /// Before folding constraints and accumulating AIRs.
+    pub composition: u8,
+    /// Before sampling the out-of-domain point.
+    pub ood: u8,
+    /// Before batching DEEP openings.
+    pub deep: u8,
+    /// Before each FRI fold.
+    pub folding: FoldingGrinding,
+    /// Before sampling query positions.
+    pub query: u8,
 }
 
 impl GrindingSchedule {
     /// No grinding before any challenge.
-    pub const NONE: Self = Self::from_pcs(PcsGrinding::NONE);
-
-    /// Creates a schedule from the auxiliary, composition, and OOD difficulties and the PCS
-    /// schedule.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PcsParamsError::InvalidGrindingBits`] if a difficulty exceeds 31.
-    pub fn new(
-        auxiliary: u8,
-        composition: u8,
-        ood: u8,
-        pcs: PcsGrinding,
-    ) -> Result<Self, PcsParamsError> {
-        check_bits([auxiliary, composition, ood])?;
-        Ok(Self { auxiliary, composition, ood, pcs })
-    }
-
-    /// Creates a schedule that grinds only before the PCS challenges.
-    pub const fn from_pcs(pcs: PcsGrinding) -> Self {
-        Self {
-            auxiliary: 0,
-            composition: 0,
-            ood: 0,
-            pcs,
-        }
-    }
-
-    /// Difficulty before the auxiliary challenges, including the LogUp challenges.
-    pub fn auxiliary(&self) -> usize {
-        usize::from(self.auxiliary)
-    }
-
-    /// Difficulty before the constraint-composition challenges `alpha` and `beta`.
-    pub fn composition(&self) -> usize {
-        usize::from(self.composition)
-    }
-
-    /// Difficulty before the OOD point.
-    pub fn ood(&self) -> usize {
-        usize::from(self.ood)
-    }
-
-    /// Difficulties before the PCS challenges.
-    pub fn pcs(&self) -> &PcsGrinding {
-        &self.pcs
-    }
-
-    /// Checks every configured difficulty against the base field's grinding limit.
-    ///
-    /// The limit is `F::bits() - 1`, because sampling `d` bits from one base-field element
-    /// requires `2^d < |F|`. Since every difficulty is at most `MAX_GRINDING_BITS`, fields of 32 or
-    /// more bits accept every schedule.
-    pub(crate) fn validate_field<F: p3_field::Field>(&self) -> Result<(), PcsParamsError> {
-        self.validate_field_bits(F::bits())
-    }
-
-    /// [`Self::validate_field`] for a base field with `field_bits` bits.
-    fn validate_field_bits(&self, field_bits: usize) -> Result<(), PcsParamsError> {
-        let max = field_bits - 1;
-        if max >= usize::from(MAX_GRINDING_BITS) {
-            return Ok(());
-        }
-        let pcs = &self.pcs;
-        check_max(
-            [self.auxiliary, self.composition, self.ood, pcs.deep, pcs.query]
-                .into_iter()
-                .chain(pcs.folding.difficulties().iter().copied()),
-            max,
-        )
-    }
-}
-
-// PCS GRINDING
-// ================================================================================================
-
-/// Proof-of-work difficulty before the PCS challenges.
-///
-/// The PCS grinds once before its two DEEP challenges, once before each FRI folding challenge, and
-/// once before sampling query positions.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PcsGrinding {
-    deep: u8,
-    folding: FoldingGrinding,
-    query: u8,
-}
-
-impl PcsGrinding {
-    /// No grinding before any PCS challenge.
     pub const NONE: Self = Self {
+        auxiliary: 0,
+        composition: 0,
+        ood: 0,
         deep: 0,
         folding: FoldingGrinding::uniform(0),
         query: 0,
     };
 
-    /// Creates a PCS schedule.
+    /// Validates every difficulty, including unused entries of an explicit schedule.
     ///
-    /// # Errors
-    ///
-    /// Returns [`PcsParamsError::InvalidGrindingBits`] if the DEEP, query, or uniform folding
-    /// difficulty exceeds 31.
-    pub fn new(deep: u8, folding: FoldingGrinding, query: u8) -> Result<Self, PcsParamsError> {
-        check_bits([deep, query].into_iter().chain(folding.difficulties().iter().copied()))?;
-        Ok(Self { deep, folding, query })
+    /// Sampling `d` bits from a field element requires `2^d < |F|`. The implementation
+    /// additionally caps the difficulty at 31 so the mask fits on 32-bit hosts.
+    pub fn validate_field<F: p3_field::Field>(&self) -> Result<(), PcsParamsError> {
+        self.validate_field_bits(F::bits())
     }
 
-    /// Difficulty before the DEEP challenges.
-    pub fn deep(&self) -> usize {
-        usize::from(self.deep)
+    fn validate_field_bits(&self, field_bits: usize) -> Result<(), PcsParamsError> {
+        self.check_max_bits((field_bits - 1).min(usize::from(MAX_GRINDING_BITS)))
     }
 
-    /// Difficulties before the FRI folding challenges.
-    pub fn folding(&self) -> &FoldingGrinding {
-        &self.folding
-    }
-
-    /// Difficulty before sampling query positions.
-    pub fn query(&self) -> usize {
-        usize::from(self.query)
+    pub(crate) fn check_max_bits(&self, max: usize) -> Result<(), PcsParamsError> {
+        check_max(
+            [self.auxiliary, self.composition, self.ood, self.deep, self.query]
+                .into_iter()
+                .chain(self.folding.difficulties().iter().copied()),
+            max,
+        )
     }
 }
 
@@ -180,7 +97,7 @@ enum Folds {
 impl FoldingGrinding {
     /// One difficulty for every fold.
     ///
-    /// This constructor accepts any `u8`. [`PcsGrinding::new`] rejects a difficulty above 31.
+    /// The STARK checks the difficulty with [`GrindingSchedule::validate_field`].
     pub const fn uniform(bits: u8) -> Self {
         Self(Folds::Uniform(bits))
     }
@@ -195,7 +112,7 @@ impl FoldingGrinding {
         if bits.len() > MAX_FOLDING_ROUNDS {
             return Err(PcsParamsError::GrindingScheduleTooLong(MAX_FOLDING_ROUNDS));
         }
-        check_bits(bits.iter().copied())?;
+        check_max(bits.iter().copied(), usize::from(MAX_GRINDING_BITS))?;
         let mut stored = [0; MAX_FOLDING_ROUNDS];
         stored[..bits.len()].copy_from_slice(bits);
         Ok(Self(Folds::PerRound { len: bits.len() as u8, bits: stored }))
@@ -264,10 +181,6 @@ impl fmt::Debug for FoldingGrinding {
 // HELPERS
 // ================================================================================================
 
-fn check_bits(bits: impl IntoIterator<Item = u8>) -> Result<(), PcsParamsError> {
-    check_max(bits, usize::from(MAX_GRINDING_BITS))
-}
-
 fn check_max(bits: impl IntoIterator<Item = u8>, max: usize) -> Result<(), PcsParamsError> {
     match bits.into_iter().map(usize::from).find(|&bits| bits > max) {
         Some(bits) => Err(PcsParamsError::InvalidGrindingBits { bits, max }),
@@ -285,18 +198,30 @@ mod tests {
 
     #[test]
     fn rejects_out_of_range_difficulties() {
-        assert!(invalid(PcsGrinding::new(32, FoldingGrinding::uniform(0), 0)));
-        assert!(invalid(PcsGrinding::new(0, FoldingGrinding::uniform(32), 0)));
-        assert!(invalid(PcsGrinding::new(0, FoldingGrinding::uniform(0), 32)));
         assert!(invalid(FoldingGrinding::per_round(&[0, 32])));
-        for outer in [[32, 0, 0], [0, 32, 0], [0, 0, 32]] {
-            let [auxiliary, composition, ood] = outer;
-            assert!(invalid(GrindingSchedule::new(auxiliary, composition, ood, PcsGrinding::NONE)));
+        for site in 0..6 {
+            let mut bits = [0; 6];
+            bits[site] = 32;
+            let [auxiliary, composition, ood, deep, fold, query] = bits;
+            let schedule = GrindingSchedule {
+                auxiliary,
+                composition,
+                ood,
+                deep,
+                folding: FoldingGrinding::uniform(fold),
+                query,
+            };
+            assert!(invalid(schedule.validate_field::<miden_core::Felt>()));
         }
-        let longest = FoldingGrinding::per_round(&[31; MAX_FOLDING_ROUNDS]).unwrap();
-        let schedule =
-            GrindingSchedule::new(31, 31, 31, PcsGrinding::new(31, longest, 31).unwrap());
-        assert!(schedule.is_ok());
+        let schedule = GrindingSchedule {
+            auxiliary: 31,
+            composition: 31,
+            ood: 31,
+            deep: 31,
+            folding: FoldingGrinding::per_round(&[31; MAX_FOLDING_ROUNDS]).unwrap(),
+            query: 31,
+        };
+        schedule.validate_field::<miden_core::Felt>().unwrap();
         assert!(matches!(
             FoldingGrinding::per_round(&[0; MAX_FOLDING_ROUNDS + 1]),
             Err(PcsParamsError::GrindingScheduleTooLong(MAX_FOLDING_ROUNDS))
@@ -306,7 +231,10 @@ mod tests {
     #[test]
     fn grinding_difficulty_fits_the_base_field() {
         // A 31-bit field such as Mersenne-31, BabyBear or KoalaBear supports difficulties up to 30.
-        let schedule = |bits| GrindingSchedule::new(0, bits, 0, PcsGrinding::NONE).unwrap();
+        let schedule = |bits| GrindingSchedule {
+            composition: bits,
+            ..GrindingSchedule::NONE
+        };
         assert!(schedule(30).validate_field_bits(31).is_ok());
         assert!(matches!(
             schedule(31).validate_field_bits(31),

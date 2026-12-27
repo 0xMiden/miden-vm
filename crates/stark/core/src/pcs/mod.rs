@@ -14,7 +14,7 @@
 //!   configurable folding arities and final polynomial degree.
 //!
 //! - **PCS API (module root)**: complete PCS implementation combining DEEP quotient and FRI via
-//!   `prover::open_with_channel` and `verifier::verify`, plus `PcsParams`.
+//!   `prover::open_with_channel` and `verifier::verify_aligned`, plus `PcsParams`.
 //!
 //! ## Alignment Padding
 //!

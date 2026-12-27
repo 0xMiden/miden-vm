@@ -6,6 +6,7 @@ extern crate alloc;
 #[cfg(any(test, feature = "std"))]
 extern crate std;
 
+pub use miden_air::precompiles::policy::default_params;
 pub use miden_core::{
     Word,
     advice::AdviceInputs,

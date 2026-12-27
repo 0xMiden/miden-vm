@@ -292,8 +292,6 @@ pub enum ShapeError {
     Domain(#[from] crate::DomainError),
     #[error("the masked AIR does not fit the available polynomial domain")]
     BlindingCapacity,
-    #[error("invalid proof layout tag {0}")]
-    InvalidLayout(u8),
     #[error("the configuration does not accept blinded proofs")]
     UnsupportedBlinding,
     #[error("no instances provided")]

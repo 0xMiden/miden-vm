@@ -9,7 +9,7 @@ use crate::{
     domain::{Coset, LiftedDomain},
     lmcs::{Lmcs, LmcsError, tree_indices::TreeIndices},
     pcs::{
-        deep::{proof::OpenedValues, read_eval_matrices},
+        deep::proof::{DeepProof, OpenedValues},
         verifier::CommitmentGroup,
     },
     transcript::{TranscriptError, VerifierChannel},
@@ -84,15 +84,18 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> DeepOracle<F, EF, L
     where
         Ch: VerifierChannel<F = F, Commitment = L::Commitment>,
     {
-        let group_widths: Vec<&[usize]> = commitments.iter().map(|g| g.widths.as_slice()).collect();
-        let evals = read_eval_matrices::<F, EF, Ch>(&group_widths, eval_points.len(), channel)?;
-
-        // 1. Check grinding witness
-        channel.grind(pow_bits)?;
-
-        // 2. Sample DEEP challenges
-        let challenge_columns: EF = channel.sample_algebra_element();
-        let challenge_points: EF = channel.sample_algebra_element();
+        let DeepProof {
+            evals,
+            challenge_columns,
+            challenge_points,
+            mask_scale,
+            ..
+        } = DeepProof::<F, EF>::read_from_channel(
+            pow_bits,
+            &commitments,
+            eval_points.len(),
+            channel,
+        )?;
 
         // Horner reduction: fold across all evals for each evaluation point
         let reduced_openings: Vec<(EF, EF)> = eval_points
@@ -107,11 +110,6 @@ impl<F: TwoAdicField, EF: ExtensionField<F>, L: Lmcs<F = F>> DeepOracle<F, EF, L
                 (point, val)
             })
             .collect();
-
-        let mask_scale = commitments
-            .last()
-            .is_some_and(|g| g.mask)
-            .then(|| channel.sample_algebra_element());
 
         let oracle = Self {
             commitments,
@@ -247,10 +245,10 @@ mod tests {
 
     use super::*;
     use crate::{
-        grinding::PcsGrinding,
+        grinding::GrindingSchedule,
         lmcs::LmcsTree,
         pcs::{
-            fri::verifier::FriOracle, params::PcsParams, prover::open_with_channel,
+            fri::proof::FriProof, params::PcsParams, prover::open_with_channel,
             verifier::verify_aligned,
         },
         testing::{
@@ -293,7 +291,7 @@ mod tests {
         let mut prover = ProverTranscript::new(challenger());
         open_with_channel::<Felt, QuadFelt, _, _, _, 2>(
             params,
-            &PcsGrinding::NONE,
+            &GrindingSchedule::NONE,
             &lmcs,
             &domain,
             points,
@@ -305,7 +303,7 @@ mod tests {
         let mut verifier = VerifierTranscript::from_data(challenger(), &transcript);
         verify_aligned(
             params,
-            &PcsGrinding::NONE,
+            &GrindingSchedule::NONE,
             &lmcs,
             core::slice::from_ref(&group),
             &domain,
@@ -317,16 +315,21 @@ mod tests {
 
         let mut verifier = VerifierTranscript::from_data(challenger(), &transcript);
         let (mut oracle, _) = DeepOracle::<Felt, QuadFelt, _>::new(
-            PcsGrinding::NONE.deep(),
+            usize::from(GrindingSchedule::NONE.deep),
             &points,
             vec![group.aligned(lmcs.alignment())],
             &domain,
             &mut verifier,
         )
         .unwrap();
-        let fri = FriOracle::new(params.fri, PcsGrinding::NONE.folding(), &domain, &mut verifier)
-            .unwrap();
-        let _ = verifier.grind(PcsGrinding::NONE.query()).unwrap();
+        let fri = FriProof::read_from_channel(
+            params.fri,
+            &GrindingSchedule::NONE.folding,
+            &domain,
+            &mut verifier,
+        )
+        .unwrap();
+        let _ = verifier.grind(usize::from(GrindingSchedule::NONE.query)).unwrap();
         let depth = domain.log_lde_height();
         let indices = TreeIndices::new(
             (0..params.num_queries()).map(|_| verifier.sample_bits(depth.into())),
@@ -336,7 +339,7 @@ mod tests {
         oracle.mask_scale = Some(QuadFelt::ZERO);
         let authenticated = oracle.open_batch(&lmcs, &indices, &mut verifier).unwrap();
         assert!(
-            fri.test_low_degree(&lmcs, params.fri, authenticated, indices, &mut verifier)
+            fri.test_low_degree(&lmcs, params.fri, &domain, authenticated, indices, &mut verifier)
                 .is_err()
         );
     }

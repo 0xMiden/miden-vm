@@ -4,7 +4,10 @@ use miden_precompiles_stark::prover::SessionInputError;
 use miden_processor::{
     DefaultHost, ExecutionOptions, ExecutionWitness, Processor, TraceGenerationError,
 };
-use miden_prover::{PrecompileProvingError, Prover, ProverError};
+use miden_prover::{
+    HashFunction, PrecompileProvingError, ProtocolParams, Prover, ProverError,
+    default_precompile_params,
+};
 
 #[test]
 fn witness_proving_enforces_the_provers_memory_budget() {
@@ -46,16 +49,45 @@ fn witness_proving_enforces_the_provers_memory_budget() {
     }
 }
 
+fn record(source: &str) -> ExecutionWitness {
+    let program = Assembler::default().assemble_program("deferred", source).unwrap();
+    Processor::new(&program.unwrap_program())
+        .record_witness()
+        .run_sync(&mut DefaultHost::default())
+        .unwrap()
+        .witness
+}
+
+#[test]
+fn full_proving_checks_required_precompile_setup_before_vm_trace_construction() {
+    let protocol = ProtocolParams {
+        log_blowup: 4,
+        ..default_precompile_params()
+    };
+    let prover = Prover::new()
+        .with_precompile_params(protocol)
+        .unwrap()
+        .with_hash_fn(HashFunction::Keccak)
+        .with_max_prover_memory_bytes(0);
+
+    // A zero VM budget makes the order observable. The new hash only supports log blowup 3.
+    let deferred = "begin log_deferred end";
+    assert!(matches!(
+        prover.prove_full(record(deferred)),
+        Err(ProverError::PrecompileProofGeneration(
+            PrecompileProvingError::UnsupportedProtocol
+        ))
+    ));
+    // Neither path below proves a precompile, so each reaches VM trace admission.
+    assert!(matches!(prover.prove(record(deferred)), Err(ProverError::TraceGeneration(_))));
+    assert!(matches!(
+        prover.prove_full(record("begin push.1 drop end")),
+        Err(ProverError::TraceGeneration(_))
+    ));
+}
+
 #[test]
 fn full_proving_rejects_mismatched_imported_precompile_graph() {
-    let record = |source: &str| {
-        let program = Assembler::default().assemble_program("deferred", source).unwrap();
-        Processor::new(&program.unwrap_program())
-            .record_witness()
-            .run_sync(&mut DefaultHost::default())
-            .unwrap()
-            .witness
-    };
     let original = record("begin log_deferred end");
     let original_bytes = original.to_bytes();
     let (vm, graph) = original.into_parts();

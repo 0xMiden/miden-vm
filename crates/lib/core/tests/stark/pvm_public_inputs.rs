@@ -1,14 +1,12 @@
 //! Behavioral oracles for the PVM statement and shape transcript hook.
 
-use miden_air::precompiles::{ChipletAir, ChipletMultiAir, protocol::PVM_PREPROCESSED_COMMITMENT};
+use miden_air::precompiles::{
+    ChipletAir, ChipletMultiAir, policy, protocol::PVM_PREPROCESSED_COMMITMENT,
+};
 use miden_core::{Felt, Word, field::QuadFelt};
 use miden_stark::{
-    TraceShape,
-    air::Statement,
-    config::protocol_challenger,
-    grinding::{FoldingGrinding, GrindingSchedule, PcsGrinding},
-    pcs::PcsParams,
-    recursive::advice::packed_proof_parameters,
+    ProtocolParams, TraceShape, air::Statement, config::protocol_challenger,
+    grinding::FoldingGrinding, recursive::advice::packed_proof_parameters,
 };
 use miden_vm_stark::setup::config::eidos_config;
 use p3_challenger::{CanObserve, FieldChallenger};
@@ -52,13 +50,13 @@ fn stage_statement_and_shape() -> String {
 }
 
 /// Returns the source and its advice stack, which holds the two proof-parameter felts.
-fn transcript_source(params: PcsParams, grinding: &GrindingSchedule) -> (String, [u64; 2]) {
+fn transcript_source(params: ProtocolParams) -> (String, [u64; 2]) {
     let setup = stage_statement_and_shape();
     let main = masm_push_word(&Word::new(MAIN_COMMITMENT.map(Felt::new_unchecked)));
     let relation = masm_push_word(&Word::new(pvm_word("RELATION_DIGEST").map(Felt::new_unchecked)));
     let preprocessed =
         masm_push_word(&Word::new(PVM_PREPROCESSED_COMMITMENT.map(Felt::new_unchecked)));
-    let parameters = packed_proof_parameters(&params, grinding).unwrap();
+    let parameters = packed_proof_parameters(&params).unwrap();
     let log_height = HEIGHTS.iter().max().unwrap();
     let source = format!(
         r#"
@@ -98,9 +96,9 @@ fn transcript_source(params: PcsParams, grinding: &GrindingSchedule) -> (String,
 #[case::uniform(FoldingGrinding::uniform(4))]
 #[case::partially_filled_block(FoldingGrinding::per_round(&[4, 0, 6, 2, 0]).unwrap())]
 fn pvm_public_input_hook_matches_the_rust_challenger(#[case] folding: FoldingGrinding) {
-    let params = PcsParams::new(3, 2, 7, 27).unwrap();
-    let grinding = GrindingSchedule::from_pcs(PcsGrinding::new(12, folding, 17).unwrap());
-    let (source, advice) = transcript_source(params, &grinding);
+    let mut params = policy::default_params();
+    params.grinding.folding = folding;
+    let (source, advice) = transcript_source(params);
     let (output, _) = build_test!(&source, &[], &advice)
         .execute_for_output()
         .expect("PVM public-input hook must execute");
@@ -108,8 +106,8 @@ fn pvm_public_input_hook_matches_the_rust_challenger(#[case] folding: FoldingGri
     let relation_digest = pvm_word("RELATION_DIGEST");
     let public_inputs_ptr = pvm_layout_const("PUBLIC_INPUTS_PTR");
     let preprocessed_com_ptr = stark_constant("PREPROCESSED_TRACE_COM_PTR");
-    let config = eidos_config(params, grinding, relation_digest.map(Felt::new_unchecked));
-    let mut challenger = protocol_challenger(&config);
+    let config = eidos_config(relation_digest.map(Felt::new_unchecked));
+    let mut challenger = protocol_challenger(&config, &params).unwrap();
     challenger.observe_slice(&PVM_PREPROCESSED_COMMITMENT.map(Felt::new_unchecked));
     let statement = Statement::<Felt, QuadFelt, _>::new(
         ChipletMultiAir::new(),

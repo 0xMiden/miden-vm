@@ -10,7 +10,7 @@ use tracing::{instrument, trace_span};
 
 use crate::{
     domain::LiftedDomain,
-    grinding::PcsGrinding,
+    grinding::GrindingSchedule,
     lmcs::{Lmcs, LmcsTree, tree_indices::TreeIndices},
     pcs::{deep::prover::DeepPoly, fri::prover::FriPolys, params::PcsParams},
     transcript::ProverChannel,
@@ -42,7 +42,7 @@ use crate::{
 #[instrument(target = "miden::vm::prove", level = "trace", name = "PCS opening", skip_all)]
 pub fn open_with_channel<F, EF, L, M, Ch, const N: usize>(
     params: PcsParams,
-    grinding: &PcsGrinding,
+    grinding: &GrindingSchedule,
     lmcs: &L,
     domain: &LiftedDomain<F>,
     eval_points: [EF; N],
@@ -68,7 +68,7 @@ pub fn open_with_channel<F, EF, L, M, Ch, const N: usize>(
     let deep_poly = trace_span!(target: "miden::vm::prove", "DEEP quotient").in_scope(|| {
         DeepPoly::from_trees::<L, M, N, Ch>(
             params,
-            grinding.deep(),
+            usize::from(grinding.deep),
             domain,
             trace_trees,
             eval_points,
@@ -85,7 +85,7 @@ pub fn open_with_channel<F, EF, L, M, Ch, const N: usize>(
     let fri_polys = trace_span!(target: "miden::vm::prove", "FRI commit phase").in_scope(|| {
         FriPolys::<F, EF, L>::new(
             params.fri,
-            grinding.folding(),
+            &grinding.folding,
             lmcs,
             domain,
             deep_poly.deep_evals,
@@ -97,8 +97,8 @@ pub fn open_with_channel<F, EF, L, M, Ch, const N: usize>(
     // Grind for query sampling
     // ─────────────────────────────────────────────────────────────────────────
     let _query_pow_witness =
-        trace_span!(target: "miden::vm::prove", "query grind", bits = grinding.query())
-            .in_scope(|| channel.grind(grinding.query()));
+        trace_span!(target: "miden::vm::prove", "query grind", bits = usize::from(grinding.query))
+            .in_scope(|| channel.grind(usize::from(grinding.query)));
 
     // ─────────────────────────────────────────────────────────────────────────
     // Sample query indices (domain indices)

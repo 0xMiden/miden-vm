@@ -9,7 +9,7 @@ use miden_stark::config::{EidosConfig, protocol_challenger};
 use miden_vm::{HashFunction, ProgramInfo};
 use p3_challenger::CanFinalizeDigest;
 
-const TX_PROOF_CACHE_KEY_VERSION: &[u8] = b"miden-synthetic-recursive-tx-proof-cache-v6-eidos";
+const TX_PROOF_CACHE_KEY_VERSION: &[u8] = b"miden-synthetic-recursive-tx-proof-cache-v7-eidos";
 pub(super) const INNER_PROOF_HASH: HashFunction = HashFunction::Eidos;
 
 pub(super) fn tx_proof_cache_key(
@@ -32,11 +32,10 @@ pub(super) fn tx_proof_cache_key(
     compatibility.vm_verifier_roots().write_into(&mut compatibility_bytes);
     compatibility.pvm_verifier_roots().write_into(&mut compatibility_bytes);
     let hash_fn_byte = [INNER_PROOF_HASH as u8];
-    let protocol = protocol_digest_bytes(&miden_vm_stark::setup::config::eidos_config(
-        config::pcs_params(),
-        config::grinding(),
-        config::RELATION_DIGEST,
-    ));
+    let protocol = protocol_digest_bytes(
+        &miden_vm_stark::setup::config::eidos_config(config::RELATION_DIGEST),
+        &config::default_params(),
+    );
     let digest: [u8; 32] = Blake3_256::hash_iter(
         [
             TX_PROOF_CACHE_KEY_VERSION,
@@ -54,6 +53,9 @@ pub(super) fn tx_proof_cache_key(
 }
 
 /// Serializes the digest that binds the cache key to the proof's transcript preamble.
-pub(super) fn protocol_digest_bytes(config: &EidosConfig) -> [u8; Word::SERIALIZED_SIZE] {
-    Word::new(protocol_challenger(config).finalize()).as_bytes()
+pub(super) fn protocol_digest_bytes(
+    config: &EidosConfig,
+    params: &miden_stark::ProtocolParams,
+) -> [u8; Word::SERIALIZED_SIZE] {
+    Word::new(protocol_challenger(config, params).expect("valid preset").finalize()).as_bytes()
 }

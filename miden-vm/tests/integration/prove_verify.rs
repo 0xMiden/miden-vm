@@ -127,6 +127,34 @@ fn test_clear_deferred_prove_verify() {
 }
 
 #[test]
+fn custom_vm_protocol_survives_transport_and_recursive_verification() {
+    use miden_vm::{SecurityRequirement, StarkPolicy, VerifierLimits, default_vm_params};
+
+    let program = Assembler::default()
+        .assemble_program("custom_protocol", "begin push.1 drop end")
+        .unwrap()
+        .unwrap_program();
+    let WitnessOutput { claim, witness, .. } = Processor::new(&program)
+        .record_witness()
+        .run_sync(&mut DefaultHost::default())
+        .unwrap();
+
+    let mut params = default_vm_params();
+    params.log_blowup = 4;
+    params.grinding.auxiliary = 3;
+    let proof = Prover::new().with_vm_params(params).unwrap().prove(witness).unwrap();
+    let transported = ExecutionProof::read_from_bytes(&proof.to_bytes()).unwrap();
+    assert!(Verifier::new().verify(&claim, &transported).is_err());
+    let verifier = Verifier::new().with_stark_policy(StarkPolicy::shared(
+        VerifierLimits::Recursive,
+        SecurityRequirement::Conjectured(96),
+    ));
+    let outcome = verifier.verify(&claim, &transported).unwrap();
+    assert_eq!(outcome.vm_security_parameters().protocol(), &params);
+    assert_recursive_verify(&claim, &transported);
+}
+
+#[test]
 fn test_all_hash_functions_prove_verify() {
     let source = "
         begin
@@ -348,8 +376,8 @@ mod prover_api_lifecycle {
     use miden_vm::{
         DefaultHost, ExecutionClaim, ExecutionOptions, ExecutionProof, ExecutionWitness,
         HashFunction, PrecompileLimits, PrecompileProof, PrecompileStatus, PrecompileWitness,
-        Processor, Program, Prover, ProverError, StackInputs, StackOutputs, StarkProof,
-        VerificationError, VerificationOutcome, Verifier, WitnessOutput,
+        Processor, Program, Prover, ProverError, SecurityRequirement, StackInputs, StackOutputs,
+        StarkPolicy, StarkProof, VerificationError, VerificationOutcome, Verifier, WitnessOutput,
     };
 
     use super::minimum_conjectured_security_level;
@@ -419,11 +447,9 @@ mod prover_api_lifecycle {
     ) {
         let actual = minimum_conjectured_security_level(expected);
         for minimum in [None, Some(0), Some(actual - 1), Some(actual), Some(actual + 1)] {
-            let verifier = minimum
-                .map(|minimum| {
-                    Verifier::new().with_min_conjectured_security_level_per_stark(minimum)
-                })
-                .unwrap_or_default();
+            let verifier = Verifier::new().with_stark_policy(StarkPolicy::Presets(
+                minimum.map(SecurityRequirement::Conjectured),
+            ));
             let result = verifier.verify(claim, proof);
             if let Some(required) = minimum.filter(|minimum| *minimum > actual) {
                 assert!(matches!(
@@ -564,7 +590,7 @@ mod prover_api_lifecycle {
         let required = actual + 1;
         assert!(matches!(
             Verifier::new()
-                .with_min_conjectured_security_level_per_stark(required)
+                .with_stark_policy(StarkPolicy::Presets(Some(SecurityRequirement::Conjectured(required))))
                 .verify(&one_claim, &unrelated_witness),
             Err(VerificationError::InsufficientSecurityLevel { actual: found, required: min })
                 if found == actual && min == required
@@ -616,7 +642,9 @@ mod prover_api_lifecycle {
         let actual = root_one_security_parameters.conjectured_security_level();
         for required in [0, actual - 1, actual, actual + 1] {
             let result = Verifier::new()
-                .with_min_conjectured_security_level_per_stark(required)
+                .with_stark_policy(StarkPolicy::Presets(Some(SecurityRequirement::Conjectured(
+                    required,
+                ))))
                 .verify_precompile(&shared_precompile, one_root);
             if required > actual {
                 assert!(matches!(
@@ -852,7 +880,7 @@ mod execution_witness_serialization {
             prop_assert_eq!(restored.claim(), expected_claim);
             prop_assert_eq!(restored.to_bytes(), witness_bytes);
 
-            let budget = Prover::new().trace_budget();
+            let budget = Prover::new().trace_budget().unwrap();
             let original_trace = witness.into_parts().0.build_trace(&budget)
                 .expect("original witness should build a trace");
             let restored_trace = restored.into_parts().0.build_trace(&budget)

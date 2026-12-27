@@ -73,8 +73,9 @@ impl RunCmd {
             now.elapsed().as_millis()
         );
 
-        let budget = settings.prover.trace_budget();
-        let max_prover_memory = settings.prover.max_prover_memory_bytes();
+        let budget =
+            settings.prover.trace_budget().wrap_err("Failed to determine VM trace budget")?;
+        let max_prover_memory = budget.limit_bytes();
         let padded_heights = summary.padded_heights();
         if budget
             .prover_peak_bytes(&padded_heights)

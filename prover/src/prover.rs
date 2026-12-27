@@ -1,17 +1,20 @@
 use alloc::vec::Vec;
 
 use miden_core::{
-    Word,
     deferred::{PrecompileLimits, PrecompileWitness},
     proof::{
         CompleteProof, ExecutionProof, HashFunction, PrecompileProof, PrecompileStatus, VmProof,
     },
 };
+use miden_precompiles_stark::prover::PrecompileProvingOptions;
 use miden_processor::{ExecutionWitness, TraceGenerationError, VmWitness, trace::VmTraceBudget};
 use miden_utils_diagnostics::Diagnostic;
+use miden_vm_stark::prover::ProvingStrategy;
 use rand::CryptoRng;
 
-use crate::{PrecompileProvingError, VmProvingError};
+use crate::{
+    PrecompileProvingError, ProtocolParams, VmProvingError, default_vm_params, zk_vm_params,
+};
 
 /// A synchronous, configurable prover for Miden VM execution witnesses.
 ///
@@ -22,9 +25,9 @@ use crate::{PrecompileProvingError, VmProvingError};
 pub struct Prover {
     hash_fn: HashFunction,
     hash_lde_blocks: bool,
+    vm_params: Option<ProtocolParams>,
+    precompile: PrecompileProvingOptions,
     max_prover_memory_bytes: u64,
-    max_precompile_prover_memory_bytes: u64,
-    verification_precompile_limits: PrecompileLimits,
 }
 
 impl Prover {
@@ -46,17 +49,32 @@ impl Prover {
         Self {
             hash_fn: HashFunction::Eidos,
             hash_lde_blocks: false,
+            vm_params: None,
+            precompile: PrecompileProvingOptions::default(),
             max_prover_memory_bytes: Self::DEFAULT_MAX_PROVER_MEMORY_BYTES,
-            max_precompile_prover_memory_bytes: Self::DEFAULT_MAX_PRECOMPILE_PROVER_MEMORY_BYTES,
-            verification_precompile_limits:
-                miden_precompiles::default_verification_precompile_limits(),
         }
+    }
+
+    /// Select a protocol for VM proofs. Its mode must agree with the proving method.
+    /// By default each method uses its own ordinary or blinded preset.
+    pub fn with_vm_params(mut self, params: ProtocolParams) -> Result<Self, ProverError> {
+        miden_vm_stark::prover::validate_params(&params, self.hash_fn)?;
+        self.vm_params = Some(params);
+        Ok(self)
+    }
+
+    /// Select the protocol for standalone and inline precompile proofs. Only clear mode
+    /// is supported by the precompile relation.
+    pub fn with_precompile_params(mut self, params: ProtocolParams) -> Result<Self, ProverError> {
+        miden_precompiles_stark::prover::validate_params(&params, self.hash_fn)?;
+        self.precompile.protocol = params;
+        Ok(self)
     }
 
     /// Sets the verification policy applied independently to each precompile witness.
     #[must_use]
     pub fn with_verification_precompile_limits(mut self, limits: PrecompileLimits) -> Self {
-        self.verification_precompile_limits = limits;
+        self.precompile.verification_limits = limits;
         self
     }
 
@@ -67,10 +85,11 @@ impl Prover {
         self
     }
 
-    /// Sets whether MVM proving hashes completed blocks during the final trace LDE.
+    /// Sets whether ordinary VM proving hashes completed blocks during the final trace LDE.
     ///
     /// Disabled by default. This changes scheduling while preserving commitments and proof format.
-    /// Hash configurations without block support use eager hashing. PVM proving is unaffected.
+    /// Hash configurations without block support use eager hashing. Blinded VM proofs and
+    /// precompile proofs are unaffected.
     #[must_use]
     pub const fn with_hash_lde_blocks(mut self, enabled: bool) -> Self {
         self.hash_lde_blocks = enabled;
@@ -96,16 +115,34 @@ impl Prover {
     ///
     /// Pass it to [`VmWitness::build_trace`] for diagnostics. Use [`Self::zk_trace_budget`]
     /// to check whether a blinded proof fits the same byte limit.
-    pub fn trace_budget(&self) -> VmTraceBudget {
-        miden_vm_stark::memory::canonical_budget(self.max_prover_memory_bytes)
+    ///
+    /// Returns an error for a blinded protocol, an unsupported setup or a memory model overflow.
+    pub fn trace_budget(&self) -> Result<VmTraceBudget, ProverError> {
+        self.resolve_vm(false).map(|(_, budget)| budget)
     }
 
     /// Returns the VM trace budget for [`Self::prove_zk`].
     ///
     /// Pass it to [`VmWitness::build_trace`] to account for the extra memory used by
     /// trace repetition, masking and leaf salts under this prover's configured byte limit.
-    pub fn zk_trace_budget(&self) -> VmTraceBudget {
-        miden_vm_stark::memory::budget_for(self.max_prover_memory_bytes, true)
+    ///
+    /// Returns an error for a clear protocol, an unsupported setup or a memory model overflow.
+    pub fn zk_trace_budget(&self) -> Result<VmTraceBudget, ProverError> {
+        self.resolve_vm(true).map(|(_, budget)| budget)
+    }
+
+    fn resolve_vm(&self, blinded: bool) -> Result<(ProtocolParams, VmTraceBudget), ProverError> {
+        let protocol =
+            self.vm_params
+                .unwrap_or_else(if blinded { zk_vm_params } else { default_vm_params });
+        if protocol.mode.is_blinded() != blinded {
+            return Err(VmProvingError::ModeMismatch.into());
+        }
+        // The hash may have changed since the protocol was selected.
+        let pcs = miden_vm_stark::prover::validate_params(&protocol, self.hash_fn)?;
+        let model = miden_vm_stark::memory::memory_model(&pcs)
+            .ok_or(VmProvingError::MemoryEstimateOverflow)?;
+        Ok((protocol, VmTraceBudget::new(model, self.max_prover_memory_bytes)))
     }
 
     /// Sets the maximum modelled peak memory, in bytes, for proving a precompile witness.
@@ -114,13 +151,13 @@ impl Prover {
         mut self,
         max_precompile_prover_memory_bytes: u64,
     ) -> Self {
-        self.max_precompile_prover_memory_bytes = max_precompile_prover_memory_bytes;
+        self.precompile.max_prover_memory_bytes = max_precompile_prover_memory_bytes;
         self
     }
 
     /// Returns the maximum modelled peak memory, in bytes, for proving a precompile witness.
     pub const fn max_precompile_prover_memory_bytes(&self) -> u64 {
-        self.max_precompile_prover_memory_bytes
+        self.precompile.max_prover_memory_bytes
     }
 
     /// Proves the VM portion of a recorded execution witness.
@@ -130,7 +167,7 @@ impl Prover {
     ///
     /// The prover builds the VM trace under its configured memory budget.
     pub fn prove(&self, witness: ExecutionWitness) -> Result<ExecutionProof, ProverError> {
-        self.prove_execution(witness, None)
+        self.prove_execution(witness, ProvingStrategy::ordinary(self.hash_lde_blocks))
     }
 
     /// Blinds the VM trace using the configured hash and caller-supplied private randomness.
@@ -150,16 +187,16 @@ impl Prover {
         witness: ExecutionWitness,
         rng: &mut dyn CryptoRng,
     ) -> Result<ExecutionProof, ProverError> {
-        self.prove_execution(witness, Some(rng))
+        self.prove_execution(witness, ProvingStrategy::Blinded(rng))
     }
 
     fn prove_execution(
         &self,
         witness: ExecutionWitness,
-        rng: Option<&mut dyn CryptoRng>,
+        strategy: ProvingStrategy<'_>,
     ) -> Result<ExecutionProof, ProverError> {
         let (vm, precompile) = witness.into_parts();
-        let vm = self.prove_vm(vm, rng)?;
+        let vm = self.prove_vm(vm, strategy)?;
         let status = precompile.map_or(PrecompileStatus::Empty, PrecompileStatus::Deferred);
         Ok(ExecutionProof::new(vm, status))
     }
@@ -167,12 +204,21 @@ impl Prover {
     /// Proves a recorded execution witness and all authenticated precompile work.
     ///
     /// The returned execution proof has an empty or proven precompile status. The VM trace is
-    /// subject to the same budget checks as in [`Self::prove`].
+    /// subject to the same budget checks as in [`Self::prove`]. When the execution requires
+    /// precompile proving, both protocols are checked against the hash before trace construction.
     pub fn prove_full(&self, witness: ExecutionWitness) -> Result<CompleteProof, ProverError> {
         let (vm, precompile) = witness.into_parts();
-        let vm = self.prove_vm(vm, None)?;
+        if precompile.is_some() {
+            miden_precompiles_stark::prover::validate_params(
+                &self.precompile.protocol,
+                self.hash_fn,
+            )?;
+        }
+        let vm = self.prove_vm(vm, ProvingStrategy::ordinary(self.hash_lde_blocks))?;
         let precompile = precompile
-            .map(|witness| self.prove_precompile_for_root(witness, vm.precompile_root))
+            .map(|witness| {
+                self.precompile.prove_for_root(witness, vm.precompile_root, self.hash_fn)
+            })
             .transpose()?;
         Ok(CompleteProof::new(vm, precompile))
     }
@@ -186,15 +232,15 @@ impl Prover {
             return Err(ProverError::VmWitnessHasPrecompiles);
         }
 
-        let vm = self.prove_vm(witness, None)?;
+        let vm = self.prove_vm(witness, ProvingStrategy::ordinary(self.hash_lde_blocks))?;
         Ok(ExecutionProof::new(vm, PrecompileStatus::Empty))
     }
 
     /// Proves an owned batch of singleton execution obligations in one STARK.
     ///
     /// The proof preserves the input roots in order, including repeated roots. An empty batch
-    /// is rejected, as is a batch exceeding the shared 128-root proof ceiling. Single-execution
-    /// proving uses this same path with a one-element vector.
+    /// is rejected, as is a batch exceeding the shared 128-root proof ceiling. [`Self::prove_full`]
+    /// additionally binds the singleton witness to the root authenticated by the VM.
     ///
     /// The configured logical limits apply independently to each witness before session creation.
     /// The batch may exceed those totals collectively; root count and prover memory remain
@@ -205,46 +251,20 @@ impl Prover {
         &self,
         witnesses: Vec<PrecompileWitness>,
     ) -> Result<PrecompileProof, ProverError> {
-        miden_precompiles_stark::prover::prove_precompiles_with_limits_and_budget(
-            witnesses,
-            self.hash_fn,
-            &self.verification_precompile_limits,
-            self.max_precompile_prover_memory_bytes,
-        )
-        .map_err(ProverError::PrecompileProofGeneration)
-    }
-
-    fn prove_precompile_for_root(
-        &self,
-        witness: PrecompileWitness,
-        expected_root: Word,
-    ) -> Result<PrecompileProof, ProverError> {
-        miden_precompiles_stark::prover::prove_precompile_for_root_with_limits_and_budget(
-            witness,
-            expected_root,
-            self.hash_fn,
-            &self.verification_precompile_limits,
-            self.max_precompile_prover_memory_bytes,
-        )
-        .map_err(ProverError::PrecompileProofGeneration)
+        self.precompile
+            .prove_batch(witnesses, self.hash_fn)
+            .map_err(ProverError::PrecompileProofGeneration)
     }
 
     fn prove_vm(
         &self,
         witness: VmWitness,
-        rng: Option<&mut dyn CryptoRng>,
+        strategy: ProvingStrategy<'_>,
     ) -> Result<VmProof, ProverError> {
-        match rng {
-            Some(rng) => {
-                let trace = witness.build_trace(&self.zk_trace_budget())?;
-                miden_vm_stark::prover::prove_zk(trace, self.hash_fn, self.hash_lde_blocks, rng)
-            },
-            None => {
-                let trace = witness.build_trace(&self.trace_budget())?;
-                miden_vm_stark::prover::prove(trace, self.hash_fn, self.hash_lde_blocks)
-            },
-        }
-        .map_err(ProverError::VmProofGeneration)
+        let (protocol, budget) = self.resolve_vm(strategy.is_blinded())?;
+        let trace = witness.build_trace(&budget)?;
+        miden_vm_stark::prover::prove_with_parameters(trace, self.hash_fn, &protocol, strategy)
+            .map_err(ProverError::VmProofGeneration)
     }
 }
 
@@ -265,17 +285,40 @@ pub enum ProverError {
     #[error("failed to materialize VM execution trace: {0}")]
     #[diagnostic(transparent)]
     TraceGeneration(#[from] TraceGenerationError),
-    /// The materialized VM trace could not be proved.
+    /// The VM protocol, memory model or proof generation failed.
     #[error("failed to prove VM execution trace: {0}")]
-    VmProofGeneration(#[source] VmProvingError),
-    /// The deferred precompile witness could not be proved.
+    VmProofGeneration(#[from] VmProvingError),
+    /// The precompile protocol or proof generation failed.
     #[error("failed to prove precompile witness: {0}")]
-    PrecompileProofGeneration(#[source] PrecompileProvingError),
+    PrecompileProofGeneration(#[from] PrecompileProvingError),
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proving_budget_uses_the_selected_blowup() {
+        let heights = [1 << 18, 1 << 17, 1 << 19, 1 << 16];
+        let peak = |log_blowup| {
+            let params = ProtocolParams { log_blowup, ..default_vm_params() };
+            Prover::new()
+                .with_vm_params(params)
+                .unwrap()
+                .trace_budget()
+                .unwrap()
+                .prover_peak_bytes(&heights)
+                .unwrap()
+        };
+        assert!(peak(3) <= Prover::DEFAULT_MAX_PROVER_MEMORY_BYTES);
+        assert!(peak(6) > Prover::DEFAULT_MAX_PROVER_MEMORY_BYTES);
+        let invalid = ProtocolParams {
+            log_blowup: u64::BITS as u8,
+            ..default_vm_params()
+        };
+        assert!(Prover::new().with_vm_params(invalid).is_err());
+        assert!(Prover::new().with_precompile_params(zk_vm_params()).is_err());
+    }
 
     #[test]
     fn prover_uses_canonical_default_and_allows_hash_override() {
@@ -290,16 +333,22 @@ mod tests {
     fn prover_uses_canonical_memory_budget_and_allows_override() {
         let prover = Prover::new();
         assert_eq!(prover.max_prover_memory_bytes(), Prover::DEFAULT_MAX_PROVER_MEMORY_BYTES);
-        assert_eq!(prover.trace_budget(), miden_vm_stark::memory::default_budget());
+        assert_eq!(prover.trace_budget().unwrap(), miden_vm_stark::memory::default_budget());
         assert_eq!(
-            prover.zk_trace_budget(),
+            prover.zk_trace_budget().unwrap(),
             miden_vm_stark::memory::budget_for(Prover::DEFAULT_MAX_PROVER_MEMORY_BYTES, true)
         );
 
         let prover = prover.with_max_prover_memory_bytes(1 << 20);
         assert_eq!(prover.max_prover_memory_bytes(), 1 << 20);
-        assert_eq!(prover.trace_budget(), miden_vm_stark::memory::canonical_budget(1 << 20));
-        assert_eq!(prover.zk_trace_budget(), miden_vm_stark::memory::budget_for(1 << 20, true));
+        assert_eq!(
+            prover.trace_budget().unwrap(),
+            miden_vm_stark::memory::canonical_budget(1 << 20)
+        );
+        assert_eq!(
+            prover.zk_trace_budget().unwrap(),
+            miden_vm_stark::memory::budget_for(1 << 20, true)
+        );
     }
 
     #[test]

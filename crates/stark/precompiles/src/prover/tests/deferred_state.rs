@@ -18,7 +18,7 @@ use rand::{Rng, RngExt, SeedableRng, rngs::StdRng};
 
 use crate::{
     prover::{
-        PrecompileProvingError,
+        PrecompileProvingError, PrecompileProvingOptions,
         deferred::session::session_from_witnesses,
         hash::{
             chunk::{COL_F_BEGIN as CHUNK_COL_F_BEGIN, COL_F_END as CHUNK_COL_F_END},
@@ -34,10 +34,9 @@ use crate::{
         },
         logup::LookupMessage,
         math::{U256, from_hex, to_limbs32},
-        prove_precompiles, prove_precompiles_with_budget,
+        prove_precompiles,
         relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
         session::{Session, SessionTraces},
-        stark_config::DEFAULT_HASH_FUNCTION,
         tests::{
             SessionTracesTestExt, batch_witness::WitnessFixture,
             bus_balance::session_stack_residual, verify_deferred as verify_session,
@@ -47,6 +46,7 @@ use crate::{
             compression::layout::{BLOCK_PERIOD as EIDOS_COMPRESSION_CYCLE_LEN, footer_digest_col},
         },
     },
+    setup::config::DEFAULT_HASH_FUNCTION,
     verifier::{VerifyError, verify_deferred},
 };
 
@@ -457,7 +457,11 @@ fn keccak_deferred_state_proof_verifies_and_rejects_trailing_bytes() {
         .expect_err("trailing proof bytes must be rejected");
     assert!(matches!(
         err,
-        VerifyError::Deserialization(wincode::error::ReadError::TrailingBytes)
+        VerifyError::Verifier(miden_stark::VerifierError::Decoding(
+            miden_stark::proof::ProofDecodingError::Transcript(
+                wincode::error::ReadError::TrailingBytes
+            )
+        ))
     ));
 }
 
@@ -497,9 +501,13 @@ fn insufficient_budget_rejects_before_building_traces() {
     }
 
     let witness = synthetic_keccak_state(b"abc").state.witness();
+    let options = PrecompileProvingOptions {
+        max_prover_memory_bytes: 0,
+        ..Default::default()
+    };
     tracing::subscriber::with_default(RejectTraceBuild, || {
         assert!(matches!(
-            prove_precompiles_with_budget(vec![witness], HashFunction::Blake3_256, 0),
+            options.prove_batch(vec![witness], HashFunction::Blake3_256),
             Err(PrecompileProvingError::MemoryBudgetExceeded { budget_bytes: 0, .. })
         ));
     });
@@ -507,7 +515,7 @@ fn insufficient_budget_rejects_before_building_traces() {
 
 /// Tests the exact byte-budget boundary computed from actual padded chiplet heights.
 #[test]
-fn prove_precompiles_with_budget_corner_cases() {
+fn precompile_proving_budget_boundary() {
     let synthetic = synthetic_keccak_state(b"abc");
 
     // Measure the exact modelled peak for the state's real (small) padded chiplet heights.
@@ -521,20 +529,19 @@ fn prove_precompiles_with_budget_corner_cases() {
             .expect("modelled peak fits in u64");
 
     // At the exact peak, the budget check passes and the state proves.
-    prove_precompiles_with_budget(
-        vec![synthetic.state.witness()],
-        HashFunction::Blake3_256,
-        exact_peak,
-    )
-    .expect("budget equal to the exact modelled peak must succeed");
+    let mut options = PrecompileProvingOptions {
+        max_prover_memory_bytes: exact_peak,
+        ..Default::default()
+    };
+    options
+        .prove_batch(vec![synthetic.state.witness()], HashFunction::Blake3_256)
+        .expect("budget equal to the exact modelled peak must succeed");
 
     // One byte under the exact peak, the budget check must fail with the typed error.
-    let err = prove_precompiles_with_budget(
-        vec![synthetic.state.witness()],
-        HashFunction::Blake3_256,
-        exact_peak - 1,
-    )
-    .expect_err("budget one byte under the exact modelled peak must fail");
+    options.max_prover_memory_bytes -= 1;
+    let err = options
+        .prove_batch(vec![synthetic.state.witness()], HashFunction::Blake3_256)
+        .expect_err("budget one byte under the exact modelled peak must fail");
     assert!(
         matches!(
             err,

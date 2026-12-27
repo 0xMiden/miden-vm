@@ -105,7 +105,7 @@ impl<F: PrimeField64, EF: ExtensionField<F>> MultiAir<F, EF> for BenchMultiAir {
 
 pub(crate) fn run_lifted<F: PrimeField64 + TwoAdicField, EF: ExtensionField<F>, SC>(
     config: &SC,
-    init_challenger: impl Fn(&SC) -> SC::Challenger,
+    protocol: &miden_stark::ProtocolParams,
     specs: &[TraceSpec],
     traces: Vec<RowMajorMatrix<F>>,
     cli: &Cli,
@@ -130,8 +130,7 @@ where
     let prover_statement = ProverStatement::new(statement, traces).expect("prover statement");
 
     let (output, statement) = trace_span!(target: "miden::bench", "prove").in_scope(|| {
-        miden_stark::prove(config, prover_statement, None, init_challenger(config))
-            .expect("proving failed")
+        miden_stark::prove(config, protocol, prover_statement, None).expect("proving failed")
     });
 
     let result = RunResult {
@@ -142,9 +141,9 @@ where
 
     if !cli.no_verify {
         trace_span!(target: "miden::bench", "verify").in_scope(|| {
-            let digest = VerifierInstance::new(config, &statement, None)
+            let (digest, _) = VerifierInstance::new(config, &statement, None)
                 .expect("no preprocessed columns")
-                .verify(&output.proof, init_challenger(config))
+                .verify(&output.proof, &miden_stark::VerifierLimits::Exact(*protocol))
                 .expect("verification failed");
             assert_eq!(output.digest, digest);
         });

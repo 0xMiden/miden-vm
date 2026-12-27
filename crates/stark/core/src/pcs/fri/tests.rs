@@ -10,7 +10,7 @@ use p3_util::{log2_strict_usize, reverse_bits_len};
 use proof::FriProof;
 use prover::FriPolys;
 use rand::{RngExt, SeedableRng, distr::StandardUniform, prelude::SmallRng};
-use verifier::{FriError, FriOracle};
+use verifier::FriError;
 
 use super::*;
 use crate::{
@@ -141,8 +141,15 @@ fn verify_queries(
         Some(challenger) => VerifierTranscript::from_data(challenger, transcript),
         None => verifier_channel(transcript),
     };
-    let oracle = FriOracle::new(params, folding, domain, &mut channel)?;
-    oracle.test_low_degree(lmcs, params, initial_evals.clone(), tree_indices, &mut channel)?;
+    let proof = FriProof::read_from_channel(params, folding, domain, &mut channel)?;
+    proof.test_low_degree(
+        lmcs,
+        params,
+        domain,
+        initial_evals.clone(),
+        tree_indices,
+        &mut channel,
+    )?;
     let digest = channel.finalize().expect("transcript should finalize cleanly");
     Ok(digest)
 }
@@ -188,16 +195,6 @@ fn run_roundtrip_case(case: &FriRoundtripCase, seed: u64) -> Result<(), FriError
         None,
     )?;
     assert_eq!(prover_digest, verifier_digest);
-
-    // Re-parse FriProof (commit phase only) from a fresh channel.
-    let mut reparse_channel = verifier_channel(&transcript);
-    FriProof::<Felt, QuadFelt, _>::read_from_channel(
-        params,
-        &folding,
-        &domain,
-        &mut reparse_channel,
-    )
-    .expect("FriProof re-parse should succeed");
 
     Ok(())
 }

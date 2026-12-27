@@ -5,8 +5,7 @@
 use miden_ace::{MAX_ORDER_AIRS, compiler::render_proof_order_maps};
 use miden_air::vm::{AIRS, config};
 use miden_core::{Felt, field::QuadFelt};
-use miden_stark::{pcs::PcsParams, testing::blinded_commitment_order};
-use miden_vm_stark::setup::config::eidos_config;
+use miden_stark::{ProtocolParams, testing::blinded_commitment_order};
 
 use super::{
     AND8_LOOKUP_LOG_HEIGHT,
@@ -38,15 +37,14 @@ const LOAD_VM_SHAPE: &str = "
 
 #[test]
 fn vm_commitment_order_matches_native_and_preserves_original_heights() {
-    let check = |pcs: PcsParams, logs: [u8; 3], order: [u8; 4]| {
+    let check = |params: ProtocolParams, logs: [u8; 3], order: [u8; 4]| {
         let heights = [logs[0], logs[1], logs[2], AND8_LOOKUP_LOG_HEIGHT];
-        let blinded = pcs.mode().is_blinded();
-        let mut advice = vm_security_header(pcs, if blinded { 2 } else { 0 });
+        let mut advice = vm_security_header(params);
         advice.extend(logs.map(u64::from));
-        if blinded {
-            let config = eidos_config(pcs, config::grinding(), config::RELATION_DIGEST);
+        if params.mode.is_blinded() {
+            let pcs = params.validate::<Felt>().unwrap();
             let native =
-                blinded_commitment_order::<Felt, QuadFelt, _>(&config, &AIRS, heights.to_vec())
+                blinded_commitment_order::<Felt, QuadFelt, _>(&pcs, &AIRS, heights.to_vec())
                     .unwrap();
             assert_eq!(native, order);
         }
@@ -66,10 +64,10 @@ fn vm_commitment_order_matches_native_and_preserves_original_heights() {
             assert_eq!(read("PROOF_ORDER_POSITIONS_PTR", usize::from(air)), position as u64);
         }
     };
-    check(config::pcs_params(), [29, 8, 8], [1, 2, 3, 0]);
-    check(config::zk_pcs_params(), [28, 8, 8], [2, 1, 3, 0]);
-    check(config::zk_pcs_params(), [10, 8, 12], [2, 0, 1, 3]);
-    check(config::zk_pcs_params(), [16; 3], [0, 1, 2, 3]);
+    check(config::default_params(), [29, 8, 8], [1, 2, 3, 0]);
+    check(config::zk_params(), [28, 8, 8], [2, 1, 3, 0]);
+    check(config::zk_params(), [10, 8, 12], [2, 0, 1, 3]);
+    check(config::zk_params(), [16; 3], [0, 1, 2, 3]);
     for (queries, logs, order) in [
         (7, [6, 11, 11], [0, 1, 2, 3]),
         (150, [6, 11, 11], [2, 0, 1, 3]),
@@ -78,11 +76,14 @@ fn vm_commitment_order_matches_native_and_preserves_original_heights() {
         (25, [7, 8, 12], [1, 2, 0, 3]),
         (26, [7, 8, 12], [2, 0, 1, 3]),
     ] {
-        let pcs = PcsParams::new(3, 2, 7, queries)
-            .unwrap()
-            .with_mode(config::zk_pcs_params().mode())
-            .unwrap();
-        check(pcs, logs, order);
+        check(
+            ProtocolParams {
+                num_queries: queries,
+                ..config::zk_params()
+            },
+            logs,
+            order,
+        );
     }
 }
 

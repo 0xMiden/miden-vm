@@ -9,7 +9,7 @@ use crate::{
     helpers::{read_memory_felt, stark_constant},
     support::security::{
         LOG_BLOWUPS, LOG_HEIGHT_MAX, LOG_LDE_SIZE_MAX, MVM_AIR_LOG_HEIGHT_MIN, MVM_LOG_HEIGHT_MIN,
-        NUM_QUERIES_MAX, NUM_QUERIES_MIN, POW_BITS_MAX, at_log_blowup, vm_proof_parameter_advice,
+        NUM_QUERIES_MAX, NUM_QUERIES_MIN, POW_BITS_MAX, vm_proof_parameter_advice,
     },
 };
 
@@ -139,7 +139,7 @@ fn load_proof_parameters_rejects_noncanonical_or_unsupported_parameters() {
 fn explicit_fold_schedule_must_cover_every_fold() {
     // Tag 2 denotes an explicit schedule with one entry. A half-sized remainder has log height
     // log_final_degree - 1. Add two to the starting log height for each fold of arity four.
-    let log_final_degree = u64::from(config::pcs_params().log_final_degree());
+    let log_final_degree = u64::from(config::default_params().log_final_degree);
     let source = |layers: u64, after: &str| {
         let log_height = log_final_degree - 1 + 2 * layers;
         format!(
@@ -184,8 +184,8 @@ fn validate_inputs_bounds_the_trace_length_from_below() {
             "
         )
     };
-    let advice = vm_proof_parameter_advice(config::pcs_params());
-    let smallest = u64::from(config::pcs_params().log_final_degree()) - 1;
+    let advice = vm_proof_parameter_advice(config::default_params());
+    let smallest = u64::from(config::default_params().log_final_degree) - 1;
     let accepted = source(smallest);
     build_test!(accepted.as_str(), &[], &advice)
         .execute()
@@ -215,7 +215,10 @@ fn validate_inputs_bounds_the_lde_domain_at_every_blowup() {
         )
     };
     for log_blowup in miden_stark::recursive::advice::RECURSIVE_LOG_BLOWUPS {
-        let advice = vm_proof_parameter_advice(at_log_blowup(config::pcs_params(), log_blowup));
+        let advice = vm_proof_parameter_advice(config::ProtocolParams {
+            log_blowup,
+            ..config::default_params()
+        });
         let largest = LOG_LDE_SIZE_MAX - u64::from(log_blowup);
         assert!(largest <= LOG_HEIGHT_MAX, "the wrappers admit the largest trace");
         let accepted = source(largest);
@@ -248,14 +251,17 @@ fn verify_bounds_the_trace_height_before_reading_the_proof() {
         )
     };
 
-    let advice = vm_proof_parameter_advice(config::pcs_params());
-    let too_short = source(u64::from(config::pcs_params().log_final_degree()) - 2);
+    let advice = vm_proof_parameter_advice(config::default_params());
+    let too_short = source(u64::from(config::default_params().log_final_degree) - 2);
     let test = build_test!(too_short.as_str(), &[], &advice);
     expect_assert_error_code_from_msg!(test, "trace length below verifier minimum");
 
     // The wrappers admit this height at every log blowup.
     let log_blowup = *miden_stark::recursive::advice::RECURSIVE_LOG_BLOWUPS.end();
-    let advice = vm_proof_parameter_advice(at_log_blowup(config::pcs_params(), log_blowup));
+    let advice = vm_proof_parameter_advice(config::ProtocolParams {
+        log_blowup,
+        ..config::default_params()
+    });
     let log_height = LOG_LDE_SIZE_MAX - u64::from(log_blowup) + 1;
     assert!(log_height <= LOG_HEIGHT_MAX);
     let too_tall = source(log_height);
@@ -276,7 +282,7 @@ fn check_pow_invalid_has_message() {
             exec.random_coin::check_query_pow
         end
     ";
-    let [stark_params, fri_grinding] = vm_proof_parameter_advice(config::pcs_params());
+    let [stark_params, fri_grinding] = vm_proof_parameter_advice(config::default_params());
     let nonce = 0;
     let test = build_test!(source, &[], &[stark_params, fri_grinding, nonce]);
     expect_assert_error_code_from_msg!(test, "proof-of-work check failed");

@@ -7,7 +7,7 @@ use miden_core::deferred::PrecompileLimits;
 use miden_precompiles::{CURVE_WORK, HASH_WORK, MSM_WORK, UINT_WORK};
 use miden_processor::{ExecutionOptions, ExecutionOptionsError};
 use miden_prover::Prover;
-use miden_verifier::Verifier;
+use miden_verifier::{SecurityRequirement, StarkPolicy, Verifier};
 
 mod schema;
 
@@ -155,7 +155,9 @@ impl Settings {
             prover = prover.with_hash_lde_blocks(enabled);
         }
         if let Some(bits) = take!(values, "verification.min-security-bits", U32) {
-            verifier = verifier.with_min_conjectured_security_level_per_stark(bits);
+            verifier = verifier.with_stark_policy(StarkPolicy::Presets(Some(
+                SecurityRequirement::Conjectured(bits),
+            )));
         }
 
         let num_outputs = take!(values, "display.num-outputs", Usize)

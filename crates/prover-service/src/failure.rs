@@ -57,7 +57,10 @@ pub(crate) fn prover_error(error: ProverError) -> Status {
                 }
             },
             PrecompileProvingError::Input(_) => ErrorCode::InvalidWitness,
-            PrecompileProvingError::Prove(_) => ErrorCode::ProvingFailed,
+            // The service chooses the protocol, independently of the submitted witness.
+            PrecompileProvingError::Parameters(_)
+            | PrecompileProvingError::UnsupportedProtocol
+            | PrecompileProvingError::Prove(_) => ErrorCode::ProvingFailed,
         },
         _ => ErrorCode::Internal,
     };
@@ -73,6 +76,9 @@ mod tests {
 
     #[test]
     fn proving_phases_preserve_service_failure_classification() {
+        let mut invalid_params = miden_prover::default_precompile_params();
+        invalid_params.num_queries = 0;
+        let params_error = invalid_params.validate::<miden_core::Felt>().unwrap_err();
         for (error, expected, grpc) in [
             (ProverError::VmWitnessHasPrecompiles, ErrorCode::Internal, Code::Internal),
             (
@@ -99,6 +105,16 @@ mod tests {
                 )),
                 ErrorCode::InvalidWitness,
                 Code::InvalidArgument,
+            ),
+            (
+                ProverError::PrecompileProofGeneration(params_error.into()),
+                ErrorCode::ProvingFailed,
+                Code::Internal,
+            ),
+            (
+                ProverError::PrecompileProofGeneration(PrecompileProvingError::UnsupportedProtocol),
+                ErrorCode::ProvingFailed,
+                Code::Internal,
             ),
             (
                 ProverError::PrecompileProofGeneration(ProveError::MissingPreprocessed.into()),

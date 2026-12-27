@@ -3,7 +3,7 @@
 use miden_air::vm::{config, security as metadata};
 use miden_core::program::KernelDescriptor;
 use miden_stark::{
-    grinding::FoldingGrinding,
+    grinding::{FoldingGrinding, GrindingSchedule},
     security::{
         EIDOS_CHALLENGE_SAMPLE_BITS, FIXED_POINT_FRACTIONAL_BITS, FIXED_POINT_ONE, LOG2_E,
         SECURITY_CAP,
@@ -41,9 +41,8 @@ fn security_parameters(
     air_shape: AirShape,
     num_lookup_boundary_terms: u32,
 ) -> ProofSecurityParameters {
-    let mut parameters = security::proof_security_parameters(
-        &config::pcs_params(),
-        &config::grinding(),
+    let mut parameters = security::security_parameters(
+        config::default_params(),
         log_max_height,
         0,
         metadata::COMMITMENT_ALIGNMENT,
@@ -167,7 +166,7 @@ fn ood_and_composition_whole_bit_formulas_match_native_rounding() {
         report.terms().iter().find(|term| term.label == label).unwrap().bits
             >> FIXED_POINT_FRACTIONAL_BITS
     };
-    let base = miden_stark::security::protocol_params(&config::pcs_params(), &config::grinding());
+    let base = config::default_params();
     for degree in 0..=MAX_CONSTRAINT_DEGREE {
         let chunks = degree.saturating_sub(1).max(1).next_power_of_two();
         let k = u64::from(32 - (degree.max(1).max(chunks) + 1).leading_zeros());
@@ -184,10 +183,13 @@ fn ood_and_composition_whole_bit_formulas_match_native_rounding() {
             };
             let q = ceil_log2(u64::from(composed));
             for log_max_height in ESTIMATOR_LOG_HEIGHT_MIN as u32..=LOG_HEIGHT_MAX as u32 {
-                for pow_bits in [0, POW_BITS_MAX as u32] {
+                for pow_bits in [0, POW_BITS_MAX as u8] {
                     let protocol_params = ProtocolParams {
-                        ood_pow_bits: pow_bits,
-                        composition_pow_bits: pow_bits,
+                        grinding: GrindingSchedule {
+                            ood: pow_bits,
+                            composition: pow_bits,
+                            ..base.grinding
+                        },
                         ..base
                     };
                     let report = security_parameters(protocol_params, log_max_height, air_shape, 0)
@@ -242,11 +244,14 @@ fn deep_and_fri_grinding_only_raise_their_rounds() {
     let term_bits = |report: &SecurityReport, label| {
         report.terms().iter().find(|term| term.label == label).unwrap().bits
     };
-    let base = miden_stark::security::protocol_params(&config::pcs_params(), &config::grinding());
+    let base = config::default_params();
     let zero = security::testing::security_report(
         &ProtocolParams {
-            deep_pow_bits: 0,
-            folding_grinding: FoldingGrinding::uniform(0),
+            grinding: GrindingSchedule {
+                deep: 0,
+                folding: FoldingGrinding::uniform(0),
+                ..base.grinding
+            },
             ..base
         },
         LOG_HEIGHT_MAX as u32,
@@ -259,8 +264,11 @@ fn deep_and_fri_grinding_only_raise_their_rounds() {
     for pow_bits in 0..=POW_BITS_MAX as u32 {
         let deep = security::testing::security_report(
             &ProtocolParams {
-                deep_pow_bits: pow_bits,
-                folding_grinding: FoldingGrinding::uniform(0),
+                grinding: GrindingSchedule {
+                    deep: pow_bits as u8,
+                    folding: FoldingGrinding::uniform(0),
+                    ..base.grinding
+                },
                 ..base
             },
             LOG_HEIGHT_MAX as u32,
@@ -275,8 +283,11 @@ fn deep_and_fri_grinding_only_raise_their_rounds() {
 
         let folding = security::testing::security_report(
             &ProtocolParams {
-                deep_pow_bits: 0,
-                folding_grinding: FoldingGrinding::uniform(pow_bits as u8),
+                grinding: GrindingSchedule {
+                    deep: 0,
+                    folding: FoldingGrinding::uniform(pow_bits as u8),
+                    ..base.grinding
+                },
                 ..base
             },
             LOG_HEIGHT_MAX as u32,

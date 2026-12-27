@@ -4,7 +4,7 @@ use std::{fmt, str::FromStr};
 
 use clap::{Parser, ValueEnum};
 
-const DEFAULT_NUM_QUERIES: usize = 100;
+const DEFAULT_NUM_QUERIES: u32 = 100;
 const DEFAULT_POW_BITS: u8 = 16;
 
 pub(crate) const DEFAULT_MIDEN_WIDTH: usize = 51;
@@ -79,7 +79,7 @@ pub(crate) struct Cli {
 
     /// Number of FRI query repetitions (higher = more soundness).
     #[arg(long, default_value_t = DEFAULT_NUM_QUERIES, help_heading = "PCS Parameters")]
-    pub(crate) num_queries: usize,
+    pub(crate) num_queries: u32,
 
     /// Proof-of-work grinding bits for the DEEP challenge (lifted mode only).
     #[arg(long, default_value_t = DEFAULT_POW_BITS, help_heading = "PCS Parameters")]
