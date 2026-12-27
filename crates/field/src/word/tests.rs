@@ -104,6 +104,7 @@ proptest! {
         // Preserve the two original properties' combined random-case budget.
         for word in words {
             let string: String = word.into();
+            prop_assert_eq!(word, string.parse::<Word>().unwrap());
             prop_assert_eq!(word, Word::try_from(string).unwrap());
 
             let string: String = (&word).into();

@@ -126,6 +126,14 @@ impl<const N: usize> TryFrom<&str> for Digest<N> {
     type Error = HexParseError;
 
     fn try_from(value: &str) -> Result<Self, Self::Error> {
+        value.parse()
+    }
+}
+
+impl<const N: usize> core::str::FromStr for Digest<N> {
+    type Err = HexParseError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         if N == DIGEST192_BYTES {
             let short_len = (DIGEST192_BYTES * 2) + 2;
             let long_len = (DIGEST256_BYTES * 2) + 2;
@@ -245,7 +253,7 @@ mod tests {
         let bytes = [0xab; 32];
         let digest = Digest::<32>::from(bytes);
         let hex: String = digest.into();
-        let recovered = Digest::<32>::try_from(hex.as_str()).unwrap();
+        let recovered = hex.parse::<Digest<32>>().unwrap();
         assert_eq!(recovered.as_bytes(), &bytes);
     }
 
