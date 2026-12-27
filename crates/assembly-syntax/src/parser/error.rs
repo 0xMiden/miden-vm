@@ -118,7 +118,7 @@ pub enum ParsingError {
         message: String,
     },
     #[error("invalid syntax")]
-    #[diagnostic(help("expected {}", expected.as_slice().join(", or ")))]
+    #[diagnostic(help("expected {}", expected.join(", or ")))]
     UnrecognizedToken {
         #[label("found a {token} here")]
         span: SourceSpan,
@@ -132,7 +132,7 @@ pub enum ParsingError {
         token: String,
     },
     #[error("unexpected end of file")]
-    #[diagnostic(help("expected {}", expected.as_slice().join(", or ")))]
+    #[diagnostic(help("expected {}", expected.join(", or ")))]
     UnrecognizedEof {
         #[label("reached end of file here")]
         span: SourceSpan,
