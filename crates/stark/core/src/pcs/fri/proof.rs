@@ -63,6 +63,7 @@ where
 
         let final_poly_len = params.final_poly_len(domain);
         let final_poly = channel.receive_algebra_slice(final_poly_len)?;
+        folding.observe_declaration::<F>(rounds.len(), channel);
 
         Ok(Self { rounds, final_poly })
     }

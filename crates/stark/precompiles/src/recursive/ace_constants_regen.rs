@@ -395,8 +395,14 @@ fn render_pvm_parameters(
     let metadata = &miden_air::precompiles::protocol::PROTOCOL;
     let air_shape = metadata.air_shape;
     let lookup_shape = air_shape.lookup.ok_or("PVM security metadata requires lookup arguments")?;
-    output.push_str("\n# Security descriptor from miden_air::precompiles::protocol.\n");
+    output.push_str("\n# Security parameters from miden_air::precompiles::protocol.\n");
     for (name, value) in [
+        ("HASH_FN", miden_core::proof::HashFunction::Eidos as u64),
+        ("FIELD_BITS", miden_stark::security::CHALLENGE_FIELD_BITS),
+        ("COLLISION_RESISTANCE", u64::from(miden_stark::security::COLLISION_RESISTANCE)),
+        ("NUM_OOD_POINTS", u64::from(crate::setup::security::NUM_OOD_POINTS)),
+        ("NUM_QUOTIENT_CHUNKS", u64::from(air_shape.num_quotient_chunks)),
+        ("MAX_COMBO", u64::from(air_shape.max_combo)),
         ("MAX_MESSAGE_WIDTH", u64::from(lookup_shape.max_message_width)),
         ("NUM_COMPOSED_CONSTRAINTS", u64::from(air_shape.num_composed_constraints)),
         ("MAX_CONSTRAINT_DEGREE", u64::from(air_shape.max_constraint_degree)),

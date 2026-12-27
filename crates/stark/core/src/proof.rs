@@ -18,7 +18,7 @@ mod encoding;
 use alloc::{vec, vec::Vec};
 
 pub use encoding::{ProofDecodingError, ProofHeader, WireCommitment};
-use p3_challenger::{CanFinalizeDigest, CanObserve};
+use p3_challenger::CanFinalizeDigest;
 use p3_field::{ExtensionField, Field, TwoAdicField};
 
 // Re-exported here so the crate root does not need a dedicated `transcript` module: callers
@@ -133,10 +133,8 @@ where
     MA: MultiAir<F, EF>,
     SC: StarkConfig<F, EF>,
 {
-    let mut challenger = crate::config::bind_protocol(config, params);
-    if let Some(root) = preprocessed {
-        challenger.observe(root);
-    }
+    let mut challenger =
+        crate::config::bind_protocol(config, params, shape.num_airs(), preprocessed);
     statement.observe(&mut challenger, shape);
     challenger
 }

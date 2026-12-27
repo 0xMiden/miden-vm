@@ -186,15 +186,16 @@ fn exhausts_advice(result: &Result<(), ExecutionError>) -> bool {
 #[test]
 fn both_request_adapters_preserve_the_schedule_length_error() {
     use miden_precompiles_stark::recursive::PvmRecursiveVerifierInputsError;
-    use miden_stark::{grinding::FoldingGrinding, recursive::advice::packed_proof_parameters};
+    use miden_stark::grinding::FoldingGrinding;
     use miden_vm_stark::recursive::RecursiveVerifierInputsError;
 
     let folds = FoldingGrinding::per_round(&[0; 63]).unwrap();
     let grinding = GrindingSchedule { folding: folds, ..GrindingSchedule::NONE };
-    let error = packed_proof_parameters(&miden_stark::ProtocolParams {
+    let error = miden_stark::ProtocolParams {
         grinding,
         ..miden_air::vm::config::default_params()
-    })
+    }
+    .to_recursive_elements()
     .unwrap_err();
     assert_eq!(RecursiveVerifierInputsError::from(error).to_string(), error.to_string());
     assert_eq!(PvmRecursiveVerifierInputsError::from(error).to_string(), error.to_string());

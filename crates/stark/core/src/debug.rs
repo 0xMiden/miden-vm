@@ -63,12 +63,9 @@ where
 /// [`LiftedAir::build_aux_trace_with_preprocessed`], matching the prover's entry points. Each
 /// preprocessed trace is shared by the auxiliary builder and both constraint-checking passes.
 ///
-/// Derives auxiliary-trace challenges from the supplied challenger using only
-/// statement-owned data plus the instance count and log trace heights. This is
-/// a local constraint debugger: it intentionally skips protocol commitments
-/// (including any preprocessed setup commitment), so sampled challenges need
-/// not match a full proof transcript produced by
-/// [`prove`](crate::prove).
+/// Derives auxiliary-trace challenges from the statement inputs and original log heights.
+/// The debugger skips protocol geometry, setup and trace commitments, and grinding.
+/// Its challenges can differ from those in [`prove`](crate::prove).
 ///
 /// # Panics
 ///

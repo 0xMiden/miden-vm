@@ -9,7 +9,6 @@ use miden_core::{
     field::{BasedVectorSpace, Field, PrimeCharacteristicRing, QuadFelt},
     program::{KernelDescriptor, NUM_CLAIM_ELEMENTS},
 };
-use miden_stark::StarkConfig;
 use miden_vm_stark::setup::config::eidos_config;
 use p3_challenger::{CanObserve, FieldChallenger};
 use rand::{Rng, SeedableRng};
@@ -50,6 +49,7 @@ fn public_input_transcript_matches_rust_challenger(
     advice_stack.extend_from_slice(&claim);
     advice_stack.extend_from_slice(&deferred_root);
     advice_stack.extend_from_slice(&main_trace_commitment);
+    advice_stack.push(0); // auxiliary witness
 
     let source = format!(
         "
@@ -64,7 +64,6 @@ fn public_input_transcript_matches_rust_challenger(
 
         begin
             exec.utils::load_proof_parameters
-            exec.vm::load_proof_layout
             exec.vm::load_air_context
 
             # Stage the claim region and commitment the way `vm::verify_proof` leaves them.
@@ -76,10 +75,11 @@ fn public_input_transcript_matches_rust_challenger(
             exec.random_coin::init_seed
             exec.public_inputs::process_public_inputs
 
-            # The main commitment crosses a block boundary only in the ordinary layout.
+            # The main commitment completes the block of original heights.
             padw adv_loadw
             mem_storew_le.MAIN_TRACE_COM_PTR
-            exec.random_coin::observe_word
+            exec.random_coin::reseed_direct
+            exec.random_coin::check_auxiliary_pow
             repeat.4 exec.random_coin::sample_felt end
             reversew
             push.{SQUEEZED_WORD_PTR} mem_storew_le
@@ -97,14 +97,16 @@ fn public_input_transcript_matches_rust_challenger(
 
     // Rust mirror over the identical observation stream.
     let config = eidos_config(config::RELATION_DIGEST);
-    let mut challenger = miden_stark::config::protocol_challenger(&config, &params).unwrap();
-    for element in config::EIDOS_PREPROCESSED_COMMITMENT.map(Felt::new_unchecked) {
-        challenger.observe(element);
-    }
+    let mut challenger = miden_stark::config::protocol_challenger(
+        &config,
+        &params,
+        MIDEN_AIR_COUNT,
+        Some(config::EIDOS_PREPROCESSED_COMMITMENT.into()),
+    )
+    .unwrap();
     for &element in claim_hash.iter().chain(deferred_root.iter()) {
         challenger.observe(Felt::new_unchecked(element));
     }
-    challenger.observe(Felt::new_unchecked(MIDEN_AIR_COUNT as u64));
     for log_height in log_heights {
         challenger.observe(Felt::new_unchecked(log_height));
     }
@@ -112,6 +114,7 @@ fn public_input_transcript_matches_rust_challenger(
     for &element in &main_trace_commitment {
         challenger.observe(Felt::new_unchecked(element));
     }
+    challenger.observe_slice(&[Felt::ZERO; 2]);
     let expected_word = Word::new(array::from_fn(|_| challenger.sample_algebra_element()));
 
     assert_eq!(read_memory_word(&output, SQUEEZED_WORD_PTR), expected_word);
@@ -140,7 +143,6 @@ fn eidos_init_seed_matches_rust_challenger() {
 
         begin
             exec.utils::load_proof_parameters
-            exec.vm::load_proof_layout
             exec.vm::load_air_context
             exec.random_coin::init_seed
             exec.random_coin::eidos_squeeze_word
@@ -156,48 +158,13 @@ fn eidos_init_seed_matches_rust_challenger() {
     let (output, _host) = test.execute_for_output().expect("execution failed");
 
     let config = eidos_config(config::RELATION_DIGEST);
-    let mut challenger = miden_stark::config::protocol_challenger(&config, &params).unwrap();
-    // `init_seed` absorbs the pinned preprocessed commitment next.
-    for element in config::EIDOS_PREPROCESSED_COMMITMENT.map(Felt::new_unchecked) {
-        challenger.observe(element);
-    }
-    let expected_word = Word::new(array::from_fn(|_| challenger.sample_algebra_element()));
-
-    assert_eq!(read_memory_word(&output, SQUEEZED_WORD_PTR), expected_word);
-}
-
-#[test]
-fn eidos_relation_digest_seed_matches_rust_challenger() {
-    const SQUEEZED_WORD_PTR: u32 = 1000;
-
-    // The pushed word is `Eidos::transcript_init_cv(STARK_TRANSCRIPT)`, matching the
-    // `EIDOS_TRANSCRIPT_INIT_CV_*` constants in `stark/random_coin.masm`.
-    let source = "
-        use miden::core::sys::vm
-        use {
-            LOG_BLOWUP_FACTOR_PTR, LOG_BLOWUP_MIN, RELATION_DIGEST_PTR
-        } from miden::core::stark::constants
-        use miden::core::stark::random_coin
-
-        begin
-            # `load_air_context` reads the log blowup that `utils::load_proof_parameters` stores.
-            push.LOG_BLOWUP_MIN mem_store.LOG_BLOWUP_FACTOR_PTR
-            exec.vm::load_air_context
-            push.6620516959492505600.11170449401267093504.11912009168875159552.13503953893964383489
-            padw mem_loadw_le.RELATION_DIGEST_PTR
-            exec.random_coin::eidos_init_challenger
-            exec.random_coin::eidos_squeeze_word
-            push.1000 mem_storew_le
-            dropw
-        end
-        ";
-
-    let shape = [10_u64, 11, 12];
-    let test = build_test!(source, &[], &shape);
-    let (output, _host) = test.execute_for_output().expect("execution failed");
-
-    let config = eidos_config(config::RELATION_DIGEST);
-    let mut challenger = config.challenger();
+    let mut challenger = miden_stark::config::protocol_challenger(
+        &config,
+        &params,
+        MIDEN_AIR_COUNT,
+        Some(config::EIDOS_PREPROCESSED_COMMITMENT.into()),
+    )
+    .unwrap();
     let expected_word = Word::new(array::from_fn(|_| challenger.sample_algebra_element()));
 
     assert_eq!(read_memory_word(&output, SQUEEZED_WORD_PTR), expected_word);
@@ -253,7 +220,7 @@ fn boundary_inputs_and_outer_logup_boundary(#[case] num_kernel_procedures: usize
         "
         use miden::core::stark::random_coin
         use miden::core::stark::utils
-        use {{LOG_TRACE_LENGTH_PTR, RELATION_DIGEST_PTR}} from miden::core::stark::constants
+        use {{NUM_AIRS_PTR, LOG_TRACE_LENGTH_PTR, RELATION_DIGEST_PTR}} from miden::core::stark::constants
         use miden::core::sys::vm
         use miden::core::sys::vm::layout
         use {{
@@ -266,7 +233,6 @@ fn boundary_inputs_and_outer_logup_boundary(#[case] num_kernel_procedures: usize
         begin
             # Initial stack: [num_kernel_procedures].
             exec.utils::load_proof_parameters
-            exec.vm::load_proof_layout
 
             # Copy kernel digests (4·num_kernel_procedures felts) from advice into the witness
             # region. Build [dst=KERNEL_WITNESS_PTR, count=4N].
@@ -284,6 +250,7 @@ fn boundary_inputs_and_outer_logup_boundary(#[case] num_kernel_procedures: usize
             push.10 exec.layout::set_chiplets_trace_length_log
             push.10 exec.layout::set_eidos_compression_trace_length_log
             exec.layout::init_and8_lookup_trace_length_log
+            push.4 mem_store.NUM_AIRS_PTR
             push.16 mem_store.LOG_TRACE_LENGTH_PTR
             push.4.3.2.1 mem_storew_le.RELATION_DIGEST_PTR dropw
             push.{claim_c3}.{claim_c2}.{claim_c1}.{claim_c0}

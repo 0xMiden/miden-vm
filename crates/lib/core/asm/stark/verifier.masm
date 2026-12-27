@@ -1,8 +1,6 @@
 use {
     COMPOSITION_POLY_COM_PTR,
     MAIN_TRACE_COM_PTR,
-    PROOF_FRI_GRINDING_PTR,
-    PROOF_STARK_PARAMS_PTR,
 } from miden::core::stark::constants
 use miden::core::stark::types
 use miden::core::pcs::fri::frie2f4
@@ -28,11 +26,10 @@ use miden::core::stark::utils
 #!
 #! Before calling this procedure, a relation wrapper must:
 #!
-#! - set the layout flag and, for blinded proofs, the extra coefficient count and salt width;
-#! - load and check the proof parameters with `utils::load_proof_parameters`, which stores their
-#!   decoded values for this procedure to bind;
-#! - store its relation digest, its constants for the proof's log blowup with
-#!   `utils::store_blowup_constants`, and canonical AIR heights; and
+#! - load and check the protocol parameters with `utils::load_proof_parameters`, then check
+#!   that the relation supports the selected mode;
+#! - store the AIR count, original heights and relation digest, and load the constants for
+#!   the selected blowup with `utils::store_blowup_constants`;
 #! - supply the five hooks listed above in the documented ABI order.
 #!
 #! The relation's ACE READ vector must place the lookup challenges at `AUX_RAND_ELEM_PTR` and
@@ -58,11 +55,8 @@ use miden::core::stark::utils
 #! does not change the Fiat-Shamir transcript, so the order of challenges is the same.
 #!
 #! Inputs:  [D0(4), D1(4), D2(4), D3(4), D4(4), ...]
-#! Outputs: [stark_params, fri_grinding, ...]
-#!
-#! Where `stark_params` and `fri_grinding` are the validated proof-parameter felts, returned
-#! unchanged.
-pub proc verify(hooks: types::VerifierHooks) -> types::StackProofParameters
+#! Outputs: [...]
+pub proc verify(hooks: types::VerifierHooks)
 
     #==============================================================================================
     #       I)  Observe proof context and load public inputs
@@ -192,8 +186,4 @@ pub proc verify(hooks: types::VerifierHooks) -> types::StackProofParameters
     #============================================
 
     exec.frie2f4::verify
-
-    # Return the transcript-bound proof parameters for the relation wrapper's caller to grade.
-    mem_load.PROOF_FRI_GRINDING_PTR
-    mem_load.PROOF_STARK_PARAMS_PTR
 end

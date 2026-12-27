@@ -2,8 +2,9 @@
 
 use {
     BLINDED_PTR,
+    EXPLICIT_SCHEDULE_PTR,
+    FOLD_CURSOR_PTR,
     FOLD_SCHEDULE_PTR,
-    FOLD_SCHEDULE_TAG_PTR,
     FOLDING_POW_BITS_PTR,
     FRI_COM_PTR,
     FRI_QUERIES_ADDRESS_PTR,
@@ -15,9 +16,10 @@ use {
     RANDOM_COIN_INPUT_LENGTH_PTR,
     REMAINDER_POLY_ADDRESS_PTR,
     REMAINDER_POLY_SIZE_PTR,
+    SCHEDULE_LEN_PTR,
     TMP1_PTR,
+    UNIFORM_FOLDING_POW_BITS_PTR,
 } from miden::core::stark::constants
-use miden::core::stark::proof_parameters
 use miden::core::stark::random_coin
 use miden::core::stark::types
 use {
@@ -188,11 +190,8 @@ pub proc generate_fri_parameters()
     div.2 dup mem_store.NUM_FRI_LAYERS_PTR
     # => [num_fri_layers, ...]
 
-    # A uniform schedule has tag zero, and an explicit schedule of n entries has tag n + 1.
-    mem_load.FOLD_SCHEDULE_TAG_PTR dup eq.0
-    # => [tag == 0, tag, num_fri_layers, ...]
-    movdn.2 u32lt
-    # => [num_fri_layers < tag, tag == 0, ...]
+    mem_load.SCHEDULE_LEN_PTR u32lte
+    mem_load.EXPLICIT_SCHEDULE_PTR eq.0
     or assert.err="FRI schedule does not cover every fold"
 end
 
@@ -221,21 +220,22 @@ pub proc load_fri_layer_commitments()
     mem_load.NUM_FRI_LAYERS_PTR
     # => [num_layers, ptr_layer, y, y, Y, ...] where `y` values are garbage
 
-    mem_load.FOLD_SCHEDULE_TAG_PTR eq.0
+    mem_load.EXPLICIT_SCHEDULE_PTR eq.0
     if.true
-        # Every fold uses the difficulty in the fold-schedule cell.
-        mem_load.FOLD_SCHEDULE_PTR mem_store.FOLDING_POW_BITS_PTR
+        mem_load.UNIFORM_FOLDING_POW_BITS_PTR mem_store.FOLDING_POW_BITS_PTR
         dup neq.0
         while.true
             exec.store_layer_commitment
             exec.fold_layer
         end
     else
+        # Preserve the complete declaration for transcript replay and publication.
+        push.FOLD_SCHEDULE_PTR mem_store.FOLD_CURSOR_PTR
         dup neq.0
         while.true
             exec.store_layer_commitment
-            mem_load.FOLD_SCHEDULE_PTR exec.proof_parameters::next_fold
-            mem_store.FOLDING_POW_BITS_PTR mem_store.FOLD_SCHEDULE_PTR
+            mem_load.FOLD_CURSOR_PTR dup mem_load mem_store.FOLDING_POW_BITS_PTR
+            add.1 mem_store.FOLD_CURSOR_PTR
             exec.fold_layer
         end
     end

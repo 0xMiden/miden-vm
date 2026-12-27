@@ -6,7 +6,7 @@ use miden_air::precompiles::{
 use miden_core::{Felt, Word, field::QuadFelt};
 use miden_stark::{
     ProtocolParams, TraceShape, air::Statement, config::protocol_challenger,
-    grinding::FoldingGrinding, recursive::advice::packed_proof_parameters,
+    grinding::FoldingGrinding,
 };
 use miden_vm_stark::setup::config::eidos_config;
 use p3_challenger::{CanObserve, FieldChallenger};
@@ -49,19 +49,20 @@ fn stage_statement_and_shape() -> String {
     )
 }
 
-/// Returns the source and its advice stack, which holds the two proof-parameter felts.
-fn transcript_source(params: ProtocolParams) -> (String, [u64; 2]) {
+/// Returns the source and its advice stack, which holds the protocol record and auxiliary witness.
+fn transcript_source(params: ProtocolParams) -> (String, Vec<u64>) {
     let setup = stage_statement_and_shape();
     let main = masm_push_word(&Word::new(MAIN_COMMITMENT.map(Felt::new_unchecked)));
     let relation = masm_push_word(&Word::new(pvm_word("RELATION_DIGEST").map(Felt::new_unchecked)));
     let preprocessed =
         masm_push_word(&Word::new(PVM_PREPROCESSED_COMMITMENT.map(Felt::new_unchecked)));
-    let parameters = packed_proof_parameters(&params).unwrap();
+    let mut advice = params.to_recursive_elements().unwrap().map(|f| f.as_canonical_u64()).to_vec();
+    advice.push(0);
     let log_height = HEIGHTS.iter().max().unwrap();
     let source = format!(
         r#"
         use {{
-            LOG_TRACE_LENGTH_PTR, PREPROCESSED_TRACE_COM_PTR, RELATION_DIGEST_PTR
+            NUM_AIRS_PTR, LOG_TRACE_LENGTH_PTR, PREPROCESSED_TRACE_COM_PTR, RELATION_DIGEST_PTR
         }} from miden::core::stark::constants
         use miden::core::stark::random_coin
         use miden::core::stark::utils
@@ -78,18 +79,20 @@ fn transcript_source(params: ProtocolParams) -> (String, [u64; 2]) {
 
             exec.utils::load_proof_parameters
             push.{log_height} mem_store.LOG_TRACE_LENGTH_PTR
+            push.12 mem_store.NUM_AIRS_PTR
             exec.random_coin::init_seed
 
             exec.public_inputs::process_public_inputs
 
             {main}
-            exec.random_coin::observe_word
+            exec.random_coin::reseed_direct
+            exec.random_coin::check_auxiliary_pow
             exec.random_coin::sample_felt
             swap drop
         end
         "#,
     );
-    (source, parameters.map(|felt| felt.as_canonical_u64()))
+    (source, advice)
 }
 
 #[rstest::rstest]
@@ -107,8 +110,13 @@ fn pvm_public_input_hook_matches_the_rust_challenger(#[case] folding: FoldingGri
     let public_inputs_ptr = pvm_layout_const("PUBLIC_INPUTS_PTR");
     let preprocessed_com_ptr = stark_constant("PREPROCESSED_TRACE_COM_PTR");
     let config = eidos_config(relation_digest.map(Felt::new_unchecked));
-    let mut challenger = protocol_challenger(&config, &params).unwrap();
-    challenger.observe_slice(&PVM_PREPROCESSED_COMMITMENT.map(Felt::new_unchecked));
+    let mut challenger = protocol_challenger(
+        &config,
+        &params,
+        HEIGHTS.len(),
+        Some(PVM_PREPROCESSED_COMMITMENT.into()),
+    )
+    .unwrap();
     let statement = Statement::<Felt, QuadFelt, _>::new(
         ChipletMultiAir::new(),
         vec![(ChipletAir::TRANSCRIPT_EVAL_INDEX, ROOT.map(Felt::new_unchecked).to_vec())],
@@ -120,6 +128,7 @@ fn pvm_public_input_hook_matches_the_rust_challenger(#[case] folding: FoldingGri
             .unwrap();
     statement.observe(&mut challenger, &shape);
     challenger.observe_slice(&MAIN_COMMITMENT.map(Felt::new_unchecked));
+    challenger.observe_slice(&[Felt::ZERO; 2]);
     let mut cv_oracle = challenger.clone();
     let expected_cv: [Felt; 4] = core::array::from_fn(|_| cv_oracle.sample_algebra_element());
     let expected_sample: Felt = challenger.sample_algebra_element();

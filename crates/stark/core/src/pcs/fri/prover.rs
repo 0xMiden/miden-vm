@@ -244,6 +244,7 @@ where
 
         // Observe final polynomial coefficients for Fiat-Shamir
         channel.send_algebra_slice(&final_poly);
+        folding.observe_declaration::<F>(folded_trees.len(), channel);
 
         Self { folded_trees }
     }

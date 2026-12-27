@@ -3569,6 +3569,7 @@ dependencies = [
  "miden-core-lib",
  "miden-mast-package",
  "miden-precompiles",
+ "miden-precompiles-stark",
  "miden-processor",
  "miden-prover",
  "miden-test-utils",

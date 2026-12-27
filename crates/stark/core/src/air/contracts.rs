@@ -390,9 +390,9 @@ where
     ///
     /// The default order is the total public-input count, public inputs flattened in instance
     /// order, `max_aux_inputs()`, `aux_inputs.len()`, then `aux_inputs`. Custom implementations
-    /// may consult `shape` for height-dependent statement data. Leave the AIR count and
-    /// original log heights to [`Statement::observe`](crate::air::Statement::observe), which
-    /// appends them after this hook returns. Its example shows the complete binding sequence.
+    /// may consult `shape` for height-dependent statement data. The geometry header binds the AIR
+    /// count. [`Statement::observe`](crate::air::Statement::observe) appends the original log
+    /// heights after this hook returns. Its example shows the complete binding sequence.
     ///
     /// # Soundness gap (TODO)
     ///

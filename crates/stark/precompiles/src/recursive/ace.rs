@@ -406,16 +406,15 @@ mod tests {
         use miden_air::precompiles::ChipletMultiAir;
         use miden_stark::air::{BaseAir, MultiAir};
 
-        const HOOK_PATH: &str =
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../lib/core/asm/sys/pvm/public_inputs.masm");
-
         let multi_air = ChipletMultiAir::new();
         let num_public_values: usize =
             multi_air.airs().iter().map(BaseAir::num_public_values).sum();
-        assert_eq!(masm_const(HOOK_PATH, "NUM_PUBLIC_VALUES"), num_public_values as u64);
-        assert_eq!(masm_const(HOOK_PATH, "MAX_AUX_INPUTS"), multi_air.max_aux_inputs() as u64);
-        assert_eq!(masm_const(HOOK_PATH, "NUM_AUX_INPUTS"), 0);
-        assert_eq!(masm_const(HOOK_PATH, "NUM_CHIPLETS"), multi_air.airs().len() as u64);
+        // The PVM observes just the aggregate root, followed by the original heights.
+        assert_eq!(num_public_values, 4);
+        assert_eq!(multi_air.max_aux_inputs(), 0);
+        const WRAPPER: &str =
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../lib/core/asm/sys/pvm/mod.masm");
+        assert_eq!(masm_const(WRAPPER, "NUM_CHIPLETS"), multi_air.airs().len() as u64);
     }
 
     #[test]
@@ -608,6 +607,24 @@ mod tests {
         );
 
         for (name, path, expected) in [
+            ("HASH_FN", PVM_PARAMETERS_PATH, miden_core::proof::HashFunction::Eidos as u64),
+            ("FIELD_BITS", PVM_PARAMETERS_PATH, miden_stark::security::CHALLENGE_FIELD_BITS),
+            (
+                "COLLISION_RESISTANCE",
+                PVM_PARAMETERS_PATH,
+                u64::from(miden_stark::security::COLLISION_RESISTANCE),
+            ),
+            (
+                "NUM_OOD_POINTS",
+                PVM_PARAMETERS_PATH,
+                u64::from(crate::setup::security::NUM_OOD_POINTS),
+            ),
+            (
+                "NUM_QUOTIENT_CHUNKS",
+                PVM_PARAMETERS_PATH,
+                u64::from(air_shape.num_quotient_chunks),
+            ),
+            ("MAX_COMBO", PVM_PARAMETERS_PATH, u64::from(air_shape.max_combo)),
             (
                 "MAX_MESSAGE_WIDTH",
                 PVM_PARAMETERS_PATH,

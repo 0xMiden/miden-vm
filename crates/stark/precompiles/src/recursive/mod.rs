@@ -32,7 +32,7 @@ use miden_stark::{
     VerifierInstance, VerifierLimits,
     air::Statement,
     proof::{ProofHeader, StarkProof},
-    recursive::advice::{AdviceError, build_request_advice, packed_proof_parameters},
+    recursive::advice::{AdviceError, build_request_advice},
 };
 
 use self::ace::shared_pvm_recursive_circuit;
@@ -90,7 +90,7 @@ impl PvmRecursiveVerifierInputs {
                 "blinded inner proofs are unsupported",
             ));
         }
-        let params = packed_proof_parameters(header.params())?;
+        let params = header.params().to_recursive_elements()?;
         let preprocessed = eidos_preprocessed_commitment(header.params().log_blowup)
             .ok_or(AdviceError::UnsupportedParameters)?;
         let proof_data = header
@@ -237,7 +237,7 @@ mod tests {
         // Supply a complete header without a body. Only the supported header should
         // reach the missing trace count.
         let parse = |blowup, queries, folding| {
-            let mut bytes = vec![3, 0, blowup, 2, 7, queries, 0, 0, 0, 0, 0, 0, 12, 17, folding];
+            let mut bytes = vec![4, 0, blowup, 2, 7, queries, 0, 0, 0, 0, 0, 0, 12, 17, folding];
             if folding == 0x8c {
                 bytes.extend([0; 12]);
             }
@@ -266,7 +266,7 @@ mod tests {
 
     #[test]
     fn blinded_header_is_rejected_before_the_body() {
-        let header = vec![3, 2, 3, 2, 7, 29, 0, 0, 0, 0, 0, 0, 12, 17, 4, 16, 0, 0, 0, 4];
+        let header = vec![4, 2, 3, 2, 7, 29, 0, 0, 0, 0, 0, 0, 12, 17, 4, 16, 0, 0, 0, 4];
         let proof = PrecompileProof {
             proof: SerializedStarkProof::new(header, HashFunction::Eidos),
             roots: vec![Word::default()],
@@ -320,8 +320,8 @@ mod tests {
         assert_eq!(
             digest,
             [
-                68, 220, 227, 129, 1, 133, 189, 47, 91, 104, 157, 248, 236, 145, 30, 40, 69, 169,
-                0, 244, 88, 177, 6, 144, 122, 169, 231, 42, 11, 158, 35, 198
+                152, 23, 216, 82, 204, 148, 233, 174, 197, 249, 23, 28, 173, 94, 154, 168, 93, 129,
+                172, 223, 114, 55, 34, 122, 148, 103, 100, 239, 132, 98, 179, 211
             ],
             "packaged PVM advice differs from the current fixture's encoding",
         );

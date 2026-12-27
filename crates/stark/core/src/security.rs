@@ -29,7 +29,7 @@ impl ProtocolParams {
         FriParams::new(self.log_folding_arity, self.log_final_degree, self.mode).ok()
     }
 
-    fn num_rounds(&self, log_height: u32) -> Option<usize> {
+    pub(crate) fn num_rounds(&self, log_height: u32) -> Option<usize> {
         self.fri_params()?.try_num_rounds(log_height.try_into().ok()?).ok()
     }
 
@@ -793,6 +793,62 @@ mod tests {
     }
 
     #[test]
+    fn recursive_record_binds_the_declared_schedule_and_raw_shape() {
+        use miden_core::program::domain::SECURITY_DESCRIPTOR;
+        use miden_crypto::hash::eidos::Eidos;
+
+        let mut p = parameters();
+        p.protocol_params.num_queries = 29;
+        p.protocol_params.mode = blinded_mode(16, 4);
+        p.protocol_params.grinding.folding =
+            FoldingGrinding::per_round(&[1, 2, 3, 4, 5, 0]).unwrap();
+        p.instance_shape.log_max_height = 16;
+        p.instance_shape.collision_resistance = COLLISION_RESISTANCE;
+        p.num_lookup_boundary_terms = 3;
+        let expected = [
+            3, 2, 7, 29, 31, 31, 31, 31, 31, 0, 1, 6, 1, 2, 3, 4, 5, 0, 0, 0, 0, 0, 0, 2, 16, 4,
+            16, 6, 8_388_606, 126, 2, 3, 1024, 9, 8, 2, 1024, 6, 128, 0,
+        ]
+        .map(Felt::from_u32);
+        assert_eq!(p.to_recursive_elements().unwrap(), expected);
+        let commitment = Eidos::hash_elements_in_domain(&expected, SECURITY_DESCRIPTOR);
+        assert_eq!(p.recursive_commitment().unwrap(), commitment);
+        let level = p.conjectured_security_level();
+        p.protocol_params.grinding.folding = FoldingGrinding::per_round(&[1, 2, 3, 4, 5]).unwrap();
+        assert_ne!(p.recursive_commitment().unwrap(), commitment);
+        assert_eq!(p.conjectured_security_level(), level);
+    }
+
+    #[test]
+    fn recursive_record_rejects_unsupported_shapes_and_short_schedules() {
+        use crate::recursive::advice::AdviceError;
+        let mut p = parameters();
+        assert_eq!(p.to_recursive_elements(), Err(AdviceError::UnsupportedSecurityShape));
+        p.instance_shape.collision_resistance = COLLISION_RESISTANCE;
+        assert!(p.to_recursive_elements().is_ok());
+        let changes: &[fn(&mut ProofSecurityParameters)] = &[
+            |p| p.instance_shape.field_bits -= 1,
+            |p| p.instance_shape.log_max_height = 30,
+            |p| p.num_ood_points = 1,
+            |p| p.air_shape.num_quotient_chunks = 9,
+            |p| p.air_shape.max_constraint_degree = 1,
+            |p| p.air_shape.max_combo = 1,
+            |p| p.air_shape.num_deep_terms = None,
+            |p| p.air_shape.num_deep_terms = Some(8193),
+            |p| p.air_shape.lookup = None,
+            |p| p.air_shape.lookup.as_mut().unwrap().max_message_width = u32::MAX,
+            |p| p.protocol_params.grinding.folding = FoldingGrinding::per_round(&[1; 10]).unwrap(),
+        ];
+        for change in changes {
+            let mut invalid = p;
+            change(&mut invalid);
+            assert_eq!(invalid.recursive_commitment(), Err(AdviceError::UnsupportedSecurityShape));
+        }
+        p.hash_fn = HashFunction::Keccak;
+        assert_eq!(p.recursive_commitment(), Err(AdviceError::UnsupportedHashFunction));
+    }
+
+    #[test]
     fn folding_base_rejects_unsupported_arities() {
         for arity in [0, 4, u8::MAX] {
             assert!(
@@ -802,7 +858,7 @@ mod tests {
     }
 
     #[test]
-    fn protocol_elements_bind_long_schedules_coefficient_count_and_salt_width() {
+    fn masked_lengths_can_coincide_at_the_same_height() {
         let params = ProtocolParams {
             num_queries: 29,
             ..parameters().protocol_params
@@ -814,32 +870,6 @@ mod tests {
         // distinguishes their respective full lengths of 143 and 144.
         assert_eq!(first.coefficient_bound(16), second.coefficient_bound(16));
         assert_ne!(first.coefficient_bound(17), second.coefficient_bound(17));
-
-        // Ten entries leave two slots in the third block. Eleven push the width into the fourth.
-        for (entries, padded_len) in [(&[3; 10][..], 24), (&[3; 11][..], 32), (&[7; 63][..], 80)] {
-            let folding = FoldingGrinding::per_round(entries).unwrap();
-            let grinding = GrindingSchedule {
-                deep: 11,
-                folding,
-                query: 13,
-                ..GrindingSchedule::NONE
-            };
-            let mut expected = [29, 13, 11, 0, 3, 7, 4, 1, 0, 0, 0, entries.len() as u32].to_vec();
-            expected.extend(entries.iter().copied().map(u32::from));
-            let protocol = ProtocolParams { grinding, ..params };
-            assert_eq!(protocol.transcript_words().collect::<Vec<_>>(), expected);
-
-            for (extra, width) in [(15, 4), (16, 4), (16, 0)] {
-                let candidate = ProtocolParams {
-                    mode: blinded_mode(extra, width),
-                    ..protocol
-                };
-                let mut blinded = expected.clone();
-                blinded.extend([extra, u32::from(width)]);
-                blinded.resize(padded_len, 0);
-                assert_eq!(candidate.transcript_words().collect::<Vec<_>>(), blinded);
-            }
-        }
     }
 
     #[test]

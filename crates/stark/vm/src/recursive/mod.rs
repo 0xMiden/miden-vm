@@ -9,7 +9,7 @@
 //! Before calling `vm::verify_proof`, the consumer places this proof stream on top of the advice
 //! stack:
 //!
-//!   proof parameters (stark_params, fri_grinding) -> layout tag ->
+//!   protocol parameters (24 felts including the mode tag) ->
 //!   authenticated precompile root -> Miden AIR heights -> main commit -> auxiliary PoW witness ->
 //!   aux commit -> aux finals -> composition PoW witness -> quotient commit -> OOD PoW witness ->
 //!   deep alpha -> OOD evals -> DEEP PoW witness -> FRI rounds -> FRI remainder ->
@@ -41,7 +41,7 @@ use miden_stark::{
     PreprocessedValidationError, VerifierInstance, VerifierLimits,
     air::Statement,
     proof::{ProofHeader, StarkProof},
-    recursive::advice::{AdviceError, build_request_advice, packed_proof_parameters},
+    recursive::advice::{AdviceError, build_request_advice},
     verifier::VerifierError as CryptoVerifierError,
 };
 
@@ -96,7 +96,7 @@ impl RecursiveVerifierInputs {
                 "blinded proofs require an empty deferred root",
             ));
         }
-        let params = packed_proof_parameters(header.params())?;
+        let params = header.params().to_recursive_elements()?;
         let preprocessed = config::eidos_preprocessed_commitment(header.params().log_blowup)
             .ok_or(AdviceError::UnsupportedParameters)?;
         let proof = header
@@ -137,7 +137,6 @@ impl RecursiveVerifierInputs {
         }
         // MASM fixes And8's height and derives the commitment order for both layouts.
         let mut stream = params.to_vec();
-        stream.push(Felt::from_u8(proof.params().mode.layout_tag()));
         stream.extend_from_slice(vm.precompile_root.as_elements());
         stream.extend([core, chiplets, eidos].map(Felt::from_u8));
 
@@ -262,7 +261,9 @@ mod tests {
         let proof =
             VmProof::read_from_bytes(include_bytes!("../../tests/fixtures/vm_eidos_v1_0.bin"))
                 .unwrap();
-        for (offset, tag) in [(0, 0), (0, 1), (0, 2), (0, u8::MAX), (1, 1), (1, 3), (1, u8::MAX)] {
+        for (offset, tag) in
+            [(0, 0), (0, 1), (0, 2), (0, 3), (0, u8::MAX), (1, 1), (1, 3), (1, u8::MAX)]
+        {
             let mut bytes = proof.proof.bytes().to_vec();
             bytes[offset] = tag;
             assert!(matches!(
@@ -298,7 +299,7 @@ mod tests {
         // Supply a complete header without a body. Only the supported header should
         // reach the missing trace count.
         let parse = |blowup, queries, folding| {
-            let mut bytes = vec![3, 0, blowup, 2, 7, queries, 0, 0, 0, 0, 0, 0, 12, 17, folding];
+            let mut bytes = vec![4, 0, blowup, 2, 7, queries, 0, 0, 0, 0, 0, 0, 12, 17, folding];
             if folding == 0x8c {
                 bytes.extend([0; 12]);
             }
@@ -327,7 +328,7 @@ mod tests {
 
     #[test]
     fn blinded_header_with_deferred_work_is_rejected_before_the_body() {
-        let header = vec![3, 2, 3, 2, 7, 29, 0, 0, 0, 0, 0, 0, 12, 17, 4, 16, 0, 0, 0, 4];
+        let header = vec![4, 2, 3, 2, 7, 29, 0, 0, 0, 0, 0, 0, 12, 17, 4, 16, 0, 0, 0, 4];
         let vm = VmProof {
             proof: CoreStarkProof::new(header, HashFunction::Eidos),
             precompile_root: Word::new([Felt::new_unchecked(1); 4]),
@@ -370,7 +371,7 @@ mod tests {
         let key = proof_request_key(verifier_root, claim.commitment());
         assert!(inputs.advice().map().contains_key(&key));
         // AdviceMap is ordered; MerkleStore uses HashMap under std, so sort its complete
-        // contents before hashing. The map includes the unchanged serialized proof stream.
+        // contents before hashing. The map includes the complete proof stream.
         let mut nodes: Vec<_> = inputs
             .advice()
             .store()
@@ -385,8 +386,8 @@ mod tests {
         assert_eq!(
             digest,
             [
-                139, 230, 166, 142, 194, 195, 143, 180, 245, 66, 181, 186, 169, 55, 83, 13, 108,
-                70, 159, 183, 77, 124, 167, 116, 73, 238, 130, 209, 171, 115, 37, 82
+                50, 162, 12, 32, 126, 91, 177, 6, 72, 166, 92, 23, 219, 47, 23, 126, 161, 117, 109,
+                139, 135, 190, 85, 27, 33, 30, 192, 185, 212, 61, 140, 80
             ],
         );
     }

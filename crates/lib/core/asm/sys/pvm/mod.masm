@@ -1,15 +1,25 @@
 use {
     BLINDED_PTR,
+    FIELD_BITS_PTR,
+    HASH_FN_PTR,
     LOG_AIR_TRACE_LENGTHS_PTR,
     LOG_BLOWUP_FACTOR_PTR,
     LOG_HEIGHT_MAX,
     LOG_TRACE_LENGTH_PTR,
+    NUM_AIRS_PTR,
+    NUM_COMPOSED_CONSTRAINTS_PTR,
+    NUM_DEEP_TERMS_PTR,
     RELATION_DIGEST_PTR,
+    SECURITY_PARAMS_PTR,
 } from miden::core::stark::constants
 use miden::core::stark::types
 use {
     FIXED_LOOKUP_ERROR_TERMS,
+    COLLISION_RESISTANCE,
+    FIELD_BITS,
+    HASH_FN,
     LOOKUP_FRACTIONS_PER_ROW,
+    MAX_COMBO,
     MAX_CONSTRAINT_DEGREE,
     MAX_MESSAGE_WIDTH,
     MIN_LOG_HEIGHT_0,
@@ -25,12 +35,15 @@ use {
     MIN_LOG_HEIGHT_11,
     NUM_COMPOSED_CONSTRAINTS,
     NUM_DEEP_TERMS,
+    NUM_OOD_POINTS,
+    NUM_QUOTIENT_CHUNKS,
     PREPROCESSED_TRACE_LOG_HEIGHT,
     RELATION_DIGEST_0,
     RELATION_DIGEST_1,
     RELATION_DIGEST_2,
     RELATION_DIGEST_3,
 } from miden::core::sys::pvm::parameters
+use miden::core::stark::security_params
 use miden::core::stark::utils
 use miden::core::stark::verifier
 
@@ -44,7 +57,7 @@ pub mod parameters
 pub mod public_inputs
 
 # Fixed ChipletAir::all() cardinality.
-# NUM_CHIPLETS = 12
+const NUM_CHIPLETS = 12
 
 # The host request used to obtain a PVM proof package for the deferred root on the operand stack.
 const PROOF_REQUEST_EVENT = event("miden::core::sys::pvm::request_proof")
@@ -63,6 +76,7 @@ const PROOF_REQUEST_EVENT = event("miden::core::sys::pvm::request_proof")
 #! Inputs:  [...]
 #! Outputs: [...]
 pub proc load_air_context()
+    mem_load.BLINDED_PTR assertz.err="blinded PVM proofs are unsupported"
     # [next_height_ptr, max_height]
     push.0
     push.LOG_AIR_TRACE_LENGTHS_PTR
@@ -91,7 +105,7 @@ pub proc load_air_context()
     # Route each chiplet's canonical out-of-domain destination to its proof-order stream position.
     exec.ood_frames::stage_ood_scatter_table
 
-    exec.store_relation_digest
+    exec.store_relation_context
 
     mem_load.LOG_BLOWUP_FACTOR_PTR
     exec.parameters::blowup_constants
@@ -152,32 +166,21 @@ proc assert_shape_log(height: felt, min_log_height: u8) -> u8
     swap drop
 end
 
-proc store_relation_digest()
+#! Store the transcript identity and complete the security record with the relation metadata.
+#! The precompile relation has a fixed number of boundary fractions.
+proc store_relation_context()
+    push.NUM_CHIPLETS mem_store.NUM_AIRS_PTR
     push.RELATION_DIGEST_3.RELATION_DIGEST_2.RELATION_DIGEST_1.RELATION_DIGEST_0
-    mem_storew_le.RELATION_DIGEST_PTR
-    dropw
-end
+    mem_storew_le.RELATION_DIGEST_PTR dropw
 
-#! Builds the common security descriptor from the two proof-parameter felts returned by the
-#! generic STARK verifier and the PVM relation data.
-#!
-#! The relation fields are fixed except for the maximum trace height, which the proof transcript
-#! binds. `FIXED_LOOKUP_ERROR_TERMS` counts the fixed boundary fractions.
-#!
-#! Inputs:  [stark_params, fri_grinding, ...]
-#! Outputs: [stark_params, fri_grinding, num_composed_constraints, max_constraint_degree,
-#!          num_deep_terms, max_message_width, num_lookup_boundary_terms,
-#!          lookup_fractions_per_row, log_max_height, 0, 0, 0, ...]
-proc build_security_descriptor(parameters: types::StackProofParameters) -> types::StackSecurityDescriptor
-    push.0.0.0
-    mem_load.LOG_TRACE_LENGTH_PTR
-    push.LOOKUP_FRACTIONS_PER_ROW
+    push.HASH_FN mem_store.HASH_FN_PTR
     push.FIXED_LOOKUP_ERROR_TERMS
-    push.MAX_MESSAGE_WIDTH
-    push.NUM_DEEP_TERMS
-    push.MAX_CONSTRAINT_DEGREE
-    push.NUM_COMPOSED_CONSTRAINTS
-    movup.11 movup.11
+    push.NUM_OOD_POINTS.COLLISION_RESISTANCE.FIELD_BITS
+    mem_storew_le.FIELD_BITS_PTR dropw
+    push.MAX_COMBO.NUM_QUOTIENT_CHUNKS.MAX_CONSTRAINT_DEGREE.NUM_COMPOSED_CONSTRAINTS
+    mem_storew_le.NUM_COMPOSED_CONSTRAINTS_PTR dropw
+    push.0.LOOKUP_FRACTIONS_PER_ROW.MAX_MESSAGE_WIDTH.NUM_DEEP_TERMS
+    mem_storew_le.NUM_DEEP_TERMS_PTR dropw
 end
 
 #! Requests and stages a PVM proof package for the deferred root.
@@ -210,11 +213,11 @@ pub proc request_proof(root: types::Digest) -> types::Digest
     adv.push_mapval dropw
 end
 
-#! Verifies a lifted-STARK proof for the twelve-chiplet PVM relation and returns the common security
-#! descriptor.
+#! Verifies a lifted-STARK proof for the twelve-chiplet PVM relation and returns a commitment
+#! to the verified security parameters.
 #!
 #! The deferred root is the relation's four public base-field values, supplied by the caller as the
-#! obligation being settled. The advice stream provides the two proof-parameter felts, the AIR
+#! obligation being settled. The advice stream provides the 24 protocol parameters, the AIR
 #! heights, and the proof data. The proof must satisfy the PVM relation with that root as its
 #! public input.
 #!
@@ -227,36 +230,28 @@ end
 #! advice. Its claim commitment does not establish that the proof includes the required roots.
 #! See the [batch settlement example](../../tests/stark/pvm_settlement/batch.masm).
 #!
-#! The returned descriptor combines those transcript-bound parameters and the maximum AIR height
-#! with relation-shape constants compiled into this verifier. The caller passes all twelve elements
-#! unchanged to `stark::security::compute_conjectured_security_level` or
-#! `stark::security::compute_proven_security_level`, then applies its own acceptance policy.
-#! Changing only the formula therefore changes the estimator root without changing this verifier's
-#! root. A change to the proof format or to any value supplied by the verifier still changes this
-#! procedure.
+#! The verifier publishes the protocol, verified capacity and relation metadata as a 40-felt
+#! record under its commitment S in the advice map. Pass S to
+#! `stark::security::compute_conjectured_security_level` or
+#! `stark::security::compute_proven_security_level`, then apply the application's policy.
 #!
-#! This verifier accepts log blowups 3..=6, 7..=150 queries, difficulties of 0..=31 bits at every
-#! grinding site, a uniform or explicit FRI schedule that covers the proof's folds in at most
-#! eleven entries, and AIR log trace heights from each relation-specific minimum through `32 - b`
-#! at log blowup `b`; the fixed BytePairLut height makes the returned maximum log height at least
-#! 16.
+#! This verifier accepts only clear proofs, with log blowups 3..=6, 7..=150 queries and
+#! difficulties of 0..=31 bits at every grinding site. A uniform or explicit FRI schedule
+#! must cover every fold in at most eleven entries. The AIR log heights range from each
+#! relation-specific minimum through `32 - b` at log blowup `b`. The fixed BytePairLut
+#! height makes the maximum log height at least 16.
 #!
 #! Fails if the advice does not encode a supported PVM proof, or if any transcript, opening,
 #! commitment, constraint, or public-root check fails.
-#!
-#! `security_descriptor(12)` denotes the twelve output fields listed below, with `stark_params`
-#! at the top of the stack.
 #!
 #! Verification runs in an isolated execution context, preserving caller memory and stack elements
 #! below D.
 #!
 #! Inputs:  [D(4), ...]
-#! Outputs: [stark_params, fri_grinding, num_composed_constraints, max_constraint_degree,
-#!           num_deep_terms, max_message_width, num_lookup_boundary_terms,
-#!           lookup_fractions_per_row, log_max_height, 0, 0, 0, ...]
+#! Outputs: [S(4), ...]
 #!
 #! Invocation: exec
-pub proc verify_proof(deferred_root: types::Digest) -> types::StackSecurityDescriptor
+pub proc verify_proof(deferred_root: types::Digest) -> types::Digest
     # Reserve the callee's 16-element argument/result window above the caller's live stack.
     padw padw padw
     # => [pad(12), D(4), ...]
@@ -264,26 +259,20 @@ pub proc verify_proof(deferred_root: types::Digest) -> types::StackSecurityDescr
     # => [D(4), pad(12), ...]
 
     call.verify_proof_inner
-    # => [security_descriptor(12), scratch(4), ...]
-
-    # Remove the unused return word.
-    movupw.3
-    # => [scratch(4), security_descriptor(12), ...]
-    dropw
-    # => [security_descriptor(12), ...]
+    # => [S(4), scratch(12), ...]
+    repeat.3 swapw dropw end
 end
 
 #! Verifies a PVM proof against the supplied deferred root.
 #!
 #! Inputs:  [D(4), pad(12)]
-#! Outputs: [security_descriptor(12), scratch(4)]
+#! Outputs: [S(4), scratch(12)]
 #!
 #! Invocation: call
-proc verify_proof_inner(deferred_root: types::Digest) -> types::StackSecurityDescriptor
+proc verify_proof_inner(deferred_root: types::Digest) -> types::Digest
     # --- Prepare PVM verifier state --------------------------------------------------------------
 
     exec.utils::load_proof_parameters
-    push.0 mem_store.BLINDED_PTR
     # => [D(4), pad(12)]
 
     # Consuming D leaves scratch at the VM's minimum stack depth of 16.
@@ -304,17 +293,11 @@ proc verify_proof_inner(deferred_root: types::Digest) -> types::StackSecurityDes
     # => [D0(4), D1(4), D2(4), D3(4), D4(4), scratch(16)]
 
     exec.verifier::verify
-    # => [stark_params, fri_grinding, scratch(16)]
+    # => [scratch(16)]
 
-    # --- Return result ---------------------------------------------------------------------------
-
-    exec.build_security_descriptor
-    # => [security_descriptor(12), scratch(16)]
-
-    # Remove three unused words below the descriptor to leave a 16-element call frame.
-    repeat.3
-        movupw.3
-        dropw
-    end
-    # => [security_descriptor(12), scratch(4)]
+    # Publish only after successful verification, then restore the 16-element call frame.
+    push.SECURITY_PARAMS_PTR exec.security_params::commit
+    # => [S(4), scratch(16)]
+    swapw dropw
+    # => [S(4), scratch(12)]
 end

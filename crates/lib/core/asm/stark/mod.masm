@@ -2,10 +2,11 @@ pub mod constants
 pub mod constraints_eval_inputs
 pub mod deep_queries
 pub mod ood_frames
-pub mod proof_parameters
+pub mod protocol_params
 pub mod public_inputs
 pub mod random_coin
 pub mod security
+pub mod security_params
 pub mod types
 pub mod utils
 pub mod verifier

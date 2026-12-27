@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 
-use p3_challenger::{CanSample, CanSampleBits, CanSampleUniformBits};
+use p3_challenger::{CanObserve, CanSample, CanSampleBits, CanSampleUniformBits};
 use p3_field::{BasedVectorSpace, Field};
 
 use crate::transcript::{
@@ -50,7 +50,7 @@ impl<F, C, Ch> ProverTranscript<F, C, Ch> {
 }
 
 /// Prover-side channel interface for transcript operations.
-pub trait ProverChannel: Channel {
+pub trait ProverChannel: Channel + CanObserve<Self::F> {
     fn send_field_slice(&mut self, values: &[Self::F]);
 
     fn send_commitment_slice(&mut self, values: &[Self::Commitment]);
@@ -91,7 +91,7 @@ pub trait ProverChannel: Channel {
         self.hint_commitment_slice(core::slice::from_ref(&value));
     }
 
-    /// Records a grinding witness. At zero difficulty, writes zero without changing the challenger.
+    /// Binds the difficulty and witness, recording only the witness in the proof.
     fn grind(&mut self, bits: usize) -> Self::F;
 }
 
@@ -139,13 +139,22 @@ where
     }
 
     fn grind(&mut self, bits: usize) -> Self::F {
+        self.challenger.observe(F::from_usize(bits));
         let witness = if bits == 0 {
+            self.challenger.observe(F::ZERO);
             F::ZERO
         } else {
             self.challenger.grind(bits)
         };
         self.fields.push(witness);
         witness
+    }
+}
+
+// Public protocol data changes the transcript without occupying space in the proof.
+impl<F, C, Ch: CanObserve<F>> CanObserve<F> for ProverTranscript<F, C, Ch> {
+    fn observe(&mut self, value: F) {
+        self.challenger.observe(value);
     }
 }
 

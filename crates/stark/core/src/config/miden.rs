@@ -3,8 +3,6 @@
 //! Factories bind a caller-supplied relation digest. Eidos additionally takes the caller's typed
 //! transcript domain so relation packages retain ownership of their protocol domains.
 
-use alloc::vec;
-
 use miden_core::field::QuadFelt;
 use miden_crypto::{
     Felt, Word,
@@ -32,6 +30,9 @@ use crate::lmcs::config::LmcsConfig;
 /// Fiat-Shamir challenger (`Ch`) vary by hash function.
 pub type MidenStarkConfig<L, Ch> =
     GenericStarkConfig<Felt, QuadFelt, L, Radix2DitParallel<Felt>, Ch>;
+
+/// Byte-oriented challengers use the same transcript version across both backends.
+const TRANSCRIPT_SEED: &[u8] = b"miden-stark-v4";
 
 /// Number of inputs to the Merkle compression function.
 const COMPRESSION_INPUTS: usize = 2;
@@ -82,7 +83,8 @@ pub fn blake3_256_config(relation_digest: RelationDigest) -> Blake3Config {
         ChainingHasher::new(Blake3Hasher),
         CompressionFunctionFromHasher::new(Blake3Hasher),
     );
-    let mut challenger = SerializingChallenger64::from_hasher(vec![], Blake3Hasher);
+    let mut challenger =
+        SerializingChallenger64::from_hasher(TRANSCRIPT_SEED.to_vec(), Blake3Hasher);
     challenger.observe_slice(&relation_digest);
     GenericStarkConfig::new(lmcs, Radix2DitParallel::default(), challenger)
 }
@@ -147,7 +149,8 @@ pub fn keccak_config(relation_digest: RelationDigest) -> KeccakConfig {
     let compress = CompressionFunctionFromHasher::new(mmcs_sponge);
     let sponge = SerializingStatefulSponge::new(StatefulSponge::new(KeccakF {}));
     let lmcs = LmcsConfig::new(sponge, compress);
-    let mut challenger = SerializingChallenger64::from_hasher(vec![], Keccak256Hash {});
+    let mut challenger =
+        SerializingChallenger64::from_hasher(TRANSCRIPT_SEED.to_vec(), Keccak256Hash {});
     challenger.observe_slice(&relation_digest);
     GenericStarkConfig::new(lmcs, Radix2DitParallel::default(), challenger)
 }

@@ -49,7 +49,6 @@ const VM_PARAMETERS_PATH: &str = "asm/sys/vm/parameters.masm";
 const FRI_HELPER_PATH: &str = "asm/pcs/fri/helper.masm";
 const FRI_VERIFIER_PATH: &str = "asm/pcs/fri/frie2f4.masm";
 const FRI_PARAMETERS_PATH: &str = "asm/pcs/fri/parameters.masm";
-const VM_PUBLIC_INPUTS_PATH: &str = "asm/sys/vm/public_inputs.masm";
 const SECURITY_ESTIMATOR_PATH: &str = "asm/stark/security.masm";
 /// Per-AIR trace regions are padded to the LMCS sponge rate before concatenation.
 const LMCS_ALIGNMENT: usize = config::SPONGE_RATE;
@@ -511,26 +510,28 @@ fn render_vm_parameters(
         writeln!(output, "pub const RELATION_DIGEST_{index} = {}", felt.as_canonical_u64())
             .unwrap();
     }
-    output.push_str("\n# Security descriptor from miden_air::vm::security.\n");
+    output.push_str("\n# Security parameters from miden_air::vm::security.\n");
+    let air_shape = miden_air::vm::security::AIR_SHAPE;
     for (name, value) in [
-        ("MAX_MESSAGE_WIDTH", max_message_width),
+        ("HASH_FN", miden_core::proof::HashFunction::Eidos as u64),
+        ("FIELD_BITS", miden_stark::security::CHALLENGE_FIELD_BITS),
+        ("COLLISION_RESISTANCE", u64::from(miden_stark::security::COLLISION_RESISTANCE)),
         (
-            "NUM_COMPOSED_CONSTRAINTS",
-            miden_air::vm::security::AIR_SHAPE.num_composed_constraints,
+            "NUM_OOD_POINTS",
+            u64::from(miden_air_definitions::shared::geometry::NUM_OOD_POINTS),
         ),
-        (
-            "MAX_CONSTRAINT_DEGREE",
-            miden_air::vm::security::AIR_SHAPE.max_constraint_degree,
-        ),
+        ("NUM_QUOTIENT_CHUNKS", u64::from(air_shape.num_quotient_chunks)),
+        ("MAX_COMBO", u64::from(air_shape.max_combo)),
+        ("MAX_MESSAGE_WIDTH", u64::from(max_message_width)),
+        ("NUM_COMPOSED_CONSTRAINTS", u64::from(air_shape.num_composed_constraints)),
+        ("MAX_CONSTRAINT_DEGREE", u64::from(air_shape.max_constraint_degree)),
         (
             "NUM_DEEP_TERMS",
-            miden_air::vm::security::AIR_SHAPE
-                .num_deep_terms
-                .expect("the VM uses DEEP composition"),
+            u64::from(air_shape.num_deep_terms.expect("the VM uses DEEP composition")),
         ),
         (
             "LOOKUP_FRACTIONS_PER_ROW",
-            miden_air::vm::security::LOOKUP_SHAPE.fractions_per_row,
+            u64::from(miden_air::vm::security::LOOKUP_SHAPE.fractions_per_row),
         ),
     ] {
         writeln!(output, "pub const {name} = {value}").unwrap();
@@ -898,11 +899,10 @@ fn relation_digest_matches_artifact(artifact: &ComputedArtifacts) -> Result<(), 
 
 /// Verify that Miden VM public-input constants match the current AIR set.
 pub(crate) fn public_inputs_masm_matches_air() -> Result<(), String> {
-    let public_inputs = read_file(VM_PUBLIC_INPUTS_PATH).map_err(|e| e.to_string())?;
-    let num_miden_airs =
-        parse_masm_const::<usize>(&public_inputs, "NUM_MIDEN_AIRS", VM_PUBLIC_INPUTS_PATH)?;
+    let wrapper = read_file(VM_WRAPPER_PATH).map_err(|e| e.to_string())?;
+    let num_miden_airs = parse_masm_const::<usize>(&wrapper, "NUM_MIDEN_AIRS", VM_WRAPPER_PATH)?;
     if num_miden_airs != MIDEN_AIR_COUNT {
-        return Err("NUM_MIDEN_AIRS in sys/vm/public_inputs.masm is stale".into());
+        return Err("NUM_MIDEN_AIRS in sys/vm/mod.masm is stale".into());
     }
 
     Ok(())
@@ -1049,6 +1049,24 @@ pub fn security_masm_matches_air() -> Result<(), String> {
     let wrapper_source = (&wrapper, VM_WRAPPER_PATH);
     let parameters_source = (&parameters, VM_PARAMETERS_PATH);
     for (name, (source, path), expected) in [
+        ("HASH_FN", parameters_source, miden_core::proof::HashFunction::Eidos as u64),
+        ("FIELD_BITS", parameters_source, miden_stark::security::CHALLENGE_FIELD_BITS),
+        (
+            "COLLISION_RESISTANCE",
+            parameters_source,
+            u64::from(miden_stark::security::COLLISION_RESISTANCE),
+        ),
+        (
+            "NUM_OOD_POINTS",
+            parameters_source,
+            u64::from(miden_air_definitions::shared::geometry::NUM_OOD_POINTS),
+        ),
+        (
+            "NUM_QUOTIENT_CHUNKS",
+            parameters_source,
+            u64::from(air_shape.num_quotient_chunks),
+        ),
+        ("MAX_COMBO", parameters_source, u64::from(air_shape.max_combo)),
         (
             "MAX_MESSAGE_WIDTH",
             parameters_source,

@@ -103,8 +103,8 @@ fn cycle_budget(estimator: &str, params: &ProtocolParams) -> u64 {
     // The matrix includes all four blowups. Explicit schedules require a scan of the active
     // folds for the conjectured estimate and a second scan for proven list decoding.
     match (estimator, explicit) {
-        (CONJECTURED, false) => 950,
-        (CONJECTURED, true) => 1_400,
+        (CONJECTURED, false) => 1_350,
+        (CONJECTURED, true) => 1_750,
         (PROVEN, false) => {
             // The blinded layout also corrects the query rate for its larger remainder.
             // Grinding before the PCS rounds requires the full conjectured estimator.
@@ -112,12 +112,12 @@ fn cycle_budget(estimator: &str, params: &ProtocolParams) -> u64 {
                 && params.grinding.composition == 0
                 && params.grinding.ood == 0
             {
-                2_700
+                3_150
             } else {
-                2_900
+                3_350
             }
         },
-        (PROVEN, true) => 4_100,
+        (PROVEN, true) => 4_500,
         _ => unreachable!("unknown security estimator"),
     }
 }
@@ -132,8 +132,10 @@ fn run_estimator_batch(
     use miden_processor::ContextId;
 
     let mut source = String::from("use miden::core::stark::security\nbegin\n");
-    for (index, parameters) in parameters.iter().enumerate() {
-        for value in descriptor(parameters).into_iter().rev() {
+    let openings: Vec<_> =
+        parameters.iter().map(|p| super::security::opening(&descriptor(p))).collect();
+    for (index, (key, _)) in openings.iter().enumerate() {
+        for value in <[u64; 4]>::from(*key).into_iter().rev() {
             writeln!(source, "push.{value}").unwrap();
         }
         let address = 3 * index;
@@ -142,9 +144,10 @@ fn run_estimator_batch(
         writeln!(source, "clk mem_store.{}", address + 2).unwrap();
     }
     source.push_str("end");
-    let (output, _) = build_test!(source.as_str(), &[])
-        .execute_for_output()
-        .expect("security estimator matrix execution failed");
+    let mut test = build_test!(source.as_str(), &[]);
+    test.advice_inputs = test.advice_inputs.with_map(openings);
+    let (output, _) =
+        test.execute_for_output().expect("security estimator matrix execution failed");
     (0..parameters.len())
         .map(|index| {
             let read = |address| {
@@ -218,7 +221,7 @@ fn exhaustive_level(parameters: &security::ProofSecurityParameters) -> u64 {
             (f64::from(h) - 2.0 * fold as f64, bits as i64 * ONE)
         })
         .collect();
-    // The descriptor has no quotient-chunk count; the recursive estimator allows all eight.
+    // The recursive estimator uses the conservative eight-chunk bound for all supported shapes.
     let degree = f64::from(air.max_constraint_degree.max(1));
     let factor = (degree * (expanded - 1.0) + height - 1.0).max(8.0 * height + expanded - 1.0);
     let composition = 125 * ONE + i64::from(protocol.grinding.composition) * ONE
@@ -741,7 +744,7 @@ fn explicit_schedules_are_graded_at_the_fold_count_and_rejected_below_it() {
         for estimator in [CONJECTURED, PROVEN] {
             let source =
                 format!("use miden::core::stark::security\nbegin exec.security::{estimator} end");
-            let test = build_test!(source.as_str(), &descriptor(parameters));
+            let test = super::security::estimator_test(&source, &descriptor(parameters), &[]);
             expect_assert_error_code_from_msg!(test, "FRI schedule does not cover every fold");
         }
     }

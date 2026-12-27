@@ -17,9 +17,9 @@ impl StatementEncoding {
         3 + self.num_public_values + self.num_aux_inputs
     }
 
-    /// Statement values followed by the instance count and one height per instance.
+    /// Statement values followed by one height per instance.
     pub const fn shape_len(self) -> usize {
-        self.statement_len() + 1 + self.num_airs
+        self.statement_len() + self.num_airs
     }
 
     /// Emit the default binding in protocol order.

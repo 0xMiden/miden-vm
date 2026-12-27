@@ -12,9 +12,10 @@
 //! Seed the configuration's challenger with the application domain and ordered AIR
 //! configurations. Miden factories take a relation digest for this purpose.
 //!
-//! Both provers, verification and structured replay absorb the PCS geometry, complete
-//! grinding schedule, optional trusted setup root and statement in the same order.
-//! [`Statement::observe`] binds the public inputs, AIR count and original log heights.
+//! Both provers, verification and structured replay absorb the optional trusted setup
+//! root, AIR count and geometry before the statement. Each challenge binds its own
+//! grinding difficulty and witness. [`Statement::observe`] binds the public inputs and
+//! original log heights.
 //! Both layouts derive capacity and commitment order from these heights, the AIRs and
 //! the PCS parameters.
 //!

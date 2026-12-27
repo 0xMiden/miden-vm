@@ -1,4 +1,4 @@
-#! Shared stack representations used by the recursive STARK verifier.
+#! Shared memory and stack representations used by the recursive STARK verifier.
 
 use {State} from miden::core::crypto::hashes::eidos
 
@@ -38,53 +38,52 @@ pub type HornerState = struct { coefficients: Address, alpha: ptr<QuadFelt>, acc
 #! A FRI query, including its domain point, index, and extension-field evaluation.
 pub type FriQuery = struct { point: felt, index: u32, evaluation: QuadFelt }
 
-#! The two packed proof-parameter felts, decoded by `proof_parameters::decode`.
-#!
-#! `stark_params` holds the log blowup, query count, auxiliary, constraint-composition, OOD and DEEP
-#! difficulties, and the FRI schedule tag. `fri_grinding` holds the five-bit fold difficulties and
-#! the query difficulty.
-pub type ProofParameters = struct { stark_params: felt, fri_grinding: felt }
+#! Three Eidos blocks in recursive advice order, with one felt per scalar. The schedule
+#! contains the declared entries followed by zeros. A uniform schedule uses no entries.
+pub type ProtocolParams = struct @align(32) {
+    log_blowup: felt,
+    log_folding_arity: felt,
+    log_final_degree: felt,
+    num_queries: felt,
 
-#! Security metadata returned by a successfully verified recursive proof: the validated
-#! proof-parameter felts, then relation and trace fields. The reserved felts are zero.
-pub type SecurityDescriptor = struct {
-    stark_params: felt,
-    fri_grinding: felt,
-    num_composed_constraints: u16,
-    max_constraint_degree: u8,
-    num_deep_terms: u16,
-    max_message_width: u32,
-    num_lookup_boundary_terms: u16,
-    lookup_fractions_per_row: u32,
-    log_max_height: u8,
-    layout: u8,
-    reserved: [felt; 2],
+    auxiliary_pow_bits: felt,
+    composition_pow_bits: felt,
+    ood_pow_bits: felt,
+    deep_pow_bits: felt,
+
+    query_pow_bits: felt,
+    folding_pow_bits: felt,
+    explicit_schedule: felt,
+    schedule_len: felt,
+
+    folding_schedule: [felt; 11],
+    mode: felt,
 }
 
-#! The Fast-convention representation of ProofParameters. Both fields already occupy one felt.
-pub type StackProofParameters = ProofParameters
+#! Five Eidos blocks published by the recursive verifiers. The final two blocks add the
+#! validated masking parameters, capacity, commitment scheme, AIR and lookup geometry.
+pub type ProofSecurityParameters = struct @align(32) {
+    protocol: ProtocolParams,
 
-#! The twelve-felt Fast-convention representation of SecurityDescriptor.
-#! Use this for exec signatures to keep each narrow field in its own felt. The unpadded record is
-#! appropriate for component-model flattening.
-pub type StackSecurityDescriptor = struct {
-    stark_params: felt,
-    fri_grinding: felt,
-    num_composed_constraints: u16,
-    num_composed_constraints_padding: [u8; 2],
-    max_constraint_degree: u8,
-    max_constraint_degree_padding: [u8; 3],
-    num_deep_terms: u16,
-    num_deep_terms_padding: [u8; 2],
-    max_message_width: u32,
-    num_lookup_boundary_terms: u16,
-    num_lookup_boundary_terms_padding: [u8; 2],
-    lookup_fractions_per_row: u32,
-    log_max_height: u8,
-    log_max_height_padding: [u8; 3],
-    layout: u8,
-    layout_padding: [u8; 3],
-    reserved: [felt; 2],
+    extra_final_coefficients: felt,
+    salt_width: felt,
+    log_capacity: felt,
+    hash_fn: felt,
+
+    field_bits: felt,
+    collision_resistance: felt,
+    num_ood_points: felt,
+    num_lookup_boundary_terms: felt,
+
+    num_composed_constraints: felt,
+    max_constraint_degree: felt,
+    num_quotient_chunks: felt,
+    max_combo: felt,
+
+    num_deep_terms: felt,
+    max_message_width: felt,
+    lookup_fractions_per_row: felt,
+    reserved: felt,
 }
 
 #! Cursor state retained while computing a DEEP query.

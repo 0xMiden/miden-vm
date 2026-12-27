@@ -1,25 +1,31 @@
 use {
-    BLINDED_PARAMS_PTR,
     BLINDED_PTR,
+    FIELD_BITS_PTR,
+    HASH_FN_PTR,
     LOG_AIR_TRACE_LENGTHS_PTR,
     LOG_BLOWUP_FACTOR_PTR,
     LOG_HEIGHT_MAX,
     LOG_TRACE_LENGTH_PTR,
+    NUM_AIRS_PTR,
+    NUM_COMPOSED_CONSTRAINTS_PTR,
+    NUM_DEEP_TERMS_PTR,
     NUM_QUERIES_PTR,
     RELATION_DIGEST_PTR,
-    SALT_WIDTH_PTR,
+    SECURITY_PARAMS_PTR,
 } from miden::core::stark::constants
-use {
-    BLINDED_REMAINDER_MAX_COEFFICIENTS,
-    REMAINDER_MAX_COEFFICIENTS,
-} from miden::core::pcs::fri::parameters
 use miden::core::stark::types
 use {
+    COLLISION_RESISTANCE,
+    FIELD_BITS,
+    HASH_FN,
     LOOKUP_FRACTIONS_PER_ROW,
+    MAX_COMBO,
     MAX_CONSTRAINT_DEGREE,
     MAX_MESSAGE_WIDTH,
     NUM_COMPOSED_CONSTRAINTS,
     NUM_DEEP_TERMS,
+    NUM_OOD_POINTS,
+    NUM_QUOTIENT_CHUNKS,
     RELATION_DIGEST_0,
     RELATION_DIGEST_1,
     RELATION_DIGEST_2,
@@ -34,6 +40,7 @@ use {
     NUM_KERNEL_PROCEDURES_PTR,
 } from miden::core::sys::vm::layout
 use miden::core::mem
+use miden::core::stark::security_params
 use miden::core::stark::utils
 use miden::core::stark::verifier
 
@@ -46,24 +53,16 @@ pub mod ood_frames
 pub mod parameters
 pub mod public_inputs
 
+const NUM_MIDEN_AIRS = 4
+
 # Number of fixed boundary lookup fractions.
 const FIXED_LOOKUP_ERROR_TERMS = 3
 
 # Lower bound on an AIR log trace height. With the generic `LOG_HEIGHT_MAX`, it gives the range
-# that `assert_shape_log` accepts. The range rejects invalid relation shapes before a security
-# descriptor is constructed and keeps its fixed-point arithmetic in the common estimator's
-# supported u32 domain.
+# that `assert_shape_log` accepts. This keeps the estimator's fixed-point arithmetic in range.
 const LOG_HEIGHT_MIN = 6
 # Blinded quotient evaluation needs a root of order 16 * capacity in Goldilocks.
 const BLINDED_LOG_HEIGHT_MAX = LOG_HEIGHT_MAX - 1
-
-const BLINDED_LAYOUT = 2
-
-# The transcript binds the extra count at the full cap, even for a half-length remainder.
-const BLINDED_EXTRA_FINAL_COEFFICIENTS = BLINDED_REMAINDER_MAX_COEFFICIENTS - REMAINDER_MAX_COEFFICIENTS
-
-# Each private leaf ends in the salt word consumed by deep_queries.
-const BLINDED_SALT_WIDTH = 4
 
 # Domain tag for the kernel commitment:
 # (KERNEL_COMMITMENT_DOMAIN_ID << 8) | version = (0x010000 << 8) | 1.
@@ -74,19 +73,6 @@ const FELTS_PER_KERNEL_DIGEST = 4
 
 # Must match KernelDescriptor::MAX_NUM_PROCEDURES.
 const MAX_NUM_KERNEL_PROCEDURES = 255
-
-#! Reads the layout tag after the two packed proof parameters. Tag 0 selects an ordinary
-#! proof. Tag 2 selects a blinded proof and sets the extra coefficient count and salt width
-#! that follow the fold schedule in the transcript.
-pub proc load_proof_layout()
-    adv_push
-    dup eq.BLINDED_LAYOUT
-    swap eq.0 dup.1 or assert.err="unsupported VM proof layout"
-    # => [blinded, ...]
-    dup mem_store.BLINDED_PTR
-    dup mul.BLINDED_EXTRA_FINAL_COEFFICIENTS mem_store.BLINDED_PARAMS_PTR
-    mul.BLINDED_SALT_WIDTH mem_store.SALT_WIDTH_PTR
-end
 
 #! Loads the VM-specific AIR context used by the generic STARK verifier.
 #!
@@ -101,8 +87,9 @@ end
 #! encoded heights. For blinded proofs, encoding also depends on the query count
 #! staged by `utils::load_proof_parameters`.
 #!
-#! Writes the trace shape, proof-order routing, relation commitments, and blowup constants to
-#! verifier memory.
+#! Store the authenticated kernel procedure count before calling this procedure. It initializes
+#! the trace shape, proof-order routing, relation commitments, blowup constants and metadata
+#! for the security commitment.
 pub proc load_air_context()
     adv_push
     exec.assert_shape_log
@@ -134,7 +121,7 @@ pub proc load_air_context()
 
     exec.ood_frames::stage_ood_scatter_table
 
-    exec.store_relation_digest
+    exec.store_relation_context
 
     mem_load.LOG_BLOWUP_FACTOR_PTR
     exec.parameters::blowup_constants
@@ -180,11 +167,21 @@ proc assert_shape_log(height: felt) -> u8
     drop
 end
 
-proc store_relation_digest()
+#! Store the transcript identity and complete the security record with the relation metadata.
+#! Add one boundary fraction for each authenticated kernel procedure.
+proc store_relation_context()
+    push.NUM_MIDEN_AIRS mem_store.NUM_AIRS_PTR
     push.RELATION_DIGEST_3.RELATION_DIGEST_2.RELATION_DIGEST_1.RELATION_DIGEST_0
-    mem_storew_le.RELATION_DIGEST_PTR
-    # Relation metadata is memory-only; leave the caller stack unchanged.
-    dropw
+    mem_storew_le.RELATION_DIGEST_PTR dropw
+
+    push.HASH_FN mem_store.HASH_FN_PTR
+    mem_load.NUM_KERNEL_PROCEDURES_PTR add.FIXED_LOOKUP_ERROR_TERMS
+    push.NUM_OOD_POINTS.COLLISION_RESISTANCE.FIELD_BITS
+    mem_storew_le.FIELD_BITS_PTR dropw
+    push.MAX_COMBO.NUM_QUOTIENT_CHUNKS.MAX_CONSTRAINT_DEGREE.NUM_COMPOSED_CONSTRAINTS
+    mem_storew_le.NUM_COMPOSED_CONSTRAINTS_PTR dropw
+    push.0.LOOKUP_FRACTIONS_PER_ROW.MAX_MESSAGE_WIDTH.NUM_DEEP_TERMS
+    mem_storew_le.NUM_DEEP_TERMS_PTR dropw
 end
 
 #! Materializes and authenticates the kernel witness named by the staged claim.
@@ -223,34 +220,8 @@ proc materialize_kernel_witness()
     # => [...]
 end
 
-#! Builds the common security descriptor from the two proof-parameter felts returned by the
-#! generic STARK verifier and the MVM relation data.
-#!
-#! The AIR shape and per-row lookup count are fixed by this relation. The per-proof lookup error
-#! budget adds one term per kernel procedure to `FIXED_LOOKUP_ERROR_TERMS`. The procedure count
-#! is derived from the kernel witness and authenticated against the claim's kernel commitment
-#! before proof verification.
-#!
-#! Inputs:  [stark_params, fri_grinding, ...]
-#! Outputs: [stark_params, fri_grinding, num_composed_constraints, max_constraint_degree,
-#!          num_deep_terms, max_message_width, num_lookup_boundary_terms,
-#!          lookup_fractions_per_row, log_max_height, layout, 0, 0, ...]
-proc build_security_descriptor(parameters: types::StackProofParameters) -> types::StackSecurityDescriptor
-    push.0.0
-    mem_load.BLINDED_PTR mul.BLINDED_LAYOUT
-    mem_load.LOG_TRACE_LENGTH_PTR
-    push.LOOKUP_FRACTIONS_PER_ROW
-    mem_load.NUM_KERNEL_PROCEDURES_PTR
-    add.FIXED_LOOKUP_ERROR_TERMS
-    push.MAX_MESSAGE_WIDTH
-    push.NUM_DEEP_TERMS
-    push.MAX_CONSTRAINT_DEGREE
-    push.NUM_COMPOSED_CONSTRAINTS
-    movup.11 movup.11
-end
-
 #! Verifies a lifted-STARK proof of the Miden VM execution claim named by the caller-provided
-#! commitment and returns the common security descriptor followed by the deferred obligation.
+#! commitment and returns a commitment to the verified security parameters and the deferred root.
 #!
 #! The claim preimage is fetched from the advice map under the caller-provided claim commitment,
 #! authenticated, and stored in verifier-owned memory. The proof is consumed from the advice
@@ -260,17 +231,12 @@ end
 #! `proof_request_key(verifier_root, claim_commitment)` with `sys::build_proof_request_key`, and
 #! moves the registered proof package onto the advice stack before calling it.
 #!
-#! The verifier validates the two packed proof parameters and the layout tag. The tag selects
-#! the extra coefficient count and private salt width bound by the Fiat-Shamir transcript.
-#! Both layouts bind the original AIR heights and derive the maximum trace height from them.
-#! The relation fixes the remaining descriptor fields, except for the boundary count derived
-#! from the kernel witness authenticated against the claim. The caller passes the twelve
-#! elements unchanged to `stark::security::compute_conjectured_security_level` or
-#! `stark::security::compute_proven_security_level`, then applies its own acceptance policy. The
-#! estimation formula and policy remain outside this procedure.
-#! Changing only the formula therefore changes the estimator root without changing this verifier's
-#! root. A change to the proof format or to any value supplied by the verifier still changes this
-#! procedure.
+#! The verifier checks the 24 protocol parameters and derives the capacity from the original
+#! AIR heights. The relation fixes the remaining metadata, except for the boundary count
+#! derived from the authenticated kernel witness. It publishes the complete 40-felt record
+#! under its commitment S in the advice map. Pass S to
+#! `stark::security::compute_conjectured_security_level` or
+#! `stark::security::compute_proven_security_level`, then apply the application's policy.
 #!
 #! Both layouts accept log blowups `b` from 3 through 6, 7..=150 queries, 0..=31 bits at each
 #! grinding site and up to 255 kernel procedures. A fold schedule may be uniform or list up to
@@ -292,19 +258,12 @@ end
 #! below the claim commitment.
 #!
 #! Inputs:  [CLAIM_COMMITMENT(4), ...]
-#! Outputs: [stark_params, fri_grinding, num_composed_constraints, max_constraint_degree,
-#!           num_deep_terms, max_message_width, num_lookup_boundary_terms,
-#!           lookup_fractions_per_row, log_max_height, layout, 0, 0, D(4), ...]
+#! Outputs: [S(4), D(4), ...]
 #!
-#! Where:
-#! - CLAIM_COMMITMENT is supplied by the caller and binds the advice-supplied claim preimage.
-#! - The first twelve elements are the common security descriptor documented by
-#!   `stark::security::compute_conjectured_security_level`.
-#! - The layout tag is zero for ordinary proofs and two for blinded proofs.
-#! - D is the deferred root bound by the verified statement.
+#! S commits to the verified security parameters. D is the authenticated deferred root.
 #!
 #! Invocation: exec
-pub proc verify_proof(claim_commitment: types::Digest) -> (types::StackSecurityDescriptor, types::Digest)
+pub proc verify_proof(claim_commitment: types::Digest) -> (types::Digest, types::Digest)
     # Reserve the callee's 16-element argument/result window above the caller's live stack.
     padw padw padw
     # => [pad(12), CLAIM_COMMITMENT(4), ...]
@@ -312,16 +271,17 @@ pub proc verify_proof(claim_commitment: types::Digest) -> (types::StackSecurityD
     # => [CLAIM_COMMITMENT(4), pad(12), ...]
 
     call.verify_proof_inner
-    # => [security_descriptor(12), D(4), ...]
+    # => [S(4), D(4), scratch(8), ...]
+    repeat.2 movupw.2 dropw end
 end
 
 #! Verifies a Miden VM execution proof against the supplied claim commitment.
 #!
 #! Inputs:  [CLAIM_COMMITMENT(4), pad(12)]
-#! Outputs: [security_descriptor(12), D(4)]
+#! Outputs: [S(4), D(4), scratch(8)]
 #!
 #! Invocation: call
-proc verify_proof_inner(claim_commitment: types::Digest) -> (types::StackSecurityDescriptor, types::Digest)
+proc verify_proof_inner(claim_commitment: types::Digest) -> (types::Digest, types::Digest)
     # --- Authenticate execution claim -----------------------------------------------------------
 
     # Preserve the commitment until public inputs are absorbed after transcript initialization.
@@ -334,7 +294,6 @@ proc verify_proof_inner(claim_commitment: types::Digest) -> (types::StackSecurit
     # --- Prepare MVM verifier state --------------------------------------------------------------
 
     exec.utils::load_proof_parameters
-    exec.load_proof_layout
     # => [scratch(16)]
 
     exec.materialize_kernel_witness
@@ -363,22 +322,12 @@ proc verify_proof_inner(claim_commitment: types::Digest) -> (types::StackSecurit
     # => [D0(4), D1(4), D2(4), D3(4), D4(4), scratch(16)]
 
     exec.verifier::verify
-    # => [stark_params, fri_grinding, scratch(16)]
+    # => [scratch(16)]
 
-    # --- Return result ---------------------------------------------------------------------------
-
-    exec.build_security_descriptor
-    # => [security_descriptor(12), scratch(16)]
-
-    # Leave one scratch word for the deferred root.
-    repeat.3
-        movupw.3
-        dropw
-    end
-    # => [security_descriptor(12), scratch(4)]
-
-    swapw.3
-    mem_loadw_le.DEFERRED_ROOT_PTR
-    swapw.3
-    # => [security_descriptor(12), D(4)]
+    # Publish only after successful verification, then restore the 16-element call frame.
+    push.SECURITY_PARAMS_PTR exec.security_params::commit
+    # => [S(4), scratch(16)]
+    swapw dropw
+    swapw mem_loadw_le.DEFERRED_ROOT_PTR swapw
+    # => [S(4), D(4), scratch(8)]
 end

@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 
-use p3_challenger::{CanSample, CanSampleBits, CanSampleUniformBits};
+use p3_challenger::{CanObserve, CanSample, CanSampleBits, CanSampleUniformBits};
 use p3_field::{BasedVectorSpace, Field};
 use thiserror::Error;
 
@@ -56,7 +56,7 @@ impl<'a, F, C, Ch> VerifierTranscript<'a, F, C, Ch> {
 }
 
 /// Verifier-side channel interface for transcript operations.
-pub trait VerifierChannel: Channel {
+pub trait VerifierChannel: Channel + CanObserve<Self::F> {
     fn receive_field_slice(&mut self, count: usize) -> Result<&[Self::F], TranscriptError>;
 
     fn receive_commitment_slice(
@@ -119,8 +119,7 @@ pub trait VerifierChannel: Channel {
         self.receive_hint_commitment_slice(1).map(|values| values.first().unwrap())
     }
 
-    /// Checks a grinding witness. At zero difficulty, requires zero and leaves the challenger
-    /// unchanged.
+    /// Binds the difficulty and checks the witness. Zero difficulty binds a zero witness.
     fn grind(&mut self, bits: usize) -> Result<Self::F, TranscriptError>;
 
     fn is_empty(&self) -> bool;
@@ -182,7 +181,9 @@ where
     fn grind(&mut self, bits: usize) -> Result<Self::F, TranscriptError> {
         let (witness, rest) = self.fields.split_first().ok_or(TranscriptError::NoMoreFields)?;
         self.fields = rest;
+        self.challenger.observe(F::from_usize(bits));
         let valid = if bits == 0 {
+            self.challenger.observe(*witness);
             *witness == F::ZERO
         } else {
             self.challenger.check_witness(bits, *witness)
@@ -196,6 +197,13 @@ where
 
     fn is_empty(&self) -> bool {
         self.fields.is_empty() && self.commitments.is_empty()
+    }
+}
+
+// Public protocol data changes the transcript without occupying space in the proof.
+impl<F, C, Ch: CanObserve<F>> CanObserve<F> for VerifierTranscript<'_, F, C, Ch> {
+    fn observe(&mut self, value: F) {
+        self.challenger.observe(value);
     }
 }
 

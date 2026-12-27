@@ -22,7 +22,7 @@ use miden_crypto::hash::eidos::{
 };
 use p3_challenger::CanObserve;
 use p3_dft::TwoAdicSubgroupDft;
-use p3_field::{ExtensionField, Field, TwoAdicField};
+use p3_field::{ExtensionField, TwoAdicField};
 use p3_matrix::{bitrev::BitReversibleMatrix, dense::RowMajorMatrix};
 
 use crate::{
@@ -51,17 +51,19 @@ pub trait StarkConfig<F: TwoAdicField, EF: ExtensionField<F>>: Clone {
     /// DFT implementation for LDE computation.
     fn dft(&self) -> &Self::Dft;
     /// Returns the configuration's initial challenger. Miden factories seed it with the relation
-    /// digest. The STARK binds the PCS geometry and grinding schedule internally.
+    /// digest. The STARK observes geometry before the statement and grinding at each challenge.
     fn challenger(&self) -> Self::Challenger;
 }
 
-/// Starts a transcript with the relation seed, PCS geometry and full grinding schedule.
+/// Starts a transcript with the relation seed, optional preprocessing root and geometry.
 ///
 /// This reproduces the prefix that proving, verification and structured parsing bind
 /// internally. Use it to compare native and recursive transcript implementations.
 pub fn protocol_challenger<F, EF, SC>(
     config: &SC,
     params: &crate::ProtocolParams,
+    num_airs: usize,
+    preprocessed: Option<<SC::Lmcs as Lmcs>::Commitment>,
 ) -> Result<SC::Challenger, crate::pcs::PcsParamsError>
 where
     F: TwoAdicField,
@@ -69,12 +71,17 @@ where
     SC: StarkConfig<F, EF>,
 {
     params.validate::<F>()?;
-    Ok(bind_protocol(config, params))
+    if !(1..=256).contains(&num_airs) {
+        return Err(crate::pcs::PcsParamsError::InvalidGeometry);
+    }
+    Ok(bind_protocol(config, params, num_airs, preprocessed))
 }
 
 pub(crate) fn bind_protocol<F, EF, SC>(
     config: &SC,
     params: &crate::ProtocolParams,
+    num_airs: usize,
+    preprocessed: Option<<SC::Lmcs as Lmcs>::Commitment>,
 ) -> SC::Challenger
 where
     F: TwoAdicField,
@@ -82,15 +89,19 @@ where
     SC: StarkConfig<F, EF>,
 {
     let mut challenger = config.challenger();
-    // A word occupies one element in Goldilocks. Smaller prime fields need fixed-width
-    // limbs so distinct query counts or masking parameters cannot alias under reduction.
-    let bits = (F::PrimeSubfield::bits() - 1).min(32);
-    let mask = u32::MAX >> (32 - bits);
-    for word in params.transcript_words() {
-        for shift in (0..32).step_by(bits) {
-            challenger.observe(F::from_u32((word >> shift) & mask));
-        }
+    if let Some(root) = preprocessed {
+        challenger.observe(root);
     }
+    let instance = [
+        num_airs as u32,
+        u32::from(params.mode.layout_tag()),
+        params.mode.extra_final_coefficients(),
+        u32::from(params.mode.salt_width()),
+    ];
+    crate::transcript::observe_words::<F>(
+        &mut challenger,
+        instance.into_iter().chain(params.geometry_words()),
+    );
     challenger
 }
 
@@ -188,61 +199,47 @@ mod tests {
     type Digest = [u64; DIGEST_WIDTH];
 
     #[test]
-    fn protocol_challenger_binds_geometry_and_grinding() {
+    fn protocol_challenger_binds_preprocessing_and_geometry_only() {
         use crate::grinding::FoldingGrinding;
 
         let config = blake3_256_config([Felt::ONE; 4]);
-        for (folding, uniform_bits, explicit_flag, length_and_entries) in [
-            (FoldingGrinding::uniform(5), 5, 0, &[0][..]),
-            (FoldingGrinding::per_round(&[]).unwrap(), 0, 1, &[0]),
-            (FoldingGrinding::per_round(&[3]).unwrap(), 0, 1, &[1, 3]),
-            (FoldingGrinding::per_round(&[3, 0]).unwrap(), 0, 1, &[2, 3, 0]),
-            (FoldingGrinding::per_round(&[1, 2, 3]).unwrap(), 0, 1, &[3, 1, 2, 3]),
-            (FoldingGrinding::per_round(&[1, 2, 3, 4]).unwrap(), 0, 1, &[4, 1, 2, 3, 4]),
+        for (mode, header) in [
+            (ProofMode::Clear, [4, 0, 0, 0, 4, 3, 6, 19]),
+            (blinded_mode(8, 4), [4, 2, 8, 4, 4, 3, 6, 19]),
         ] {
-            let protocol = ProtocolParams {
-                log_blowup: 4,
-                log_folding_arity: 3,
-                log_final_degree: 6,
-                num_queries: 19,
-                mode: ProofMode::Clear,
-                grinding: GrindingSchedule {
-                    auxiliary: 2,
-                    composition: 3,
-                    ood: 7,
-                    deep: 11,
-                    folding,
-                    query: 13,
-                },
-            };
-            let mut expected_challenger = config.challenger();
-            let prefix = [19, 13, 11, uniform_bits, 4, 6, 8, explicit_flag, 2, 3, 7];
-            for value in prefix.into_iter().chain(length_and_entries.iter().copied()) {
-                expected_challenger.observe(Felt::new_unchecked(value));
+            for folding in [
+                FoldingGrinding::uniform(5),
+                FoldingGrinding::per_round(&[]).unwrap(),
+                FoldingGrinding::per_round(&[3, 0]).unwrap(),
+                FoldingGrinding::per_round(&[7; 63]).unwrap(),
+            ] {
+                let protocol = ProtocolParams {
+                    log_blowup: 4,
+                    log_folding_arity: 3,
+                    log_final_degree: 6,
+                    num_queries: 19,
+                    mode,
+                    grinding: GrindingSchedule {
+                        auxiliary: 2,
+                        composition: 3,
+                        ood: 7,
+                        deep: 11,
+                        folding,
+                        query: 13,
+                    },
+                };
+                for root in [None, Some([17u8; 32].into())] {
+                    let mut expected = config.challenger();
+                    if let Some(root) = root {
+                        expected.observe(root);
+                    }
+                    expected.observe_slice(&header.map(Felt::new_unchecked));
+                    assert_eq!(
+                        protocol_challenger(&config, &protocol, 4, root).unwrap().finalize(),
+                        expected.finalize()
+                    );
+                }
             }
-            assert_eq!(
-                protocol_challenger(&config, &protocol).unwrap().finalize(),
-                expected_challenger.finalize()
-            );
-
-            let blinded = ProtocolParams { mode: blinded_mode(8, 4), ..protocol };
-            let suffix: &[u64] = match length_and_entries.len() {
-                1 => &[8, 4, 0, 0],
-                2 => &[8, 4, 0],
-                3 => &[8, 4],
-                4 => &[8, 4, 0, 0, 0, 0, 0, 0, 0],
-                5 => &[8, 4, 0, 0, 0, 0, 0, 0],
-                _ => unreachable!(),
-            };
-            let mut expected = config.challenger();
-            for value in prefix.into_iter().chain(length_and_entries.iter().chain(suffix).copied())
-            {
-                expected.observe(Felt::new_unchecked(value));
-            }
-            assert_eq!(
-                protocol_challenger(&config, &blinded).unwrap().finalize(),
-                expected.finalize()
-            );
         }
     }
 

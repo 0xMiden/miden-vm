@@ -51,6 +51,12 @@ The lockfile pins `css-what` to 8.1.0 through an override to address
 patched major version needs the override. The release is ESM-only, and Node 22
 loads it through `require()`. The docs build and local search work with it.
 
+The preview uses `domutils` 4.1.2 through a local adapter in `scripts/domutils`.
+The search indexer uses `cheerio-select` and `css-select`, which still call
+`domutils.isTag`. The adapter re-exports that function from `domhandler`.
+Remove the adapter and override once the selector dependencies support
+`domutils` 4 directly. Run the full build to check search indexing.
+
 The preview overrides `parse5` to require 8.1.1 or newer in the 8.x line for
 [GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84).
 Cheerio and the HTML utilities used by the Markdown build still request 7.x.

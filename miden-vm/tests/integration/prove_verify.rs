@@ -64,13 +64,12 @@ fn assert_prove_verify(
         println!("Stack outputs: {:?}", claim.stack_outputs());
     }
 
-    if verify_recursively {
-        assert_recursive_verify(&claim, &proof);
-    }
-
     println!("Verifying proof...");
     let outcome = Verifier::new().verify(&claim, &proof).expect("Verification failed");
     assert!(outcome.is_complete());
+    if verify_recursively {
+        assert_recursive_verify(&claim, &proof, &outcome);
+    }
 
     println!(
         "Verification successful! Security level: {}",
@@ -78,7 +77,11 @@ fn assert_prove_verify(
     );
 }
 
-fn assert_recursive_verify(claim: &ExecutionClaim, proof: &ExecutionProof) {
+fn assert_recursive_verify(
+    claim: &ExecutionClaim,
+    proof: &ExecutionProof,
+    outcome: &VerificationOutcome,
+) {
     let verifier_root = CoreLibrary::default().vm_recursive_verifier_root();
     let verifier_inputs = generate_request_inputs(verifier_root, proof, claim)
         .expect("recursive verifier request construction failed");
@@ -93,7 +96,7 @@ fn assert_recursive_verify(claim: &ExecutionClaim, proof: &ExecutionProof) {
             procref.vm::verify_proof exec.sys::build_proof_request_key
             adv.push_mapval dropw
             exec.vm::verify_proof
-            # => [security_descriptor, D]
+            # => [S, D]
             exec.sys::truncate_stack
         end
     ";
@@ -106,7 +109,15 @@ fn assert_recursive_verify(claim: &ExecutionClaim, proof: &ExecutionProof) {
         verifier_inputs.advice_map
     );
     test.libraries.push(CoreLibrary::default().package());
-    test.execute().expect("recursive verifier execution failed");
+    let (output, _) = test.execute_for_output().expect("recursive verifier execution failed");
+    let params = outcome.vm_security_parameters();
+    let commitment = params.recursive_commitment().unwrap();
+    assert_eq!(output.stack.get_word(0), Some(commitment));
+    assert_eq!(output.stack.get_word(4), Some(proof.vm().precompile_root));
+    assert_eq!(
+        output.advice.get_mapped_values(&commitment).unwrap(),
+        params.to_recursive_elements().unwrap()
+    );
 }
 
 #[test]
@@ -151,7 +162,7 @@ fn custom_vm_protocol_survives_transport_and_recursive_verification() {
     ));
     let outcome = verifier.verify(&claim, &transported).unwrap();
     assert_eq!(outcome.vm_security_parameters().protocol(), &params);
-    assert_recursive_verify(&claim, &transported);
+    assert_recursive_verify(&claim, &transported, &outcome);
 }
 
 #[test]
@@ -354,13 +365,43 @@ fn test_eidos_recursive_verify_with_precompile_requests() {
     assert_eq!(claim.stack_inputs(), &StackInputs::default());
 
     // The precompile request left non-trivial deferred material behind.
-    assert!(matches!(proof.precompile(), miden_vm::PrecompileStatus::Proven(_)));
+    let miden_vm::PrecompileStatus::Proven(precompile) = proof.precompile() else {
+        panic!("expected an inline precompile proof");
+    };
     assert_ne!(proof.vm().precompile_root, miden_core::deferred::TRUE_DIGEST);
-
-    assert_recursive_verify(&claim, &proof);
-
     let outcome = Verifier::new().verify(&claim, &proof).expect("Verification failed");
     assert!(outcome.is_complete());
+    assert_recursive_verify(&claim, &proof, &outcome);
+
+    // Verify the exact inline PVM proof against the deferred root returned by the VM.
+    let inputs = miden_precompiles_stark::recursive::PvmRecursiveVerifierInputs::for_request(
+        core_lib.pvm_recursive_verifier_root(),
+        precompile,
+    )
+    .unwrap();
+    assert_eq!(inputs.claim_commitment(), proof.vm().precompile_root);
+    let source = "
+        use miden::core::sys
+        use miden::core::sys::pvm
+        begin
+            dupw procref.pvm::verify_proof exec.sys::build_proof_request_key
+            adv.push_mapval dropw
+            exec.pvm::verify_proof
+            exec.sys::truncate_stack
+        end
+    ";
+    let root: [u64; 4] = proof.vm().precompile_root.into();
+    let mut test = crate::build_test!(source, root);
+    test.libraries.push(core_lib.package());
+    test.advice_inputs = inputs.advice().clone();
+    let (output, _) = test.execute_for_output().expect("inline PVM proof must verify");
+    let params = outcome.precompile_security_parameters().unwrap();
+    let commitment = params.recursive_commitment().unwrap();
+    assert_eq!(output.stack.get_word(0), Some(commitment));
+    assert_eq!(
+        output.advice.get_mapped_values(&commitment).unwrap(),
+        params.to_recursive_elements().unwrap()
+    );
 }
 
 // PROVER API LIFECYCLE TESTS

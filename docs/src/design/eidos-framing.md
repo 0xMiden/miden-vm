@@ -315,7 +315,8 @@ unchanged. Salt, when present, is absorbed as another row, so a salted leaf is n
 
 The Fiat-Shamir challenger also uses a dedicated schedule. `transcript_init_cv(domain)` creates the
 standard framed initial CV with the registered transcript tag and three zero parameters. The
-relation digest is then absorbed as the first transcript block. Scalar observations are buffered
+STARK challenger observes the relation digest as four felts. With a preprocessing commitment,
+its four felts complete that first block. Scalar observations are buffered
 in groups of eight and full buffers are compressed immediately. Sampling zero-pads the pending
 buffer, adds `1 + pending_len` to the fourth CV element in the Goldilocks field, and compresses it.
 The four resulting CV elements are returned in order. Each additional output word adds `9` in the
@@ -373,12 +374,20 @@ The declarations in `core::program::domain` are normative and are the source for
 | `0x0002` | 1       | `PROOF_REQUEST`        | `FeltSequence` |
 | `0x0003` | 1       | `DEFERRED_AND`         | `Custom`       |
 | `0x0004` | 1       | `DEFERRED_CHUNKS`      | `Custom`       |
-| `0x0005` | 1       | `STARK_TRANSCRIPT`     | `Transcript`   |
+| `0x0005` | 2       | `STARK_TRANSCRIPT`     | `Transcript`   |
 | `0x0006` | 1       | `KECCAK256_PRECOMPILE` | `Custom`       |
 | `0x0007` | 1       | `UINT256_PRECOMPILE`   | `Custom`       |
 | `0x0008` | 1       | `CURVE_PRECOMPILE`     | `Custom`       |
 | `0x0009` | 1       | `PVM_UINT_PIN_CLAIM`   | `Custom`       |
 | `0x000a` | 2       | `FALCON_PRODUCT_CHECK` | `FeltSequence` |
+| `0x000b` | 1       | `SHA512_PRECOMPILE`    | `Custom`       |
+| `0x000c` | 1       | `SHA256_PRECOMPILE`    | `Custom`       |
+| `0x000d` | 1       | `FIPS202_PRECOMPILE`   | `Custom`       |
+| `0x000e` | 3       | `SECURITY_DESCRIPTOR`  | `FeltSequence` |
+
+The recursive security commitment initializes the `SECURITY_DESCRIPTOR` domain with
+`[40, 0, 0]` and absorbs five full blocks. The first three contain the protocol and the
+last two contain the verified instance and relation metadata.
 
 Numeric assignments are consensus-visible. Changing a numbered construction's encoding, parameter
 schema, or schedule requires a new version. A delegated construction may evolve the payload grammar
