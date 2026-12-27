@@ -772,8 +772,9 @@ fn comments_before_procedure_name(procedure: &Procedure) -> Vec<(String, bool)> 
                 comments.push((trimmed_comment(&token), starts_line));
                 starts_line = true;
             },
+            SyntaxKind::Newline => starts_line = true,
             kind if !kind.is_trivia() => break,
-            _ => starts_line |= token.text().contains('\n'),
+            _ => {},
         }
     }
 
@@ -3993,12 +3994,16 @@ end
                 "pub proc # takes one felt\nhelper(a: felt) -> felt\n    nop\nend\n",
             ),
         ] {
-            let formatted = assert_format_idempotent(source, source);
-            assert_eq!(formatted, expected, "{source}");
-            assert_eq!(
-                print_parsed_module(&formatted, "formatted procedure"),
-                print_parsed_module(source, "source procedure"),
-            );
+            // The lexer accepts all three line endings.
+            for newline in ["\n", "\r\n", "\r"] {
+                let source = source.replace('\n', newline);
+                let formatted = assert_format_idempotent(&source, &source);
+                assert_eq!(formatted, expected, "{source:?}");
+                assert_eq!(
+                    print_parsed_module(&formatted, "formatted procedure"),
+                    print_parsed_module(&source, "source procedure"),
+                );
+            }
         }
     }
 
