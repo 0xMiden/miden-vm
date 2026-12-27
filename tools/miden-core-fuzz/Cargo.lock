@@ -1753,6 +1753,7 @@ dependencies = [
  "chacha20",
  "miden-core",
  "miden-crypto",
+ "miden-serde-utils",
  "miden-utils-sync",
  "p3-air",
  "p3-challenger",
@@ -1766,6 +1767,7 @@ dependencies = [
  "p3-util",
  "rand 0.10.2",
  "serde",
+ "serde-wincode",
  "thiserror",
  "tracing",
 ]
@@ -2808,6 +2810,17 @@ dependencies = [
  "serde",
  "serde_core",
  "typeid",
+]
+
+[[package]]
+name = "serde-wincode"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9aa9d3a86c66cf10ce79df36f555a5a4c8d72a82515d9ea8ca420e02c925c30f"
+dependencies = [
+ "serde",
+ "thiserror",
+ "wincode",
 ]
 
 [[package]]
