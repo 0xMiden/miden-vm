@@ -15,8 +15,9 @@ npm run audit:ci
 
 `scripts/diagram-semantics.test.mjs` is the committed oracle for the stack
 I/O SVGs in `src/img/design/stack/io_ops/`. It checks the exact stack, helper
-register, clock and operation labels in each SVG, and verifies that the design
-docs reference the SVG files rather than the removed PNG exports.
+register, clock and operation labels in each SVG and where they are drawn, and
+rejects any other group, label or box. It also verifies that the design docs
+reference the SVG files rather than the removed PNG exports.
 
 The `.npmrc` disables dependency install scripts. The docs build works without
 them. Package code still runs during the build, so dependency review remains
