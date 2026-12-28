@@ -195,10 +195,11 @@ fn build_verifier_advice(
             max: MAX_STARK_PROOF_BYTES,
         });
     }
+    if params.mode().is_blinded() {
+        return Err(AdviceError::UnsupportedParameters.into());
+    }
     let preprocessed_commitment = eidos_preprocessed_commitment(params.log_blowup())
         .ok_or(AdviceError::UnsupportedParameters)?;
-    // Reject unsupported recursive parameters before deserializing proof bytes or parsing the
-    // transcript.
     let proof_parameters = packed_proof_parameters(&params, &grinding)?;
 
     let config =
@@ -326,14 +327,17 @@ mod tests {
         let (preset, grinding) = (precompile_pcs_params(), precompile_grinding());
         let (b, q) = (preset.log_blowup(), preset.num_queries());
 
-        for (log_blowup, num_queries) in [(2, q), (7, q), (b, 6), (b, 151)] {
-            let params = PcsParams::new(
+        let with = |log_blowup, num_queries| {
+            PcsParams::new(
                 log_blowup,
                 preset.log_folding_arity(),
                 preset.log_final_degree(),
                 num_queries,
             )
-            .unwrap();
+            .unwrap()
+        };
+        let blinded = preset.with_mode(miden_air::vm::config::zk_pcs_params().mode()).unwrap();
+        for params in [with(2, q), with(7, q), with(b, 6), with(b, 151), blinded] {
             assert!(matches!(
                 advice(params, grinding),
                 Err(PvmRecursiveVerifierInputsError::InvalidProofShape(msg))

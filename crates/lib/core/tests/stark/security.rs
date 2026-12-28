@@ -371,7 +371,7 @@ fn blinded_layout_accounts_for_rate_and_deep_mask(#[values(3, 4, 5, 6)] log_blow
         estimator_constant(&format!("BLINDED_BITS_PER_QUERY_{log_blowup}_FP"))
     );
 
-    for log_max_height in [16, 17, log_height_max(log_blowup).min(28)] {
+    for log_max_height in [16, 17, log_height_max(log_blowup) - 1] {
         let base = SecurityDescriptor {
             log_blowup,
             log_max_height,

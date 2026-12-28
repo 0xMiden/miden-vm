@@ -56,10 +56,12 @@ Both relations accept log blowups `b` from 3 through 6. Distinct constraints bou
 - Joint domain limit (`h + b <= 32`): for maximum AIR log height `h`, the LDE needs a root of
   unity of order `2^(h + b)` in the Goldilocks field. `utils::validate_inputs` asserts this bound
   for both relations alongside each adapter's `LOG_HEIGHT_MAX` (29), limiting each AIR trace to
-  `2^(32 - b)` rows. A blinded VM proof also requires `h <= 28` because its quotient
-  evaluation needs a root of order `2^(h + 4)`.
+  `2^(32 - b)` rows. For blinded VM proofs, `vm::load_air_context` requires `h + b + 1 <= 32`
+  because the native verifier reserves one extra domain bit for quotient evaluation.
 
-Both security estimators grade log blowups 3 through 6 and assert `h + b <= 32` on the descriptor.
+Both security estimators take the descriptor returned by the verifier. They check
+`h + b <= 32` and cap blinded heights at 28. They rely on the VM verifier to enforce
+the tighter blinded limit at log blowups above 3.
 Their coefficients for each log blowup are written in `stark/security.masm`, and
 `common_security_estimator_matches_native` compares them with the native values.
 
