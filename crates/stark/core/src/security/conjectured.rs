@@ -1,20 +1,20 @@
-//! The conjectured estimate treats the decoding list as a singleton up to capacity.
-//! Under this heuristic, algebraic rounds pay their root counts without a list multiplier.
-//! FRI queries use the random-words rate over the ambient field.
-
-use miden_core::proof::HashFunction;
+//! The conjectured score assumes a list size of `L = 1` and uses the unique-decoding bounds
+//! for DEEP batching and FRI folds. It pairs these assumptions with the random-words
+//! approximation to the FRI query rate over the full challenge field.
 
 use super::{
-    COLLISION_LABEL, Candidate, Geometry, LOOKUP_LABEL, ProofSecurityParameters, Query, Scores,
-    SecurityEstimateError, SecurityTerm, Site, fixed,
+    COLLISION_LABEL, Geometry, LOOKUP_LABEL, ProofSecurityParameters, SecurityEstimateError,
+    SecurityTerm, fixed,
+    rounds::{Accounting, Batch, Decoding, Query, Rounds, Scores},
 };
 
 impl ProofSecurityParameters {
-    /// Estimates the conjectured security of a verified proof for each protocol round.
+    /// Returns the conjectured score for each round of a verified proof.
     ///
-    /// The verifier uses the weakest round to enforce its minimum. Use parameters returned
-    /// by the verifier that authenticated the proof. An invalid descriptor yields seven zero
-    /// terms. Use [`Self::try_conjectured_security_report`] to inspect the error.
+    /// Use the parameters returned by the verifier. When a minimum is configured, the
+    /// verifier compares it with the lowest score in this report, rounded down to whole bits.
+    /// An invalid descriptor yields seven zero scores. Use
+    /// [`Self::try_conjectured_security_report`] to inspect the error.
     pub fn conjectured_security_report(&self) -> SecurityReport {
         self.try_conjectured_security_report()
             .unwrap_or_else(|_| SecurityReport::from_scores(Scores::default(), 0))
@@ -34,7 +34,19 @@ impl ProofSecurityParameters {
     pub fn try_conjectured_security_report(&self) -> Result<SecurityReport, SecurityEstimateError> {
         let geometry = Geometry::validate_descriptor(self)?;
         let cap = self.instance_shape.cap();
-        let candidate = self.conjectured_candidate(&geometry, cap)?;
+        let log_n = fixed::from_bits(geometry.domain.ilog2());
+        let rate = fixed::query_rate(
+            log_n.saturating_sub(fixed::log_loss(geometry.coefficients)),
+            log_n.saturating_sub(fixed::log_lower(geometry.coefficients)),
+        );
+        let rounds = Rounds::new(self, geometry, Accounting::Conjectured)?;
+        // TODO: Revisit `L = 1` and the unique-decoding formulas for `B(g)` in light of
+        // recent results on Reed-Solomon list decoding and mutual correlated agreement.
+        let candidate = rounds.candidate(Decoding {
+            list_loss: 0,
+            batching_loss: Batch::singleton_loss,
+            query: Query::PerDraw { rate, cap },
+        });
         let scores = candidate.evaluate(&self.protocol_params);
         Ok(SecurityReport::from_scores(scores, cap))
     }
@@ -89,72 +101,5 @@ impl SecurityReport {
                 SecurityTerm::new(COLLISION_LABEL, cap),
             ],
         }
-    }
-}
-
-impl ProofSecurityParameters {
-    fn conjectured_candidate(
-        &self,
-        geometry: &Geometry,
-        cap: u64,
-    ) -> Result<Candidate<impl Iterator<Item = Site> + use<>>, SecurityEstimateError> {
-        // The collision bound can lower the report ceiling below the sampling support.
-        let support = self.sampling_bits();
-        debug_assert!(cap <= support);
-        let params = self.protocol_params;
-        let air = self.air_shape;
-        let h = self.instance_shape.log_max_height;
-        let log_domain = h + params.log_blowup;
-        let a = params.log_folding_arity;
-        let base = move |coefficient, log_size| {
-            support.saturating_sub(fixed::log_loss(coefficient) + fixed::from_bits(log_size))
-        };
-
-        let lookup = self
-            .lookup_loss_inputs()
-            .map(|(coefficient, boundary)| Site::capped(base(coefficient, h), cap, boundary));
-        let composition = Site::capped(base(u64::from(air.num_composed_constraints), 0), cap, 0);
-
-        // Eidos OOD sampling rejects at most 2^63 of 2^126 candidates, so one Q16 unit
-        // after the cap covers conditioning.
-        let degree = air.ood_degree(geometry.height, geometry.height, u64::from(air.max_combo))?;
-        // Replacing H by the coefficient bound K in the column degrees increases
-        // the OOD degree by at most K/H. The selector degrees still depend on H.
-        let log_k = fixed::log_loss(geometry.coefficients);
-        let expansion = log_k - fixed::from_bits(h);
-        let conditioning = u64::from(self.hash_fn == HashFunction::Eidos);
-        let ood = Site::capped(base(degree, 0), cap, expansion + conditioning);
-
-        // The conjectured budget charges every DEEP slot, including a singleton batch.
-        // A blinded proof also samples the scale in mask + scale * DEEP.
-        let batching = air.num_deep_terms.map(|m| {
-            let count = u64::from(m) + u64::from(params.mode.is_blinded());
-            Site::capped(base(count, log_domain), cap, 0)
-        });
-
-        // At parent size n, doubling the degree absorbs the +1 in (arity - 1) * (n + 1).
-        let fold_loss = fixed::log_loss(2 * ((1u64 << a) - 1));
-        let folds = (0..geometry.rounds).map(move |i| {
-            let log_points = log_domain - i as u32 * a;
-            let bits = support.saturating_sub(fold_loss + fixed::from_bits(log_points));
-            Site::capped(bits, cap, 0)
-        });
-
-        let log_n = fixed::from_bits(log_domain);
-        let query = Query::Conjectured {
-            rate: fixed::query_rate(
-                log_n.saturating_sub(log_k),
-                log_n.saturating_sub(fixed::truncated_log(geometry.coefficients)),
-            ),
-            cap,
-        };
-        Ok(Candidate {
-            lookup,
-            composition,
-            ood,
-            batching,
-            folds,
-            query,
-        })
     }
 }

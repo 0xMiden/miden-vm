@@ -1,9 +1,9 @@
-//! Q16 arithmetic for the conjectured estimator and the AIR constants used by MASM.
-//!
-//! The order of truncation is part of the verifier's acceptance policy. The analytic
-//! proven estimator uses separate upper and lower bounds at higher precision.
+//! Q16 arithmetic for reported scores and the AIR constants used by MASM.
 
-use super::{CHALLENGE_FIELD_BITS, arithmetic};
+use super::{
+    CHALLENGE_FIELD_BITS,
+    arithmetic::{SCALE, lower_log, upper_log},
+};
 
 /// Fractional bits in a security score.
 pub const FRACTIONAL_BITS: u32 = 16;
@@ -21,15 +21,16 @@ pub(super) const fn to_bits(value: u64) -> u32 {
     (value >> FRACTIONAL_BITS) as u32
 }
 
-/// The logarithm used for coefficient losses in the conjectured verifier.
-///
-/// A non-power of two costs one Q16 unit above the truncated logarithm. The mantissa
-/// truncations can put this value below the mathematical ceiling, as for 14917.
+/// Upper bound on `log2(coefficient)` in Q16 units.
 ///
 /// # Panics
 /// Panics if the coefficient is zero.
 pub const fn log_loss(coefficient: u64) -> u64 {
-    truncated_log(coefficient) + (!coefficient.is_power_of_two()) as u64
+    (upper_log(coefficient) as u64).div_ceil(SCALE as u64)
+}
+
+pub(super) const fn log_lower(value: u64) -> u64 {
+    lower_log(value) as u64 / SCALE as u64
 }
 
 /// Conjectured Q16 rate of one FRI query at the given log blowup.
@@ -44,14 +45,10 @@ pub const fn bits_per_query(log_blowup: u32) -> u64 {
     query_rate(b, b)
 }
 
-/// For a nonintegral log inverse rate, round down the positive term and up
-/// inside the logarithm that is subtracted from it.
+/// `lower` and `upper` bracket `log2(n/K)` in Q16 units, where `n` is the LDE size
+/// and `K` is the coefficient bound. The correction grows with this logarithm,
+/// so subtract its value at the upper endpoint from the lower endpoint.
 pub(super) const fn query_rate(lower: u64, upper: u64) -> u64 {
-    let loss =
-        log_loss(CHALLENGE_FIELD_BITS + LOG2_E + upper) - truncated_log(CHALLENGE_FIELD_BITS);
+    let loss = log_loss(CHALLENGE_FIELD_BITS + LOG2_E + upper) - log_lower(CHALLENGE_FIELD_BITS);
     lower.saturating_sub(loss)
-}
-
-pub(super) const fn truncated_log(x: u64) -> u64 {
-    arithmetic::truncated_log::<FRACTIONAL_BITS, 32>(x)
 }

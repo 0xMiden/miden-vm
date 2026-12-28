@@ -20,7 +20,10 @@ use miden_air::vm::{
     MIDEN_AIR_COUNT,
     config::{self, PROTOCOL_ID},
 };
-use miden_air_definitions::vm::AIRS;
+use miden_air_definitions::{
+    shared::geometry::{DEEP_CHALLENGES, NUM_OOD_POINTS},
+    vm::AIRS,
+};
 use miden_core::{
     Felt, WORD_SIZE, Word,
     crypto::hash::Eidos,
@@ -952,6 +955,8 @@ pub fn common_security_estimator_matches_native() -> Result<(), String> {
     for (name, expected) in [
         ("FP_SHIFT", u64::from(security::FIXED_POINT_FRACTIONAL_BITS)),
         ("FP_ONE", security::FIXED_POINT_ONE),
+        ("NUM_OOD_POINTS", u64::from(NUM_OOD_POINTS)),
+        ("DEEP_CHALLENGES", u64::from(DEEP_CHALLENGES)),
         ("LOG2_E_FP", security::LOG2_E),
         ("CHALLENGE_SAMPLE_BITS", whole_bits(security::EIDOS_CHALLENGE_SAMPLE_BITS)),
         ("SECURITY_CAP_BITS", whole_bits(security::SECURITY_CAP)),

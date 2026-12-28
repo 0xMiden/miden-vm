@@ -1,23 +1,28 @@
-//! Binary logarithms and analytic query bounds.
+//! Directed binary logarithms and query bounds.
 //!
-//! The proven estimate budgets two Q26 units of error per log. Six factors in a fold cost at
-//! most 12 of the 1024 units between adjacent Q16 scores. Queries multiply the error by
-//! the number of draws, so we widen the calculation above 255 draws and round the product.
+//! Each Q26 logarithm contributes at most two units of rounding error. The list-decoding
+//! bound for each FRI fold uses at most six such terms, counting `log2(2m + 1)` three times.
+//! The error is at most 12 of the 1024 Q26 units in one Q16 unit. Query repetitions multiply
+//! the error, so we use Q50 above 255 draws and round the total to Q16.
 
 const PRECISION: u32 = 26;
 pub(super) const ONE: i64 = 1 << PRECISION;
 
+/// Q26 units per Q16 unit.
+pub(super) const SCALE: i64 = ONE / super::fixed::ONE as i64;
+
 /// A lower bound on `log2(x)` in working units.
-pub(super) fn lower_log(x: u64) -> i64 {
+pub(super) const fn lower_log(x: u64) -> i64 {
     log_bounds::<PRECISION, 31>(x).0 as i64
 }
 
 /// An upper bound on `log2(x)` in working units.
-pub(super) fn upper_log(x: u64) -> i64 {
+pub(super) const fn upper_log(x: u64) -> i64 {
     log_bounds::<PRECISION, 31>(x).1 as i64
 }
 
-/// Agreement fraction determining the probability that a uniform query passes.
+/// Agreement threshold used to bound the probability of passing a uniform FRI query
+/// when the word falls short of the required agreement.
 #[derive(Clone, Copy)]
 pub(super) enum Agreement {
     /// Integer threshold over a power of two, including the unique-decoding fraction.
@@ -56,27 +61,27 @@ impl Agreement {
 
 /// Bracket `2^K * log2(x)` for positive `x` by extracting one fractional bit per square.
 ///
-/// The normalized mantissa stays in [1, 2). Each truncation loses less than `2^(1-P)`
+/// The normalized mantissa stays in `[1, 2)`. Each truncation loses less than `2^(1-P)`
 /// in its logarithm. After the i-th square this error has weight `2^-i` in the original
 /// log, including weight one at normalization. Their sum is below `2^(2-P)`. The final
 /// unextracted fraction costs less than `2^-K` more, so two output units suffice when
 /// `P >= K + 2`. Adding just one can underestimate the loss. Cap at the next exponent
 /// to preserve monotonicity across powers of two.
-fn log_bounds<const K: u32, const P: u32>(x: u64) -> (u64, u64) {
+const fn log_bounds<const K: u32, const P: u32>(x: u64) -> (u64, u64) {
     let lower = truncated_log::<K, P>(x);
     let upper = if x.is_power_of_two() {
         lower
     } else {
-        (lower + 2).min(u64::from(x.ilog2() + 1) << K)
+        let next = (x.ilog2() as u64 + 1) << K;
+        if lower + 2 < next { lower + 2 } else { next }
     };
     (lower, upper)
 }
 
-/// Extract K fractional bits with a P-bit fractional mantissa. Q32 reproduces the
-/// conjectured estimator's truncations. Q31 and Q63 serve the analytic bounds.
-pub(super) const fn truncated_log<const K: u32, const P: u32>(x: u64) -> u64 {
+/// Extract K fractional bits with a P-bit fractional mantissa.
+const fn truncated_log<const K: u32, const P: u32>(x: u64) -> u64 {
     const {
-        assert!(P == 31 || P == 32 || P == 63);
+        assert!(P == 31 || P == 63);
         assert!(P >= K + 2);
     }
     let exponent = x.ilog2();

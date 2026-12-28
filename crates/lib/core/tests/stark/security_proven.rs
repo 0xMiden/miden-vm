@@ -7,9 +7,9 @@ use miden_vm_stark::security;
 
 use super::security::{CONJECTURED, PROVEN, descriptor, estimator_grid};
 use crate::support::security::{
-    ESTIMATOR_LOG_HEIGHT_MIN, LOG_BLOWUPS, LOG_HEIGHT_MAX, MAX_COMPOSED_CONSTRAINTS,
-    MAX_CONSTRAINT_DEGREE, MAX_DEEP_TERMS, NUM_QUERIES_MAX, POW_BITS_MAX, PVM_LOG_HEIGHT_MIN,
-    ProofParameters, at_log_blowup, log_height_max,
+    ESTIMATOR_LOG_HEIGHT_MIN, LOG_BLOWUPS, MAX_COMPOSED_CONSTRAINTS, MAX_CONSTRAINT_DEGREE,
+    MAX_DEEP_TERMS, NUM_QUERIES_MAX, POW_BITS_MAX, PVM_LOG_HEIGHT_MIN, ProofParameters,
+    at_log_blowup, log_height_max,
 };
 
 /// The log blowup of both deployed presets.
@@ -191,7 +191,9 @@ fn exhaustive_level(parameters: &security::ProofSecurityParameters) -> u64 {
     let b = protocol.log_blowup;
     let height = (1u64 << h) as f64;
     let blowup = (1u64 << b) as f64;
-    let n = air.num_deep_terms.unwrap() + u32::from(protocol.mode.is_blinded());
+    let points = parameters.num_ood_points;
+    let columns = air.num_deep_terms.unwrap() - points;
+    let deep_degree = (columns - 1) + (points - 1) + u32::from(protocol.mode.is_blinded());
     let domain = blowup * height;
     let dimension = if protocol.mode.is_blinded() {
         9.0 * height / 8.0
@@ -230,11 +232,8 @@ fn exhaustive_level(parameters: &security::ProofSecurityParameters) -> u64 {
 
     // Unique decoding. Each query passes with probability at most (1 + expanded / domain) / 2.
     let alpha_udr = (1.0 + expanded / domain) / 2.0;
-    let mut best = query_pow - queries * upper_log(alpha_udr);
-    if n > 1 {
-        best =
-            best.min(125 * ONE + batch_pow - i64::from(h + b) * ONE - upper_log(f64::from(n - 1)));
-    }
+    let batch = 125 * ONE + batch_pow - upper_log(f64::from(deep_degree));
+    let mut best = (query_pow - queries * upper_log(alpha_udr)).min(batch - i64::from(h + b) * ONE);
     for &(layer, fold_pow) in &folds {
         let lde_size = 2f64.powf(layer + f64::from(b));
         best = best.min(125 * ONE + fold_pow - upper_log(3.0 * (lde_size + 1.0)));
@@ -259,13 +258,8 @@ fn exhaustive_level(parameters: &security::ProofSecurityParameters) -> u64 {
         let alpha_ldr = rate.sqrt() * (1.0 + 1.0 / (2 * m) as f64);
         let query = query_pow - queries * upper_log(alpha_ldr);
         let mut candidate = query.min(base - list).min(cap);
-        if n > 1 {
-            candidate = candidate.min(
-                125 * ONE + batch_pow + (3.0f64.log2() * ONE as f64).floor() as i64
-                    - upper_log(f64::from(n - 1))
-                    - line_count(f64::from(h), u),
-            );
-        }
+        candidate = candidate
+            .min(batch + (3.0f64.log2() * ONE as f64).floor() as i64 - line_count(f64::from(h), u));
         for &(layer, fold_pow) in &folds {
             candidate = candidate.min(125 * ONE + fold_pow - line_count(layer, u));
         }
@@ -336,20 +330,20 @@ fn deployed_shapes_are_conservative_and_track_exhaustive_search() {
     }
 }
 
-/// One raw term needs no batching in ordinary proofs. Blinded proofs add one mask term,
-/// even at the upper limit of 8192 raw terms.
+/// One column opened at two points gives a DEEP degree of one. The mask raises the
+/// degree by one, including at the upper limit of 8192 raw terms.
 #[test]
 fn deep_term_count_boundaries_remain_conservative() {
     let mut cases = Vec::new();
     for log_blowup in LOG_BLOWUPS {
         let largest = log_height_max(log_blowup) as u32;
         for (base, terms) in [
-            (vm_parameters(log_blowup, 6), 1),
-            (vm_parameters(log_blowup, 7), 1),
-            (vm_parameters(log_blowup, 8), 1),
-            (vm_parameters(log_blowup, largest), 1),
-            (blinded_parameters(log_blowup, 6), 1),
-            (blinded_parameters(log_blowup, 8), 1),
+            (vm_parameters(log_blowup, 6), 3),
+            (vm_parameters(log_blowup, 7), 3),
+            (vm_parameters(log_blowup, 8), 3),
+            (vm_parameters(log_blowup, largest), 3),
+            (blinded_parameters(log_blowup, 6), 3),
+            (blinded_parameters(log_blowup, 8), 3),
             (blinded_parameters(log_blowup, largest.min(28)), 8192),
         ] {
             for degree in [0, 1, 7, 8, 9] {
@@ -497,9 +491,8 @@ fn grinding_schedules_match_native_estimates() {
         assert_matches_native(parameters, conjectured, proven, "schedule case");
     }
 
-    // At log height 10 and log blowup 3, the second fold acts on a layer of log height 8.
-    // Without grinding it contributes 123 - 3 - 8 = 112 bits, below every round of the
-    // uniform 31-bit schedule.
+    // At log height 10 and log blowup 3, the second fold has log domain size 8 + 3.
+    // With no grinding it scores 124 - 11 conjectured bits and 123 - 11 proven bits.
     let mut later_low = vm_parameters(PRESET_LOG_BLOWUP, 10);
     let protocol = &mut later_low.protocol_params;
     (protocol.lookup_pow_bits, protocol.composition_pow_bits, protocol.ood_pow_bits) = (31, 31, 31);
@@ -509,9 +502,10 @@ fn grinding_schedules_match_native_estimates() {
     uniform.protocol_params.folding_grinding = FoldingGrinding::uniform(31);
     let pair = [later_low, uniform];
     let (conjectured, proven) = run_both_estimators(&pair);
-    assert_eq!([conjectured[0], proven[0]], [112, 112], "later low-difficulty fold");
-    assert_eq!(u64::from(later_low.proven_security_level()), 112);
-    assert!(conjectured[1] > 112 && proven[1] > 112, "uniform: {conjectured:?}, {proven:?}");
+    assert_eq!([conjectured[0], proven[0]], [113, 112], "later low-difficulty fold");
+    assert_eq!(later_low.conjectured_security_level(), 113);
+    assert_eq!(later_low.proven_security_level(), 112);
+    assert!(conjectured[1] > 113 && proven[1] > 112, "uniform: {conjectured:?}, {proven:?}");
 }
 
 // LINE SWEEPS
@@ -824,34 +818,8 @@ fn composition_round_is_graded_wherever_it_can_bind(#[values(3, 4, 5, 6)] log_bl
 // SYNTHETIC SHAPES
 // ================================================================================================
 
-/// The proven estimate never exceeds the conjectured one, also where the native proven report
-/// does.
-///
-/// With a single DEEP term the native proven report has no batching round, while the conjectured
-/// report still grades the DEEP round. Without DEEP grinding and with every other difficulty at
-/// its maximum, the DEEP round sets the conjectured level and the native proven level lies above
-/// it. The proven estimator then returns the conjectured level.
-#[test]
-fn proven_estimate_is_capped_at_the_conjectured_level() {
-    // Only the smallest log blowup admits the largest height.
-    let log_blowup = *LOG_BLOWUPS.start();
-    let corner = base_points(log_blowup)[1].expect("the uniform corner");
-    let mut parameters = vm_parameters(log_blowup, LOG_HEIGHT_MAX as u32);
-    parameters.air_shape.num_deep_terms = Some(1);
-    ProofParameters { deep_pow_bits: 0, ..corner }.apply(&mut parameters.protocol_params);
-
-    let conjectured = u64::from(parameters.conjectured_security_level());
-    assert!(
-        u64::from(parameters.proven_security_level()) > conjectured,
-        "the native proven level must exceed the conjectured one for the cap to bind"
-    );
-    let (actual, proven) = run_both_estimators(&[parameters]);
-    assert_eq!(actual, [conjectured]);
-    assert_eq!(proven, [conjectured]);
-}
-
 /// Seeded descriptors over AIR shapes that neither deployed relation has: every accepted
-/// constraint degree, one or more DEEP terms, and lookup coefficients across the envelope, at
+/// constraint degree, one or more columns, and lookup coefficients across the envelope, at
 /// every log blowup and at the extreme heights, query counts, and difficulties as well as between
 /// them. The line sweeps cover the deployed shapes only.
 ///
@@ -887,7 +855,7 @@ fn synthetic_shapes_stay_conservative() {
             air.num_quotient_chunks = degree.saturating_sub(1).max(1).next_power_of_two();
             air.num_composed_constraints =
                 pick(&mut rng, &[1, MAX_COMPOSED_CONSTRAINTS], 1..=MAX_COMPOSED_CONSTRAINTS);
-            air.num_deep_terms = Some(pick(&mut rng, &[1, 2, MAX_DEEP_TERMS], 1..=MAX_DEEP_TERMS));
+            air.num_deep_terms = Some(pick(&mut rng, &[3, 4, MAX_DEEP_TERMS], 3..=MAX_DEEP_TERMS));
             // A lookup coefficient (width + 2) * fractions inside 257..=65536.
             let fractions = pick(&mut rng, &[1, 4096], 1..=4096);
             let widths = 257u32.div_ceil(fractions).max(2)..=65536 / fractions;
@@ -932,7 +900,8 @@ fn synthetic_shapes_stay_conservative() {
             conjectured <= native && native - conjectured <= 1,
             "conjectured {conjectured}, native {native}: {parameters:?}"
         );
-        let native = u64::from(parameters.proven_security_level());
+        assert!(proven <= conjectured, "proven {proven} exceeds {conjectured}: {parameters:?}");
+        let native = u64::from(parameters.try_proven_security_report().unwrap().security_level());
         assert!(proven <= native, "overstated native {native}: {proven}, {parameters:?}");
         let exhaustive = exhaustive_level(parameters);
         assert!(

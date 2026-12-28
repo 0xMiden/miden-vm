@@ -1,4 +1,6 @@
 //! Native Eidos reports and MASM comparison constants.
+#[cfg(test)]
+use miden_air_definitions::shared::geometry::DEEP_CHALLENGES;
 use miden_core::proof::HashFunction;
 use miden_stark::security::{
     CHALLENGE_FIELD_BITS, COLLISION_RESISTANCE, InstanceShape, LookupShape,
@@ -36,22 +38,21 @@ pub(crate) const LOOKUP_COEFFICIENT: u64 = fixed::log_loss(
 pub(crate) const COMPOSITION_COEFFICIENT: u64 =
     fixed::log_loss(AIR_SHAPE.num_composed_constraints as u64);
 
-/// Q16 loss for the out-of-domain round's error coefficient.
+/// Q16 upper bound on the log2 of the height-independent OOD coefficient.
 ///
-/// The round's error size is `max(d * (H + combo - 1) + (H - 1), (c + 1) * H + combo - 1)` for a
-/// trace height `H`, maximum constraint degree `d`, out-of-domain point count `combo`, and
-/// quotient chunk count `c <= d`. At `combo = 2` that is at most `(d + 1) * H + (d - 1)`, which
-/// `(d + 2) * H` bounds for every trace height at or above `d - 1`. Dividing out `H` leaves this
-/// height-independent coefficient, so `OOD_BASE - log_max_height` stays a lower bound on the
-/// round.
+/// For two opening points, trace height `H`, maximum constraint degree `d` and `c`
+/// quotient chunks, the OOD degree bound is
+/// `max(d * (H + 1) + H - 1, (c + 1) * H + 1)`.
+/// Here `d >= 2` and `c <= d`, so the first term dominates. For `H >= d - 1` it is
+/// at most `(d + 2) * H`. This leaves the factor `d + 2` after accounting for height.
 #[cfg(test)]
 pub(crate) const OOD_COEFFICIENT: u64 =
     fixed::log_loss(AIR_SHAPE.max_constraint_degree as u64 + AIR_SHAPE.max_combo as u64);
 
-/// Q16 loss for the DEEP round's error coefficient.
+/// Q16 upper bound on `log2((W - 1) + (P - 1))` for `W` columns opened at `P` points.
 #[cfg(test)]
 pub(crate) const DEEP_COEFFICIENT: u64 = fixed::log_loss(match AIR_SHAPE.num_deep_terms {
-    Some(n) => n as u64,
+    Some(terms) => (terms - DEEP_CHALLENGES) as u64,
     None => panic!("canonical AIR has DEEP terms"),
 });
 

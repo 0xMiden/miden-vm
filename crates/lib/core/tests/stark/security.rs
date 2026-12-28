@@ -378,19 +378,19 @@ fn blinded_layout_accounts_for_rate_and_deep_mask(#[values(3, 4, 5, 6)] log_blow
             ..minimal_synthetic_shape()
         };
         for shape in [
-            // Query binds with both FRI rates and the minimum raw DEEP count of one.
+            // With one column and two opening points, queries bind at both FRI rates.
             SecurityDescriptor {
                 num_queries: 7,
                 query_pow_bits: 0,
                 ..base
             },
-            // The mask takes the DEEP count from a power of two to the next rounding interval.
+            // The mask scale raises the DEEP degree from 256 to 257.
             SecurityDescriptor {
-                num_deep_terms: 256,
+                num_deep_terms: 258,
                 deep_pow_bits: 0,
                 ..base
             },
-            // The raw limit still allows a blinded mask as the 8193rd term.
+            // At the raw limit both degrees (8190 and 8191) have the same rounded loss.
             SecurityDescriptor {
                 num_deep_terms: 8192,
                 deep_pow_bits: 0,
@@ -406,7 +406,11 @@ fn blinded_layout_accounts_for_rate_and_deep_mask(#[values(3, 4, 5, 6)] log_blow
             let ordinary = estimate(&params);
             params.protocol_params.mode = miden_air::vm::config::zk_pcs_params().mode();
             let blinded = estimate(&params);
-            assert!(blinded < ordinary);
+            if shape.num_deep_terms == u64::from(MAX_DEEP_TERMS) {
+                assert_eq!(blinded, ordinary);
+            } else {
+                assert!(blinded < ordinary);
+            }
         }
     }
 }
@@ -430,7 +434,7 @@ fn common_security_estimator_wires_each_computed_round() {
         max_message_width: 255,
         num_composed_constraints: 1,
         max_constraint_degree: 0,
-        num_deep_terms: 1,
+        num_deep_terms: 3,
         lookup_fractions_per_row: 1,
         num_lookup_boundary_terms: 0,
     };
@@ -496,7 +500,7 @@ fn common_security_estimator_wires_each_computed_round() {
             125,
         ),
         // At log height 10 uniform 31-bit grinding leaves every round at 125 bits or more.
-        // With [31, 0], the second fold has log height 8 and contributes 123 - 3 - 8 = 112 bits.
+        // With [31, 0], the second fold has log height 8 and contributes 124 - 3 - 8 = 113 bits.
         (
             "later low-difficulty fold",
             SecurityDescriptor {
@@ -507,7 +511,7 @@ fn common_security_estimator_wires_each_computed_round() {
                 folds: FoldingGrinding::per_round(&[31, 0]).unwrap(),
                 ..baseline
             },
-            112,
+            113,
         ),
         (
             "uniform folds at the same height",
@@ -577,10 +581,10 @@ fn common_security_estimator_wires_each_computed_round() {
 #[test]
 fn deep_round_matches_native_at_rounding_boundaries() {
     // At height 6 and log blowup 3 with no grinding, the exact 126-bit support gives
-    // 126 - 3 - ceil(log2(n)) - 6. Each further unit of log blowup costs one bit.
+    // 126 - 3 - ceil(log2(num_deep_terms - 2)) - 6. Each further unit of log blowup costs one bit.
     for log_blowup in LOG_BLOWUPS {
         for (num_deep_terms, unground_level) in
-            [(255, 109), (256, 109), (257, 108), (8191, 104), (8192, 104)]
+            [(257, 109), (258, 109), (259, 108), (8191, 104), (8192, 104)]
         {
             for log_max_height in [6, LOG_LDE_SIZE_MAX - log_blowup] {
                 // On this shape, lookup scores 117 - h bits. One bit of auxiliary grinding
@@ -614,9 +618,9 @@ fn deep_round_matches_native_at_rounding_boundaries() {
     }
 }
 
-/// The fold round follows the proof's log blowup. With every other round lifted above it, the
-/// single fold of a height-8 trace earns `123 - log_blowup - 8` bits on both the uniform and the
-/// explicit path, and both estimates must equal the native one.
+/// A single unground fold at log height 8 scores `124 - log_blowup - 8` conjectured bits.
+/// Unique decoding uses one fewer bit of sampling support. Both schedules must reproduce
+/// these scores when the fold determines the minimum.
 #[test]
 fn fold_rounds_follow_the_log_blowup() {
     for log_blowup in LOG_BLOWUPS {
@@ -627,31 +631,15 @@ fn fold_rounds_follow_the_log_blowup() {
             ood_pow_bits: 31,
             ..minimal_synthetic_shape()
         };
-        let fold = 123 - log_blowup - 8;
-        for (round, descriptor, expected) in [
-            (
-                "uniform fold",
-                SecurityDescriptor {
-                    log_max_height: 8,
-                    folds: FoldingGrinding::uniform(0),
-                    ..lifted
-                },
-                fold,
-            ),
-            (
-                "explicit fold",
-                SecurityDescriptor {
-                    log_max_height: 8,
-                    folds: FoldingGrinding::per_round(&[0]).unwrap(),
-                    ..lifted
-                },
-                fold,
-            ),
-        ] {
-            let actual = run_estimator(CONJECTURED, &descriptor.into_stack())
-                .unwrap_or_else(|err| panic!("{round} probe failed: {err}"));
-            assert_eq!(actual, expected, "{round} at log blowup {log_blowup}");
-            assert_eq!(native_level(&descriptor), expected, "native {round} expectation drifted");
+        for folds in [FoldingGrinding::uniform(0), FoldingGrinding::per_round(&[0]).unwrap()] {
+            let shape = SecurityDescriptor { log_max_height: 8, folds, ..lifted };
+            let params = native_parameters(&shape);
+            let conjectured = 124 - log_blowup - 8;
+            let proven = conjectured - 1;
+            assert_eq!(run_estimator(CONJECTURED, &shape.into_stack()).unwrap(), conjectured);
+            assert_eq!(run_estimator(PROVEN, &shape.into_stack()).unwrap(), proven);
+            assert_eq!(u64::from(params.conjectured_security_level()), conjectured);
+            assert_eq!(u64::from(params.proven_security_level()), proven);
         }
     }
 }
@@ -716,7 +704,7 @@ fn slack_bound_never_overstates_and_loses_at_most_one_bit() {
         max_message_width: width,
         num_composed_constraints: 1,
         max_constraint_degree: 0,
-        num_deep_terms: 1,
+        num_deep_terms: 3,
         lookup_fractions_per_row: frac,
         num_lookup_boundary_terms: boundary,
     };
@@ -874,16 +862,18 @@ fn estimators_reject_descriptors_outside_the_envelope() {
             Assertion("num_composed_constraints exceeds the estimator envelope"),
         ),
         (
-            "zero DEEP terms".to_string(),
-            outside(baseline, |d| d.num_deep_terms = 0),
-            Assertion("num_deep_terms must be positive"),
-        ),
-        (
             "DEEP terms ceiling".to_string(),
             outside(baseline, |d| d.num_deep_terms = u64::from(MAX_DEEP_TERMS) + 1),
             Assertion("num_deep_terms exceeds the estimator envelope"),
         ),
     ];
+    for terms in 0..=2 {
+        cases.push((
+            format!("only {terms} DEEP terms"),
+            SecurityDescriptor { num_deep_terms: terms, ..baseline }.into_stack(),
+            Assertion("DEEP needs a column and two opening points"),
+        ));
+    }
     // The estimators grade every log blowup that the shared decoder admits, and no other.
     for log_blowup in [LOG_BLOWUPS.start() - 1, LOG_BLOWUPS.end() + 1] {
         cases.push((
@@ -910,7 +900,7 @@ fn estimators_reject_descriptors_outside_the_envelope() {
     }
     for (field, value, message) in [
         (8, 29, "blinded log trace height exceeds the estimator envelope"),
-        (4, 0, "num_deep_terms must be positive"),
+        (4, 2, "DEEP needs a column and two opening points"),
         (4, 8193, "num_deep_terms exceeds the estimator envelope"),
     ] {
         let mut stack = with_field(baseline, 9, 2);
@@ -1186,7 +1176,7 @@ fn minimal_synthetic_shape() -> SecurityDescriptor {
         max_message_width: 255,
         num_composed_constraints: 1,
         max_constraint_degree: 0,
-        num_deep_terms: 1,
+        num_deep_terms: 3,
         lookup_fractions_per_row: 1,
         num_lookup_boundary_terms: 0,
     }

@@ -7,6 +7,16 @@ use miden_stark::air::{ConstraintCounts, ConstraintDegrees, LiftedAir};
 #[cfg(any(test, feature = "compiler"))]
 use miden_stark::security::{AirShape, LookupShape};
 
+/// Both relations open every committed column at two OOD points, one for the current row
+/// and one for the next row.
+pub const NUM_OOD_POINTS: u32 = 2;
+
+/// DEEP samples one challenge for columns and one for opening points. For `W` columns and
+/// `P` points, the descriptor counts `M = W + P` terms. A batch of length `k` uses exponents
+/// `0` through `k - 1`, so the degree bounds sum to `(W - 1) + (P - 1) = M - DEEP_CHALLENGES`.
+/// Blinded proofs add a degree-one mask scale outside these two batches.
+pub const DEEP_CHALLENGES: u32 = 2;
+
 #[cfg(any(test, feature = "compiler"))]
 pub(crate) fn derive_air_shape<A: LiftedAir<Felt, QuadFelt>>(
     airs: &[A],
@@ -28,23 +38,19 @@ pub(crate) fn derive_air_shape<A: LiftedAir<Felt, QuadFelt>>(
         .map(|air| {
             air.preprocessed_width().next_multiple_of(alignment)
                 + air.width().next_multiple_of(alignment)
-                + (2 * air.aux_width()).next_multiple_of(alignment)
+                + (EXT_DEGREE * air.aux_width()).next_multiple_of(alignment)
         })
         .sum();
+    let columns = widths + (EXT_DEGREE * chunks).next_multiple_of(alignment);
     AirShape {
         num_composed_constraints: (constraints + airs.len() - 1) as u32,
         max_constraint_degree: degree as u32,
         num_quotient_chunks: chunks as u32,
-        max_combo: 2,
-        num_deep_terms: Some((widths + (2 * chunks).next_multiple_of(alignment) + 2) as u32),
+        max_combo: NUM_OOD_POINTS,
+        num_deep_terms: Some(columns as u32 + NUM_OOD_POINTS),
         lookup: Some(lookup),
     }
 }
-
-/// Number of out-of-domain points opened per committed column.
-///
-/// The AIRs use `local` and `next` rotations only.
-pub const NUM_OOD_POINTS: u32 = 2;
 
 /// Number of DEEP terms for raw committed widths emitted by the relation compiler.
 /// Widths are base-field coordinates; each matrix is padded independently.

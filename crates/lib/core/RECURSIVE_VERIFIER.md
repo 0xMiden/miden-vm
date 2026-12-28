@@ -52,7 +52,7 @@ Both relations accept log blowups `b` from 3 through 6. Distinct constraints bou
 - Lower bound (`b >= 3`): the VM requires eight quotient chunks (`log_quotient_degree = 3`), and
   the proven estimator scales its LDR query rate relative to `b = 3`.
 - Upper bound (`b <= 6`): `random_coin::init_seed` computes `lde_g^(2^b)` with `exp.u7`, which
-  requires `2^b < 2^7`, and the conjectured fast path omits fold checks only while `b <= 6`.
+  requires `2^b < 2^7`. The fast path for the proven estimator's cap also requires `b <= 6`.
 - Joint domain limit (`h + b <= 32`): for maximum AIR log height `h`, the LDE needs a root of
   unity of order `2^(h + b)` in the Goldilocks field. `utils::validate_inputs` asserts this bound
   for both relations alongside each adapter's `LOG_HEIGHT_MAX` (29), limiting each AIR trace to
@@ -65,10 +65,11 @@ the tighter blinded limit at log blowups above 3.
 Their coefficients for each log blowup are written in `stark/security.masm`, and
 `common_security_estimator_matches_native` compares them with the native values.
 
-For a uniform schedule without auxiliary grinding, the conjectured estimator skips the folds.
-The lookup round contributes at most `117 - h` bits. Every fold contributes at least
-`123 - b - h` bits, which meets the lookup bound for `b <= 6`. At `b = 7`, the first fold
-without grinding can score one bit below the lookup round.
+For a uniform schedule without auxiliary grinding, both estimators can skip the folds
+when computing the cap. The lookup round contributes at most `117 - h` bits. A fold
+contributes at least `124 - b - h` conjectured bits and `123 - b - h` bits under unique
+decoding. Both meet the lookup bound for `b <= 6`. At `b = 7`, a first fold without grinding
+can fall one bit below lookup under unique decoding.
 
 Before widening the range, recheck each bound above and the proven estimator's unsigned
 subtractions `E - U(2M + 1)` and `G - 3 * U(2M + 1)`, whose margins shrink as the list-size term
