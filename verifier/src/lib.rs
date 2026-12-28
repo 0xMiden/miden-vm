@@ -24,8 +24,8 @@ use miden_core::{
     proof::{CURRENT_PVM_VERIFIER_ROOT, CURRENT_VM_VERIFIER_ROOT, MAX_STARK_PROOF_BYTES},
 };
 pub use miden_stark::security::{
-    DecodingRegime, ProofSecurityParameters, ProvenSecurityReport, RegimeReport,
-    SecurityEstimateError, SecurityReport, SecurityTerm,
+    DecodingRegime, FiniteSecurityReport, ProofSecurityParameters, ProvenSecurityReport,
+    RegimeReport, SecurityEstimateError, SecurityReport, SecurityTerm,
 };
 
 struct VerifierSupport {

@@ -1,12 +1,13 @@
 use miden_vm::{
-    DecodingRegime, ProofSecurityParameters, ProvenSecurityReport, RegimeReport,
-    SecurityEstimateError, SecurityReport, SecurityTerm,
+    DecodingRegime, FiniteSecurityReport, ProofSecurityParameters, ProvenSecurityReport,
+    RegimeReport, SecurityEstimateError, SecurityReport, SecurityTerm,
 };
 
 #[test]
 fn security_types_are_available_through_the_vm_crate() {
     let _: Option<ProofSecurityParameters> = None;
     let _: Option<ProvenSecurityReport> = None;
+    let _: Option<FiniteSecurityReport> = None;
     let _: Option<RegimeReport> = None;
     let _: Option<SecurityTerm> = None;
     let _: Option<DecodingRegime> = None;

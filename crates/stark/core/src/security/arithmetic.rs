@@ -21,6 +21,15 @@ pub(super) const fn upper_log(x: u64) -> i64 {
     log_bounds::<PRECISION, 31>(x).1 as i64
 }
 
+/// Round a positive count up to a 63-bit mantissa before taking its upper logarithm.
+/// A carry to bit 63 still fits in u64. Rounding powers of two exactly keeps
+/// the bound monotone when the shift changes.
+pub(super) fn count_loss(count: u128) -> i64 {
+    let shift = count.ilog2().saturating_sub(62);
+    let high = count.div_ceil(1u128 << shift);
+    i64::from(shift) * ONE + upper_log(high as u64)
+}
+
 /// Agreement threshold used to bound the probability of passing a uniform FRI query
 /// when the word falls short of the required agreement.
 #[derive(Clone, Copy)]

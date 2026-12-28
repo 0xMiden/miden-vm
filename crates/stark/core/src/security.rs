@@ -14,6 +14,8 @@
 //!   security bounds for unique decoding and list decoding. For list decoding, each admissible
 //!   multiplicity determines the query rate and the error bounds for earlier rounds. The report
 //!   keeps the multiplicity with the highest minimum score.
+//! - [`try_finite_security_report`](ProofSecurityParameters::try_finite_security_report) lets you
+//!   choose the agreement count for a proof with two out-of-domain openings per column.
 //!
 //! # Round-by-round soundness
 //!
@@ -150,6 +152,10 @@
 //! it given enough agreement for reconstruction, a joint list bound and a sound IOPP at the
 //! chosen distance.
 //!
+//! The finite report sets the initial agreement fraction to `A/n` for the supplied count `A`.
+//! It uses the integer Johnson bound for `L` and Lemmas 3.2 and 5.3 of Dao, Kominers and
+//! Thaler for `B(g)`. After folds of cumulative arity `s`, the required count is `ceil(A/s)`.
+//!
 //! For fixed `g` and a fixed positive gap from capacity, Jeronimo gives polynomial bounds on
 //! `L` and `B(g)` under field and length conditions (Theorems 1.1 and 1.2, Sections 8.4 and 8.5,
 //! <https://arxiv.org/abs/2609.05870>). The conjectured report pairs the random-words query
@@ -158,11 +164,11 @@
 //!
 //! ## Blinded proofs
 //!
-//! Write `H` for the trace height and `K` for the coefficient bound obtained by lifting
-//! the accepted FRI remainder through all folds. The final fold can leave fewer
-//! coefficients than the ordinary cap, so the PCS rounds the extra coefficients at the actual
-//! remainder length. The query and OOD bounds account for `K`. Lookup counts and the
-//! size of the evaluation domain still depend on `H`.
+//! Write `H` for the largest encoded trace height before LDE expansion and `K` for the
+//! coefficient bound obtained by lifting the accepted FRI remainder through all folds.
+//! The final fold can leave fewer coefficients than the ordinary cap, so the PCS rounds
+//! the extra coefficients at the actual remainder length. The query and OOD bounds account
+//! for `K`. Lookup counts and the size of the evaluation domain still depend on `H`.
 //!
 //! # Reading a score
 //!
@@ -181,11 +187,13 @@
 
 mod arithmetic;
 mod conjectured;
+mod finite;
 pub mod fixed;
 mod proven;
 mod rounds;
 
 pub use conjectured::SecurityReport;
+pub use finite::FiniteSecurityReport;
 pub use fixed::{
     FRACTIONAL_BITS as FIXED_POINT_FRACTIONAL_BITS, LOG2_E, ONE as FIXED_POINT_ONE, bits_per_query,
 };
@@ -320,7 +328,8 @@ impl ProtocolParams {
 /// Trace and commitment parameters authenticated by the verifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InstanceShape {
-    /// Base-two logarithm of the largest trace height.
+    /// Base-two logarithm of the largest encoded trace height before LDE expansion.
+    /// Repeating rows for blinding can raise the encoded height above all original trace heights.
     pub log_max_height: u32,
     /// Q16 lower bound on the log2 of the field size. Must equal [`CHALLENGE_FIELD_BITS`].
     pub field_bits: u64,
@@ -421,6 +430,8 @@ pub enum SecurityEstimateError {
     InvalidShape,
     #[error("the expanded trace degree leaves no admissible decoding radius")]
     NoCandidate,
+    #[error("agreement outside the strict Johnson range of the joint code")]
+    InvalidAgreement,
 }
 
 // PROTOCOL CONSTANTS AND DESCRIPTORS

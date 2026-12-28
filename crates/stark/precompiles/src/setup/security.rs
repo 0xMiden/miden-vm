@@ -18,9 +18,9 @@ pub use miden_stark::{
     grinding::GrindingSchedule,
     pcs::PcsParams,
     security::{
-        AirShape, DecodingRegime, InstanceShape, LookupShape, ProofSecurityParameters,
-        ProtocolParams, ProvenSecurityReport, RegimeReport, SecurityEstimateError, SecurityReport,
-        SecurityTerm,
+        AirShape, DecodingRegime, FiniteSecurityReport, InstanceShape, LookupShape,
+        ProofSecurityParameters, ProtocolParams, ProvenSecurityReport, RegimeReport,
+        SecurityEstimateError, SecurityReport, SecurityTerm,
     },
 };
 
@@ -150,6 +150,9 @@ mod tests {
         );
 
         assert_eq!(params, fixed_air_parameters(&protocol, 19));
+        // At blowup 8, agreement on 3/8 of the domain gives a joint list bound of 16.
+        let report = params.try_finite_security_report(3 << 19).unwrap();
+        assert_eq!(report.joint_list_size, 16);
     }
 
     /// PVM estimates must account for the chiplet stack's larger column batch, even when the
