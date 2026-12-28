@@ -874,6 +874,87 @@ fn external_program() -> Program {
     Program::new(Arc::new(program), root_join_node)
 }
 
+mod external_root {
+    use proptest::prelude::{ProptestConfig, any, prop_assert, prop_assert_eq, proptest};
+
+    use super::*;
+
+    // Only the linked program resolves the split through the host.
+    fn programs(increments: u8) -> (Program, Program, Arc<MastForest>) {
+        let mut procedures = MastForest::new();
+        let mut body = MastForest::new();
+        let [inc, neg] = [vec![Operation::Incr; usize::from(increments)], vec![Operation::Neg]]
+            .map(|ops| {
+                let id = BasicBlockNodeBuilder::new(ops).add_to_forest(&mut procedures).unwrap();
+                procedures.make_root(id);
+                ExternalNodeBuilder::new(procedures[id].digest())
+                    .add_to_forest(&mut body)
+                    .unwrap()
+            });
+        let inc_then_neg = JoinNodeBuilder::new([inc, neg]).add_to_forest(&mut body).unwrap();
+        let split = SplitNodeBuilder::new([inc_then_neg, neg]).add_to_forest(&mut body).unwrap();
+        body.make_root(split);
+        let local = Program::new(Arc::new(body), split);
+
+        let mut entry = MastForest::new();
+        let link = ExternalNodeBuilder::new(local.hash()).add_to_forest(&mut entry).unwrap();
+        entry.make_root(link);
+        let linked = Program::new(Arc::new(entry), link);
+
+        (local, linked, Arc::new(procedures))
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 8,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn linked_split_preserves_execution_and_replay(
+            payload in any::<u16>(),
+            increments in 1u8..=4,
+            fragment_size in 3usize..=5,
+        ) {
+            let (local, linked, procedures) = programs(increments);
+            let value = Felt::from_u32(u32::from(payload));
+            let incremented = value + Felt::from_u32(u32::from(increments));
+
+            // The false branch fits in one fragment. The true branch resolves the increment
+            // in the first fragment and the negation at or after the next boundary.
+            for (selector, size, expected) in [
+                (ZERO, MIN_TRACE_LEN, -value),
+                (ONE, fragment_size, -incremented),
+            ] {
+                let inputs = [selector, value];
+                let mut local_host = DefaultHost::default().with_library(&procedures).unwrap();
+                let mut linked_host = DefaultHost::default()
+                    .with_library(&procedures)
+                    .unwrap()
+                    .with_library(local.mast_forest())
+                    .unwrap();
+                let direct = record_vm_witness(&local, &inputs, size, &mut local_host);
+                let indirect = record_vm_witness(&linked, &inputs, size, &mut linked_host);
+
+                let claim = direct.claim();
+                prop_assert_eq!(&claim, &indirect.claim());
+                prop_assert_eq!(claim.stack_outputs()[0], expected);
+
+                for (layout, witness) in [("local", direct), ("linked", indirect)] {
+                    let result = witness.build_trace(&miden_vm_stark::memory::default_budget());
+                    prop_assert!(
+                        result.is_ok(),
+                        "{} replay with fragment size {} failed: {:?}",
+                        layout, size, result.as_ref().err(),
+                    );
+                    prop_assert_eq!(result.unwrap().last_stack_state(), *claim.stack_outputs());
+                }
+            }
+        }
+    }
+}
+
 /// Verifies that `build_trace` returns `Err` (instead of panicking) when a
 /// `CoreTraceFragmentContext` has an empty memory-reads replay for a program that actually reads
 /// memory (the DYN program reads the callee hash from memory).

@@ -710,17 +710,16 @@ impl ExecutionTracer {
     /// Specifically, extracts the stored [SnapshotStart] as well as all the replay data recorded
     /// from the various components (e.g. memory, advice, etc) since the last call to this method.
     /// Resets the internal state to default values to prepare for the next trace fragment.
-    ///
-    /// Note that the very first time that this is called (at clock cycle 0), the snapshot will not
-    /// contain any replay data, and so no core trace state will be recorded.
     #[inline(always)]
     fn finish_current_fragment_context(&mut self) {
+        // An external entry point resolves before the first clock cycle. The initial snapshot
+        // already starts in the resolved forest, so discard that lookup when no fragment exists.
+        let external_replay = core::mem::take(&mut self.external);
         if let Some(snapshot) = self.state_snapshot.take() {
             // Extract the replays
             let (hasher_replay, block_addr_replay) = self.hasher_chiplet_shim.extract_replay();
             let memory_reads_replay = core::mem::take(&mut self.memory_reads);
             let advice_replay = core::mem::take(&mut self.advice);
-            let external_replay = core::mem::take(&mut self.external);
             let stack_overflow_replay = core::mem::take(&mut self.overflow_replay);
             let block_stack_replay = core::mem::take(&mut self.block_stack_replay);
             let execution_context_replay = core::mem::take(&mut self.execution_context_replay);
