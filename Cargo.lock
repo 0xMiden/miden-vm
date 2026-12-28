@@ -3777,7 +3777,7 @@ dependencies = [
 [[package]]
 name = "ml-kem"
 version = "0.3.8"
-source = "git+https://github.com/0xMiden/KEMs?rev=b41102f700a57ff93dd701faf1161a7466afbefd#b41102f700a57ff93dd701faf1161a7466afbefd"
+source = "git+https://github.com/0xMiden/KEMs?rev=b60559002ef9e923679a7322c38a88817b650bfa#b60559002ef9e923679a7322c38a88817b650bfa"
 dependencies = [
  "cpufeatures 0.3.2",
  "hybrid-array",
@@ -3806,7 +3806,7 @@ dependencies = [
 [[package]]
 name = "module-lattice"
 version = "0.2.7"
-source = "git+https://github.com/0xMiden/KEMs?rev=b41102f700a57ff93dd701faf1161a7466afbefd#b41102f700a57ff93dd701faf1161a7466afbefd"
+source = "git+https://github.com/0xMiden/KEMs?rev=b60559002ef9e923679a7322c38a88817b650bfa#b60559002ef9e923679a7322c38a88817b650bfa"
 dependencies = [
  "ctutils",
  "hybrid-array",
