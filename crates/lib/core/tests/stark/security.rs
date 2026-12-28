@@ -1192,20 +1192,20 @@ fn minimal_synthetic_shape() -> SecurityDescriptor {
     }
 }
 
-/// Compare all 151 query counts and 32 grinding difficulties at each log blowup. The lookup
-/// term caps both estimates at 111 bits on this shape.
+/// The PCS requires at least one query and the recursive verifier requires seven.
+/// Compare all positive counts through 150 at each log blowup and grinding difficulty.
 #[test]
-fn synthetic_query_grid_matches_native_exhaustively() {
+fn synthetic_query_grid_matches_native_for_positive_query_counts() {
     for log_blowup in LOG_BLOWUPS {
-        let cell = |num_queries, query_pow_bits| {
+        let cell = |index, query_pow_bits| {
             native_parameters(&SecurityDescriptor {
                 log_blowup,
-                num_queries,
+                num_queries: index + 1,
                 query_pow_bits,
                 ..minimal_synthetic_shape()
             })
         };
-        let grid = estimator_grid(CONJECTURED, NUM_QUERIES_MAX + 1, POW_BITS_MAX + 1, &cell);
+        let grid = estimator_grid(CONJECTURED, NUM_QUERIES_MAX, POW_BITS_MAX + 1, &cell);
         for (parameters, level) in grid {
             assert_eq!(
                 level,

@@ -9,11 +9,12 @@ use miden_stark::{
         SECURITY_CAP,
     },
 };
-use miden_vm_stark::security::{self, ProofSecurityParameters, ProtocolParams};
+use miden_vm_stark::security::{
+    self, AirShape, ProofSecurityParameters, ProtocolParams, SecurityReport,
+};
 use p3_security::{
-    budget::{
-        AirShape, SecurityReport,
-        report::{COMPOSITION_LABEL, DEEP_COMPOSITION_LABEL, FOLDING_LABEL, OUT_OF_DOMAIN_LABEL},
+    budget::report::{
+        COMPOSITION_LABEL, DEEP_COMPOSITION_LABEL, FOLDING_LABEL, OUT_OF_DOMAIN_LABEL,
     },
     fixed,
 };

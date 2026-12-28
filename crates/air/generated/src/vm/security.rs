@@ -5,10 +5,9 @@
 //! in the VM STARK backend. Independent comparison checks use
 //! `miden_air_definitions::compiler::vm::derive_air_shape`.
 
-use miden_stark::security::EIDOS_CHALLENGE_SAMPLE_BITS;
 /// Types describing the generated AIR and lookup shapes.
 pub use miden_stark::security::{AirShape, LookupShape};
-use p3_security::fixed;
+use miden_stark::security::{EIDOS_CHALLENGE_SAMPLE_BITS, fixed};
 
 use crate::vm::config;
 
@@ -44,16 +43,16 @@ pub const RAW_WIDTHS: &[(usize, usize, usize)] =
 // fixed-point format, the security cap, the FRI query rate and the folding base, are in
 // `miden_stark::security`.
 
-/// Q16 upper bound on the log2 of the lookup round's error coefficient.
-pub(crate) const LOOKUP_COEFFICIENT: u64 = fixed::ceil_log2(
+/// Q16 loss for the lookup round's error coefficient.
+pub(crate) const LOOKUP_COEFFICIENT: u64 = fixed::log_loss(
     (LOOKUP_SHAPE.max_message_width as u64 + 2) * LOOKUP_SHAPE.fractions_per_row as u64,
 );
 
-/// Q16 upper bound on the log2 of the constraint-composition round's error coefficient.
+/// Q16 loss for the constraint-composition round's error coefficient.
 pub(crate) const COMPOSITION_COEFFICIENT: u64 =
-    fixed::ceil_log2(AIR_SHAPE.num_composed_constraints as u64);
+    fixed::log_loss(AIR_SHAPE.num_composed_constraints as u64);
 
-/// Q16 upper bound on the log2 of the out-of-domain round's error coefficient.
+/// Q16 loss for the out-of-domain round's error coefficient.
 ///
 /// The round's error size is `max(d * (H + combo - 1) + (H - 1), (c + 1) * H + combo - 1)` for a
 /// trace height `H`, maximum constraint degree `d`, out-of-domain point count `combo`, and
@@ -62,12 +61,12 @@ pub(crate) const COMPOSITION_COEFFICIENT: u64 =
 /// height-independent coefficient, so `OOD_BASE - log_max_height` stays a lower bound on the
 /// round.
 pub const OOD_COEFFICIENT: u64 =
-    fixed::ceil_log2(AIR_SHAPE.max_constraint_degree as u64 + AIR_SHAPE.max_combo as u64);
+    fixed::log_loss(AIR_SHAPE.max_constraint_degree as u64 + AIR_SHAPE.max_combo as u64);
 
-/// Q16 upper bound on the log2 of the DEEP round's error coefficient.
-pub(crate) const DEEP_COEFFICIENT: u64 = fixed::ceil_log2(match AIR_SHAPE.num_deep_terms {
+/// Q16 loss for the DEEP round's error coefficient.
+pub(crate) const DEEP_COEFFICIENT: u64 = fixed::log_loss(match AIR_SHAPE.num_deep_terms {
     Some(n) => n as u64,
-    None => 0,
+    None => panic!("canonical AIR has DEEP terms"),
 });
 
 /// Grinding applied before the out-of-domain point is sampled.

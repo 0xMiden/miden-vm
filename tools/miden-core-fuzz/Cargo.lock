@@ -1761,7 +1761,6 @@ dependencies = [
  "p3-goldilocks",
  "p3-matrix",
  "p3-maybe-rayon",
- "p3-security",
  "p3-symmetric",
  "p3-util",
  "rand 0.10.2",
@@ -2007,21 +2006,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "p3-commit"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e53fe56a74c49a5511a68d0953527b8efc7e68d729bf773be5d1f34998b81e7"
-dependencies = [
- "itertools 0.15.0",
- "p3-dft",
- "p3-field",
- "p3-matrix",
- "p3-util",
- "serde",
- "thiserror",
-]
-
-[[package]]
 name = "p3-dft"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2142,20 +2126,6 @@ dependencies = [
  "p3-symmetric",
  "p3-util",
  "rand 0.10.2",
- "thiserror",
-]
-
-[[package]]
-name = "p3-security"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9c20542aa9e2a1249996d4cb0a461a236a58d2cf61fae712cec63c04b3765c03"
-dependencies = [
- "libm",
- "p3-air",
- "p3-commit",
- "p3-field",
- "serde",
  "thiserror",
 ]
 
