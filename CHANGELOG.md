@@ -4,7 +4,7 @@
 
 #### Features
 
-- Added `ProofSecurityParameters::try_finite_security_report(agreement)` to estimate the security of a two-opening VM or precompile STARK at a chosen agreement count in the Johnson range.
+- Added `ProofSecurityParameters::try_finite_security_report(agreement)` to estimate the security of a two-opening VM or precompile STARK at a chosen agreement count in the Johnson range ([#4390](https://github.com/0xMiden/miden-vm/pull/4390)).
 - Added ML-DSA signing and verification for message words ([#4330](https://github.com/0xMiden/miden-vm/pull/4330)).
 - [BREAKING] Added SHAKE256 settlement to the precompile prover. The PVM verifier root changed ([#4335](https://github.com/0xMiden/miden-vm/pull/4335)).
 - [BREAKING] Added `Prover::prove_zk` for native VM executions with Eidos, Keccak or Blake3 and a caller-supplied cryptographic RNG. Deferred precompile witnesses remain public. Ordinary and blinded STARK proofs now encode a layout tag, original log heights and transcript. The verifier derives commitment order and capacity. Use `VerifierInstance::verify_with_log_capacity` in place of `StarkProofData::log_capacity` ([#4296](https://github.com/0xMiden/miden-vm/pull/4296)).
