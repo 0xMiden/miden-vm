@@ -9,7 +9,8 @@ use miden_core::{
     field::{BasedVectorSpace, Field, PrimeCharacteristicRing, QuadFelt},
     program::{KernelDescriptor, NUM_CLAIM_ELEMENTS},
 };
-use miden_stark::StarkConfig;
+use miden_crypto::hash::eidos::MidenEidosChallenger;
+use miden_stark::{StarkConfig, grinding::GrindingSchedule, pcs::PcsParams};
 use miden_vm_stark::setup::config::eidos_config;
 use p3_challenger::{CanObserve, FieldChallenger};
 use rand::{Rng, SeedableRng};
@@ -18,6 +19,28 @@ use rstest::rstest;
 
 use super::{AND8_LOOKUP_LOG_HEIGHT, COPY_ADVICE_TO_MEM, vm_layout_const, vm_security_header};
 use crate::helpers::{read_memory_felt, read_memory_word, stark_constant};
+
+pub(super) fn statement_challenger(
+    params: PcsParams,
+    grinding: GrindingSchedule,
+    claim_hash: &[u64; WORD_SIZE],
+    deferred_root: &[u64],
+    log_heights: &[u64],
+) -> MidenEidosChallenger {
+    let config = eidos_config(params, grinding, config::RELATION_DIGEST);
+    let mut challenger = miden_stark::config::protocol_challenger(&config);
+    let commitment = config::eidos_preprocessed_commitment(params.log_blowup()).unwrap();
+    challenger.observe_slice(&commitment.map(Felt::new_unchecked));
+    for &element in claim_hash.iter().chain(deferred_root) {
+        challenger.observe(Felt::new_unchecked(element));
+    }
+    challenger.observe(Felt::from_u8(MIDEN_AIR_COUNT as u8));
+    for &log_height in log_heights {
+        challenger.observe(Felt::new_unchecked(log_height));
+    }
+    challenger.observe(Felt::from_u8(AND8_LOOKUP_LOG_HEIGHT));
+    challenger
+}
 
 /// Compare the first challenge word after the main commitment with the native challenger.
 /// Both layouts bind the original AIR heights, even when blinding changes the proof order.
@@ -96,19 +119,8 @@ fn public_input_transcript_matches_rust_challenger(
     let (output, _host) = test.execute_for_output().expect("execution failed");
 
     // Rust mirror over the identical observation stream.
-    let config = eidos_config(params, config::grinding(), config::RELATION_DIGEST);
-    let mut challenger = miden_stark::config::protocol_challenger(&config);
-    for element in config::EIDOS_PREPROCESSED_COMMITMENT.map(Felt::new_unchecked) {
-        challenger.observe(element);
-    }
-    for &element in claim_hash.iter().chain(deferred_root.iter()) {
-        challenger.observe(Felt::new_unchecked(element));
-    }
-    challenger.observe(Felt::new_unchecked(MIDEN_AIR_COUNT as u64));
-    for log_height in log_heights {
-        challenger.observe(Felt::new_unchecked(log_height));
-    }
-    challenger.observe(Felt::from_u8(AND8_LOOKUP_LOG_HEIGHT));
+    let mut challenger =
+        statement_challenger(params, config::grinding(), &claim_hash, &deferred_root, &log_heights);
     for &element in &main_trace_commitment {
         challenger.observe(Felt::new_unchecked(element));
     }

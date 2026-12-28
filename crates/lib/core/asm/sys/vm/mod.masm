@@ -4,6 +4,7 @@ use {
     LOG_AIR_TRACE_LENGTHS_PTR,
     LOG_BLOWUP_FACTOR_PTR,
     LOG_HEIGHT_MAX,
+    LOG_LDE_SIZE_MAX,
     LOG_TRACE_LENGTH_PTR,
     NUM_QUERIES_PTR,
     RELATION_DIGEST_PTR,
@@ -54,8 +55,6 @@ const FIXED_LOOKUP_ERROR_TERMS = 3
 # descriptor is constructed and keeps its fixed-point arithmetic in the common estimator's
 # supported u32 domain.
 const LOG_HEIGHT_MIN = 6
-# Blinded quotient evaluation needs a root of order 16 * capacity in Goldilocks.
-const BLINDED_LOG_HEIGHT_MAX = LOG_HEIGHT_MAX - 1
 
 const BLINDED_LAYOUT = 2
 
@@ -126,7 +125,9 @@ pub proc load_air_context()
 
     mem_load.BLINDED_PTR
     if.true
-        dup.4 u32lte.BLINDED_LOG_HEIGHT_MAX assert.err="blinded capacity exceeds maximum"
+        # Native blinding reserves one extra domain bit for quotient evaluation.
+        dup.4 mem_load.LOG_BLOWUP_FACTOR_PTR add
+        u32lt.LOG_LDE_SIZE_MAX assert.err="blinded capacity exceeds maximum"
         exec.compute_encoded_heights
     end
     exec.ood_frames::stage_proof_order_maps
@@ -275,7 +276,7 @@ end
 #! Both layouts accept log blowups `b` from 3 through 6, 7..=150 queries, 0..=31 bits at each
 #! grinding site and up to 255 kernel procedures. A fold schedule may be uniform or list up to
 #! eleven entries covering all folds. The And8 lookup has log height 16. The other log heights
-#! must be at least 6 and at most `32 - b`. Blinded proofs also require log capacity at most 28.
+#! must be at least 6 and at most `32 - b` for ordinary proofs or `31 - b` for blinded proofs.
 #!
 #! The claim preimage is encoded as `P (+0) | K (+4) | I (+8) | O (+24)`. The verifier checks its
 #! commitment before using these values as AIR public inputs.

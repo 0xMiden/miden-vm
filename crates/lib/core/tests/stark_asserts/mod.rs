@@ -137,34 +137,35 @@ fn load_proof_parameters_rejects_noncanonical_or_unsupported_parameters() {
 
 #[test]
 fn explicit_fold_schedule_must_cover_every_fold() {
-    // Tag 2 denotes an explicit schedule with one entry. A half-sized remainder has log height
-    // log_final_degree - 1. Add two to the starting log height for each fold of arity four.
-    let log_final_degree = u64::from(config::pcs_params().log_final_degree());
-    let source = |layers: u64, after: &str| {
-        let log_height = log_final_degree - 1 + 2 * layers;
+    let source = |tag: u8, log_height: u8, after: &str| {
         format!(
             "
             use miden::core::pcs::fri::helper
             use {{FOLD_SCHEDULE_TAG_PTR, LOG_TRACE_LENGTH_PTR}} from miden::core::stark::constants
             begin
                 push.{log_height} mem_store.LOG_TRACE_LENGTH_PTR
-                push.2 mem_store.FOLD_SCHEDULE_TAG_PTR
+                push.{tag} mem_store.FOLD_SCHEDULE_TAG_PTR
                 exec.helper::generate_fri_parameters
                 {after}
             end
             "
         )
     };
-    // One layer is covered: the loop reads its commitment and its zero witness.
-    let covered = source(1, "exec.helper::load_fri_layer_commitments");
-    build_test!(covered.as_str(), &[], &[1, 2, 3, 4, 0])
-        .execute()
-        .expect("a schedule with one entry per layer must be accepted");
+    // Tag 1 encodes an empty schedule. Tag 2 covers one four-way fold. Each fold
+    // increases the largest input log height by two from the remainder's log height.
+    let remainder = config::pcs_params().log_final_degree();
+    for (tag, height, advice) in [(1, remainder, &[][..]), (2, remainder + 2, &[1, 2, 3, 4, 0][..])]
+    {
+        let covered = source(tag, height, "exec.helper::load_fri_layer_commitments");
+        build_test!(covered.as_str(), &[], advice)
+            .execute()
+            .expect("a schedule with one entry per layer must be accepted");
 
-    // A short schedule must fail before the verifier reads any layer commitment.
-    let uncovered = source(2, "");
-    let test = build_test!(uncovered.as_str(), &[]);
-    expect_assert_error_code_from_msg!(test, "FRI schedule does not cover every fold");
+        // Reject a short schedule before reading any layer commitment.
+        let uncovered = source(tag, height + 1, "");
+        let test = build_test!(uncovered.as_str(), &[]);
+        expect_assert_error_code_from_msg!(test, "FRI schedule does not cover every fold");
+    }
 }
 
 /// `validate_inputs` accepts a trace as long as the half-sized FRI remainder and rejects the next

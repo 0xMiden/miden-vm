@@ -440,9 +440,19 @@ fn pvm_grinding_sites(
         .iter()
         .map(<ChipletAir as LiftedAir<Felt, QuadFelt>>::num_aux_values)
         .sum();
+    let stream = stream_values(inputs);
+    let main_offset = PROOF_PARAMETER_COUNT + NUM_CHIPLETS;
+    let heights = stream[PROOF_PARAMETER_COUNT..main_offset].iter().map(|&h| h as u8).collect();
+    let challenger = super::pvm_public_inputs::statement_challenger(
+        precompile_pcs_params(),
+        *schedule,
+        inputs.claim_commitment(),
+        heights,
+    );
     grinding::grinding_sites(
-        proof_stream(inputs).len(),
-        PROOF_PARAMETER_COUNT + NUM_CHIPLETS,
+        &stream,
+        challenger,
+        main_offset,
         2 * aux_values,
         pvm_log_max_height(inputs) as usize,
         precompile_pcs_params(),

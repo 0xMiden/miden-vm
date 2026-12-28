@@ -300,7 +300,7 @@ fn deployed_shapes_are_conservative_and_track_exhaustive_search() {
             blinded_parameters(log_blowup, 11),
             blinded_parameters(log_blowup, 16),
             blinded_parameters(log_blowup, 17),
-            blinded_parameters(log_blowup, largest.min(28)),
+            blinded_parameters(log_blowup, largest - 1),
             pvm_parameters(log_blowup, 16),
             pvm_parameters(log_blowup, 20),
             pvm_parameters(log_blowup, largest),
@@ -426,7 +426,7 @@ fn grinding_schedules_match_native_estimates() {
             vm_parameters(log_blowup, largest),
             blinded_parameters(log_blowup, 8),
             blinded_parameters(log_blowup, 16),
-            blinded_parameters(log_blowup, largest.min(28)),
+            blinded_parameters(log_blowup, largest - 1),
             pvm_parameters(log_blowup, 16),
             pvm_parameters(log_blowup, largest),
         ]

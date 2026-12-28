@@ -100,7 +100,7 @@ identifies the Eidos lookup pair that needs this cancellation.
 An AIR of height `n` repeats its rows `r` times to reach `m = n*r`. The
 subsequent lift to `L` multiplies degrees by `L/m`. Repetition gives the
 encoder room for the masks, while lifting preserves the relative degree.
-The committed LDE has `8m` points before lifting.
+At log blowup `b`, the committed LDE has `2^b * m` points before lifting.
 
 Let `D` be the AIR's ordinary quotient chunk count. The compiler checks that
 counting transition selectors as degree one raises the maximum constraint
@@ -165,8 +165,9 @@ without evaluating every constraint on every original trace row.
 ### Proven soundness estimates for blinded proofs
 
 The [native estimator](../core/src/security.rs) grades both decoding regimes and takes
-the stronger complete bound. Let `H` be the lifted trace height, `N = 8H` the LDE size
-and `K = 9H/8` the initial coefficient count implied by the FRI remainder length.
+the stronger complete bound. For the blinded preset, let `H` be the lifted trace height,
+`N = 8H` the LDE size and `K = 9H/8` the initial coefficient count implied by the
+FRI remainder length.
 Opening each column at two points gives an expanded rate `r = (K + 2)/N`.
 
 - Unique decoding uses agreement `(1 + r)/2`.
@@ -257,8 +258,8 @@ the error from simulating salted commitments in this hybrid is at most
 prime. The first term covers calls using a still-hidden salt block at any
 chaining value. The second covers duplicate salts. Count both honest and
 adversarial calls, including all attempted grinding lanes. There are three
-salted trees with `8L` leaves each. The extra coset requires a root of order `16L`, so
-`L <= 2^28` and `M <= 3 * 2^31`. At
+salted trees with `2^b * L` leaves each. The native verifier reserves one extra
+domain bit for the quotient, so `2^b * L <= 2^31` and `M <= 3 * 2^31`. At
 `Q = 2^64`, the salt term is approximately `2^-159.4`. For the implemented
 prover, add the caller CSPRNG's distinguishing advantage and the advantage of
 distinguishing ChaCha12 streams from independent random bytes across all tree

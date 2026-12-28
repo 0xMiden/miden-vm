@@ -402,8 +402,29 @@ mod tests {
         assert!(render_masm_constraints_eval(&config).is_err());
     }
 
-    /// Rejects missing commitments, non-canonical limbs, incompatible quotient degrees, and
-    /// preprocessed trees whose depth exceeds u32 query indices.
+    #[test]
+    fn blowup_table_checks_each_commitment_limb() {
+        let min_blowup = *RECURSIVE_LOG_BLOWUPS.start();
+        for log_blowup in RECURSIVE_LOG_BLOWUPS {
+            for limb in 0..4 {
+                for value in [Felt::ORDER - 1, Felt::ORDER, u64::MAX] {
+                    let mut word = [0; 4];
+                    word[limb] = value;
+                    let result = render_masm_blowup_constants(min_blowup, 16, |b| {
+                        Some(if b == log_blowup { word } else { [0; 4] })
+                    });
+                    assert_eq!(
+                        result.is_ok(),
+                        value < Felt::ORDER,
+                        "log blowup {log_blowup}, limb {limb}, value {value}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Rejects missing commitments, incompatible quotient degrees, and preprocessed trees
+    /// whose depth exceeds u32 query indices.
     #[test]
     fn invalid_blowup_table_inputs_are_refused() {
         let min_blowup = *RECURSIVE_LOG_BLOWUPS.start();
@@ -414,13 +435,6 @@ mod tests {
         assert!(
             render_masm_blowup_constants(min_blowup, 16, |b| (b != max_blowup).then_some([0; 4]))
                 .is_err()
-        );
-        // Non-canonical field element in a commitment limb.
-        assert!(
-            render_masm_blowup_constants(min_blowup, 16, |b| {
-                Some(if b == min_blowup { [u64::MAX, 0, 0, 0] } else { [0; 4] })
-            })
-            .is_err()
         );
         // Quotient degree exceeds the smallest supported blowup.
         assert!(render_masm_blowup_constants(min_blowup + 1, 16, valid_commitment).is_err());

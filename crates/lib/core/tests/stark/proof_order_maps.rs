@@ -5,16 +5,19 @@
 use miden_ace::{MAX_ORDER_AIRS, compiler::render_proof_order_maps};
 use miden_air::vm::{AIRS, config};
 use miden_core::{Felt, field::QuadFelt};
-use miden_stark::{pcs::PcsParams, testing::blinded_commitment_order};
+use miden_stark::{ShapeError, pcs::PcsParams, testing::blinded_commitment_order};
 use miden_vm_stark::setup::config::eidos_config;
 
 use super::{
-    AND8_LOOKUP_LOG_HEIGHT,
+    AND8_LOOKUP_LOG_HEIGHT, RECURSIVE_LOG_BLOWUPS,
     pvm_sigma_scatter::{heights_for_order as pvm_heights_for_order, structured_orders},
     vm_security_header,
     vm_sigma_scatter::{heights_for_order, permutations},
 };
-use crate::helpers::{read_memory_felt, stark_constant};
+use crate::{
+    helpers::{read_memory_felt, stark_constant},
+    support::security::{LOG_LDE_SIZE_MAX, at_log_blowup},
+};
 
 /// Values parked under the pass so its stack-neutrality is observable.
 const SENTINELS: [u64; 4] = [7_001, 7_002, 7_003, 7_004];
@@ -43,7 +46,9 @@ fn vm_commitment_order_matches_native_and_preserves_original_heights() {
         let blinded = pcs.mode().is_blinded();
         let mut advice = vm_security_header(pcs, if blinded { 2 } else { 0 });
         advice.extend(logs.map(u64::from));
-        if blinded {
+        let log_height = *heights.iter().max().unwrap();
+        // A 32-bit host cannot represent the doubled domain at the field's upper limit.
+        if blinded && u32::from(log_height + pcs.log_blowup()) + 1 < usize::BITS {
             let config = eidos_config(pcs, config::grinding(), config::RELATION_DIGEST);
             let native =
                 blinded_commitment_order::<Felt, QuadFelt, _>(&config, &AIRS, heights.to_vec())
@@ -59,15 +64,31 @@ fn vm_commitment_order_matches_native_and_preserves_original_heights() {
         let read = |name, i: usize| {
             read_memory_felt(&output, stark_constant(name) + i as u32).as_canonical_u64()
         };
-        assert_eq!(read("LOG_TRACE_LENGTH_PTR", 0), u64::from(*heights.iter().max().unwrap()));
+        assert_eq!(read("LOG_TRACE_LENGTH_PTR", 0), u64::from(log_height));
         for (position, &air) in order.iter().enumerate() {
             assert_eq!(read("LOG_AIR_TRACE_LENGTHS_PTR", position), u64::from(heights[position]));
             assert_eq!(read("PROOF_ORDER_IDS_PTR", position), u64::from(air));
             assert_eq!(read("PROOF_ORDER_POSITIONS_PTR", usize::from(air)), position as u64);
         }
     };
-    check(config::pcs_params(), [29, 8, 8], [1, 2, 3, 0]);
-    check(config::zk_pcs_params(), [28, 8, 8], [2, 1, 3, 0]);
+    for b in RECURSIVE_LOG_BLOWUPS {
+        let h = LOG_LDE_SIZE_MAX as u8 - b;
+        let blinded = at_log_blowup(config::zk_pcs_params(), b);
+        check(at_log_blowup(config::pcs_params(), b), [h, 8, 8], [1, 2, 3, 0]);
+        check(blinded, [h - 1, 8, 8], [2, 1, 3, 0]);
+
+        // The largest ordinary trace leaves no room to double the domain for blinding.
+        let config = eidos_config(blinded, config::grinding(), config::RELATION_DIGEST);
+        let heights = vec![h, 8, 8, AND8_LOOKUP_LOG_HEIGHT];
+        assert!(matches!(
+            blinded_commitment_order::<Felt, QuadFelt, _>(&config, &AIRS, heights),
+            Err(ShapeError::BlindingCapacity)
+        ));
+        let mut advice = vm_security_header(blinded, 2);
+        advice.extend([u64::from(h), 8, 8]);
+        let test = build_test!(LOAD_VM_SHAPE, &[], &advice);
+        expect_assert_error_code_from_msg!(test, "blinded capacity exceeds maximum");
+    }
     check(config::zk_pcs_params(), [10, 8, 12], [2, 0, 1, 3]);
     check(config::zk_pcs_params(), [16; 3], [0, 1, 2, 3]);
     for (queries, logs, order) in [
@@ -87,11 +108,7 @@ fn vm_commitment_order_matches_native_and_preserves_original_heights() {
 }
 
 #[test]
-fn vm_rejects_invalid_blinded_capacity_and_query_count() {
-    let over_capacity = [3 | (29 << 8), 0, 2, 29, 8, 8];
-    let test = build_test!(LOAD_VM_SHAPE, &[], &over_capacity);
-    expect_assert_error_code_from_msg!(test, "blinded capacity exceeds maximum");
-
+fn vm_rejects_invalid_query_count() {
     // Reject q before using it to size any trace.
     for (q, message) in [
         (6, "query count below verifier minimum"),
