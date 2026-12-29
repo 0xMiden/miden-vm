@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="970" height="306" viewBox="0 0 970 306" role="img" aria-labelledby="title desc">
+  <title id="title">MLOADW stack transition</title>
+  <desc id="desc">Stack transition for the MLOADW operation. The top row shows the stack before the operation and the bottom row shows it after.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="strokeWidth">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#334155"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="100%" height="100%" fill="#ffffff"/>
+  <text x="96" y="46" font-size="15" fill="#475569">top of stack</text>
+  <path d="M 94 52 Q 42 54 32 72" fill="none" stroke="#475569" stroke-width="1.4" marker-end="url(#arrow)"/>
+  <text x="710.0" y="46" text-anchor="middle" font-size="16" fill="#475569">helper registers</text>
+  <text x="908.0" y="46" text-anchor="middle" font-size="16" fill="#475569">clk</text>
+  <line x1="287.0" y1="150" x2="287.0" y2="206" stroke="#334155" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <text data-role="operation" x="301.0" y="183" font-size="18" font-weight="600" fill="#0f172a">MLOADW</text>
+<g data-kind="stack" data-state="before">
+  <rect x="24" y="78" width="526" height="64" fill="#ffffff" stroke="#1e293b" stroke-width="1.6"/>
+  <text x="52.0" y="116.0" text-anchor="middle" font-size="17" fill="#0f172a">a</text>
+  <line x1="80" y1="78" x2="80" y2="142" stroke="#64748b" stroke-width="1.2"/>
+  <text x="108.0" y="116.0" text-anchor="middle" font-size="17" fill="#0f172a">b</text>
+  <line x1="136" y1="78" x2="136" y2="142" stroke="#64748b" stroke-width="1.2"/>
+  <text x="164.0" y="116.0" text-anchor="middle" font-size="17" fill="#0f172a">c</text>
+  <line x1="192" y1="78" x2="192" y2="142" stroke="#64748b" stroke-width="1.2"/>
+  <text x="220.0" y="116.0" text-anchor="middle" font-size="17" fill="#0f172a">d</text>
+  <line x1="248" y1="78" x2="248" y2="142" stroke="#64748b" stroke-width="1.2"/>
+  <text x="276.0" y="116.0" text-anchor="middle" font-size="17" fill="#0f172a">e</text>
+  <line x1="304" y1="78" x2="304" y2="142" stroke="#64748b" stroke-width="1.2"/>
+  <text x="332.0" y="116.0" text-anchor="middle" font-size="17" fill="#0f172a">f</text>
+  <line x1="360" y1="78" x2="360" y2="142" stroke="#64748b" stroke-width="1.2"/>
+  <text x="455.0" y="116.0" text-anchor="middle" font-size="16" fill="#0f172a" font-style="italic">rest of stack</text>
+</g>
+<g data-kind="helper" data-state="before">
+  <rect x="578" y="78" width="264" height="64" fill="#f8fafc" stroke="#1e293b" stroke-width="1.6"/>
+  <text x="600.0" y="116.0" text-anchor="middle" font-size="17" fill="#0f172a">-</text>
+  <line x1="622" y1="78" x2="622" y2="142" stroke="#64748b" stroke-width="1.2"/>
+  <text x="644.0" y="116.0" text-anchor="middle" font-size="17" fill="#0f172a">-</text>
+  <line x1="666" y1="78" x2="666" y2="142" stroke="#64748b" stroke-width="1.2"/>
+  <text x="688.0" y="116.0" text-anchor="middle" font-size="17" fill="#0f172a">-</text>
+  <line x1="710" y1="78" x2="710" y2="142" stroke="#64748b" stroke-width="1.2"/>
+  <text x="732.0" y="116.0" text-anchor="middle" font-size="17" fill="#0f172a">-</text>
+  <line x1="754" y1="78" x2="754" y2="142" stroke="#64748b" stroke-width="1.2"/>
+  <text x="776.0" y="116.0" text-anchor="middle" font-size="17" fill="#0f172a">-</text>
+  <line x1="798" y1="78" x2="798" y2="142" stroke="#64748b" stroke-width="1.2"/>
+  <text x="820.0" y="116.0" text-anchor="middle" font-size="17" fill="#0f172a">-</text>
+</g>
+<g data-kind="clock" data-state="before">
+  <rect x="870" y="78" width="76" height="64" fill="#f8fafc" stroke="#1e293b" stroke-width="1.6"/>
+  <text x="908.0" y="116.0" text-anchor="middle" font-size="17" fill="#0f172a">clk1</text>
+</g>
+<g data-kind="stack" data-state="after">
+  <rect x="24" y="214" width="526" height="64" fill="#ffffff" stroke="#1e293b" stroke-width="1.6"/>
+  <text x="52.0" y="252.0" text-anchor="middle" font-size="17" fill="#0f172a">v0</text>
+  <line x1="80" y1="214" x2="80" y2="278" stroke="#64748b" stroke-width="1.2"/>
+  <text x="108.0" y="252.0" text-anchor="middle" font-size="17" fill="#0f172a">v1</text>
+  <line x1="136" y1="214" x2="136" y2="278" stroke="#64748b" stroke-width="1.2"/>
+  <text x="164.0" y="252.0" text-anchor="middle" font-size="17" fill="#0f172a">v2</text>
+  <line x1="192" y1="214" x2="192" y2="278" stroke="#64748b" stroke-width="1.2"/>
+  <text x="220.0" y="252.0" text-anchor="middle" font-size="17" fill="#0f172a">v3</text>
+  <line x1="248" y1="214" x2="248" y2="278" stroke="#64748b" stroke-width="1.2"/>
+  <text x="276.0" y="252.0" text-anchor="middle" font-size="17" fill="#0f172a">f</text>
+  <line x1="304" y1="214" x2="304" y2="278" stroke="#64748b" stroke-width="1.2"/>
+  <text x="427.0" y="252.0" text-anchor="middle" font-size="16" fill="#0f172a" font-style="italic">rest of stack</text>
+</g>
+<g data-kind="helper" data-state="after">
+  <rect x="578" y="214" width="264" height="64" fill="#f8fafc" stroke="#1e293b" stroke-width="1.6"/>
+  <text x="600.0" y="252.0" text-anchor="middle" font-size="17" fill="#0f172a">-</text>
+  <line x1="622" y1="214" x2="622" y2="278" stroke="#64748b" stroke-width="1.2"/>
+  <text x="644.0" y="252.0" text-anchor="middle" font-size="17" fill="#0f172a">-</text>
+  <line x1="666" y1="214" x2="666" y2="278" stroke="#64748b" stroke-width="1.2"/>
+  <text x="688.0" y="252.0" text-anchor="middle" font-size="17" fill="#0f172a">-</text>
+  <line x1="710" y1="214" x2="710" y2="278" stroke="#64748b" stroke-width="1.2"/>
+  <text x="732.0" y="252.0" text-anchor="middle" font-size="17" fill="#0f172a">-</text>
+  <line x1="754" y1="214" x2="754" y2="278" stroke="#64748b" stroke-width="1.2"/>
+  <text x="776.0" y="252.0" text-anchor="middle" font-size="17" fill="#0f172a">-</text>
+  <line x1="798" y1="214" x2="798" y2="278" stroke="#64748b" stroke-width="1.2"/>
+  <text x="820.0" y="252.0" text-anchor="middle" font-size="17" fill="#0f172a">-</text>
+</g>
+<g data-kind="clock" data-state="after">
+  <rect x="870" y="214" width="76" height="64" fill="#f8fafc" stroke="#1e293b" stroke-width="1.6"/>
+  <text x="908.0" y="252.0" text-anchor="middle" font-size="17" fill="#0f172a">clk1+1</text>
+</g>
+</svg>
