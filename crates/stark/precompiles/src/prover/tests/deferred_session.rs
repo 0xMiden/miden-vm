@@ -111,26 +111,10 @@ fn deferred_session_rejects_false_sha256_assertion() {
 fn deferred_session_rejects_false_and_malformed_sha3_512_claims() {
     use miden_precompiles::fips202::{Fips202Request, shake256};
 
-    let input = [0x42; 64];
     let frame = Fips202Request::Sha3_512 { input: 64 }.frame();
-    // Keep both lengths valid for SHA3-512 but supply the output of SHAKE256.
-    let message = Node::chunks_from_bytes(&input);
-    let digest = Node::chunks_from_bytes(&shake256(&input, 64));
-    let mut chunks = [message.payload().as_chunks(), digest.payload().as_chunks()].concat();
-    for (limb, reason) in [
-        (chunks[3][7], "false SHA3-512 assertion"),
-        (Felt::new_unchecked(1 << 32), "malformed SHA3-512 assertion"),
-    ] {
-        chunks[3][7] = limb;
-        let claim = Node::try_data(frame, chunks.as_slice()).unwrap();
-        assert_invalid_hash_claim(claim, reason);
-    }
-
-    // The fixed vector of `fips202.rs`, accepted as it is and refused with only its last byte
-    // changed. An importer that compared only the first 63 bytes would accept the change.
     let input: Vec<u8> = (0..64).collect();
     // hashlib.sha3_512(bytes(range(64))).hexdigest()
-    let mut digest = miden_crypto::utils::hex_to_bytes::<64>(concat!(
+    let digest = miden_crypto::utils::hex_to_bytes::<64>(concat!(
         "0xcb29601efbee71f4dfbb7f1c2bdaeafdb212df6ae35f8bb1ee6c0a245b99f3f3",
         "5a82957567a30cfb01ae28b94c7223a62c5c786e8624b8faddcb913e3ab2ce71",
     ))
@@ -139,12 +123,43 @@ fn deferred_session_rejects_false_and_malformed_sha3_512_claims() {
         let node = Node::chunks_from_bytes(&[input.as_slice(), digest].concat());
         Node::try_data(frame, node.payload().as_chunks()).unwrap()
     };
-    let mut state = state();
-    let root = state.register(claim(&digest)).unwrap();
-    state.log_statement(root).unwrap();
-    session_from_witnesses(vec![state.witness()]).expect("the true digest is accepted");
-    digest[63] ^= 1;
-    assert_invalid_hash_claim(claim(&digest), "false SHA3-512 assertion");
+    let valid = claim(&digest);
+    let mut chunks = valid.payload().as_chunks().to_vec();
+    session_from_witnesses(vec![hash_witness(valid)]).expect("the true digest is accepted");
+
+    // Both operations admit these lengths. Check the operation and each digest chunk separately.
+    assert_invalid_hash_claim(claim(&shake256(&input, 64)), "false SHA3-512 assertion");
+    for byte in [0, 63] {
+        let mut wrong = digest;
+        wrong[byte] ^= 1;
+        assert_invalid_hash_claim(claim(&wrong), "false SHA3-512 assertion");
+    }
+
+    // Truncating this limb to a u32 would recover the correct digest.
+    chunks[3][7] += Felt::new_unchecked(1 << 32);
+    assert_invalid_hash_claim(
+        Node::try_data(frame, chunks).unwrap(),
+        "malformed SHA3-512 assertion",
+    );
+}
+
+#[test]
+fn deferred_session_rejects_nonzero_sha3_512_input_padding() {
+    use miden_precompiles::fips202::{Fips202Request, sha3_512};
+
+    let input = [0x42; 71];
+    let frame = Fips202Request::Sha3_512 { input: 71 }.frame();
+    let mut payload = input.to_vec();
+    payload.resize(96, 0);
+    payload.extend(sha3_512(&input));
+    let claim = |bytes: &[u8]| {
+        let data = Node::chunks_from_bytes(bytes);
+        Node::try_data(frame, data.payload().as_chunks()).unwrap()
+    };
+    session_from_witnesses(vec![hash_witness(claim(&payload))]).expect("zero padding is valid");
+
+    payload[71] = 1;
+    assert_invalid_hash_claim(claim(&payload), "malformed SHA3-512 assertion");
 }
 
 #[test]
@@ -214,11 +229,15 @@ fn deferred_session_rejects_false_and_malformed_shake256_claims() {
     }
 }
 
-fn assert_invalid_hash_claim(claim: Node, expected_reason: &str) {
+fn hash_witness(claim: Node) -> PrecompileWitness {
     let mut state = state();
     let root = state.register(claim).unwrap();
     state.log_statement(root).unwrap();
-    let error = session_from_witnesses(vec![state.witness()]).err().unwrap();
+    state.witness()
+}
+
+fn assert_invalid_hash_claim(claim: Node, expected_reason: &str) {
+    let error = session_from_witnesses(vec![hash_witness(claim)]).err().unwrap();
     assert!(
         matches!(
             &error,

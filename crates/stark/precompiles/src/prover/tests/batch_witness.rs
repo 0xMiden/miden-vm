@@ -669,6 +669,43 @@ fn import_capacity_reserves_hash_expansion_before_evaluation() {
 }
 
 #[test]
+fn import_capacity_reserves_fips202_permutations_before_evaluation() {
+    use miden_precompiles::fips202::Fips202Request::{Sha3_512, Shake256};
+
+    // At 72 bytes SHA3-512 needs a second permutation for padding. SHAKE256 still needs
+    // one. Each permutation costs 136 * 192 bytes, regardless of the hash's rate.
+    for (request, extra, reason) in [
+        (Sha3_512 { input: 71 }, 26_112, "false SHA3-512 assertion"),
+        (Sha3_512 { input: 72 }, 52_224, "false SHA3-512 assertion"),
+        (Shake256 { input: 72, output: 64 }, 26_112, "false SHAKE256 assertion"),
+    ] {
+        let mut fixture = WitnessFixture::new();
+        // Three chunks hold the input. Two zero chunks claim a false digest.
+        let claim = Node::try_data(request.frame(), [[Felt::ZERO; 8]; 5]).unwrap();
+        let root = fixture.register(claim).unwrap();
+        let witness = fixture.open(root);
+        let total = fixed_import_bytes(&witness) + extra;
+        let error_at = |budget| {
+            crate::prover::prove_precompiles_with_budget(
+                vec![witness.clone()],
+                HashFunction::Blake3_256,
+                budget,
+            )
+            .unwrap_err()
+        };
+        assert_eq!(reserved_at_rejection(error_at(total - 1)), total, "{request:?}");
+        match error_at(total) {
+            PrecompileProvingError::Input(SessionInputError::Invalid {
+                reason: actual, ..
+            }) => {
+                assert_eq!(actual, reason, "{request:?}");
+            },
+            error => panic!("{request:?}: expected {reason}, got {error}"),
+        }
+    }
+}
+
+#[test]
 fn import_capacity_reserves_msm_expansion_before_evaluation() {
     let mut fixture = WitnessFixture::new();
     let generator = fixture.register(CurvePrecompile::generator_node(CurveId::Secp256k1)).unwrap();
