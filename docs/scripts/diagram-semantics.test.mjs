@@ -125,7 +125,7 @@ function checkDiagram(svg, name) {
   assert.deepEqual(tags.filter((tag) => !knownTags.has(tag)), [], `${name} unexpected elements`);
   assert.doesNotMatch(
     svg,
-    /\s(transform|style|class|dx|dy|display|visibility|opacity)=/,
+    /\s(transform|style|class|dx|dy|display|visibility|opacity)\s*=/,
     `${name} must not move or hide elements`,
   );
 
@@ -201,6 +201,13 @@ test("rejects labels drawn in the wrong cell", () => {
   const svg = readDiagram("MLOADW");
   const swapped = moveLabel(moveLabel(svg, "v0", "220.0"), "v3", "52.0");
   assert.throws(() => checkDiagram(swapped, "MLOADW"), /MLOADW stack:after labels/);
+});
+
+test("rejects offsets that swap labels without changing their x coordinates", () => {
+  const swapped = readDiagram("MLOADW")
+    .replace(">v1</text>", ' dx = "56">v1</text>')
+    .replace(">v2</text>", ' dx = "-56">v2</text>');
+  assert.throws(() => checkDiagram(swapped, "MLOADW"), /MLOADW must not move or hide elements/);
 });
 
 test("rejects content outside the reviewed groups", () => {
