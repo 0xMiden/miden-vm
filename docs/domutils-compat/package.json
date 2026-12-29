@@ -1,0 +1,10 @@
+{
+  "name": "@miden/docs-domutils-compat",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "dependencies": {
+    "domhandler": "^6.0.1",
+    "domutils-v4": "npm:domutils@^4.1.2"
+  }
+}

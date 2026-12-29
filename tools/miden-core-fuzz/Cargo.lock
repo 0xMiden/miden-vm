@@ -555,9 +555,9 @@ checksum = "15b85f9c39137c3a891689859392b1bd49812121d0d61c9caf00d46ed5ce06ae"
 
 [[package]]
 name = "cpufeatures"
-version = "0.3.0"
+version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b2a41393f66f16b0823bb79094d54ac5fbd34ab292ddafb9a0456ac9f87d201"
+checksum = "792875f53bfca91efff5671af88fdc4e2522c9f2252002f23045316c3aaaba4f"
 dependencies = [
  "libc",
 ]
@@ -1345,12 +1345,23 @@ dependencies = [
 
 [[package]]
 name = "keccak"
-version = "0.2.0"
+version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9e24a010dd405bd7ed803e5253182815b41bf2e6a80cc3bfc066658e03a198aa"
+checksum = "6e02f1e37c90b7e3bbc99980de74d43c7e4c926069ab6265c66237d9b1e90fa8"
 dependencies = [
  "cfg-if",
  "cpufeatures",
+ "hybrid-array",
+]
+
+[[package]]
+name = "kem"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01737161ba802849cfd486b5bd209d38ba4943494c249a8126005170c7621edd"
+dependencies = [
+ "crypto-common 0.2.2",
+ "rand_core 0.10.1",
 ]
 
 [[package]]
@@ -1569,6 +1580,7 @@ dependencies = [
  "k256",
  "miden-crypto-derive",
  "miden-field",
+ "miden-ml-kem",
  "miden-serde-utils",
  "ml-dsa",
  "num",
@@ -1667,6 +1679,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "miden-ml-kem"
+version = "0.3.8+miden.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "26bb92a0c7dba8692259bea0c5e66bf2d9a57fcc08f1c44f8515c20bb4fadc15"
+dependencies = [
+ "cpufeatures",
+ "hybrid-array",
+ "keccak",
+ "kem",
+ "miden-module-lattice",
+ "pkcs8",
+ "rand_core 0.10.1",
+ "sha3",
+ "shake",
+ "zeroize",
+]
+
+[[package]]
+name = "miden-module-lattice"
+version = "0.2.7+miden.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "64745cddf5ff1bcd74c1cf08d6d02f21e1a0fd86bac486d22e4161672e29fa0b"
+dependencies = [
+ "ctutils",
+ "hybrid-array",
+ "num-traits",
+ "zeroize",
+]
+
+[[package]]
 name = "miden-package-registry"
 version = "1.0.0-rc.3"
 dependencies = [
@@ -1687,6 +1729,7 @@ dependencies = [
  "miden-core",
  "miden-crypto",
  "ruint",
+ "sha3",
  "shake",
 ]
 

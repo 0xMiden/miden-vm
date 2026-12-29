@@ -270,6 +270,40 @@ pub fn write_ml_dsa_masm(dsa_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Generates the ML-KEM parameter sets and public encapsulation modules for both hash suites.
+pub fn write_ml_kem_masm(kem_dir: &Path) -> Result<(), String> {
+    // Table 2 gives the rank, the noise parameter of y and the two compression widths.
+    for (set, k, eta1, du, dv) in [(512, 2, 3, 10, 4), (768, 3, 2, 10, 4), (1024, 4, 2, 11, 5)] {
+        // One PRF stream for each polynomial of y, e1 and e2.
+        let streams = 2 * k + 1;
+        let steps = render_template(
+            include_str!("templates/ml_kem_set.masm.tpl"),
+            &[
+                ("SET", set.to_string()),
+                ("RANK", k.to_string()),
+                ("ETA1", eta1.to_string()),
+                ("DU", du.to_string()),
+                ("DV", dv.to_string()),
+                ("STREAMS", streams.to_string()),
+            ],
+        )?;
+        // The advice holds k + 1 row blocks of k key polynomials and three witness polynomials.
+        let public_params = [
+            ("SET", set.to_string()),
+            ("ROWS", (k + 1).to_string()),
+            ("ROW_POLYNOMIALS", (k + 3).to_string()),
+            ("STREAMS", streams.to_string()),
+        ];
+        let eidos =
+            render_template(include_str!("templates/ml_kem_eidos.masm.tpl"), &public_params)?;
+        let fips = render_template(include_str!("templates/ml_kem.masm.tpl"), &public_params)?;
+        write_file_if_changed(&kem_dir.join(format!("ml_kem/set_{set}.masm")), &steps)?;
+        write_file_if_changed(&kem_dir.join(format!("ml_kem_{set}.masm")), &fips)?;
+        write_file_if_changed(&kem_dir.join(format!("ml_kem_{set}_eidos.masm")), &eidos)?;
+    }
+    Ok(())
+}
+
 /// Renders the generated U256 MASM module source.
 pub fn render_u256_masm() -> Result<String, String> {
     render_uint(&UintMasmConfig::new(UintDomain::U256))
@@ -281,7 +315,8 @@ pub fn write_to_dir(out_dir: impl AsRef<Path>) -> Result<(), String> {
     for file in generated_files()? {
         write_file_if_changed(&out_dir.join(file.path), &file.contents)?;
     }
-    write_ml_dsa_masm(&out_dir.join("asm/crypto/dsa"))
+    write_ml_dsa_masm(&out_dir.join("asm/crypto/dsa"))?;
+    write_ml_kem_masm(&out_dir.join("asm/crypto/kem"))
 }
 
 fn ensure_no_template_placeholders(rendered: &str) -> Result<(), String> {

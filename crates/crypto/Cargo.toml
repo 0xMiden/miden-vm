@@ -106,6 +106,7 @@ default           = ["concurrent", "std"]
 executable        = ["concurrent", "dep:clap"]
 fuzzing           = []
 internal          = ["concurrent"]
+ml-kem-components = ["ml-kem/encapsulation-components"]
 persistent-forest = ["rocksdb"]
 rocksdb           = ["concurrent", "dep:rocksdb"]
 serde             = ["dep:serde", "serde?/alloc"]
@@ -129,6 +130,7 @@ flume            = { workspace = true, optional = true }
 hkdf             = { workspace = true }
 k256             = { features = ["alloc", "ecdh", "ecdsa", "pkcs8"], workspace = true }
 ml-dsa           = { features = ["alloc", "rand_core", "zeroize"], workspace = true }
+ml-kem           = { features = ["alloc", "hazmat", "zeroize"], workspace = true }
 num              = { features = ["alloc", "libm"], workspace = true }
 num-complex      = { features = ["libm"], workspace = true }
 once_cell        = { features = ["alloc", "critical-section"], workspace = true }

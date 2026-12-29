@@ -1,0 +1,106 @@
+#! EIDOS-XOF maps a byte string and a registered Eidos domain to a stream of 64-byte blocks.
+#!
+#! Call `absorb` once to derive the seed, then call `squeeze` with counter 0 to start the stream.
+#! To continue, pass the seed and counter returned by the previous call to `squeeze`.
+#!
+#! The initial chaining value binds the domain tag and input length in bytes. The chaining
+#! value after the last input chunk is the seed. Block i consists of the sixteen u32 limbs
+#! of the extended Eidos compression of [i, 0, 0, 0, 0, 0, 0, 0] under that seed.
+
+use miden::core::crypto::hashes::eidos
+
+# TYPES
+# =================================================================================================
+
+#! The chaining value after absorbing the input.
+pub type Seed = eidos::ChainingValue
+
+# CONSTANTS
+# =================================================================================================
+
+const CHUNK_BYTES = 32
+const CHUNK_LIMBS = 8
+# Each `crypto_stream` instruction advances the source pointer by eight field elements.
+const ZERO_BLOCK_FELTS = 8
+# The number of output blocks, also the index returned after the last block.
+const STREAM_BLOCKS = 4294967296
+
+# ERRORS
+# =================================================================================================
+
+const ERR_PAST_STREAM_END = "EIDOS-XOF blocks run past the end of the stream"
+
+# PUBLIC PROCEDURES
+# =================================================================================================
+
+#! Absorbs `input_len` bytes starting at `input_ptr` and returns the seed of the output stream.
+#! The caller must supply a domain tag registered for EIDOS-XOF.
+#!
+#! Use the FIPS 202 precompile's buffer layout. Pack the bytes into little-endian u32 limbs
+#! starting at a word-aligned address and zero-pad the final chunk of eight limbs. An empty
+#! input occupies one all-zero chunk. The procedure checks neither the limbs nor the padding.
+#!
+#! Input:  [domain, input_ptr, input_len, ...]
+#! Output: [SEED(4), ...]
+pub proc absorb(domain: u32, input_ptr: ptr<u32>, input_len: u32) -> Seed
+    dup.2 u32divmod.CHUNK_BYTES neq.0 add
+    # => [ceil(input_len / 32), domain, input_ptr, input_len, ...]
+    dup eq.0 add
+    # => [chunks, domain, input_ptr, input_len, ...], with at least one chunk
+
+    mul.CHUNK_LIMBS dup.2 add movdn.3
+    movup.2 swap
+    # => [domain, input_len, input_ptr, end_ptr, ...]
+
+    exec.eidos::init_in_domain
+    exec.eidos::absorb_double_words_from_memory
+    exec.eidos::digest
+    # => [SEED(4), end_ptr, end_ptr, ...]
+    movup.4 drop movup.4 drop
+end
+
+#! Writes `blocks` consecutive blocks starting at index `counter` and returns the unchanged
+#! seed and the next index. Each block occupies sixteen little-endian u32 limbs in the
+#! word-aligned buffer at `output_ptr`.
+#!
+#! The stream ends at index 2^32. A call at that index accepts only zero blocks.
+#!
+#! Input:  [SEED(4), counter, output_ptr, blocks, ...]
+#! Output: [SEED(4), counter + blocks, ...]
+#!
+#! Fails before writing any block if `blocks` does not fit in a u32 or if the integer sum
+#! `counter + blocks` exceeds 2^32.
+@locals(8)
+pub proc squeeze(seed: Seed, counter: felt, output_ptr: ptr<u32>, blocks: u32) -> (Seed, felt)
+    # Check the integer sum before `crypto_stream` increments the counter in the field.
+    # A field addition alone would accept (p - 1) + 2, which wraps to 1.
+    # Let e = 1 at the end of the stream and 0 otherwise. Subtracting 2^32 e lets the
+    # u32 check accept the end index while rejecting every larger counter.
+    dup.6 dup.5
+    # => [counter, blocks, SEED(4), counter, output_ptr, blocks, ...]
+    dup eq.STREAM_BLOCKS dup movdn.3 mul.STREAM_BLOCKS sub
+    # => [counter - 2^32 e, blocks, e, SEED(4), counter, output_ptr, blocks, ...]
+    u32assert2.err=ERR_PAST_STREAM_END u32overflowing_add
+    # => [carry, low, e, SEED(4), counter, output_ptr, blocks, ...]
+    # The integer sum is (carry + e) 2^32 + low. If e = 1, the adjusted counter is zero,
+    # so carry = 0. Thus carry + e is a bit, and when it is set, low must be zero.
+    movup.2 add mul assertz.err=ERR_PAST_STREAM_END
+    # => [SEED(4), counter, output_ptr, blocks, ...]
+
+    # `crypto_stream` XORs the output with eight source elements split into 32-bit halves.
+    # Use a zero block in local memory and rewind the source pointer after each block.
+    # The instruction rejects any destination that overlaps the source.
+    padw loc_storew_le.0 loc_storew_le.4 dropw
+    locaddr.0 movdn.5
+    # => [SEED(4), counter, zero_ptr, output_ptr, blocks, ...]
+
+    dup.7 neq.0
+    while.true
+        crypto_stream
+        # => [SEED(4), counter + 1, zero_ptr + 8, output_ptr + 16, blocks - 1, ...]
+        movup.5 sub.ZERO_BLOCK_FELTS movdn.5
+        dup.7 neq.0
+    end
+    # => [SEED(4), counter + blocks, zero_ptr, output_ptr + 16 blocks, 0, ...]
+    movup.5 drop movup.5 drop movup.5 drop
+end

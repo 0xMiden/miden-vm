@@ -135,7 +135,7 @@ fn default_precompile_limits() -> PrecompileLimits {
 /// cached/shared registry for default processor initialization.
 pub fn registry() -> PrecompileRegistry {
     PrecompileRegistry::new()
-        .with_precompile(fips202::Shake256Precompile)
+        .with_precompile(fips202::Fips202Precompile)
         .with_precompile(Keccak256Precompile::default())
         .with_precompile(Sha512Precompile::default())
         .with_precompile(Sha256Precompile::default())

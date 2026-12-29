@@ -1,0 +1,605 @@
+#! Compresses and packs ML-KEM ciphertext coefficients with Compress_d and ByteEncode_d
+#! (FIPS 203) for du = 10 or 11 and dv = 4 or 5.
+#!
+#! A procedure encodes one row: `encode_u10` or `encode_u11` writes Compress_du(z_i + e1_i)
+#! for one u row i < k, and `encode_v4` or `encode_v5` writes
+#! Compress_dv(z_k + e2 + Decompress_1(m)) for the v row. A parameter set repeats the u
+#! encoder over its rank. The three pointers that an encoder takes are a cursor: the u encoder
+#! leaves them at the end of its z, at the next noise stream and at the next ciphertext limb.
+#!
+#! Each coefficient arrives as s z, where s = 1290240 is the least multiple of 2^11 with
+#! s q >= 2^32. Let w = s / 2^d, let e be the noise in 0 through q - 1, and let mu be zero
+#! for u or the decoded message bit (0 or 1665) for v. The encoder adds the table entry
+#! s e + w floor(q/2) and the message term s mu to s z. For x = z + e + mu it checks that
+#!
+#!     D = s x + w floor(q/2) = w (2^d x + floor(q/2))
+#!
+#! is a u32. Exactly q consecutive integers x pass this check, one for each residue. For
+#! these x, dividing D by w q gives Compress_d(x mod q). The correction D - s z is at most
+#! s (3328 + 1665) + (s / 16) 1664 < 2^33, which bounds s z in the row check in `common`.
+#!
+#! Coefficient n of a row occupies bits d n through d n + d - 1 of the row's limbs, low bits
+#! first: `mul.BIT_b` moves a quotient to bit b of the limb being built, and `u32split`
+#! separates a full limb, which is stored, from the carry. The loop bodies are unrolled over
+#! one period: the 16 (d = 10) or 32 (d = 11 and 5) coefficients after which the packing
+#! returns to a limb boundary. For d = 4 a limb fills every 8 coefficients, and the body
+#! covers the 32 coefficients of one message limb.
+#!
+#! Each encoder reads its own table at address 0, and the v encoders read the message at
+#! MESSAGE (see `common`).
+
+use {CBD2_PATTERN_RADIX, CBD2_STREAM_GAP, ERR_NOT_U32} from miden::core::crypto::kem::ml_kem::common
+use {MESSAGE, N, Q, Z_SCALE} from miden::core::crypto::kem::ml_kem::common
+
+# TYPES
+# =================================================================================================
+
+#! The stack frame of a u row (see U ROWS).
+pub type URowFrame = struct {
+    z: [felt; 8],
+    acc: felt,
+    noise_ptr: ptr<u32>,
+    ciphertext_ptr: ptr<u32>,
+    row_end: ptr<felt>,
+    z_ptr: ptr<felt>,
+}
+
+#! The stack frame of the v row (see V ROW).
+pub type VRowFrame = struct {
+    z: [felt; 8],
+    acc: felt,
+    noise_ptr: ptr<u32>,
+    ciphertext_ptr: ptr<u32>,
+    message_limb: u32,
+    z_ptr: ptr<felt>,
+    message_ptr: ptr<u32>,
+}
+
+# CONSTANTS
+# =================================================================================================
+
+# BIT_b is 2^b, the weight of bit b of a u32 limb.
+const BIT_1 = 2
+const BIT_2 = 4
+const BIT_3 = 8
+const BIT_4 = 16
+const BIT_5 = 32
+const BIT_6 = 64
+const BIT_7 = 128
+const BIT_8 = 256
+const BIT_9 = 512
+const BIT_10 = 1024
+const BIT_11 = 2048
+const BIT_12 = 4096
+const BIT_13 = 8192
+const BIT_14 = 16384
+const BIT_15 = 32768
+const BIT_16 = 65536
+const BIT_17 = 131072
+const BIT_18 = 262144
+const BIT_19 = 524288
+const BIT_20 = 1048576
+const BIT_21 = 2097152
+const BIT_22 = 4194304
+const BIT_23 = 8388608
+const BIT_24 = 16777216
+const BIT_25 = 33554432
+const BIT_26 = 67108864
+const BIT_27 = 134217728
+const BIT_28 = 268435456
+const BIT_29 = 536870912
+const BIT_30 = 1073741824
+const BIT_31 = 2147483648
+
+# The message is eight u32 limbs, and the v row takes one bit of it for each coefficient.
+const BIT_RADIX = 2
+const MESSAGE_LIMBS = 8
+const MESSAGE_END = MESSAGE + MESSAGE_LIMBS
+# A message bit that is 1 adds s Decompress_1(1) = s (q + 1) / 2 to the dividend.
+const MESSAGE_TERM = Z_SCALE * (Q + 1) // 2
+
+# For each d, the multiplier is w = s / 2^d and the divisor is w q. The table holds
+# w (2^d e + floor(q/2)) for each noise pattern of four bits, where e is the pattern's CBD
+# value reduced to 0 through q - 1.
+const U10_MULTIPLIER = Z_SCALE // BIT_10
+const U10_DIVISOR = U10_MULTIPLIER * Q
+const U10_TABLE_0 = [2096640, 3386880, 3386880, 4677120]
+const U10_TABLE_1 = [4296015360, 2096640, 2096640, 3386880]
+const U10_TABLE_2 = [4296015360, 2096640, 2096640, 3386880]
+const U10_TABLE_3 = [4294725120, 4296015360, 4296015360, 2096640]
+const U11_MULTIPLIER = Z_SCALE // BIT_11
+const U11_DIVISOR = U11_MULTIPLIER * Q
+const U11_TABLE_0 = [1048320, 2338560, 2338560, 3628800]
+const U11_TABLE_1 = [4294967040, 1048320, 1048320, 2338560]
+const U11_TABLE_2 = [4294967040, 1048320, 1048320, 2338560]
+const U11_TABLE_3 = [4293676800, 4294967040, 4294967040, 1048320]
+const V4_MULTIPLIER = Z_SCALE // BIT_4
+const V4_DIVISOR = V4_MULTIPLIER * Q
+const V4_TABLE_0 = [134184960, 135475200, 135475200, 136765440]
+const V4_TABLE_1 = [4428103680, 134184960, 134184960, 135475200]
+const V4_TABLE_2 = [4428103680, 134184960, 134184960, 135475200]
+const V4_TABLE_3 = [4426813440, 4428103680, 4428103680, 134184960]
+const V5_MULTIPLIER = Z_SCALE // BIT_5
+const V5_DIVISOR = V5_MULTIPLIER * Q
+const V5_TABLE_0 = [67092480, 68382720, 68382720, 69672960]
+const V5_TABLE_1 = [4361011200, 67092480, 67092480, 68382720]
+const V5_TABLE_2 = [4361011200, 67092480, 67092480, 68382720]
+const V5_TABLE_3 = [4359720960, 4361011200, 4361011200, 67092480]
+
+# U ROWS
+# =================================================================================================
+
+# The frame of a u row is [z(8), acc, noise_ptr, ciphertext_ptr, row_end, z_ptr]. `mem_stream`
+# reads the next eight values s z to the top and advances `z_ptr`, and `swapw.2` then brings
+# the four state values to the top, above z_4, ..., z_7 and z_0, ..., z_3. `acc` holds the low
+# bits of the ciphertext limb being built. Each group of eight coefficients reads one limb of
+# the noise stream, which holds their eight noise patterns, low bits first.
+#
+# For each coefficient, `u32divmod` takes the next pattern from the noise limb, the pattern is
+# the address of its table entry, and the coefficient's s z is added to the entry. The
+# quotient of the sum goes to its bit of `acc`.
+
+#! Writes the table of the u rows for du = 10 to address 0.
+#!
+#! Input:  [...]
+#! Output: [...]
+pub proc load_table_u10()
+    push.U10_TABLE_0 mem_storew_le.0 dropw
+    push.U10_TABLE_1 mem_storew_le.4 dropw
+    push.U10_TABLE_2 mem_storew_le.8 dropw
+    push.U10_TABLE_3 mem_storew_le.12 dropw
+end
+
+#! Writes Compress_10(z_i + e1_i) for one u row as packed u32 limbs.
+#!
+#! Requires the table of `load_table_u10`, and the limbs of the noise stream to be u32s.
+#! Asserts that the dividend of every coefficient is a u32.
+#!
+#! Input:  [z_ptr, noise_ptr, ciphertext_ptr, ...]
+#! Output: [z_ptr + N, next_noise_ptr, next_ciphertext_ptr, ...]
+pub proc encode_u10(
+    z_ptr: ptr<felt>,
+    noise_ptr: ptr<u32>,
+    ciphertext_ptr: ptr<u32>,
+) -> (ptr<felt>, ptr<u32>, ptr<u32>)
+    exec.begin_u_row
+    # => [z(8), acc, noise_ptr, ciphertext_ptr, row_end, z_ptr, ...]
+    do
+        # Coefficients 0 through 7.
+        mem_stream swapw.2
+        dup.1 mem_load movup.2 add.1 movdn.2
+        # => [noise_limb, acc, noise_ptr, ciphertext_ptr, row_end, z_4..7, z_0..3, z_ptr, ...]
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.10 add
+        u32assert2.err=ERR_NOT_U32 u32div.U10_DIVISOR movup.2 add swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.11 add
+        u32assert2.err=ERR_NOT_U32 u32div.U10_DIVISOR mul.BIT_10 movup.2 add swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.12 add
+        u32assert2.err=ERR_NOT_U32 u32div.U10_DIVISOR mul.BIT_20 movup.2 add swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.13 add
+        u32assert2.err=ERR_NOT_U32 u32div.U10_DIVISOR mul.BIT_30 movup.2 add
+        u32split dup.4 mem_store movup.3 add.1 movdn.3 swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.6 add
+        u32assert2.err=ERR_NOT_U32 u32div.U10_DIVISOR mul.BIT_8 movup.2 add swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.7 add
+        u32assert2.err=ERR_NOT_U32 u32div.U10_DIVISOR mul.BIT_18 movup.2 add swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.8 add
+        u32assert2.err=ERR_NOT_U32 u32div.U10_DIVISOR mul.BIT_28 movup.2 add
+        u32split dup.4 mem_store movup.3 add.1 movdn.3 swap
+        mem_load dup.8 add
+        u32assert2.err=ERR_NOT_U32 u32div.U10_DIVISOR mul.BIT_6 add
+        swapw.2
+        # Coefficients 8 through 15.
+        mem_stream swapw.2
+        dup.1 mem_load movup.2 add.1 movdn.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.10 add
+        u32assert2.err=ERR_NOT_U32 u32div.U10_DIVISOR mul.BIT_16 movup.2 add swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.11 add
+        u32assert2.err=ERR_NOT_U32 u32div.U10_DIVISOR mul.BIT_26 movup.2 add
+        u32split dup.4 mem_store movup.3 add.1 movdn.3 swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.12 add
+        u32assert2.err=ERR_NOT_U32 u32div.U10_DIVISOR mul.BIT_4 movup.2 add swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.13 add
+        u32assert2.err=ERR_NOT_U32 u32div.U10_DIVISOR mul.BIT_14 movup.2 add swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.6 add
+        u32assert2.err=ERR_NOT_U32 u32div.U10_DIVISOR mul.BIT_24 movup.2 add
+        u32split dup.4 mem_store movup.3 add.1 movdn.3 swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.7 add
+        u32assert2.err=ERR_NOT_U32 u32div.U10_DIVISOR mul.BIT_2 movup.2 add swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.8 add
+        u32assert2.err=ERR_NOT_U32 u32div.U10_DIVISOR mul.BIT_12 movup.2 add swap
+        mem_load dup.8 add
+        u32assert2.err=ERR_NOT_U32 u32div.U10_DIVISOR mul.BIT_22 add
+        u32split dup.3 mem_store movup.2 add.1 movdn.2
+        swapw.2
+    while
+        dup.11 dup.13 neq
+    end
+    exec.end_u_row
+end
+
+#! Writes the table of the u rows for du = 11 to address 0.
+#!
+#! Input:  [...]
+#! Output: [...]
+pub proc load_table_u11()
+    push.U11_TABLE_0 mem_storew_le.0 dropw
+    push.U11_TABLE_1 mem_storew_le.4 dropw
+    push.U11_TABLE_2 mem_storew_le.8 dropw
+    push.U11_TABLE_3 mem_storew_le.12 dropw
+end
+
+#! Writes Compress_11(z_i + e1_i) for one u row as packed u32 limbs.
+#!
+#! Requires the table of `load_table_u11`, and the limbs of the noise stream to be u32s.
+#! Asserts that the dividend of every coefficient is a u32.
+#!
+#! Input:  [z_ptr, noise_ptr, ciphertext_ptr, ...]
+#! Output: [z_ptr + N, next_noise_ptr, next_ciphertext_ptr, ...]
+pub proc encode_u11(
+    z_ptr: ptr<felt>,
+    noise_ptr: ptr<u32>,
+    ciphertext_ptr: ptr<u32>,
+) -> (ptr<felt>, ptr<u32>, ptr<u32>)
+    exec.begin_u_row
+    # => [z(8), acc, noise_ptr, ciphertext_ptr, row_end, z_ptr, ...]
+    do
+        # Coefficients 0 through 7.
+        mem_stream swapw.2
+        dup.1 mem_load movup.2 add.1 movdn.2
+        # => [noise_limb, acc, noise_ptr, ciphertext_ptr, row_end, z_4..7, z_0..3, z_ptr, ...]
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.10 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR movup.2 add swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.11 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR mul.BIT_11 movup.2 add swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.12 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR mul.BIT_22 movup.2 add
+        u32split dup.4 mem_store movup.3 add.1 movdn.3 swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.13 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR mul.BIT_1 movup.2 add swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.6 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR mul.BIT_12 movup.2 add swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.7 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR mul.BIT_23 movup.2 add
+        u32split dup.4 mem_store movup.3 add.1 movdn.3 swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.8 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR mul.BIT_2 movup.2 add swap
+        mem_load dup.8 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR mul.BIT_13 add
+        swapw.2
+        # Coefficients 8 through 15.
+        mem_stream swapw.2
+        dup.1 mem_load movup.2 add.1 movdn.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.10 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR mul.BIT_24 movup.2 add
+        u32split dup.4 mem_store movup.3 add.1 movdn.3 swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.11 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR mul.BIT_3 movup.2 add swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.12 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR mul.BIT_14 movup.2 add swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.13 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR mul.BIT_25 movup.2 add
+        u32split dup.4 mem_store movup.3 add.1 movdn.3 swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.6 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR mul.BIT_4 movup.2 add swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.7 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR mul.BIT_15 movup.2 add swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.8 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR mul.BIT_26 movup.2 add
+        u32split dup.4 mem_store movup.3 add.1 movdn.3 swap
+        mem_load dup.8 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR mul.BIT_5 add
+        swapw.2
+        # Coefficients 16 through 23.
+        mem_stream swapw.2
+        dup.1 mem_load movup.2 add.1 movdn.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.10 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR mul.BIT_16 movup.2 add swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.11 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR mul.BIT_27 movup.2 add
+        u32split dup.4 mem_store movup.3 add.1 movdn.3 swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.12 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR mul.BIT_6 movup.2 add swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.13 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR mul.BIT_17 movup.2 add swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.6 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR mul.BIT_28 movup.2 add
+        u32split dup.4 mem_store movup.3 add.1 movdn.3 swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.7 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR mul.BIT_7 movup.2 add swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.8 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR mul.BIT_18 movup.2 add swap
+        mem_load dup.8 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR mul.BIT_29 add
+        u32split dup.3 mem_store movup.2 add.1 movdn.2
+        swapw.2
+        # Coefficients 24 through 31.
+        mem_stream swapw.2
+        dup.1 mem_load movup.2 add.1 movdn.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.10 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR mul.BIT_8 movup.2 add swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.11 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR mul.BIT_19 movup.2 add swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.12 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR mul.BIT_30 movup.2 add
+        u32split dup.4 mem_store movup.3 add.1 movdn.3 swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.13 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR mul.BIT_9 movup.2 add swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.6 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR mul.BIT_20 movup.2 add swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.7 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR mul.BIT_31 movup.2 add
+        u32split dup.4 mem_store movup.3 add.1 movdn.3 swap
+        u32divmod.CBD2_PATTERN_RADIX mem_load dup.8 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR mul.BIT_10 movup.2 add swap
+        mem_load dup.8 add
+        u32assert2.err=ERR_NOT_U32 u32div.U11_DIVISOR mul.BIT_21 add
+        u32split dup.3 mem_store movup.2 add.1 movdn.2
+        swapw.2
+    while
+        dup.11 dup.13 neq
+    end
+    exec.end_u_row
+end
+
+#! Builds the frame of a u row from the cursor.
+#!
+#! Input:  [z_ptr, noise_ptr, ciphertext_ptr, ...]
+#! Output: [z(8), acc, noise_ptr, ciphertext_ptr, row_end, z_ptr, ...]
+proc begin_u_row(z_ptr: ptr<felt>, noise_ptr: ptr<u32>, ciphertext_ptr: ptr<u32>) -> URowFrame
+    movdn.2 dup.2 add.N movdn.2 push.0 padw padw
+end
+
+#! Removes the frame of a finished u row and moves the cursor to the next noise stream.
+#!
+#! Input:  [z(8), acc, noise_ptr, ciphertext_ptr, row_end, z_ptr, ...], with z_ptr = row_end
+#! Output: [z_ptr, next_noise_ptr, ciphertext_ptr, ...]
+proc end_u_row(frame: URowFrame) -> (ptr<felt>, ptr<u32>, ptr<u32>)
+    dropw dropw drop
+    movup.3 drop add.CBD2_STREAM_GAP movup.2
+end
+
+# V ROW
+# =================================================================================================
+
+# The frame of the v row is [z(8), acc, noise_ptr, ciphertext_ptr, message_limb, z_ptr,
+# message_ptr]. The v row is encoded as a u row, and the dividend of each coefficient also
+# takes MESSAGE_TERM times the coefficient's message bit, which `u32divmod.BIT_RADIX` takes
+# from the message limb. A period reads one message limb. The limb's last bit leaves a zero in
+# its slot, which the next limb replaces, and the row ends with the last limb.
+
+#! Writes Compress_4(z_k + e2 + Decompress_1(m)) for the v row as packed u32 limbs, and
+#! closes the cursor.
+#!
+#! Writes the table for dv = 4 to address 0 first. Requires the limbs of the noise stream
+#! and of the message to be u32s. Asserts that the dividend of every coefficient is a u32.
+#!
+#! Input:  [z_ptr, noise_ptr, ciphertext_ptr, ...]
+#! Output: [...]
+pub proc encode_v4(z_ptr: ptr<felt>, noise_ptr: ptr<u32>, ciphertext_ptr: ptr<u32>)
+    push.V4_TABLE_0 mem_storew_le.0 dropw
+    push.V4_TABLE_1 mem_storew_le.4 dropw
+    push.V4_TABLE_2 mem_storew_le.8 dropw
+    push.V4_TABLE_3 mem_storew_le.12 dropw
+    exec.begin_v_row
+    # => [z(8), acc, noise_ptr, ciphertext_ptr, message_limb, z_ptr, message_ptr, ...]
+    do
+        # Coefficients 0 through 7.
+        mem_stream swapw.2
+        movup.3 drop dup.12 mem_load swapw.3 swap add.1 swap swapw.3
+        # => [message_limb, acc, noise_ptr, ciphertext_ptr, z_4..7, z_0..3, z_ptr, message_ptr, ...]
+        dup.2 mem_load movup.3 add.1 movdn.3 swap
+        # => [message_limb, noise_limb, acc, noise_ptr, ciphertext_ptr, z_4..7, z_0..3, z_ptr,
+        #     message_ptr, ...]
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.10 add
+        u32assert2.err=ERR_NOT_U32 u32div.V4_DIVISOR movup.3 add swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.11 add
+        u32assert2.err=ERR_NOT_U32 u32div.V4_DIVISOR mul.BIT_4 movup.3 add swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.12 add
+        u32assert2.err=ERR_NOT_U32 u32div.V4_DIVISOR mul.BIT_8 movup.3 add swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.13 add
+        u32assert2.err=ERR_NOT_U32 u32div.V4_DIVISOR mul.BIT_12 movup.3 add swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.6 add
+        u32assert2.err=ERR_NOT_U32 u32div.V4_DIVISOR mul.BIT_16 movup.3 add swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.7 add
+        u32assert2.err=ERR_NOT_U32 u32div.V4_DIVISOR mul.BIT_20 movup.3 add swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.8 add
+        u32assert2.err=ERR_NOT_U32 u32div.V4_DIVISOR mul.BIT_24 movup.3 add swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        mem_load add dup.8 add
+        u32assert2.err=ERR_NOT_U32 u32div.V4_DIVISOR mul.BIT_28 movup.2 add
+        u32split dup.4 mem_store movup.3 add.1 movdn.3 swap
+        movdn.3 swapw.2
+        # Each remaining group consumes eight bits of the same message limb.
+        repeat.3
+            mem_stream swapw.2
+            movup.3 dup.2 mem_load movup.3 add.1 movdn.3 swap
+            u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+            u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.10 add
+            u32assert2.err=ERR_NOT_U32 u32div.V4_DIVISOR movup.3 add swap movup.2
+            u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+            u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.11 add
+            u32assert2.err=ERR_NOT_U32 u32div.V4_DIVISOR mul.BIT_4 movup.3 add swap movup.2
+            u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+            u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.12 add
+            u32assert2.err=ERR_NOT_U32 u32div.V4_DIVISOR mul.BIT_8 movup.3 add swap movup.2
+            u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+            u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.13 add
+            u32assert2.err=ERR_NOT_U32 u32div.V4_DIVISOR mul.BIT_12 movup.3 add swap movup.2
+            u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+            u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.6 add
+            u32assert2.err=ERR_NOT_U32 u32div.V4_DIVISOR mul.BIT_16 movup.3 add swap movup.2
+            u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+            u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.7 add
+            u32assert2.err=ERR_NOT_U32 u32div.V4_DIVISOR mul.BIT_20 movup.3 add swap movup.2
+            u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+            u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.8 add
+            u32assert2.err=ERR_NOT_U32 u32div.V4_DIVISOR mul.BIT_24 movup.3 add swap movup.2
+            u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+            mem_load add dup.8 add
+            u32assert2.err=ERR_NOT_U32 u32div.V4_DIVISOR mul.BIT_28 movup.2 add
+            u32split dup.4 mem_store movup.3 add.1 movdn.3 swap
+            movdn.3 swapw.2
+        end
+    while
+        dup.13 neq.MESSAGE_END
+    end
+    dropw dropw dropw drop drop
+end
+
+#! Writes Compress_5(z_k + e2 + Decompress_1(m)) for the v row as packed u32 limbs, and
+#! closes the cursor.
+#!
+#! Writes the table for dv = 5 to address 0 first. Requires the limbs of the noise stream
+#! and of the message to be u32s. Asserts that the dividend of every coefficient is a u32.
+#!
+#! Input:  [z_ptr, noise_ptr, ciphertext_ptr, ...]
+#! Output: [...]
+pub proc encode_v5(z_ptr: ptr<felt>, noise_ptr: ptr<u32>, ciphertext_ptr: ptr<u32>)
+    push.V5_TABLE_0 mem_storew_le.0 dropw
+    push.V5_TABLE_1 mem_storew_le.4 dropw
+    push.V5_TABLE_2 mem_storew_le.8 dropw
+    push.V5_TABLE_3 mem_storew_le.12 dropw
+    exec.begin_v_row
+    # => [z(8), acc, noise_ptr, ciphertext_ptr, message_limb, z_ptr, message_ptr, ...]
+    do
+        # Coefficients 0 through 7.
+        mem_stream swapw.2
+        movup.3 drop dup.12 mem_load swapw.3 swap add.1 swap swapw.3
+        # => [message_limb, acc, noise_ptr, ciphertext_ptr, z_4..7, z_0..3, z_ptr, message_ptr, ...]
+        dup.2 mem_load movup.3 add.1 movdn.3 swap
+        # => [message_limb, noise_limb, acc, noise_ptr, ciphertext_ptr, z_4..7, z_0..3, z_ptr,
+        #     message_ptr, ...]
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.10 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR movup.3 add swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.11 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR mul.BIT_5 movup.3 add swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.12 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR mul.BIT_10 movup.3 add swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.13 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR mul.BIT_15 movup.3 add swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.6 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR mul.BIT_20 movup.3 add swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.7 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR mul.BIT_25 movup.3 add swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.8 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR mul.BIT_30 movup.3 add
+        u32split dup.5 mem_store movup.4 add.1 movdn.4 swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        mem_load add dup.8 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR mul.BIT_3 movup.2 add swap
+        movdn.3 swapw.2
+        # Coefficients 8 through 15.
+        mem_stream swapw.2
+        movup.3 dup.2 mem_load movup.3 add.1 movdn.3 swap
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.10 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR mul.BIT_8 movup.3 add swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.11 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR mul.BIT_13 movup.3 add swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.12 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR mul.BIT_18 movup.3 add swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.13 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR mul.BIT_23 movup.3 add swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.6 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR mul.BIT_28 movup.3 add
+        u32split dup.5 mem_store movup.4 add.1 movdn.4 swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.7 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR mul.BIT_1 movup.3 add swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.8 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR mul.BIT_6 movup.3 add swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        mem_load add dup.8 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR mul.BIT_11 movup.2 add swap
+        movdn.3 swapw.2
+        # Coefficients 16 through 23.
+        mem_stream swapw.2
+        movup.3 dup.2 mem_load movup.3 add.1 movdn.3 swap
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.10 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR mul.BIT_16 movup.3 add swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.11 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR mul.BIT_21 movup.3 add swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.12 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR mul.BIT_26 movup.3 add swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.13 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR mul.BIT_31 movup.3 add
+        u32split dup.5 mem_store movup.4 add.1 movdn.4 swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.6 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR mul.BIT_4 movup.3 add swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.7 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR mul.BIT_9 movup.3 add swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.8 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR mul.BIT_14 movup.3 add swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        mem_load add dup.8 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR mul.BIT_19 movup.2 add swap
+        movdn.3 swapw.2
+        # Coefficients 24 through 31.
+        mem_stream swapw.2
+        movup.3 dup.2 mem_load movup.3 add.1 movdn.3 swap
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.10 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR mul.BIT_24 movup.3 add swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.11 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR mul.BIT_29 movup.3 add
+        u32split dup.5 mem_store movup.4 add.1 movdn.4 swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.12 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR mul.BIT_2 movup.3 add swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.13 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR mul.BIT_7 movup.3 add swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.6 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR mul.BIT_12 movup.3 add swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.7 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR mul.BIT_17 movup.3 add swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        u32divmod.CBD2_PATTERN_RADIX mem_load movup.2 add dup.8 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR mul.BIT_22 movup.3 add swap movup.2
+        u32divmod.BIT_RADIX mul.MESSAGE_TERM movup.2
+        mem_load add dup.8 add
+        u32assert2.err=ERR_NOT_U32 u32div.V5_DIVISOR mul.BIT_27 movup.2 add
+        u32split dup.4 mem_store movup.3 add.1 movdn.3 swap
+        movdn.3 swapw.2
+    while
+        dup.13 neq.MESSAGE_END
+    end
+    dropw dropw dropw drop drop
+end
+
+#! Builds the frame of the v row from the cursor.
+#!
+#! Input:  [z_ptr, noise_ptr, ciphertext_ptr, ...]
+#! Output: [z(8), acc, noise_ptr, ciphertext_ptr, message_limb, z_ptr, message_ptr, ...]
+proc begin_v_row(z_ptr: ptr<felt>, noise_ptr: ptr<u32>, ciphertext_ptr: ptr<u32>) -> VRowFrame
+    movdn.2 push.MESSAGE movdn.3 push.0 movdn.2 push.0 padw padw
+end

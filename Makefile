@@ -443,6 +443,13 @@ check-precompile-masm: ## Check generated precompile MASM artifacts for drift
 		cp "$$dsa/ml_dsa_$$set.masm" "$$tracked_dsa/"; \
 		cp "$$dsa/ml_dsa/set_$$set.masm" "$$tracked_dsa/ml_dsa/"; \
 	done; \
+	kem=crates/lib/core/asm/crypto/kem; \
+	tracked_kem="$$generated_masm_tmp/tracked/asm/crypto/kem"; \
+	mkdir -p "$$tracked_kem/ml_kem"; \
+	for set in 512 768 1024; do \
+		cp "$$kem/ml_kem_$$set.masm" "$$kem/ml_kem_$${set}_eidos.masm" "$$tracked_kem/"; \
+		cp "$$kem/ml_kem/set_$$set.masm" "$$tracked_kem/ml_kem/"; \
+	done; \
 	diff -ru "$$generated_masm_tmp/tracked" "$$generated_masm_tmp/generated"
 
 .PHONY: regenerate-pvm-proof-fixture

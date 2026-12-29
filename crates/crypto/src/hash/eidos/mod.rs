@@ -27,6 +27,7 @@ mod frame;
 mod framing;
 mod lmcs;
 mod primitive;
+pub mod xof;
 
 #[cfg(test)]
 mod tests;
@@ -36,7 +37,7 @@ pub use construction::Eidos;
 pub use domain::{
     ByteString, Custom, DELEGATED_VERSIONING, DomainDescriptor, DomainEncoding, DomainNamespace,
     DomainTag, DomainVersion, EidosDomain, EidosDomainRegistry, EidosEncoding, FeltSequence,
-    NAMESPACE_REGISTRY, Transcript, namespace, render_masm_constants,
+    NAMESPACE_REGISTRY, Transcript, Xof, namespace, render_masm_constants,
 };
 pub use frame::EidosFrame;
 pub use lmcs::{EidosLmcsCompressor, EidosLmcsHasher};

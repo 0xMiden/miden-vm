@@ -227,6 +227,8 @@ fn main() -> Result<(), Report> {
     miden_core_lib_codegen::masm::write_math_masm(&precompiles_asm_dir).map_err(Report::msg)?;
     miden_core_lib_codegen::masm::write_ml_dsa_masm(&asm_dir.join("crypto/dsa"))
         .map_err(Report::msg)?;
+    miden_core_lib_codegen::masm::write_ml_kem_masm(&asm_dir.join("crypto/kem"))
+        .map_err(Report::msg)?;
 
     let mut registry = miden_package_registry::InMemoryPackageRegistry::default();
     let assembler = Assembler::default();

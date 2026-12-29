@@ -11,7 +11,8 @@ use miden_crypto::hash::eidos::{
         AEAD_CTR_KEY, AEAD_MAC_KEY, ECGFP5_ENVELOPE, ECGFP5_PREPROCESSED_PUBLIC_KEY,
         ECGFP5_PUBLIC_KEY, ECGFP5_SEAL_CONTEXT, ECGFP5_SEAL_EXTRACT, ECGFP5_SEAL_KEY,
         ECGFP5_SEAL_NONCE, FALCON_HASH_TO_POINT, FALCON_PUBLIC_KEY, GENERIC_FELT_SEQUENCE,
-        LMCS_LEAF, MMR_PEAKS, SMT_BUCKET_LEAF,
+        LMCS_LEAF, ML_KEM_CIPHERTEXT, ML_KEM_EIDOS_PUBLIC_KEY, ML_KEM_G, ML_KEM_PREPARED_KEY,
+        ML_KEM_PRF, ML_KEM_PUBLIC_KEY, ML_KEM_ROW_CHALLENGE, MMR_PEAKS, SMT_BUCKET_LEAF,
     },
 };
 use miden_precompiles::{Keccak256Precompile, Sha256Precompile, Sha512Precompile};
@@ -27,6 +28,9 @@ const AEAD: &str = include_str!("../../asm/crypto/aead_eidos/primitives.masm");
 const ECGFP5_IES: &str = include_str!("../../asm/crypto/ies/ecgfp5_eidos.masm");
 const ECGFP5_TABLES: &str = include_str!("../../asm/crypto/ecdh/ecgfp5/tables.masm");
 const ECGFP5_DIRECT: &str = include_str!("../../asm/crypto/ecdh/ecgfp5/direct.masm");
+const ML_KEM_COMMON: &str = include_str!("../../asm/crypto/kem/ml_kem/common.masm");
+const ML_KEM_FIPS_HASHES: &str = include_str!("../../asm/crypto/kem/ml_kem/fips_hashes.masm");
+const ML_KEM_EIDOS_HASHES: &str = include_str!("../../asm/crypto/kem/ml_kem/eidos_hashes.masm");
 const PRECOMPILES: &str = include_str!("../../asm/precompiles/mod.masm");
 const KECCAK: &str = include_str!("../../asm/precompiles/hashes/keccak256.masm");
 const SHA256: &str = include_str!("../../asm/precompiles/hashes/sha256.masm");
@@ -146,6 +150,21 @@ fn masm_domain_tags_match_rust_registries() {
         u64::from(Sha256Precompile::domain().as_u32())
     );
     assert_eq!(masm_scalar(SHA256, "ASSERT_OP_ID"), u64::from(Sha256Precompile::ASSERT_OP_ID));
+    for (source, name, tag) in [
+        (ML_KEM_COMMON, "ML_KEM_PREPARED_KEY", domain_tag(ML_KEM_PREPARED_KEY)),
+        (ML_KEM_COMMON, "ML_KEM_ROW_CHALLENGE", domain_tag(ML_KEM_ROW_CHALLENGE)),
+        (ML_KEM_COMMON, "ML_KEM_CIPHERTEXT", domain_tag(ML_KEM_CIPHERTEXT)),
+        (ML_KEM_FIPS_HASHES, "ML_KEM_PUBLIC_KEY", domain_tag(ML_KEM_PUBLIC_KEY)),
+        (
+            ML_KEM_EIDOS_HASHES,
+            "ML_KEM_EIDOS_PUBLIC_KEY",
+            domain_tag(ML_KEM_EIDOS_PUBLIC_KEY),
+        ),
+        (ML_KEM_EIDOS_HASHES, "ML_KEM_G", domain_tag(ML_KEM_G)),
+        (ML_KEM_EIDOS_HASHES, "ML_KEM_PRF", domain_tag(ML_KEM_PRF)),
+    ] {
+        assert_eq!(masm_scalar(source, name), tag.as_canonical_u64(), "{name}");
+    }
 }
 
 #[test]

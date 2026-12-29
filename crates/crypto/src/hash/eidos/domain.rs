@@ -291,6 +291,18 @@ impl EidosEncoding for Custom {
     const KIND: DomainEncoding = DomainEncoding::Custom;
 }
 
+/// Type marker for [EIDOS-XOF](super::xof) domains.
+///
+/// `param0` holds the input length in bytes. `param1` and `param2` are zero.
+/// Registry descriptors use [`DomainEncoding::Custom`].
+#[derive(Debug)]
+#[allow(clippy::empty_enums, reason = "type-level marker with no runtime values")]
+pub enum Xof {}
+
+impl EidosEncoding for Xof {
+    const KIND: DomainEncoding = DomainEncoding::Custom;
+}
+
 /// A typed, registered Eidos construction domain.
 ///
 /// Implementations must preserve the numeric assignment and encoding declared by the namespace

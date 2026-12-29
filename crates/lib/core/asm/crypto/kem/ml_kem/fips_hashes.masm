@@ -1,0 +1,58 @@
+#! Deferred FIPS 202 claims for G = SHA3-512 and PRF = SHAKE256.
+#!
+#! Each call reads the input prepared by the core and writes the host's output immediately
+#! after it. `g` stores the first claim root at HASH_LAYER_STATE. Each `prf` joins its claim
+#! to the accumulated root in nonce order. Settling the final root authenticates the outputs,
+#! including their encoding as u32 limbs.
+
+use miden::core::precompiles
+use miden::core::precompiles::hashes::fips202
+use {HASH_LAYER_STATE} from miden::core::crypto::kem::ml_kem::common
+
+# Keys prepared with the hashes of FIPS 203 commit in this domain: local ID 0x0015, version 1,
+# in the namespace of `miden-crypto`.
+pub const ML_KEM_PUBLIC_KEY = 0x00001501
+# G hashes the message and H(ek), 32 bytes each.
+const G_INPUT_BYTES = 64
+# The PRF input is the 32 bytes of r and the nonce byte.
+const PRF_INPUT_BYTES = 33
+
+#! Reads the claimed SHA3-512 digest of the 64 bytes at `input_ptr` from advice. Writes its
+#! 16 limbs after the input and stores the claim root in HASH_LAYER_STATE.
+#!
+#! Input:  [input_ptr, ...]
+#! Output: [...]
+pub proc g(input_ptr: ptr<u32>)
+    push.G_INPUT_BYTES swap exec.fips202::sha3_512_with_root
+    mem_storew_le.HASH_LAYER_STATE dropw
+end
+
+#! Reads the claimed `output_bytes`-byte prefix of SHAKE256(r || nonce) from advice for the
+#! 33 bytes at `input_ptr` and joins the claim to the root in HASH_LAYER_STATE.
+#!
+#! The buffer at `input_ptr` holds the input in 16 u32 limbs whose unused bytes are zero, and
+#! the output starts behind them.
+#!
+#! Input:  [input_ptr, output_bytes, ...]
+#! Output: [...]
+pub proc prf(input_ptr: ptr<u32>, output_bytes: u32)
+    push.PRF_INPUT_BYTES swap exec.fips202::shake256_with_root
+    # => [ROOT(4), ...]
+    push.HASH_LAYER_STATE exec.precompiles::append_root_ptr
+end
+
+#! Loads the joined root of the claims over the word on top of the stack.
+#!
+#! Input:  [x(4), ...]
+#! Output: [ROOT(4), ...]
+pub proc load_root(x: word) -> precompiles::Digest
+    mem_loadw_le.HASH_LAYER_STATE
+end
+
+#! Logs the joined root of the claims for settlement.
+#!
+#! Input:  [ROOT(4), ...]
+#! Output: [...]
+pub proc log_claims(root: precompiles::Digest)
+    exec.precompiles::log_deferred
+end

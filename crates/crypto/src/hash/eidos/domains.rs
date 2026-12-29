@@ -3,7 +3,7 @@
 //! This is the owner-local registry for namespace `0x00`. Numeric tags are consensus-visible;
 //! names and descriptions make the assignments auditable and generate matching MASM constants.
 
-use super::domain::{ByteString, Custom, DomainVersion, FeltSequence, namespace};
+use super::domain::{ByteString, Custom, DomainVersion, FeltSequence, Xof, namespace};
 
 crate::eidos_domain_registry! {
     /// Domains maintained by `miden-crypto`.
@@ -143,6 +143,34 @@ crate::eidos_domain_registry! {
                 description: "EcGFp5-Eidos envelope commitment.",
                 schema: "param0 = 8 + 2 * plaintext length; param1 = 0; param2 = 0; payload = ephemeral point R(5), tag(2), plaintext length, ciphertext u32 limbs(2 * plaintext length)",
             }
+            pub ML_KEM_PREPARED_KEY: MlKemPreparedKeyDomain {
+                local_id: 0x0014,
+                version: DomainVersion::numbered(1),
+                encoding: FeltSequence,
+                description: "ML-KEM prepared encapsulation-key digest.",
+                schema: "param0 = 256 k (k + 1) for rank k; param1 = 0; param2 = 0; payload = for each row of A^T and then for t^T, the k polynomials of the row as 256 coefficients in 0..3328 of their inverse NTT",
+            }
+            pub ML_KEM_PUBLIC_KEY: MlKemPublicKeyDomain {
+                local_id: 0x0015,
+                version: DomainVersion::numbered(1),
+                encoding: FeltSequence,
+                description: "ML-KEM public-key commitment of a key prepared with the hashes of FIPS 203.",
+                schema: "param0 = 12; param1 = 0; param2 = 0; payload = H(ek) as eight little-endian u32 limbs, ML_KEM_PREPARED_KEY digest(4)",
+            }
+            pub ML_KEM_ROW_CHALLENGE: MlKemRowChallengeDomain {
+                local_id: 0x0016,
+                version: DomainVersion::numbered(1),
+                encoding: FeltSequence,
+                description: "ML-KEM encapsulation row-identity challenge; the point is folded from the first three output Felts.",
+                schema: "param0 = 16 k eta1 + 768 (k + 1) + 4; param1 = 0; param2 = 0; payload = the PRF streams of y_0..y_(k-1) as little-endian u32 limbs, then for each of the k + 1 rows 1290240 z(256), g + 2^31(256), h(256), then the ML_KEM_PREPARED_KEY digest(4)",
+            }
+            pub ML_KEM_CIPHERTEXT: MlKemCiphertextDomain {
+                local_id: 0x0017,
+                version: DomainVersion::numbered(1),
+                encoding: FeltSequence,
+                description: "ML-KEM ciphertext commitment.",
+                schema: "param0 = ciphertext length in u32 limbs; param1 = 0; param2 = 0; payload = the ciphertext c as little-endian u32 limbs",
+            }
             pub ML_DSA_PREPARED_KEY: MlDsaPreparedKeyDomain {
                 local_id: 0x0018,
                 version: DomainVersion::numbered(1),
@@ -163,6 +191,48 @@ crate::eidos_domain_registry! {
                 encoding: FeltSequence,
                 description: "ML-DSA verification row-identity challenge; the point is folded from the first three output Felts.",
                 schema: "param0 = 512 l + 256 + 1024 k + 4; param1 = 0; param2 = 0; payload = for each of the l response polynomials z + G(256) and G - z(256), then the challenge c(256) with its coefficients 0, 1 and -1 as field elements, then for each of the k rows m ((w + gamma2) mod q)(256), its complement to m (q - 1)(256), the biased quotient(256) and the cyclic quotient(256), then the ML_DSA_PREPARED_KEY digest(4)",
+            }
+            pub ML_KEM_G: MlKemGDomain {
+                local_id: 0x001b,
+                version: DomainVersion::numbered(1),
+                encoding: Xof,
+                description: "ML-KEM G (FIPS 203, 4.1) of the Eidos suite: EIDOS-XOF in place of SHA3-512, 64 output bytes.",
+                schema: "EIDOS-XOF; param0 = input length in bytes; param1 = 0; param2 = 0",
+            }
+            pub ML_KEM_H: MlKemHDomain {
+                local_id: 0x001c,
+                version: DomainVersion::numbered(1),
+                encoding: Xof,
+                description: "ML-KEM H (FIPS 203, 4.1) of the Eidos suite: EIDOS-XOF in place of SHA3-256, 32 output bytes.",
+                schema: "EIDOS-XOF; param0 = input length in bytes; param1 = 0; param2 = 0",
+            }
+            pub ML_KEM_J: MlKemJDomain {
+                local_id: 0x001d,
+                version: DomainVersion::numbered(1),
+                encoding: Xof,
+                description: "ML-KEM J (FIPS 203, 4.1) of the Eidos suite: EIDOS-XOF in place of SHAKE256, 32 output bytes.",
+                schema: "EIDOS-XOF; param0 = input length in bytes; param1 = 0; param2 = 0",
+            }
+            pub ML_KEM_PRF: MlKemPrfDomain {
+                local_id: 0x001e,
+                version: DomainVersion::numbered(1),
+                encoding: Xof,
+                description: "ML-KEM PRF (FIPS 203, 4.1) of the Eidos suite: EIDOS-XOF in place of SHAKE256, 64 eta output bytes.",
+                schema: "EIDOS-XOF; param0 = input length in bytes; param1 = 0; param2 = 0",
+            }
+            pub ML_KEM_XOF: MlKemXofDomain {
+                local_id: 0x001f,
+                version: DomainVersion::numbered(1),
+                encoding: Xof,
+                description: "ML-KEM XOF (FIPS 203, 4.1) of the Eidos suite: EIDOS-XOF in place of SHAKE128.",
+                schema: "EIDOS-XOF; param0 = input length in bytes; param1 = 0; param2 = 0",
+            }
+            pub ML_KEM_EIDOS_PUBLIC_KEY: MlKemEidosPublicKeyDomain {
+                local_id: 0x0020,
+                version: DomainVersion::numbered(1),
+                encoding: FeltSequence,
+                description: "ML-KEM public-key commitment of a key prepared with the hashes of the Eidos suite.",
+                schema: "param0 = 12; param1 = 0; param2 = 0; payload = H(ek) as eight little-endian u32 limbs, ML_KEM_PREPARED_KEY digest(4)",
             }
         }
     }
