@@ -2979,10 +2979,10 @@ dependencies = [
  "k256",
  "miden-crypto-derive",
  "miden-field",
+ "miden-ml-kem",
  "miden-serde-utils",
  "miden-test-serialization-macros",
  "ml-dsa",
- "ml-kem",
  "num",
  "num-complex",
  "once_cell",
@@ -3246,6 +3246,36 @@ dependencies = [
  "serde",
  "thiserror 2.0.19",
  "zerocopy",
+]
+
+[[package]]
+name = "miden-ml-kem"
+version = "0.3.8+miden.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "26bb92a0c7dba8692259bea0c5e66bf2d9a57fcc08f1c44f8515c20bb4fadc15"
+dependencies = [
+ "cpufeatures 0.3.2",
+ "hybrid-array",
+ "keccak",
+ "kem",
+ "miden-module-lattice",
+ "pkcs8",
+ "rand_core 0.10.1",
+ "sha3",
+ "shake",
+ "zeroize",
+]
+
+[[package]]
+name = "miden-module-lattice"
+version = "0.2.7+miden.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "64745cddf5ff1bcd74c1cf08d6d02f21e1a0fd86bac486d22e4161672e29fa0b"
+dependencies = [
+ "ctutils",
+ "hybrid-array",
+ "num-traits",
+ "zeroize",
 ]
 
 [[package]]
@@ -3767,27 +3797,10 @@ dependencies = [
  "crypto-common 0.2.2",
  "ctutils",
  "hybrid-array",
- "module-lattice 0.2.6",
+ "module-lattice",
  "pkcs8",
  "shake",
  "signature",
- "zeroize",
-]
-
-[[package]]
-name = "ml-kem"
-version = "0.3.8"
-source = "git+https://github.com/0xMiden/KEMs?rev=b60559002ef9e923679a7322c38a88817b650bfa#b60559002ef9e923679a7322c38a88817b650bfa"
-dependencies = [
- "cpufeatures 0.3.2",
- "hybrid-array",
- "keccak",
- "kem",
- "module-lattice 0.2.7",
- "pkcs8",
- "rand_core 0.10.1",
- "sha3",
- "shake",
  "zeroize",
 ]
 
@@ -3796,17 +3809,6 @@ name = "module-lattice"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd2d44726fa99101900dbaee1ee3821fecffe3eac435ac75ffa18be3a538e8aa"
-dependencies = [
- "ctutils",
- "hybrid-array",
- "num-traits",
- "zeroize",
-]
-
-[[package]]
-name = "module-lattice"
-version = "0.2.7"
-source = "git+https://github.com/0xMiden/KEMs?rev=b60559002ef9e923679a7322c38a88817b650bfa#b60559002ef9e923679a7322c38a88817b650bfa"
 dependencies = [
  "ctutils",
  "hybrid-array",

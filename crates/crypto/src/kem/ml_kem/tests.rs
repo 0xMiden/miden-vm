@@ -4,7 +4,7 @@ mod vectors;
 
 use alloc::vec::Vec;
 
-use rand::SeedableRng;
+use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use sha3::{Digest, Sha3_256};
 use shake::{ExtendableOutput, Shake256, Update, XofReader};
@@ -17,6 +17,13 @@ use crate::hash::eidos::{domains::ML_KEM_J, xof::eidos_xof};
 fn expanded_bytes(key: &DecapsulationKey) -> Vec<u8> {
     use ml_kem::ExpandedKeyEncoding;
     with_inner!(InnerDecapsulationKey, &key.inner, key => key.to_expanded_bytes().to_vec())
+}
+
+/// Sets the first coefficient of the 12-bit encoding at the start of `bytes` to `value`.
+fn set_first_coefficient(bytes: &mut [u8], value: u16) {
+    let [low, high] = value.to_le_bytes();
+    bytes[0] = low;
+    bytes[1] = (bytes[1] & 0xf0) | high;
 }
 
 /// `c` with the lowest bit of its first byte flipped.
@@ -123,8 +130,14 @@ fn the_recipient_recovers_the_sender_secret() {
         let ek = recipient.encapsulation_key().to_bytes();
 
         let sender_key = EncapsulationKey::from_bytes(set, suite, &ek).unwrap();
+        // Encapsulation takes its message from the next 32 bytes of the generator.
+        let mut message = [0; MESSAGE_LEN];
+        rng.clone().fill_bytes(&mut message);
         let (ciphertext, sent) = sender_key.encapsulate_with_rng(&mut rng);
         assert_eq!(ciphertext.as_bytes().len(), set.ciphertext_len());
+        let (expected_ciphertext, expected) = sender_key.encapsulate_internal(&message);
+        assert_eq!(ciphertext.as_bytes(), expected_ciphertext.as_bytes(), "{set} {suite}");
+        assert_eq!(sent.as_bytes(), expected.as_bytes(), "{set} {suite}");
 
         let received = Ciphertext::from_bytes(set, suite, ciphertext.as_bytes()).unwrap();
         let recovered = recipient.decapsulate(&received).unwrap();
@@ -238,26 +251,43 @@ fn inputs_of_the_wrong_length_are_refused() {
     }
 }
 
-/// An encapsulation key with a coefficient of q or more, and a decapsulation key whose embedded
-/// hash of the encapsulation key is wrong, in either suite.
+/// A coefficient of q - 1 passes the modulus check and one of q fails it, in an encapsulation key
+/// and in the encapsulation key that a decapsulation key embeds with a matching hash. A
+/// decapsulation key whose embedded hash is wrong is refused too, in either suite.
 #[test]
 fn malformed_keys_are_refused() {
     let mut rng = ChaCha20Rng::seed_from_u64(6);
     for (set, suite) in variants() {
         let key = DecapsulationKey::with_rng(set, suite, &mut rng);
+        // The expanded key is dk_PKE || ek || H(ek) || z, where dk_PKE has 384 k bytes and ek
+        // starts with t, whose first coefficient is the low 12 bits of its first two bytes.
+        let ek_start = 384 * set.k();
+        let hash_start = 768 * set.k() + 32;
 
-        let mut ek = key.encapsulation_key().to_bytes();
-        // The first coefficient of t is the low 12 bits of the first two bytes: 4095 >= q.
-        ek[0] = 0xff;
-        ek[1] |= 0x0f;
-        let error = EncapsulationKey::from_bytes(set, suite, &ek).unwrap_err();
-        assert_eq!(error, MlKemError::InvalidEncapsulationKey, "{set} {suite}");
+        for (value, accepted) in [(3328, true), (3329, false)] {
+            let mut ek = key.encapsulation_key().to_bytes();
+            set_first_coefficient(&mut ek, value);
+            assert_eq!(
+                EncapsulationKey::from_bytes(set, suite, &ek).err(),
+                (!accepted).then_some(MlKemError::InvalidEncapsulationKey),
+                "{set} {suite}: encapsulation key with {value}"
+            );
+
+            let mut dk = expanded_bytes(&key);
+            set_first_coefficient(&mut dk[ek_start..], value);
+            let hash = suite.h(&dk[ek_start..hash_start]);
+            dk[hash_start..hash_start + 32].copy_from_slice(&hash);
+            assert_eq!(
+                DecapsulationKey::from_expanded_bytes(set, suite, &dk).err(),
+                (!accepted).then_some(MlKemError::InvalidDecapsulationKey),
+                "{set} {suite}: decapsulation key with {value}"
+            );
+        }
 
         let mut dk = expanded_bytes(&key);
-        // H(ek) is at 768 k + 32, after dk_PKE and ek.
-        dk[768 * set.k() + 32] ^= 1;
+        dk[hash_start] ^= 1;
         let error = DecapsulationKey::from_expanded_bytes(set, suite, &dk).unwrap_err();
-        assert_eq!(error, MlKemError::InvalidDecapsulationKey, "{set} {suite}");
+        assert_eq!(error, MlKemError::InvalidDecapsulationKey, "{set} {suite}: wrong hash");
     }
 }
 

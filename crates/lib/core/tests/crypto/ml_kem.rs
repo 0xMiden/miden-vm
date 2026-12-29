@@ -279,11 +279,12 @@ fn ml_kem_rejects_bad_inputs_at_the_responsible_check() {
             );
         }
 
-        // Check the input limbs and the biased quotient independently. Without the range
-        // check, changing the quotient would still break the row identity.
+        // Check each limb of m and H(ek) and each of the first eight biased quotients
+        // independently. Without the range check, changing a quotient would still break the row
+        // identity.
         let g_0 = ROWS + (set.k() + 1) * N;
         let too_large = Felt::new(1 << 32).unwrap();
-        for index in [0, EK_HASH, g_0] {
+        for index in [0, EK_HASH, g_0].into_iter().flat_map(|start| start..start + 8) {
             let mut wide = advice.clone();
             wide[index] = too_large;
             let err = execute(set, suite, ENCAPSULATE, key.to_commitment(), wide)

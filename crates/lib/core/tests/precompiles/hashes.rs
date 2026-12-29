@@ -673,14 +673,17 @@ fn sha3_512_rejects_a_forged_digest() {
     };
     let digest = miden_precompiles::fips202::sha3_512(&[0; 72]);
     run(digest).expect("the host's digest is the claimed one");
-    let mut forged = digest;
-    forged[63] ^= 1;
-    let err = run(forged).expect_err("the last digest chunk must be authenticated");
-    assert!(
-        matches!(err.kind(), ProcessorError::Deferred(source)
-            if matches!(source.root(), PrecompileError::AssertionFailed)),
-        "{err:?}"
-    );
+    // Byte 0 lies in the first digest chunk and byte 63 in the last.
+    for byte in [0, 63] {
+        let mut forged = digest;
+        forged[byte] ^= 1;
+        let err = run(forged).expect_err("every digest chunk must be authenticated");
+        assert!(
+            matches!(err.kind(), ProcessorError::Deferred(source)
+                if matches!(source.root(), PrecompileError::AssertionFailed)),
+            "byte {byte}: {err:?}"
+        );
+    }
 }
 
 #[test]
