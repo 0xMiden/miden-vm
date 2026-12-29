@@ -183,18 +183,42 @@ function moveLabel(svg, label, x) {
   return svg.replace(pattern, (_, start, end) => `${start}${x}${end}`);
 }
 
+function checkDiagramReferences(docs) {
+  const sections = docs.split(/^(?=#{1,3}[ \t])/m);
+  for (const name of Object.keys(diagrams)) {
+    const section = sections.find((text) => text.split(/\r?\n/, 1)[0] === `### ${name}`);
+    const image = section?.match(/^!\[[^\]\r\n]*\]\(([^)\r\n]+)\)[ \t]*$/m);
+    assert.equal(image?.[1], `../../img/design/stack/io_ops/${name}.svg`, `${name} must embed ${name}.svg`);
+    assert.doesNotMatch(docs, new RegExp(`io_ops/${name}\\.png`), `docs must not reference ${name}.png`);
+  }
+}
+
 test("stack I/O SVG labels preserve the reviewed semantics", () => {
-  const docs = readFileSync(docsPath, "utf8");
   for (const name of Object.keys(diagrams)) {
     const svgPath = fileURLToPath(new URL(`${name}.svg`, imageDir));
     assert.ok(existsSync(svgPath), `${name}.svg must exist`);
     assert.ok(!existsSync(fileURLToPath(new URL(`${name}.png`, imageDir))), `${name}.png must be replaced`);
 
     checkDiagram(readDiagram(name), name);
-
-    assert.match(docs, new RegExp(`\\[[^\\]]*\\]\\([^)]*/${name}\\.svg\\)`), `docs must reference ${name}.svg`);
-    assert.doesNotMatch(docs, new RegExp(`io_ops/${name}\\.png`), `docs must not reference ${name}.png`);
   }
+});
+
+test("each stack I/O section embeds its diagram", () => {
+  checkDiagramReferences(readFileSync(docsPath, "utf8"));
+});
+
+test("rejects diagrams swapped between operation sections", () => {
+  const docs = readFileSync(docsPath, "utf8");
+  const swapped = docs.replace(/MLOADW\.svg|MSTOREW\.svg/g, (file) =>
+    file === "MLOADW.svg" ? "MSTOREW.svg" : "MLOADW.svg",
+  );
+  assert.throws(() => checkDiagramReferences(swapped), /MLOADW must embed MLOADW\.svg/);
+});
+
+test("rejects a plain link in place of an embedded diagram", () => {
+  const docs = readFileSync(docsPath, "utf8");
+  const linked = docs.replace(/^!(.*\/MLOADW\.svg\))$/m, "$1");
+  assert.throws(() => checkDiagramReferences(linked), /MLOADW must embed MLOADW\.svg/);
 });
 
 test("rejects labels drawn in the wrong cell", () => {
