@@ -125,6 +125,26 @@ fn deferred_session_rejects_false_and_malformed_sha3_512_claims() {
         let claim = Node::try_data(frame, chunks.as_slice()).unwrap();
         assert_invalid_hash_claim(claim, reason);
     }
+
+    // The fixed vector of `fips202.rs`, accepted as it is and refused with only its last byte
+    // changed. An importer that compared only the first 63 bytes would accept the change.
+    let input: Vec<u8> = (0..64).collect();
+    // hashlib.sha3_512(bytes(range(64))).hexdigest()
+    let mut digest = miden_crypto::utils::hex_to_bytes::<64>(concat!(
+        "0xcb29601efbee71f4dfbb7f1c2bdaeafdb212df6ae35f8bb1ee6c0a245b99f3f3",
+        "5a82957567a30cfb01ae28b94c7223a62c5c786e8624b8faddcb913e3ab2ce71",
+    ))
+    .unwrap();
+    let claim = |digest: &[u8]| {
+        let node = Node::chunks_from_bytes(&[input.as_slice(), digest].concat());
+        Node::try_data(frame, node.payload().as_chunks()).unwrap()
+    };
+    let mut state = state();
+    let root = state.register(claim(&digest)).unwrap();
+    state.log_statement(root).unwrap();
+    session_from_witnesses(vec![state.witness()]).expect("the true digest is accepted");
+    digest[63] ^= 1;
+    assert_invalid_hash_claim(claim(&digest), "false SHA3-512 assertion");
 }
 
 #[test]
