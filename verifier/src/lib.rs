@@ -59,14 +59,17 @@ const VERIFIER_SUPPORT_V2: VerifierSupport = VerifierSupport {
 // VERIFIER
 // ================================================================================================
 
-/// Minimum whole-bit level required of each verified STARK.
+/// Minimum security level in bits for each verified STARK.
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub enum SecurityRequirement {
     /// Use the conjectured estimate.
     Conjectured(u32),
-    /// Use the proven estimate.
+    /// Use the stronger of the unique-decoding bound and the best list-decoding bound
+    /// over admissible interpolation multiplicities.
     Proven(u32),
+    /// Use the strongest proven estimate over admissible agreement counts.
+    ProvenByAgreement(u32),
 }
 
 impl SecurityRequirement {
@@ -81,6 +84,7 @@ impl SecurityRequirement {
         let actual = match self {
             Self::Conjectured(_) => parameters.conjectured_security_level(),
             Self::Proven(_) => parameters.proven_security_level(),
+            Self::ProvenByAgreement(_) => parameters.finite_security_level(),
         };
         if actual < required {
             return Err(VerificationError::InsufficientSecurityLevel { actual, required });
@@ -91,7 +95,7 @@ impl SecurityRequirement {
     /// Returns the minimum number of bits required of each STARK.
     pub const fn minimum_bits(self) -> u32 {
         match self {
-            Self::Conjectured(bits) | Self::Proven(bits) => bits,
+            Self::Conjectured(bits) | Self::Proven(bits) | Self::ProvenByAgreement(bits) => bits,
         }
     }
 }
@@ -165,10 +169,8 @@ impl Verifier {
     /// STARK against the VM-authenticated root.
     ///
     /// The outcome reports the authenticated security parameters of the components actually
-    /// verified and any precompile root that remains outstanding. Callers can use
-    /// [`ProofSecurityParameters::conjectured_security_level`] or
-    /// [`ProofSecurityParameters::proven_security_level`] to estimate each verified proof's
-    /// security level. The verifier checks each STARK independently and checks the VM
+    /// verified and any precompile root that remains outstanding. The verifier applies
+    /// the configured [`SecurityRequirement`] to each STARK independently and checks the VM
     /// before evaluating any deferred witness.
     ///
     /// # Errors

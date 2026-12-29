@@ -11,11 +11,10 @@ use super::{
     SecurityTerm,
     arithmetic::{Agreement, upper_log},
     fixed,
-    rounds::{Accounting, Batch, Decoding, Query, Rounds, Scores},
+    rounds::{Accounting, Batch, Candidate, Decoding, Query, Rounds, Scores, Site},
 };
 
-/// Security estimate at the agreement threshold supplied to
-/// [`ProofSecurityParameters::try_finite_security_report`].
+/// Finite Johnson/DKT estimate at one agreement count.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FiniteSecurityReport {
     /// Required number of common positions on the initial evaluation domain.
@@ -61,8 +60,9 @@ impl ProofSecurityParameters {
     /// `K` from `log_max_height` in either mode.
     ///
     /// Raising `agreement` can reduce the [list bound](FiniteSecurityReport::joint_list_size)
-    /// for LogUp, constraint composition and OOD sampling, as well as the exceptional-challenge
-    /// counts for DEEP batching and FRI folds. It also increases the per-query error bound
+    /// for LogUp, constraint composition and OOD sampling, as well as the
+    /// [exceptional-challenge counts](crate::security#decoding-regimes) for DEEP batching
+    /// and FRI folds. It also increases the per-query error bound
     /// `agreement / n`. Compare the [weakest term](FiniteSecurityReport::binding) at different
     /// thresholds to see which round limits the estimate.
     ///
@@ -81,21 +81,55 @@ impl ProofSecurityParameters {
     ) -> Result<FiniteSecurityReport, SecurityEstimateError> {
         let geometry = Geometry::two_openings(self)?;
         let initial = FiniteAgreement::new(&geometry, agreement)?;
-        let joint_list_size = initial.joint_list_bound();
         let rounds = Rounds::new(self, geometry, Accounting::Finite)?;
-        let candidate = rounds.candidate(Decoding {
-            list_loss: upper_log(joint_list_size),
-            batching_loss: |batch: Batch| {
-                batch.count_loss(|domain, degree| initial.on_domain(domain).bad_challenges(degree))
-            },
-            query: initial.query(),
-        });
-        let scores = candidate.evaluate(&self.protocol_params);
-        Ok(FiniteSecurityReport {
-            agreement,
-            joint_list_size,
-            terms: scores.finite_terms(self.instance_shape.collision_resistance),
-        })
+        Ok(initial.report(&rounds, self))
+    }
+
+    /// Returns the best security level over admissible agreement counts, or zero on error.
+    pub fn finite_security_level(&self) -> u32 {
+        self.try_best_finite_security_report().map_or(0, |r| r.security_level())
+    }
+
+    /// Finds the agreement count that gives the highest security level in bits.
+    ///
+    /// For each candidate level, choose the largest agreement that still gives that many
+    /// bits from the queries. This choice minimizes the losses in the earlier rounds.
+    /// The comparison rounds each level down to an integer. Ties favor the largest count.
+    /// The assumptions are those of [`Self::try_finite_security_report`].
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid descriptors and shapes without two openings per column. Returns
+    /// [`SecurityEstimateError::NoCandidate`] if no agreement meets the strict Johnson bound.
+    pub fn try_best_finite_security_report(
+        &self,
+    ) -> Result<FiniteSecurityReport, SecurityEstimateError> {
+        let geometry = Geometry::two_openings(self)?;
+        let full = FiniteAgreement::new(&geometry, geometry.domain)
+            .map_err(|_| SecurityEstimateError::NoCandidate)?;
+        let rounds = Rounds::new(self, geometry, Accounting::Finite)?;
+        let mut best = full.report(&rounds, self);
+        let mut upper = self.instance_shape.collision_resistance;
+        let params = self.protocol_params;
+        // Feasibility is monotone in the requested level. The collision bound is at most
+        // 128 bits, so at most eight additional candidates need a full evaluation.
+        while best.security_level() < upper {
+            let target = (best.security_level() + upper).div_ceil(2);
+            if let Some(point) = FiniteAgreement::last_for_queries(
+                rounds.geometry(),
+                params.num_queries,
+                params.query_pow_bits,
+                target,
+            ) {
+                let report = point.report(&rounds, self);
+                if report.security_level() >= target {
+                    best = report;
+                    continue;
+                }
+            }
+            upper = target - 1;
+        }
+        Ok(best)
     }
 }
 
@@ -180,6 +214,62 @@ impl FiniteAgreement {
         dkt::bad_challenges(self.domain, self.coefficients - 1, self.count, curve_degree)
     }
 
+    /// Raising A cannot improve the query score. Earlier scores cannot decrease because
+    /// every searched interpolation stays feasible, the transfer ratio cannot increase
+    /// and the closed-form degrees and Johnson list bound cannot grow. Ceiling division
+    /// at a fold preserves this order.
+    fn last_for_queries(
+        geometry: &Geometry,
+        queries: u32,
+        difficulty: u32,
+        target: u32,
+    ) -> Option<Self> {
+        let (domain, coefficients) = (geometry.domain, geometry.coefficients);
+        if coefficients >= domain {
+            return None;
+        }
+        // K < n <= 2^32, so n*K fits in u64 even for a full-size domain.
+        let mut lo = (domain * coefficients).isqrt() + 1;
+        let mut hi = domain;
+        let point = |count| Self { domain, coefficients, count };
+        let passes =
+            |a| point(a).query().site(queries).score(difficulty) >= fixed::from_bits(target);
+        if !passes(lo) {
+            return None;
+        }
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            if passes(mid) {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        Some(point(lo))
+    }
+
+    fn report(self, rounds: &Rounds, proof: &ProofSecurityParameters) -> FiniteSecurityReport {
+        let (joint_list_size, candidate) = self.candidate(rounds);
+        let scores = candidate.evaluate(&proof.protocol_params);
+        FiniteSecurityReport {
+            agreement: self.count,
+            joint_list_size,
+            terms: scores.finite_terms(proof.instance_shape.collision_resistance),
+        }
+    }
+
+    fn candidate(self, rounds: &Rounds) -> (u64, Candidate<impl Iterator<Item = Site> + use<>>) {
+        let joint_list_size = self.joint_list_bound();
+        let candidate = rounds.candidate(Decoding {
+            list_loss: upper_log(joint_list_size),
+            batching_loss: move |batch: Batch| {
+                batch.count_loss(|domain, degree| self.on_domain(domain).bad_challenges(degree))
+            },
+            query: self.query(),
+        });
+        (joint_list_size, candidate)
+    }
+
     fn query(self) -> Query {
         // Outside the exceptional DEEP and fold challenges, A passing positions would
         // explain every column and both claims. A/n therefore bounds the per-query
@@ -209,6 +299,42 @@ mod tests {
         agreement: u64,
     ) -> Result<u64, super::SecurityEstimateError> {
         p.try_finite_security_report(agreement).map(|report| report.joint_list_size)
+    }
+
+    #[test]
+    fn best_report_matches_every_admissible_agreement() {
+        use crate::proof::{ProofLayout, StarkParameters};
+
+        for (layout, k) in [(ProofLayout::Ordinary, 256), (ProofLayout::Blinded, 288)] {
+            let mut proof = parameters();
+            proof.instance_shape.log_max_height = 8;
+            let (pcs, schedule) =
+                StarkParameters::new(3, 80, GrindingSchedule::NONE).unwrap().resolve(layout);
+            proof.protocol_params = protocol_params(&pcs, &schedule);
+            // One fold leaves 64 or 72 coefficients. Enumerate the strict Johnson range
+            // independently and break ties in favor of the largest agreement count.
+            let first = (2048u64 * k).isqrt() + 1;
+            for hash in [HashFunction::Eidos, HashFunction::Blake3_256, HashFunction::Keccak] {
+                proof.hash_fn = hash;
+                let expected = (first..=2048)
+                    .map(|a| proof.try_finite_security_report(a).unwrap())
+                    .max_by_key(|r| (r.security_level(), r.agreement))
+                    .unwrap();
+                assert_eq!(proof.try_best_finite_security_report().unwrap(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn finite_level_fails_closed_and_respects_the_collision_bound() {
+        let mut proof = parameters();
+        proof.instance_shape.collision_resistance = 31;
+        // At full agreement query grinding alone supplies 31 bits, even for n = 2^32.
+        let report = proof.try_best_finite_security_report().unwrap();
+        assert_eq!((report.security_level(), report.agreement), (31, 1 << 32));
+        proof.num_ood_points = 1;
+        assert_eq!(proof.try_best_finite_security_report(), Err(InvalidShape));
+        assert_eq!(proof.finite_security_level(), 0);
     }
 
     #[test]

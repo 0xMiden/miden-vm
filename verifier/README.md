@@ -36,11 +36,25 @@ batches verified separately.
 ```rust
 use miden_verifier::{SecurityRequirement, Verifier};
 
-let verifier = Verifier::new().with_security_requirement(SecurityRequirement::Proven(100));
+let verifier = Verifier::new()
+    .with_security_requirement(SecurityRequirement::ProvenByAgreement(100));
 ```
 
-Choose `SecurityRequirement::Conjectured(bits)` to enforce the conjectured score.
-For either requirement, zero restores the restriction to default parameters.
+Here `100` is the minimum security level in bits per STARK. The agreement count
+is the minimum number of positions where all opened columns must agree with their
+respective low-degree polynomials.
+
+Raising the agreement count can tighten the bounds for earlier rounds, but it
+increases the error bound for each FRI query. The weakest round limits the
+security estimate. `ProvenByAgreement` chooses the count that maximizes this
+estimate for each STARK.
+
+For list decoding, `Proven` derives one agreement threshold from each admissible
+interpolation multiplicity. It compares the best result with the unique-decoding
+bound and uses the stronger of the two. `Conjectured` uses a heuristic estimate
+of the FRI query error.
+
+For any requirement, zero restores the restriction to default parameters.
 A score below a positive minimum returns
 `VerificationError::InsufficientSecurityLevel { actual, required }`.
 
@@ -48,18 +62,22 @@ This per-STARK minimum is not an end-to-end security guarantee. For example, a p
 96-bit STARKs provides about 95 bits under the union bound. Callers that require 96 bits for the
 complete proof need extra margin.
 
-`VerificationOutcome` returns the authenticated security parameters for each verified STARK. Use
-`parameters.conjectured_security_level()` or `parameters.proven_security_level()` for a whole-bit
-level. `parameters.proven_security_report()` exposes both unique- and list-decoding bounds and
-selects the stronger complete bound, including DEEP batching and lookup soundness. Proven bounds
-retain the hash and Fiat-Shamir assumptions, including Eidos pseudorandomness. Recursive consumers
-can pass the verified descriptor to `stark::security::compute_proven_security_level` and compare its
-conservative whole-bit bound with their own threshold. `miden_core_lib::proven_security_estimator_root()`
-exposes that procedure's root.
+`VerificationOutcome` returns the authenticated security parameters for each verified STARK.
+Use `parameters.finite_security_level()` for `ProvenByAgreement`, `parameters.proven_security_level()`
+for `Proven` and `parameters.conjectured_security_level()` for `Conjectured`.
+To apply another requirement, call `requirement.check(parameters)`.
 
-To apply an additional requirement to a verified STARK, use `requirement.check(parameters)`.
-For a finite estimate at a chosen agreement count, use
-`parameters.try_finite_security_report(agreement)`.
+`parameters.try_best_finite_security_report()` shows which agreement count gives the
+best estimate and which round limits it. Use `parameters.try_finite_security_report(agreement)`
+to evaluate a specific count.
+
+`parameters.proven_security_report()` gives the unique-decoding and list-decoding bounds,
+including DEEP batching and lookup soundness.
+Proven bounds retain the hash and Fiat-Shamir assumptions, including Eidos pseudorandomness.
+
+To check the proven bound in MASM, pass the verified descriptor to
+`stark::security::compute_proven_security_level` and compare the result with your minimum.
+`miden_core_lib::proven_security_estimator_root()` identifies this procedure.
 
 Deferred verification exposes the authenticated obligation through
 `outstanding_precompile_root()`. Complete verification returns no outstanding root. See the

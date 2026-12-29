@@ -6,16 +6,17 @@
 //!
 //! # Choosing a report
 //!
-//! - [`conjectured_security_report`](ProofSecurityParameters::conjectured_security_report) gives
-//!   the score used when the native verifier has a minimum configured. It uses a random-words
-//!   approximation for the FRI query rate and charges no list-size penalty to algebraic rounds.
-//!   This is a heuristic. An adversarial word can have many nearby codewords.
+//! - [`conjectured_security_report`](ProofSecurityParameters::conjectured_security_report) uses a
+//!   random-words approximation for the FRI query rate and charges no list-size penalty to
+//!   algebraic rounds. This is a heuristic. An adversarial word can have many nearby codewords.
 //! - [`proven_security_report`](ProofSecurityParameters::proven_security_report) compares the
 //!   security bounds for unique decoding and list decoding. For list decoding, each admissible
 //!   multiplicity determines the query rate and the error bounds for earlier rounds. The report
 //!   keeps the multiplicity with the highest minimum score.
 //! - [`try_finite_security_report`](ProofSecurityParameters::try_finite_security_report) lets you
 //!   choose the agreement count for a proof with two out-of-domain openings per column.
+//!   [`try_best_finite_security_report`](ProofSecurityParameters::try_best_finite_security_report)
+//!   chooses the agreement count that gives the highest security level.
 //!
 //! # Round-by-round soundness
 //!
@@ -74,7 +75,7 @@
 //!
 //! For Reed-Solomon codes, encoding the column values at each position in an extension-field
 //! basis preserves joint agreement. A scalar list bound valid over every extension therefore
-//! applies at every width (Dao, Kominers and Thaler, Lemma 7.4,
+//! applies at every width by Lemma 7.4 of Dao, Kominers and Thaler (DKT,
 //! <https://opencryptology.org/2026/2056/versions/20260919T192511Z.pdf>).
 //!
 //! ## Replacing the oracle with a proximity test
@@ -121,7 +122,7 @@
 //! has already received all opening claims. Since the code is linear over the challenge
 //! field and the same set `S` works for every point, we can treat each column's tuple
 //! as one interleaved word. A single bound `B(W - 1)` covers all `P` points, even if
-//! `S` is chosen after all DEEP challenges (Dao, Kominers and Thaler, Lemma 7.6).
+//! `S` is chosen after all DEEP challenges (DKT, Lemma 7.6).
 //!
 //! Outside the exceptional sets, every quotient word agrees on `S` with a polynomial
 //! of degree below `d`. For an opening claim `v` at `z`, let `Q` be that polynomial.
@@ -148,13 +149,22 @@
 //!
 //! Unique decoding gives `L = 1` and still requires MCA bounds. In list decoding, the proven
 //! report uses one multiplicity to determine `a`, `L` and the bounds `B(g)` for every batch.
+//! Its bound for a line (`g = 1`) uses the last inequality in DKT, Theorem 5.12, equation (68).
+//!
 //! Block et al. prove the reduction within the Johnson radius. The argument also applies beyond
 //! it given enough agreement for reconstruction, a joint list bound and a sound IOPP at the
 //! chosen distance.
 //!
 //! The finite report sets the initial agreement fraction to `A/n` for the supplied count `A`.
-//! It uses the integer Johnson bound for `L` and Lemmas 3.2 and 5.3 of Dao, Kominers and
-//! Thaler for `B(g)`. After folds of cumulative arity `s`, the required count is `ceil(A/s)`.
+//! After folds of cumulative arity `s`, the required count is `ceil(A/s)`.
+//!
+//! - For `L`, the report uses `floor(n * (A - d) / (A^2 - n * d))`, the second term in DKT, Theorem
+//!   5.12, equation (67). When `2A > n + d`, unique decoding gives `L = 1`.
+//! - For `B(g)` with `g > 0`, the report uses DKT, Lemma 3.2, equation (6), for constant
+//!   polynomials and Lemma 5.3, equations (37)-(38), for polynomials of positive degree. In the
+//!   latter case, Miden adapts the interpolation parameters in (65)-(66) to batches weighted by
+//!   powers of the challenge. It then checks whether other interpolation degrees and witness
+//!   thresholds improve the bound in (38).
 //!
 //! For fixed `g` and a fixed positive gap from capacity, Jeronimo gives polynomial bounds on
 //! `L` and `B(g)` under field and length conditions (Theorems 1.1 and 1.2, Sections 8.4 and 8.5,
