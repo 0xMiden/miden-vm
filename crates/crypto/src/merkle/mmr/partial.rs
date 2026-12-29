@@ -300,8 +300,15 @@ impl PartialMmr {
     /// is silently ignored.
     pub fn inner_nodes<'a, I: Iterator<Item = (usize, Word)> + 'a>(
         &'a self,
-        mut leaves: I,
+        leaves: I,
     ) -> impl Iterator<Item = InnerNodeInfo> + 'a {
+        // Filter out positions invalid for this forest up front, so they are silently
+        // ignored as documented throughout iteration. Without this, positions no forest can
+        // hold reach `from_leaf_pos`, which panics on them.
+        let forest = self.forest;
+        let mut leaves =
+            leaves.filter(move |(pos, _)| forest.leaf_relative_position(*pos).is_some());
+
         let stack = if let Some((pos, leaf)) = leaves.next() {
             let idx = InOrderIndex::from_leaf_pos(pos);
             vec![(idx, leaf)]
@@ -1763,6 +1770,70 @@ mod tests {
         invalid_tracked.insert(999);
         let partial = PartialMmr::from_parts_unchecked(peaks, BTreeMap::new(), invalid_tracked);
         assert!(partial.tracked_leaves.contains(&999));
+    }
+
+    #[test]
+    fn inner_nodes_skips_invalid_positions_mixed_with_valid() {
+        // The docs promise leaves not in this partial MMR are silently ignored. That has to
+        // hold for positions no forest can hold too, whether they come first (eager seed) or
+        // after a valid leaf (lazy pull), and the valid leaf must still yield its inner nodes.
+        let mmr = Mmr::try_from_iter(LEAVES.iter().copied()).unwrap();
+        let node1 = mmr.get(1).unwrap();
+        let proof1 = mmr.open(1).unwrap();
+        let node5 = mmr.get(5).unwrap();
+        let proof5 = mmr.open(5).unwrap();
+
+        let mut partial_mmr: PartialMmr = mmr.peaks().into();
+        partial_mmr.track(1, node1, proof1.path().merkle_path()).unwrap();
+        partial_mmr.track(5, node5, proof5.path().merkle_path()).unwrap();
+
+        // A valid leaf after the later invalid positions must still be reached, so an
+        // iterator that stops at the next invalid position cannot pass this.
+        let expected: Vec<_> =
+            partial_mmr.inner_nodes([(1, node1), (5, node5)].iter().cloned()).collect();
+        assert!(!expected.is_empty());
+
+        let mixed =
+            [(usize::MAX, node1), (1, node1), (usize::MAX / 2, node1), (5, node5), (7, node1)];
+        let actual: Vec<_> = partial_mmr.inner_nodes(mixed.iter().cloned()).collect();
+        assert_eq!(actual, expected);
+
+        // The yielded nodes must rebuild the authentication paths from both proofs.
+        let peaks = mmr.peaks();
+        let peaks = peaks.peaks();
+        let mut store: MerkleStore = MerkleStore::new();
+        store.extend(actual);
+        let path1 = store.get_path(peaks[0], NodeIndex::new(2, 1).unwrap()).unwrap().path;
+        assert_eq!(path1, *proof1.path().merkle_path());
+        let path5 = store.get_path(peaks[1], NodeIndex::new(1, 1).unwrap()).unwrap().path;
+        assert_eq!(path5, *proof5.path().merkle_path());
+
+        // Invalid positions on their own yield nothing.
+        let invalid = [(usize::MAX, node1), (usize::MAX / 2, node1)];
+        assert_eq!(partial_mmr.inner_nodes(invalid.iter().cloned()).count(), 0);
+
+        // Position 7 is `num_leaves` here, so it is invalid. Tracking leaf 6 stores the
+        // sibling a filter that wrongly accepts `pos == num_leaves` would pair it with,
+        // which makes this case catch that off-by-one.
+        let node6 = mmr.get(6).unwrap();
+        let proof6 = mmr.open(6).unwrap();
+        let mut partial_mmr: PartialMmr = mmr.peaks().into();
+        partial_mmr.track(6, node6, proof6.path().merkle_path()).unwrap();
+        assert_eq!(partial_mmr.inner_nodes([(7, node6)].iter().cloned()).count(), 0);
+    }
+
+    #[test]
+    fn inner_nodes_includes_last_leaf_in_even_forest() {
+        // With six leaves, the last peak pairs leaves 4 and 5.
+        let mmr = Mmr::try_from_iter(LEAVES[..6].iter().copied()).unwrap();
+        let proof = mmr.open(5).unwrap();
+        let mut partial: PartialMmr = mmr.peaks().into();
+        partial.track(5, proof.leaf(), proof.merkle_path()).unwrap();
+
+        let store: MerkleStore = partial.inner_nodes([(5, proof.leaf())].into_iter()).collect();
+        let peak = mmr.peaks().peaks()[1];
+        let path = store.get_path(peak, NodeIndex::new(1, 1).unwrap()).unwrap().path;
+        assert_eq!(path, *proof.merkle_path());
     }
 
     #[test]
