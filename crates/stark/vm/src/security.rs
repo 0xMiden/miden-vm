@@ -18,9 +18,9 @@ pub use miden_stark::{
     grinding::GrindingSchedule,
     pcs::PcsParams,
     security::{
-        AirShape, DecodingRegime, InstanceShape, LookupShape, ProofSecurityParameters,
-        ProtocolParams, ProvenSecurityReport, RegimeReport, SecurityEstimateError, SecurityReport,
-        SecurityTerm,
+        AirShape, DecodingRegime, FiniteSecurityReport, InstanceShape, LookupShape,
+        ProofSecurityParameters, ProtocolParams, ProvenSecurityReport, RegimeReport,
+        SecurityEstimateError, SecurityReport, SecurityTerm,
     },
 };
 #[cfg(test)]
@@ -120,6 +120,29 @@ mod tests {
             let terminal = pcs.coefficient_bound(log_rows).unwrap() >> folded;
             assert_eq!(terminal, if log_rows % 2 == 0 { 72 } else { 144 });
         }
+    }
+
+    #[test]
+    fn finite_agreement_at_the_blinded_vm_boundary() {
+        let list_size = |pcs: &PcsParams, agreement| {
+            proof_security_parameters(
+                pcs,
+                &config::grinding(),
+                16,
+                0,
+                COMMITMENT_ALIGNMENT,
+                HashFunction::Eidos,
+            )
+            .try_finite_security_report(agreement)
+            .map(|report| report.joint_list_size)
+        };
+
+        // At n = 2^19, 196608^2 = n * 73728. Blinding raises K from 65536 to 73728,
+        // so this count is admissible only for the ordinary proof.
+        let blinded = config::zk_pcs_params();
+        assert_eq!(list_size(&config::pcs_params(), 196_608), Ok(16));
+        assert_eq!(list_size(&blinded, 196_608), Err(SecurityEstimateError::InvalidAgreement));
+        assert_eq!(list_size(&blinded, 196_609), Ok(163_840));
     }
 
     #[test]

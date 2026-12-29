@@ -3,11 +3,11 @@
 //! The protocol fixes the algebraic checks, batching degrees and grinding schedule.
 //! The decoding model supplies the joint list bound, exceptional-challenge counts and query rate.
 
-use miden_core::proof::HashFunction;
+use miden_core::{Felt, field::PrimeField64, proof::HashFunction};
 
 use super::{
     Geometry, ProofSecurityParameters, ProtocolParams, SecurityEstimateError,
-    arithmetic::{Agreement, ONE, SCALE, upper_log},
+    arithmetic::{Agreement, ONE, SCALE, count_loss, lower_log, upper_log},
     fixed,
 };
 
@@ -85,6 +85,7 @@ pub(super) enum Query {
 pub(super) enum Accounting {
     Conjectured,
     Analytic,
+    Finite,
 }
 
 impl Rounds {
@@ -147,15 +148,35 @@ impl Rounds {
                 let bits = if eidos { 125 } else { support / ONE };
                 (Site { base: bits * ONE, cap: None }, 0, geometry.coefficients)
             },
+            Accounting::Finite => {
+                // OOD rejection removes only base-field elements. Eidos loses
+                // at most 2^-63 of its support, costing less than one Q26 unit.
+                let (base, ood) = if eidos {
+                    (support, support - 1)
+                } else {
+                    let p = Felt::ORDER_U64;
+                    (2 * lower_log(p), lower_log(p) + lower_log(p - 1))
+                };
+                (Site { base, cap: None }, base - ood, geometry.coefficients)
+            },
         };
-        let lookup = proof.lookup_loss_inputs().map(|(coefficient, boundary)| {
-            let loss = upper_log(coefficient) + i64::from(geometry.height.ilog2()) * ONE;
-            Site {
-                base: (support - loss).max(0),
-                cap: Some(cap.min(support)),
-            }
-            .after_cap(scale(boundary))
-        });
+        let lookup = if matches!(accounting, Accounting::Finite) {
+            air.lookup.map(|l| {
+                let fractions = u128::from(l.fractions_per_row) * u128::from(geometry.height)
+                    + u128::from(proof.num_lookup_boundary_terms);
+                sampling
+                    .subtract_clamped(count_loss((u128::from(l.max_message_width) + 2) * fractions))
+            })
+        } else {
+            proof.lookup_loss_inputs().map(|(coefficient, boundary)| {
+                let loss = upper_log(coefficient) + i64::from(geometry.height.ilog2()) * ONE;
+                Site {
+                    base: (support - loss).max(0),
+                    cap: Some(cap.min(support)),
+                }
+                .after_cap(scale(boundary))
+            })
+        };
         let degree = air.ood_degree(geometry.height, coefficients, geometry.openings)?;
         Ok(Self {
             geometry,
@@ -211,6 +232,32 @@ impl Batch {
         let (n, degree) = self.linear();
         let points = n + u64::from(matches!(self, Self::Fold { .. }));
         upper_log(degree) + upper_log(points)
+    }
+
+    /// Finite bounds need not scale linearly with the curve degree. Add the exceptional
+    /// counts before taking the logarithm. An arity-r fold batches its r inputs on the
+    /// child domain, which has one position for every r parent positions.
+    pub(super) fn count_loss(self, bound: impl Fn(u64, u64) -> u128) -> i64 {
+        let count = match self {
+            Self::Deep {
+                domain,
+                column_degree,
+                point_degree,
+                mask_degree,
+            } => {
+                let column = bound(domain, column_degree);
+                let point = bound(domain, point_degree);
+                // With two openings, the point and mask challenges have the same bound.
+                let mask = if mask_degree == point_degree {
+                    point
+                } else {
+                    bound(domain, mask_degree)
+                };
+                column.saturating_add(point).saturating_add(mask)
+            },
+            Self::Fold { parent, degree, .. } => bound(parent / (degree + 1), degree),
+        };
+        count_loss(count)
     }
 }
 
@@ -295,7 +342,7 @@ impl Site {
 impl Accounting {
     fn fold(self, sampling: Site, loss: i64) -> Site {
         match self {
-            Self::Conjectured => sampling.subtract_clamped(loss),
+            Self::Conjectured | Self::Finite => sampling.subtract_clamped(loss),
             // If the loss exceeds the sampling budget, grinding first covers the deficit.
             Self::Analytic => Site { base: sampling.base - loss, ..sampling },
         }
