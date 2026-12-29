@@ -331,13 +331,14 @@ pub(super) fn run_estimator(
         .map(|(output, _)| output.stack.get_num_elements(1)[0].as_canonical_u64())
 }
 
-/// Requires both MASM estimates of a verifier's descriptor to agree with the native estimator: the
-/// conjectured level exactly, and the proven level conservatively and within one bit of native and
-/// of the exhaustive reference.
+/// Compares the three MASM estimates with their native counterparts. The conjectured and
+/// finite levels must match exactly. The proven level must be conservative and within one bit
+/// of both the native estimate and the exhaustive reference.
 pub(super) fn assert_estimates_match_native(
     descriptor: &[u64; 12],
     native: &ProofSecurityParameters,
 ) {
+    super::finite::check_best(descriptor, native);
     let accepted = "the estimator must accept a verifier's descriptor";
     let conjectured = run_estimator(CONJECTURED, descriptor).expect(accepted);
     let proven = run_estimator(PROVEN, descriptor).expect(accepted);
@@ -1209,31 +1210,35 @@ fn synthetic_query_grid_matches_native_for_positive_query_counts() {
 
 /// The public root getter and the in-VM procedure reference must identify the same estimator.
 #[test]
-fn proven_security_estimator_root_matches_procref() {
+fn security_estimator_roots_match_procref() {
     use miden_core::Felt;
     use miden_processor::ContextId;
 
-    let source = "
-        begin
-            procref.::miden::core::stark::security::compute_proven_security_level
-            mem_storew_le.0 dropw
-        end
-    ";
-    let expected: [u64; 4] = miden_core_lib::proven_security_estimator_root().into();
-    let (output, _) = build_test!(source, &[])
-        .execute_for_output()
-        .expect("the proven estimator procref must execute");
-    let actual = core::array::from_fn(|address| {
-        output
-            .memory
-            .read_element(ContextId::root(), Felt::from_u32(address as u32))
-            .expect("the procref word was stored")
-            .as_canonical_u64()
-    });
-    assert_eq!(expected, actual);
+    for (name, root) in [
+        (PROVEN, miden_core_lib::proven_security_estimator_root()),
+        (
+            "compute_finite_security_level",
+            miden_core_lib::finite_security_estimator_root(),
+        ),
+    ] {
+        let source = format!(
+            "begin procref.::miden::core::stark::security::{name} mem_storew_le.0 dropw end"
+        );
+        let (output, _) = build_test!(source.as_str(), &[]).execute_for_output().unwrap();
+        let actual = core::array::from_fn(|address| {
+            output
+                .memory
+                .read_element(ContextId::root(), Felt::from_u32(address as u32))
+                .expect("the procref word was stored")
+                .as_canonical_u64()
+        });
+        let expected: [u64; 4] = root.into();
+        assert_eq!(expected, actual);
+        assert_ne!(root, miden_core_lib::conjectured_security_estimator_root());
+    }
     assert_ne!(
         miden_core_lib::proven_security_estimator_root(),
-        miden_core_lib::conjectured_security_estimator_root(),
+        miden_core_lib::finite_security_estimator_root()
     );
 }
 

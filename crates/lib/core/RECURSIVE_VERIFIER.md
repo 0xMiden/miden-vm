@@ -59,7 +59,7 @@ Both relations accept log blowups `b` from 3 through 6. Distinct constraints bou
   `2^(32 - b)` rows. For blinded VM proofs, `vm::load_air_context` requires `h + b + 1 <= 32`
   because the native verifier reserves one extra domain bit for quotient evaluation.
 
-Both security estimators take the descriptor returned by the verifier. They check
+The conjectured and proven estimators take the descriptor returned by the verifier. They check
 `h + b <= 32` and cap blinded heights at 28. They rely on the VM verifier to enforce
 the tighter blinded limit at log blowups above 3.
 Their coefficients for each log blowup are written in `stark/security.masm`, and
@@ -74,7 +74,60 @@ can fall one bit below lookup under unique decoding.
 Before widening the range, recheck each bound above and the proven estimator's unsigned
 subtractions `E - U(2M + 1)` and `G - 3 * U(2M + 1)`, whose margins shrink as the list-size term
 `(b - 2) / 2` and the `2b` fold loss grow. Each new blowup also needs a row in each relation's
-blowup table and rate coefficients in both estimators.
+blowup table and rate coefficients in both estimators. The agreement estimator below
+reserves two bits for the log blowup. Widening the range requires revisiting the index
+layout and regenerating the table.
+
+## Enforce a minimum security level by agreement
+
+Pass the descriptor returned by `vm::verify_proof` or `pvm::verify_proof` to the
+estimator. To require at least 100 bits for this STARK, execute
+
+```masm
+exec.security::compute_finite_security_level
+u32lt.100 assertz
+```
+
+The caller must also settle any deferred obligation returned by the VM verifier.
+
+Loading `CoreLibrary` into the host registers the `stark::security::open_profile`
+event handler. The estimator requests a profile using the proof shape and the two
+packed proof parameters. The handler selects the best agreement count and supplies
+the rank and Merkle path for that call.
+
+MASM authenticates the selected row against a fixed root. The row gives the round
+bounds before grinding and the query rate at one agreement count. MASM applies the
+query count and grinding schedule from the verified descriptor. The native policy
+maximizes the level over all admissible agreement counts, so a different valid
+opening can only maintain or lower the result.
+
+The 16-bit leaf index binds each row to a proof shape. From high to low, the fields are
+
+| Bits | Value |
+|---|---|
+| 15..14 | Ordinary VM (0), blinded VM (1) or PVM (2) |
+| 13..12 | Log blowup minus 3 |
+| 11..8 | Maximum log height minus 16 |
+| 7..0 | Zero-based rank among the shape's stored agreement counts, in increasing order |
+
+The estimator derives the high byte from the descriptor. Each relation includes a
+fixed lookup table of height `2^16`, so the maximum log height is at least 16.
+A zero agreement marks an unused leaf and is rejected.
+
+To reach `T` bits with `g` bits of query grinding, the queries must supply at least
+`max(0, T - g)` bits. For each query count, the generator enumerates these requirements
+from 0 to 126. As in the native search, it takes the largest agreement count meeting
+each requirement. A count can be discarded if an earlier round falls short even with
+maximum grinding. Among counts with the same integer scores for every earlier round,
+the smallest gives the highest query rate. Keeping it preserves the best attainable level.
+
+The lookup score is monotone in the number of kernel procedures. The generator checks
+that both endpoints round down to the same score for each stored agreement, so every
+kernel size can use the same VM row.
+
+After changing the bounds or supported shapes, run `make regenerate-constraints` to
+rebuild the host index, the MASM root and the descriptor checks from the AIR metadata.
+Run `make check-constraints` to check these artifacts for drift.
 
 ## Give memory a clear owner and checked bounds
 

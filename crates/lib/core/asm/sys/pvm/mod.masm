@@ -228,9 +228,8 @@ end
 #! See the [batch settlement example](../../tests/stark/pvm_settlement/batch.masm).
 #!
 #! The returned descriptor combines those transcript-bound parameters and the maximum AIR height
-#! with relation-shape constants compiled into this verifier. The caller passes all twelve elements
-#! unchanged to `stark::security::compute_conjectured_security_level` or
-#! `stark::security::compute_proven_security_level`, then applies its own acceptance policy.
+#! with relation-shape constants compiled into this verifier. Pass all twelve elements unchanged
+#! to a `stark::security` estimator and compare the result with the required minimum.
 #! Changing only the formula therefore changes the estimator root without changing this verifier's
 #! root. A change to the proof format or to any value supplied by the verifier still changes this
 #! procedure.

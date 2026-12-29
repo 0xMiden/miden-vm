@@ -12,6 +12,7 @@ pub mod ecgfp5_eidos;
 pub mod falcon_div;
 pub mod precompiles;
 pub mod readonly;
+pub mod security;
 pub mod smt_peek;
 pub mod sorted_array;
 pub mod u128_div;

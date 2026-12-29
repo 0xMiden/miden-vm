@@ -46,12 +46,17 @@ impl Agreement {
         // Two approximate logs cost at most four working units per query. The total error
         // stays below one Q16 unit since 4 * 255 < 2^10 and 4 * u32::MAX < 2^34.
         if queries <= 255 {
-            (u64::from(queries) * self.rate::<PRECISION, 31>()) >> (PRECISION - 16)
+            (u64::from(queries) * self.rate_q26()) >> (PRECISION - 16)
         } else {
             let product = u128::from(queries) * u128::from(self.rate::<50, 63>());
             // The rate is at most 32 bits and the query count fits in a u32.
             (product >> 34) as u64
         }
+    }
+
+    /// Bits per query before rounding the total for a batch of at most 255 queries.
+    pub(super) fn rate_q26(self) -> u64 {
+        self.rate::<PRECISION, 31>()
     }
 
     fn rate<const K: u32, const P: u32>(self) -> u64 {

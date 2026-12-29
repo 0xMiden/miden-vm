@@ -28,7 +28,11 @@ fn serialized_proven_terms_express_fractional_bits() {
 }
 
 #[test]
-fn proven_security_estimator_root_is_available_through_the_vm_crate() {
+fn security_estimator_roots_are_available_through_the_vm_crate() {
+    assert_eq!(
+        miden_vm::finite_security_estimator_root(),
+        miden_core_lib::CoreLibrary::default().finite_security_estimator_root(),
+    );
     assert_eq!(
         miden_vm::proven_security_estimator_root(),
         miden_core_lib::CoreLibrary::default().proven_security_estimator_root(),

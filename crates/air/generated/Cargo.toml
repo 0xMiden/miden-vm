@@ -19,6 +19,7 @@ doctest = false
 
 [features]
 default = ["std"]
+recursive-profiles = []
 arbitrary = ["std", "miden-air-definitions/arbitrary"]
 std = ["miden-air-definitions/std", "miden-core/std"]
 concurrent = ["miden-air-definitions/concurrent", "std", "miden-crypto/concurrent", "miden-stark/concurrent"]

@@ -75,9 +75,15 @@ to evaluate a specific count.
 including DEEP batching and lookup soundness.
 Proven bounds retain the hash and Fiat-Shamir assumptions, including Eidos pseudorandomness.
 
-To check the proven bound in MASM, pass the verified descriptor to
-`stark::security::compute_proven_security_level` and compare the result with your minimum.
-`miden_core_lib::proven_security_estimator_root()` identifies this procedure.
+In MASM, pass the descriptor returned by the recursive verifier to the estimator
+for your policy and compare the returned level with your minimum. Loading
+`CoreLibrary` into the host registers the handler that supplies agreement profiles.
+
+| Policy | MASM procedure in `stark::security` | Root in `miden_core_lib` |
+| --- | --- | --- |
+| `Conjectured` | `compute_conjectured_security_level` | `conjectured_security_estimator_root()` |
+| `Proven` | `compute_proven_security_level` | `proven_security_estimator_root()` |
+| `ProvenByAgreement` | `compute_finite_security_level` | `finite_security_estimator_root()` |
 
 Deferred verification exposes the authenticated obligation through
 `outstanding_precompile_root()`. Complete verification returns no outstanding root. See the

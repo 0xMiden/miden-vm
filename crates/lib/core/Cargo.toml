@@ -37,7 +37,6 @@ std = [
 testing = ["arbitrary"]
 constraints-tools = [
     "std",
-    "dep:miden-air",
     "dep:miden-air-definitions",
     "dep:miden-ace",
     "dep:miden-stark",
@@ -53,7 +52,7 @@ miden-crypto.workspace = true
 miden-precompiles.workspace = true
 miden-processor.workspace = true
 miden-utils-sync.workspace = true
-miden-air = { workspace = true, optional = true }
+miden-air = { workspace = true, features = ["recursive-profiles"] }
 miden-air-definitions = { workspace = true, optional = true }
 miden-ace = { workspace = true, optional = true }
 miden-stark = { workspace = true, optional = true }
@@ -70,7 +69,6 @@ criterion.workspace = true
 curve25519-dalek.workspace = true
 p3-challenger.workspace = true
 miden-ace = { workspace = true, features = ["compiler"] }
-miden-air.workspace = true
 miden-air-definitions = { workspace = true, features = ["compiler"] }
 miden-assembly = { workspace = true, features = ["testing"] }
 miden-core-lib-codegen = { workspace = true, features = ["std"] }
