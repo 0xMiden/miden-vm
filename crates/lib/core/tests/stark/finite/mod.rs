@@ -135,6 +135,54 @@ fn valid_suboptimal_advice_lowers_the_level() {
 }
 
 #[test]
+fn every_plan_for_a_supported_shape_has_recursive_advice() {
+    use miden_core::proof::HashFunction;
+    use miden_stark::{
+        proof::ProofLayout,
+        security::{
+            planner::{Encoding, GrindingPlans, PlanningError},
+            protocol_params,
+        },
+    };
+
+    let proof = vm_parameters(6, 26);
+    let search = |proof| GrindingPlans::new(proof, 90, 24..=24, Encoding::PerRound).unwrap();
+    let plans = search(proof);
+    let native: Vec<_> = plans.iter().collect();
+    assert!(native.len() > 1);
+    let recursive = plans.for_recursion(&FINITE_PROFILES).unwrap();
+    assert!(recursive.iter().eq(native.iter().copied()));
+    for plan in native {
+        let (pcs, grinding) = plan.parameters.resolve(ProofLayout::Ordinary);
+        let selected = ProofSecurityParameters {
+            protocol_params: protocol_params(&pcs, &grinding),
+            ..proof
+        };
+        assert!(selected.finite_security_level() >= 90);
+        check_best(&descriptor(&selected), &selected);
+    }
+
+    let mut max_kernel = proof;
+    max_kernel.num_lookup_boundary_terms += KernelDescriptor::MAX_NUM_PROCEDURES as u32;
+    for supported in [vm_parameters(6, 16), max_kernel] {
+        let plans = search(supported).for_recursion(&FINITE_PROFILES).unwrap();
+        assert!(plans.select(u64::MAX).is_some());
+    }
+
+    let mut oversized = max_kernel;
+    oversized.num_lookup_boundary_terms += 1;
+    let keccak = ProofSecurityParameters { hash_fn: HashFunction::Keccak, ..proof };
+    for unsupported in [keccak, vm_parameters(6, 15), oversized] {
+        let plans = search(unsupported);
+        assert!(plans.iter().next().is_some());
+        assert!(matches!(
+            plans.for_recursion(&FINITE_PROFILES),
+            Err(PlanningError::InvalidDescriptor(SecurityEstimateError::InvalidShape))
+        ));
+    }
+}
+
+#[test]
 fn all_heights_and_blowups() {
     let mut cases = Vec::new();
     for b in 3..=6u64 {

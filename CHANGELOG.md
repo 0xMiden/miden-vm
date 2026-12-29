@@ -4,6 +4,7 @@
 
 #### Features
 
+- Added `ProofSecurityParameters::grinding_plans` to find the fewest FRI queries that meet a Johnson/DKT security target at a fixed blowup within a budget of expected grinding trials.
 - Added `stark::security::compute_finite_security_level` so recursive verifiers can enforce the same minimum as `SecurityRequirement::ProvenByAgreement` ([#4398](https://github.com/0xMiden/miden-vm/pull/4398)).
 - `SecurityRequirement::ProvenByAgreement` sets a minimum security level in bits per STARK. By considering agreement thresholds that `Proven` skips, the verifier can obtain a tighter bound for the same proof ([#4397](https://github.com/0xMiden/miden-vm/pull/4397)).
 - [BREAKING] Each VM and precompile STARK now starts with a 16-byte header encoding its blowup, query count and grinding schedule. Proofs without this header are no longer accepted ([#4396](https://github.com/0xMiden/miden-vm/pull/4396)).

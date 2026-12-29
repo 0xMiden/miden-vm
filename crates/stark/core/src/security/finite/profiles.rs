@@ -170,6 +170,18 @@ impl FiniteProfiles {
         (index, tree(roots).root())
     }
 
+    // GrindingPlans validates the PCS geometry and query range at construction.
+    pub(super) fn supports(&self, proof: &ProofSecurityParameters, layout: ProofLayout) -> bool {
+        proof.hash_fn == HashFunction::Eidos
+            && proof.instance_shape.collision_resistance == COLLISION_RESISTANCE
+            && proof.instance_shape.log_max_height >= FIRST_HEIGHT
+            && self.relations.iter().any(|r| {
+                r.layout == layout
+                    && r.air == proof.air_shape
+                    && r.boundary_terms.contains(&proof.num_lookup_boundary_terms)
+            })
+    }
+
     // The generator checks that every stored profile has the same lookup score
     // at both ends of the boundary range. The lower endpoint suffices for selection.
     fn descriptor(&self, id: usize, params: StarkParameters) -> Option<ProofSecurityParameters> {

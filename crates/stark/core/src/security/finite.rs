@@ -1,6 +1,7 @@
 //! Finite bounds for proofs with two out-of-domain openings per column.
 
 mod dkt;
+pub mod planner;
 pub mod profiles;
 
 use alloc::vec::Vec;

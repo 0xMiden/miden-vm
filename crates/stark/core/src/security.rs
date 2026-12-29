@@ -203,7 +203,7 @@ mod proven;
 mod rounds;
 
 pub use conjectured::SecurityReport;
-pub use finite::{FiniteSecurityReport, profiles};
+pub use finite::{FiniteSecurityReport, planner, profiles};
 pub use fixed::{
     FRACTIONAL_BITS as FIXED_POINT_FRACTIONAL_BITS, LOG2_E, ONE as FIXED_POINT_ONE, bits_per_query,
 };
