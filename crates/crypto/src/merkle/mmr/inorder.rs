@@ -220,6 +220,12 @@ mod test {
     }
 
     #[test]
+    fn from_leaf_pos_accepts_largest_valid_position() {
+        let index = InOrderIndex::from_leaf_pos(usize::MAX / 2 - 1);
+        assert_eq!(index.inner(), usize::MAX - 2);
+    }
+
+    #[test]
     #[should_panic(expected = "leaf position must be less than usize::MAX / 2")]
     fn from_leaf_pos_panics_at_half_max() {
         let _ = InOrderIndex::from_leaf_pos(usize::MAX / 2);
