@@ -952,6 +952,16 @@ mod tests {
     }
 
     #[test]
+    fn debug_omits_single_chunk_data_from_bytes() {
+        let node = Node::chunks_from_bytes(&[0xa5; 32]);
+        let packed = Felt::from_u32(0xa5a5_a5a5);
+        for output in [format!("{node:?}"), format!("{node:#?}")] {
+            assert!(output.contains("[..; 1]"), "{output}");
+            assert!(!output.contains(&format!("{packed:?}")), "{output}");
+        }
+    }
+
+    #[test]
     fn debug_omits_data_in_nodes_and_both_witness_forms() {
         let secret = felts(0x5ec2_e700_0000_0000);
         let data = Node::chunks(alloc::vec![secret, secret]).unwrap();
@@ -974,11 +984,25 @@ mod tests {
     }
 
     #[test]
-    fn debug_keeps_frames_and_child_references() {
-        let data = Node::value(frame(1), felts(10)).unwrap();
-        let join = Node::join(frame(2), data.digest(), TRUE_DIGEST).unwrap();
+    fn debug_keeps_child_digests_in_order() {
+        let forward = felts(10);
+        let [a, b, c, d, e, f, g, h] = forward;
+        let lhs = Word::new([a, b, c, d]);
+        let rhs = Word::new([e, f, g, h]);
+        let reverse = [e, f, g, h, a, b, c, d];
+
+        let join = Node::join(frame(2), lhs, rhs).unwrap();
         let join_output = format!("{join:?}");
-        assert!(data.digest().iter().all(|felt| join_output.contains(&format!("{felt:?}"))));
+        assert!(join_output.contains(&format!("Join({forward:?})")), "{join_output}");
+
+        let pairs = Node::try_pair_list(frame(3), [(lhs, rhs), (rhs, lhs)]).unwrap();
+        let pairs_output = format!("{pairs:?}");
+        let expected = [forward, reverse];
+        assert!(pairs_output.contains(&format!("PairList({expected:?})")), "{pairs_output}");
+    }
+
+    #[test]
+    fn debug_keeps_frames_and_child_references() {
         let portable = PrecompileWitness::from_entries(alloc::vec![
             WireEntry::Data {
                 frame: frame(1),
