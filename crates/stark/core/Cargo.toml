@@ -61,7 +61,7 @@ rand = { workspace = true, features = ["std_rng"] }
 
 [features]
 concurrent = ["std", "miden-crypto/concurrent", "p3-maybe-rayon/parallel"]
-std = ["miden-crypto/std", "miden-core/std"]
+std = ["miden-crypto/std", "miden-core/std", "miden-utils-sync/std"]
 default    = ["concurrent"]
 testing    = ["dep:p3-blake3", "dep:p3-blake3-air", "dep:p3-keccak", "dep:p3-keccak-air", "dep:p3-poseidon2-air"]
 

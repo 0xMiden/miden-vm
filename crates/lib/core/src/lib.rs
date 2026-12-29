@@ -33,6 +33,7 @@ use crate::handlers::{
         uint_field_inv::{UINT_FIELD_INV_EVENT_NAME, handle_uint_field_inv},
     },
     readonly::readonly_noop_handlers,
+    security::{OPEN_PROFILE_EVENT_NAME, handle_open_profile},
     smt_peek::{SMT_PEEK_EVENT_NAME, handle_smt_peek},
     sorted_array::{
         LOWERBOUND_ARRAY_EVENT_NAME, LOWERBOUND_KEY_VALUE_EVENT_NAME, handle_lowerbound_array,
@@ -186,6 +187,16 @@ impl CoreLibrary {
             .expect("the proven security estimator is exported from the core library")
     }
 
+    /// Returns the MAST root of the finite Johnson/DKT estimator. Callers must supply a
+    /// verified descriptor and enforce their own minimum on the returned level in bits.
+    pub fn finite_security_estimator_root(&self) -> Word {
+        self.package
+            .get_procedure_root_by_path(
+                "::miden::core::stark::security::compute_finite_security_level",
+            )
+            .expect("the finite security estimator is exported from the core library")
+    }
+
     /// Returns the default event handlers required by the core library.
     ///
     /// Configure host support for the [EcGFp5/Eidos sealing events](crate::handlers::ecgfp5_eidos)
@@ -200,6 +211,7 @@ impl CoreLibrary {
     pub fn handlers(&self) -> Vec<(EventName, Arc<dyn EventHandler>)> {
         let mut handlers: Vec<(EventName, Arc<dyn EventHandler>)> = vec![
             (AEAD_EIDOS_DECRYPT_EVENT_NAME, Arc::new(handle_aead_eidos_decrypt)),
+            (OPEN_PROFILE_EVENT_NAME, Arc::new(handle_open_profile)),
             (SMT_PEEK_EVENT_NAME, Arc::new(handle_smt_peek)),
             (U64_DIV_EVENT_NAME, Arc::new(handle_u64_div)),
             (U128_DIV_EVENT_NAME, Arc::new(handle_u128_div)),
@@ -244,6 +256,11 @@ pub fn conjectured_security_estimator_root() -> Word {
 /// Returns the MAST root of the common recursive proven security estimator.
 pub fn proven_security_estimator_root() -> Word {
     CoreLibrary::default().proven_security_estimator_root()
+}
+
+/// Returns the MAST root of the recursive finite Johnson/DKT estimator.
+pub fn finite_security_estimator_root() -> Word {
+    CoreLibrary::default().finite_security_estimator_root()
 }
 
 // TESTS

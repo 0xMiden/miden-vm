@@ -281,8 +281,8 @@ fn pvm_verifies_a_session_mixing_every_precompile() {
 
 /// `pvm::verify_proof` accepts a native proof that grinds before every challenge with an explicit
 /// fold schedule, which has a zero entry and later entries below earlier ones. The descriptor it
-/// returns carries that schedule, both estimators grade it as the native estimator does, and the
-/// claim, shape, and header checks reject tampering as they do for the preset.
+/// returns carries that schedule to all three estimators. The verifier still rejects changes
+/// to the claim, shape or header.
 #[test]
 fn pvm_verifies_grinding_before_every_challenge() {
     let grinding = nonuniform_grinding();
@@ -293,8 +293,7 @@ fn pvm_verifies_grinding_before_every_challenge() {
 }
 
 /// `pvm::verify_proof` accepts a native proof at each supported log blowup.
-/// The descriptor it returns carries the proof's log blowup, and both estimators grade it as the
-/// native estimator does.
+/// The returned descriptor carries the proof's log blowup to all three estimators.
 ///
 /// The proof is bound to its log blowup: the verifier and the host adapter both reject it under
 /// every other accepted log blowup.
@@ -325,7 +324,7 @@ fn pvm_verifies_proofs_at_every_log_blowup(#[values(3, 4, 5, 6)] log_blowup: u8)
 }
 
 /// LogUp grinding lifts the Keccak proof, whose lookup round binds at height 16, from 97 to 100
-/// conjectured bits. The runner requires both MASM estimates to match the native one.
+/// conjectured bits. Each MASM estimate is checked against its native counterpart.
 #[test]
 fn pvm_reaches_100_conjectured_bits_with_logup_grinding() {
     for (logup_bits, expected_level) in [(0, 97), (3, 100)] {
@@ -662,9 +661,7 @@ fn check_pvm_descriptor(
     super::security::assert_estimates_match_native(&descriptor, parameters);
 }
 
-/// Runs `pvm::verify_proof` on a proof made with `params` and `grinding`, then checks the returned
-/// descriptor and both estimates of it against the native estimator. Returns the native security
-/// parameters.
+/// Checks the returned descriptor and the three estimates against their native counterparts.
 #[track_caller]
 fn assert_pvm_verifies_with(
     inputs: &PvmRecursiveVerifierInputs,

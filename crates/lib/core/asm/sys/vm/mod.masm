@@ -265,10 +265,8 @@ end
 #! the extra coefficient count and private salt width bound by the Fiat-Shamir transcript.
 #! Both layouts bind the original AIR heights and derive the maximum trace height from them.
 #! The relation fixes the remaining descriptor fields, except for the boundary count derived
-#! from the kernel witness authenticated against the claim. The caller passes the twelve
-#! elements unchanged to `stark::security::compute_conjectured_security_level` or
-#! `stark::security::compute_proven_security_level`, then applies its own acceptance policy. The
-#! estimation formula and policy remain outside this procedure.
+#! from the kernel witness authenticated against the claim. Pass all twelve elements unchanged
+#! to a `stark::security` estimator and compare the result with the required minimum.
 #! Changing only the formula therefore changes the estimator root without changing this verifier's
 #! root. A change to the proof format or to any value supplied by the verifier still changes this
 #! procedure.

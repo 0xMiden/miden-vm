@@ -1,6 +1,7 @@
 //! Finite bounds for proofs with two out-of-domain openings per column.
 
 mod dkt;
+pub mod profiles;
 
 use alloc::vec::Vec;
 
@@ -105,10 +106,18 @@ impl ProofSecurityParameters {
         &self,
     ) -> Result<FiniteSecurityReport, SecurityEstimateError> {
         let geometry = Geometry::two_openings(self)?;
-        let full = FiniteAgreement::new(&geometry, geometry.domain)
-            .map_err(|_| SecurityEstimateError::NoCandidate)?;
         let rounds = Rounds::new(self, geometry, Accounting::Finite)?;
-        let mut best = full.report(&rounds, self);
+        self.best_finite_report(&rounds)
+    }
+
+    fn best_finite_report(
+        &self,
+        rounds: &Rounds,
+    ) -> Result<FiniteSecurityReport, SecurityEstimateError> {
+        let geometry = rounds.geometry();
+        let full = FiniteAgreement::new(geometry, geometry.domain)
+            .map_err(|_| SecurityEstimateError::NoCandidate)?;
+        let mut best = full.report(rounds, self);
         let mut upper = self.instance_shape.collision_resistance;
         let params = self.protocol_params;
         // Feasibility is monotone in the requested level. The collision bound is at most
@@ -121,7 +130,7 @@ impl ProofSecurityParameters {
                 params.query_pow_bits,
                 target,
             ) {
-                let report = point.report(&rounds, self);
+                let report = point.report(rounds, self);
                 if report.security_level() >= target {
                     best = report;
                     continue;
@@ -232,8 +241,10 @@ impl FiniteAgreement {
         let mut lo = (domain * coefficients).isqrt() + 1;
         let mut hi = domain;
         let point = |count| Self { domain, coefficients, count };
-        let passes =
-            |a| point(a).query().site(queries).score(difficulty) >= fixed::from_bits(target);
+        let passes = |a| {
+            Query::Agreement(point(a).agreement()).site(queries).score(difficulty)
+                >= fixed::from_bits(target)
+        };
         if !passes(lo) {
             return None;
         }
@@ -265,19 +276,19 @@ impl FiniteAgreement {
             batching_loss: move |batch: Batch| {
                 batch.count_loss(|domain, degree| self.on_domain(domain).bad_challenges(degree))
             },
-            query: self.query(),
+            query: Query::Agreement(self.agreement()),
         });
         (joint_list_size, candidate)
     }
 
-    fn query(self) -> Query {
+    fn agreement(self) -> Agreement {
         // Outside the exceptional DEEP and fold challenges, A passing positions would
         // explain every column and both claims. A/n therefore bounds the per-query
         // error when no such tuple exists.
-        Query::Agreement(Agreement::Dyadic {
+        Agreement::Dyadic {
             numerator: self.count,
             log_denominator: self.domain.ilog2(),
-        })
+        }
     }
 }
 

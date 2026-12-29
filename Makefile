@@ -392,7 +392,7 @@ exec-sve: ## Builds an executable with SVE acceleration enabled
 	RUSTFLAGS="-C target-feature=+sve" cargo build --profile optimized $(FEATURES_CONCURRENT_EXEC)
 
 .PHONY: regenerate-constraints
-regenerate-constraints: ## Regenerate the checked-in VM verifier MASM artifacts
+regenerate-constraints: ## Regenerate VM verifier artifacts and recursive security profiles
 	cargo run --package miden-core-lib --features constraints-tools --bin regenerate-constraints -- --write
 	@$(MAKE) --no-print-directory recursive-verifier-regeneration-handoff
 
@@ -454,7 +454,7 @@ check-pvm-proof-fixture: ## Check the pinned Eidos PVM proof and deferred root f
 	cargo run --release --no-default-features --package miden-precompiles-stark --features fixture-tools --bin pvm-proof-fixture -- --check
 
 .PHONY: check-constraints
-check-constraints: ## Check the checked-in VM verifier MASM artifacts and pinned relation identities for drift
+check-constraints: ## Check VM verifier artifacts, pinned relation identities and recursive security profiles
 	cargo run --package miden-core-lib --features constraints-tools --bin regenerate-constraints -- --check
 
 .PHONY: exec-info

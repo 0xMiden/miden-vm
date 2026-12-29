@@ -1,3 +1,6 @@
+mod finite
+pub use {compute_finite_security_level} from self::finite
+
 use miden::core::stark::proof_parameters
 use miden::core::stark::types
 use {LOG_FINAL_DEGREE, LOG_LDE_SIZE_MAX} from miden::core::stark::constants
@@ -249,7 +252,7 @@ pub proc compute_conjectured_security_level(descriptor: types::StackSecurityDesc
 end
 
 #! Checks the shape and layout, then replaces the raw DEEP term count with the sum of the
-#! batching degrees. Both estimators use this sum and the layout's blinding flag.
+#! batching degrees for the conjectured and proven estimators.
 #!
 #! Inputs:  [stark_params, fri_grinding, composed, degree, raw_terms, width, boundary_terms,
 #!           fractions_per_row, log_height, layout, 0, 0, ...]
@@ -281,7 +284,7 @@ proc unpack_descriptor
     movdn.11
 end
 
-#! Decodes the two packed felts and checks the LDE size before either estimator grades a round.
+#! Decodes the two packed felts and checks the LDE size.
 #! Inputs:  [stark_params, fri_grinding, composed, degree, deep_degree, width, boundary_terms,
 #!           fractions_per_row, log_height, 0, 0, blinded, ...]
 #! Outputs: [fold_slots, query_pow, deep_pow, tag, ood_pow, composition_pow, auxiliary_pow,
@@ -633,10 +636,10 @@ end
 #! assumptions are log folding arity 2, final degree log 7, two OOD points, and 125-bit challenge
 #! support.
 #!
-#! Both estimators check the same descriptor. The cap K takes the minimum of the conjectured
-#! rounds with one change. Each fold uses the UDR bound with 125 sample bits, one fewer than
-#! in the conjectured estimate. The loss is ceil(log2(3 * (N + 1))) for a layer of size N.
-#! The cap therefore includes every UDR fold at its own difficulty.
+#! The cap K is the minimum of the conjectured round scores with one change. Each fold uses
+#! the UDR bound with 125 sample bits, one fewer than in the conjectured estimate. The loss
+#! is ceil(log2(3 * (N + 1))) for a layer of size N. The cap therefore includes every UDR
+#! fold at its own difficulty.
 #!
 #! Each LDR round other than its query scores at most as high as its UDR counterpart. Only a
 #! query-limited UDR estimate can improve under LDR. At log blowup b, LDR's composition, OOD

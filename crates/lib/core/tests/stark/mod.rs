@@ -32,6 +32,7 @@ mod ace_circuit;
 mod ace_read_check;
 mod batch_query_gen;
 mod deep_queries;
+mod finite;
 mod grinding;
 mod isolation;
 mod proof_order_maps;
@@ -141,7 +142,10 @@ fn stark_verifier_e2f4_blinded() {
         begin
             exec.vm::verify_proof
             trace.VERIFIER_RETURN
-            # Give each estimator a copy of the three descriptor words above D.
+            # Each estimator consumes three descriptor words and leaves D in place.
+            dupw.2 dupw.2 dupw.2
+            exec.security::compute_finite_security_level
+            mem_store.1
             dupw.2 dupw.2 dupw.2
             exec.security::compute_proven_security_level
             mem_store.0
@@ -156,6 +160,10 @@ fn stark_verifier_e2f4_blinded() {
     expected.extend([0; WORD_SIZE]);
     verifier_stack.assert_outputs_and_caller(&expected);
     assert_eq!(crate::helpers::read_memory_felt(&output, 0), Felt::from_u32(proven_bits));
+    assert_eq!(
+        crate::helpers::read_memory_felt(&output, 1),
+        Felt::from_u32(parameters.finite_security_level())
+    );
     assert_eq!(output.stack[0], Felt::from_u32(expected_bits));
     assert_eq!(output.stack.get_num_elements(5)[1..], [Felt::ZERO; WORD_SIZE]);
     assert_eq!(output.stack.get_num_elements(9)[5..], CALLER_WORD.map(Felt::new_unchecked));
@@ -818,7 +826,7 @@ fn blinded_layout_requires_empty_deferred_root() {
     expect_assert_error_code_from_msg!(test, "blinded proofs require an empty deferred root");
 }
 
-/// Compare the descriptor and both estimates with the native parameters for this proof.
+/// Check the descriptor and security estimates against the native proof parameters.
 fn check_grinding_proof(
     data: &VerifierData,
     params: PcsParams,
@@ -935,8 +943,7 @@ fn vm_verifies_grinding_before_every_challenge(#[case] params: PcsParams) {
 }
 
 /// `vm::verify_proof` accepts ordinary and blinded proofs at every supported log blowup.
-/// The descriptor it returns carries the proof's log blowup, and both estimators grade it as the
-/// native estimator does.
+/// The returned descriptor carries the proof's log blowup to all three estimators.
 ///
 /// The proof is bound to its log blowup: the verifier and the host adapter both reject it under
 /// every other accepted log blowup.
@@ -973,7 +980,7 @@ fn vm_verifies_proofs_at_every_log_blowup(
 }
 
 /// LogUp grinding lifts the Fibonacci proof, whose lookup round binds at height 16, from 99 to 100
-/// conjectured bits. The runner requires both MASM estimates to match the native one.
+/// conjectured bits. Each MASM estimate is checked against its native counterpart.
 #[test]
 fn vm_reaches_100_conjectured_bits_with_logup_grinding() {
     for (logup_bits, expected_level) in [(0, 99), (1, 100)] {

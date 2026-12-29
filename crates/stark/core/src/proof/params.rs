@@ -115,7 +115,7 @@ pub const LOG_FOLDING_ARITY: u8 = 2;
 /// Base-two logarithm of the ordinary FRI remainder bound.
 const LOG_FINAL_DEGREE: u8 = 7;
 /// Query counts supported by the proof header and recursive verifiers.
-const QUERY_COUNTS: core::ops::RangeInclusive<usize> = 7..=150;
+pub(crate) const QUERY_COUNTS: core::ops::RangeInclusive<usize> = 7..=150;
 const BLINDED_MODE: ProofMode = ProofMode::Blinded {
     extra_final_coefficients: NonZeroU32::new(16).unwrap(),
     salt_width: 4,
