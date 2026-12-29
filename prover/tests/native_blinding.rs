@@ -185,6 +185,19 @@ fn blinded_vm_keeps_deferred_precompile_obligations() {
         assert!(matches!(proof.precompile(), PrecompileStatus::Deferred(_)));
         let verifier = Verifier::new().with_security_requirement(SecurityRequirement::Proven(1));
         let outcome = verifier.verify(&claim, &proof).unwrap();
+        let bits = outcome.vm_security_parameters().finite_security_level();
+        let check = |n| {
+            Verifier::new()
+                .with_security_requirement(SecurityRequirement::ProvenByAgreement(n))
+                .verify(&claim, &proof)
+        };
+        assert!(bits > 0);
+        assert_eq!(check(bits).unwrap(), outcome);
+        assert!(matches!(
+            check(bits + 1),
+            Err(miden_verifier::VerificationError::InsufficientSecurityLevel { actual, required })
+                if actual == bits && required == bits + 1
+        ));
         let protocol = outcome.vm_security_parameters().protocol_params;
         assert!(protocol.mode.is_blinded());
         assert_eq!(protocol.num_queries as usize, queries);

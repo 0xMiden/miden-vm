@@ -447,7 +447,7 @@ mod prover_api_lifecycle {
         assert_eq!((pvm.log_blowup, pvm.num_queries), (3, 27));
     }
 
-    /// A complete proof must pass at the lower of the two proven levels and fail one bit above it.
+    /// Check both components at the lower of their levels and one bit above it.
     fn check_parameter_policy(
         prover: Prover,
     ) -> (ExecutionClaim, ExecutionProof, VerificationOutcome) {
@@ -458,6 +458,7 @@ mod prover_api_lifecycle {
         for verifier in [
             Verifier::new(),
             Verifier::new().with_min_conjectured_security_level_per_stark(0),
+            Verifier::new().with_security_requirement(SecurityRequirement::ProvenByAgreement(0)),
             Verifier::new()
                 .with_security_requirement(SecurityRequirement::Proven(1))
                 .with_security_requirement(SecurityRequirement::Proven(0)),
@@ -472,20 +473,29 @@ mod prover_api_lifecycle {
             .with_min_conjectured_security_level_per_stark(1)
             .verify(&claim, &proof)
             .unwrap();
-        let vm = outcome.vm_security_parameters().proven_security_level();
-        let pvm = outcome.precompile_security_parameters().unwrap().proven_security_level();
-        let bits = vm.min(pvm);
-        let verify = |n| {
-            Verifier::new()
-                .with_security_requirement(SecurityRequirement::Proven(n))
-                .verify(&claim, &proof)
-        };
-        assert!(bits > 0);
-        assert_eq!(verify(bits).unwrap(), outcome);
-        assert!(matches!(
-            verify(bits + 1),
-            Err(VerificationError::InsufficientSecurityLevel { actual, .. }) if actual == bits
-        ));
+        let vm = outcome.vm_security_parameters();
+        let pvm = outcome.precompile_security_parameters().unwrap();
+        for (requirement, bits) in [
+            (
+                SecurityRequirement::Proven as fn(u32) -> _,
+                vm.proven_security_level().min(pvm.proven_security_level()),
+            ),
+            (
+                SecurityRequirement::ProvenByAgreement,
+                vm.finite_security_level().min(pvm.finite_security_level()),
+            ),
+        ] {
+            let verify = |n| {
+                Verifier::new().with_security_requirement(requirement(n)).verify(&claim, &proof)
+            };
+            assert!(bits > 0);
+            assert_eq!(verify(bits).unwrap(), outcome);
+            assert!(matches!(
+                verify(bits + 1),
+                Err(VerificationError::InsufficientSecurityLevel { actual, required })
+                    if actual == bits && required == bits + 1
+            ));
+        }
         (claim, proof, outcome)
     }
 
@@ -497,6 +507,7 @@ mod prover_api_lifecycle {
         let vm = outcome.vm_security_parameters();
         let pvm = outcome.precompile_security_parameters().unwrap();
         assert!(vm.proven_security_level() < pvm.proven_security_level());
+        assert!(vm.finite_security_level() < pvm.finite_security_level());
     }
 
     #[test]
@@ -508,6 +519,7 @@ mod prover_api_lifecycle {
         let vm = outcome.vm_security_parameters();
         let pvm = outcome.precompile_security_parameters().unwrap();
         assert!(pvm.proven_security_level() < vm.proven_security_level());
+        assert!(pvm.finite_security_level() < vm.finite_security_level());
 
         // A non-default batch must be refused before verifying the VM transcript.
         let (_, mut vm, batch) = proof.into_parts();
@@ -584,22 +596,30 @@ mod prover_api_lifecycle {
                 panic!("missing batch")
             };
             let root = proof.vm().precompile_root;
-            let bits = pvm.proven_security_level();
-            assert!(bits < vm.proven_security_level());
+            assert!(pvm.proven_security_level() < vm.proven_security_level());
+            assert!(pvm.finite_security_level() < vm.finite_security_level());
             assert!(matches!(
                 Verifier::new().verify_precompile(batch, root),
                 Err(VerificationError::MissingSecurityRequirement)
             ));
-            let verifier =
-                Verifier::new().with_security_requirement(SecurityRequirement::Proven(bits));
-            assert_eq!(verifier.verify_precompile(batch, root).unwrap(), *pvm);
-            let strict =
-                Verifier::new().with_security_requirement(SecurityRequirement::Proven(bits + 1));
-            assert!(matches!(
-                strict.verify_precompile(batch, root),
-                Err(VerificationError::InsufficientSecurityLevel { actual, .. }) if actual == bits
-            ));
+            for (requirement, bits) in [
+                (SecurityRequirement::Proven as fn(u32) -> _, pvm.proven_security_level()),
+                (SecurityRequirement::ProvenByAgreement, pvm.finite_security_level()),
+            ] {
+                let verify = |n| {
+                    Verifier::new()
+                        .with_security_requirement(requirement(n))
+                        .verify_precompile(batch, root)
+                };
+                assert_eq!(verify(bits).unwrap(), *pvm);
+                assert!(matches!(
+                    verify(bits + 1),
+                    Err(VerificationError::InsufficientSecurityLevel { actual, .. }) if actual == bits
+                ));
+            }
 
+            let verifier = Verifier::new()
+                .with_security_requirement(SecurityRequirement::ProvenByAgreement(1));
             // Changing a valid difficulty must invalidate the proof even if the policy admits it.
             let (_, mut vm, batch) = proof.into_parts();
             let (mut bytes, hash) = vm.proof.into_parts();

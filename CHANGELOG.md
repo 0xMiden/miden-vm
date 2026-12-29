@@ -4,6 +4,7 @@
 
 #### Features
 
+- `SecurityRequirement::ProvenByAgreement` sets a minimum security level in bits per STARK. By considering agreement thresholds that `Proven` skips, the verifier can obtain a tighter bound for the same proof ([#4397](https://github.com/0xMiden/miden-vm/pull/4397)).
 - [BREAKING] Each VM and precompile STARK now starts with a 16-byte header encoding its blowup, query count and grinding schedule. Proofs without this header are no longer accepted ([#4396](https://github.com/0xMiden/miden-vm/pull/4396)).
 - `Prover::with_vm_parameters` and `Prover::with_precompile_parameters` select parameters independently. A positive minimum security level allows non-default parameters and applies to every verified STARK ([#4396](https://github.com/0xMiden/miden-vm/pull/4396)).
 - Added `ProofSecurityParameters::try_finite_security_report(agreement)` to estimate the security of a two-opening VM or precompile STARK at a chosen agreement count in the Johnson range ([#4390](https://github.com/0xMiden/miden-vm/pull/4390)).

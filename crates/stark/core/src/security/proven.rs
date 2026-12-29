@@ -67,6 +67,7 @@ impl ProofSecurityParameters {
         let unique = DecodingRegime::UniqueDecoding;
         let udr =
             RegimeReport::new(unique, score(unique).ok_or(SecurityEstimateError::NoCandidate)?);
+        // TODO: Consider retiring the multiplicity-based list-decoding estimate
         // max_by_key keeps the last maximum, so ties favor the largest admissible m.
         let ldr = (3..=MAX_MULTIPLICITY)
             .take_while(|&m| bounds.rounds.geometry().admits(m))
