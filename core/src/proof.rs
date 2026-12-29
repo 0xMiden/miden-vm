@@ -35,10 +35,10 @@ pub const CURRENT_VM_VERIFIER_ROOT: Word = Word::new([
 ]);
 /// The recursive precompile verifier root declared by proofs from the current prover.
 pub const CURRENT_PVM_VERIFIER_ROOT: Word = Word::new([
-    crate::Felt::new_unchecked(2488354852365206523),
-    crate::Felt::new_unchecked(2817410983592556879),
-    crate::Felt::new_unchecked(5867708534664599086),
-    crate::Felt::new_unchecked(7422450282023012657),
+    crate::Felt::new_unchecked(7377229166183959224),
+    crate::Felt::new_unchecked(8851347378503472661),
+    crate::Felt::new_unchecked(3016621955529453030),
+    crate::Felt::new_unchecked(5653014097407669961),
 ]);
 
 // HASH FUNCTION

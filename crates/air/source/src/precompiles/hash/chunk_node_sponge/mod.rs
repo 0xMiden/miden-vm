@@ -1,10 +1,10 @@
 //! Composite AIR sharing idle sponge cells with chunk and Keccak-node records.
 //!
-//! Each period reserves one slot for a Keccak-256 node and seven slots for chunks. A SHAKE256
+//! Each period reserves one slot for a Keccak-256 node and seven slots for chunks. A FIPS 202
 //! invocation binds its input and output chunks to the claim on its first row. The output
 //! columns check the bytes from the padded absorption block and any subsequent squeeze blocks.
 
-pub mod shake;
+pub mod fips202;
 
 use alloc::{borrow::Cow, vec::Vec};
 
@@ -31,9 +31,9 @@ use crate::precompiles::{
 /// First main-trace column of the sponge layout.
 pub const SPONGE_COL_OFFSET: usize = 0;
 
-pub const NUM_MAIN_COLS: usize = shake::COL_OFFSET + shake::NUM_MAIN_COLS;
+pub const NUM_MAIN_COLS: usize = fips202::COL_OFFSET + fips202::NUM_MAIN_COLS;
 pub const NUM_AUX_COLS: usize =
-    chunk_node::NUM_AUX_COLS + sponge::NUM_AUX_COLS + output::NUM_AUX_COLS + shake::NUM_AUX_COLS;
+    chunk_node::NUM_AUX_COLS + sponge::NUM_AUX_COLS + output::NUM_AUX_COLS + fips202::NUM_AUX_COLS;
 
 const fn column_shape() -> [usize; NUM_AUX_COLS] {
     let mut shape = [0usize; NUM_AUX_COLS];
@@ -41,7 +41,7 @@ const fn column_shape() -> [usize; NUM_AUX_COLS] {
         &chunk_node::COLUMN_SHAPE,
         &sponge::COLUMN_SHAPE,
         &output::COLUMN_SHAPE,
-        &shake::COLUMN_SHAPE,
+        &fips202::COLUMN_SHAPE,
     ];
     let mut i = 0;
     let mut offset = 0;
@@ -109,8 +109,8 @@ impl LiftedAir<Felt, QuadFelt> for ChunkNodeSpongeAir {
     fn eval<AB: LiftedAirBuilder<F = Felt>>(&self, builder: &mut AB, _data: &()) {
         chunk_node::eval_main(builder);
         sponge::eval_main_with_shared_capacity(builder, SPONGE_COL_OFFSET);
-        output::eval_main(builder, shake::OUTPUT_OFFSET, SPONGE_COL_OFFSET);
-        shake::eval_main(builder);
+        output::eval_main(builder, fips202::OUTPUT_OFFSET, SPONGE_COL_OFFSET);
+        fips202::eval_main(builder);
 
         let mut lb = ConstraintLookupBuilder::new(builder, self);
         <Self as LookupAir<_>>::eval(self, &mut lb);
@@ -137,7 +137,7 @@ where
     fn eval(&self, builder: &mut LB) {
         chunk_node::eval_lookups(builder);
         sponge::eval_lookups(builder, SPONGE_COL_OFFSET);
-        output::eval_lookups(builder, shake::OUTPUT_OFFSET, SPONGE_COL_OFFSET);
-        shake::eval_lookups(builder);
+        output::eval_lookups(builder, fips202::OUTPUT_OFFSET, SPONGE_COL_OFFSET);
+        fips202::eval_lookups(builder);
     }
 }

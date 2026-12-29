@@ -5,7 +5,7 @@ use miden_air::precompiles::{ChipletMultiAir, NUM_CHIPLETS, policy::precompile_p
 use miden_core::{
     Felt,
     deferred::{Digest, Node as VmNode, PrecompileWitness, TRUE_DIGEST as VM_TRUE_DIGEST},
-    field::{Field, PrimeCharacteristicRing, QuadFelt},
+    field::{Field, QuadFelt},
     proof::{HashFunction, StarkProof},
     serde::{Deserializable, Serializable},
     utils::Matrix,
@@ -626,12 +626,7 @@ fn keccak_node_chunk_count_is_bound_by_cross_air_relations() {
     let mains = traces.mains();
     use super::chunk_node_sponge::{read_node, write_node};
 
-    let challenges = Challenges::new(
-        QuadFelt::from_u64(101),
-        QuadFelt::from_u64(103),
-        MAX_MESSAGE_WIDTH,
-        NUM_BUS_IDS,
-    );
+    let challenges = super::lookup_challenges();
     assert_eq!(read_node(mains[0], 0)[NODE_COL_N_CHUNKS], Felt::from_u8(2));
 
     for forged_count in [Felt::ZERO, Felt::from_u8(3), -Felt::ONE] {
@@ -686,12 +681,7 @@ fn chain_head_distinguishes_a_crossed_terminal_digest_request() {
     assert_eq!(old_head, old_tail, "the preceding chain must be a one-block chain");
     assert_ne!(new_head, old_head);
 
-    let challenges = Challenges::new(
-        QuadFelt::from_u64(101),
-        QuadFelt::from_u64(103),
-        MAX_MESSAGE_WIDTH,
-        NUM_BUS_IDS,
-    );
+    let challenges = super::lookup_challenges();
     let previous_provider = EidosOutMsg {
         chain_head_id: old_head,
         compression_id: old_tail,
@@ -750,12 +740,7 @@ fn reordering_chunks_within_an_eidos_chain_unbalances_the_bus() {
 
     crate::prover::tests::check_local(ChunkNodeSpongeAir, &forged);
 
-    let challenges = Challenges::new(
-        QuadFelt::from_u64(101),
-        QuadFelt::from_u64(103),
-        MAX_MESSAGE_WIDTH,
-        NUM_BUS_IDS,
-    );
+    let challenges = super::lookup_challenges();
     let residual = session_stack_residual(&mains, &[(0, &forged)], &challenges);
     assert!(!residual.is_empty(), "reordered chunks must unbalance the bus");
 }

@@ -1,18 +1,19 @@
 //! Chunk and Keccak-node records serialized into idle sponge cells.
 //!
 //! Each 32-row sponge period reserves rows 17 through 23 for one seven-phase node record, row 24
-//! for a chunk, and rows 26 through 31 for six more chunks. Six persistent columns carry the node
-//! heads/activity and chunk sequence/id/activity. The payload cells are shared with the sponge.
+//! for a chunk, and rows 26 through 31 for six more chunks. Six appended columns carry the node
+//! heads/activity and chunk sequence/id/activity. The other node fields and three of the four
+//! payload cells reuse the sponge's chunk-byte cells.
 //!
 //! Node phases authenticate the request and chunk count (17), permutation count (18), digest
 //! lanes and their Eidos block (19..21), input and digest hashes (21..23), then the node hash
 //! and truth binding (23). The eight-felt digest and node blocks read four local payload cells
 //! and four cells from the next phase. Hold equations keep metadata live through its last use;
-//! the Keccak-256 node advances each head after its last use. A SHAKE256 invocation reserves its
+//! the Keccak-256 node advances each head after its last use. A FIPS 202 invocation reserves its
 //! chunk span at the start of its first absorption block.
 
 use alloc::{vec, vec::Vec};
-use core::array;
+use core::{array, ops::Range};
 
 use miden_core::{
     Felt,
@@ -28,10 +29,10 @@ use miden_stark::{
 use crate::precompiles::{
     hash::{
         chunk::ChunkChainMsg,
-        chunk_node_sponge::shake,
+        chunk_node_sponge::fips202,
         keccak::{
             node,
-            sponge::{self, KeccakSpongeMsg},
+            sponge::{self, KeccakSpongeMsg, SpongeOp},
         },
         memory64::{CHUNK_ADDR_BASE, Memory64Msg},
     },
@@ -44,29 +45,65 @@ use crate::precompiles::{
     utils::{current_main, next_main},
 };
 
-pub const NUM_MAIN_COLS: usize = 53;
+pub const NUM_MAIN_COLS: usize = PAYLOAD[3] + 1;
 pub const NUM_AUX_COLS: usize = 2;
 pub(crate) const COLUMN_SHAPE: [usize; NUM_AUX_COLS] = [3, 3];
-pub const COL_NODE_ACT: usize = 46;
-pub const COL_SPONGE_HEAD: usize = 47;
-pub const COL_CHUNK_HEAD: usize = 48;
-pub const COL_CHUNK_SEQ: usize = 49;
-pub const COL_CHUNK_ID: usize = 50;
-pub const COL_CHUNK_ACT: usize = 51;
-pub const COL_NODE_PERMS: usize = 16;
+
+// Columns appended after the sponge columns.
+pub const COL_NODE_ACT: usize = sponge::NUM_MAIN_COLS;
+pub const COL_SPONGE_HEAD: usize = COL_NODE_ACT + 1;
+pub const COL_CHUNK_HEAD: usize = COL_SPONGE_HEAD + 1;
+pub const COL_CHUNK_SEQ: usize = COL_CHUNK_HEAD + 1;
+pub const COL_CHUNK_ID: usize = COL_CHUNK_SEQ + 1;
+pub const COL_CHUNK_ACT: usize = COL_CHUNK_ID + 1;
+
+// Sponge cells that the node and chunk records reuse.
+const CHUNK_BYTE_CELLS: [usize; 8] = cells(sponge::CHUNK_BYTES_RANGE);
+const STATE_PREV_CELLS: [usize; 8] = cells(sponge::STATE_PREV_BYTES_RANGE);
+
+// On rows 17 through 23, the other node fields occupy chunk-byte cells.
+pub const COL_NODE_PERMS: usize = CHUNK_BYTE_CELLS[0];
 pub const COL_NODE_ID: usize = COL_NODE_PERMS;
-pub const COL_NODE_CHUNKS: usize = 17;
-pub const COL_INPUT_ID: usize = 18;
+pub const COL_NODE_CHUNKS: usize = CHUNK_BYTE_CELLS[1];
+pub const COL_INPUT_ID: usize = CHUNK_BYTE_CELLS[2];
 pub const COL_OUT_MULT: usize = COL_INPUT_ID;
-pub const COL_LEN: usize = 19;
-pub const COL_DIGEST_ID: usize = 20;
-pub const PAYLOAD: [usize; 4] = [21, 22, 23, 52];
+pub const COL_LEN: usize = CHUNK_BYTE_CELLS[3];
+pub const COL_DIGEST_ID: usize = CHUNK_BYTE_CELLS[4];
+/// The first three payload cells are the last three chunk-byte cells. The fourth is appended.
+pub const PAYLOAD: [usize; 4] =
+    [CHUNK_BYTE_CELLS[5], CHUNK_BYTE_CELLS[6], CHUNK_BYTE_CELLS[7], COL_CHUNK_ACT + 1];
 pub const COL_REMAINDER: usize = PAYLOAD[0];
 pub const COL_CHUNKS_INV: usize = PAYLOAD[1];
-/// ChunkAir's twelve logical columns on the capacity row.
-pub const CHUNK_CAPACITY_COLUMNS: [usize; 12] = [49, 50, 51, 16, 17, 18, 19, 20, 21, 22, 23, 52];
+/// ChunkAir's twelve logical columns on row 24, the last capacity row.
+pub const CHUNK_CAPACITY_COLUMNS: [usize; 12] = [
+    COL_CHUNK_SEQ,
+    COL_CHUNK_ID,
+    COL_CHUNK_ACT,
+    CHUNK_BYTE_CELLS[0],
+    CHUNK_BYTE_CELLS[1],
+    CHUNK_BYTE_CELLS[2],
+    CHUNK_BYTE_CELLS[3],
+    CHUNK_BYTE_CELLS[4],
+    CHUNK_BYTE_CELLS[5],
+    CHUNK_BYTE_CELLS[6],
+    CHUNK_BYTE_CELLS[7],
+    PAYLOAD[3],
+];
 /// ChunkAir's twelve logical columns on rows 26 through 31.
-pub const CHUNK_LATE_COLUMNS: [usize; 12] = [49, 50, 51, 14, 15, 24, 25, 26, 27, 28, 29, 30];
+pub const CHUNK_LATE_COLUMNS: [usize; 12] = [
+    COL_CHUNK_SEQ,
+    COL_CHUNK_ID,
+    COL_CHUNK_ACT,
+    sponge::COL_STATE_OUT_LO,
+    sponge::COL_STATE_OUT_HI,
+    STATE_PREV_CELLS[0],
+    STATE_PREV_CELLS[1],
+    STATE_PREV_CELLS[2],
+    STATE_PREV_CELLS[3],
+    STATE_PREV_CELLS[4],
+    STATE_PREV_CELLS[5],
+    STATE_PREV_CELLS[6],
+];
 pub const NODE_ROW_START: usize = 17;
 pub const CHUNK_ROWS: [usize; 7] = [24, 26, 27, 28, 29, 30, 31];
 
@@ -74,15 +111,31 @@ const PERIODIC_OFFSET: usize = sponge::NUM_PERIODIC_COLS;
 const P_CHUNK_CAPACITY: usize = 7;
 const P_CHUNK_LATE: usize = 8;
 const P_NEXT_CHUNK: usize = 9;
-const _: () = assert!(sponge::NUM_MAIN_COLS == 46 && sponge::SPONGE_PERIOD == 32);
+// The row numbers above and the reuse of idle sponge cells on those rows assume this layout.
+const _: () = assert!(sponge::NUM_MAIN_COLS == 47 && sponge::SPONGE_PERIOD == 32);
+
+/// Returns the column indices in `range`.
+const fn cells<const N: usize>(range: Range<usize>) -> [usize; N] {
+    assert!(range.end - range.start == N);
+    let mut cells = [0; N];
+    let mut i = 0;
+    while i < N {
+        cells[i] = range.start + i;
+        i += 1;
+    }
+    cells
+}
 
 pub(crate) fn periodic_columns() -> Vec<Vec<Felt>> {
     let mut columns = vec![vec![Felt::ZERO; 32]; 10];
     for phase in 0..7 {
         columns[phase][NODE_ROW_START + phase] = Felt::ONE;
     }
-    columns[P_CHUNK_CAPACITY][24] = Felt::ONE;
-    columns[P_CHUNK_LATE][26..32].fill(Felt::ONE);
+    let [capacity_row, late_rows @ ..] = CHUNK_ROWS;
+    columns[P_CHUNK_CAPACITY][capacity_row] = Felt::ONE;
+    for row in late_rows {
+        columns[P_CHUNK_LATE][row] = Felt::ONE;
+    }
     for row in CHUNK_ROWS {
         columns[P_NEXT_CHUNK][row - 1] = Felt::ONE;
     }
@@ -99,10 +152,10 @@ pub(crate) fn eval_main<AB: LiftedAirBuilder<F = Felt>>(builder: &mut AB) {
     let nv = |i: usize| -> AB::Expr { next[i].into() };
     let one = AB::Expr::ONE;
     let node_act = v(COL_NODE_ACT);
-    let shake: [AB::Var; shake::NUM_MAIN_COLS] = current_main(builder.main(), shake::COL_OFFSET);
-    let shake_chunks = AB::Expr::from(shake[shake::COL_ACTIVE])
-        * shake::chunks_between(v(sponge::COL_CHUNK_PTR), v(sponge::COL_OUTPUT_END));
-    builder.assert_zero(node_act.clone() * v(sponge::COL_IS_SHAKE));
+    let first: AB::Expr = builder.periodic_values()[sponge::PCOL_FIRST].into();
+    let fips_chunks = fips202::claim_start(first, &local)
+        * fips202::chunks_between(v(sponge::COL_CHUNK_PTR), v(sponge::COL_OUTPUT_END));
+    builder.assert_zero(node_act.clone() * v(sponge::COL_IS_FIPS));
     builder.assert_zero(p[0].clone() * (one.clone() - node_act.clone()) * v(COL_NODE_PERMS));
     builder.assert_zero(p[0].clone() * (one.clone() - node_act.clone()) * v(COL_NODE_CHUNKS));
     builder.assert_bool(local[COL_NODE_ACT]);
@@ -121,7 +174,7 @@ pub(crate) fn eval_main<AB: LiftedAirBuilder<F = Felt>>(builder: &mut AB) {
             - p[3].clone() * v(COL_NODE_PERMS) * Felt::from_u8(32),
     );
     builder.when_transition().assert_zero(
-        nv(COL_CHUNK_HEAD) - v(COL_CHUNK_HEAD) - p[6].clone() * v(COL_NODE_CHUNKS) - shake_chunks,
+        nv(COL_CHUNK_HEAD) - v(COL_CHUNK_HEAD) - p[6].clone() * v(COL_NODE_CHUNKS) - fips_chunks,
     );
 
     // Each value is held from its first authenticated use through its last consumer. These
@@ -298,7 +351,7 @@ fn emit_node<B: LookupBatch, V: Copy + Into<B::Expr>>(
                     sponge_seq_id: v(COL_SPONGE_HEAD),
                     chunk_ptr: v(COL_CHUNK_HEAD) * B::Expr::from_u8(4),
                     len_bytes: v(COL_LEN),
-                    is_shake: B::Expr::ZERO,
+                    op: B::Expr::from_u32(SpongeOp::Keccak256.code()),
                     output_chunk_ptr: B::Expr::ZERO,
                     output_len: B::Expr::ZERO,
                     output_end: B::Expr::ZERO,

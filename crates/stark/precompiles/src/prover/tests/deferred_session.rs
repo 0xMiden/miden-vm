@@ -108,6 +108,105 @@ fn deferred_session_rejects_false_sha256_assertion() {
 }
 
 #[test]
+fn deferred_session_rejects_false_and_malformed_sha3_512_claims() {
+    use miden_precompiles::fips202::{Fips202Request, shake256};
+
+    let frame = Fips202Request::Sha3_512 { input: 64 }.frame();
+    let input: Vec<u8> = (0..64).collect();
+    // hashlib.sha3_512(bytes(range(64))).hexdigest()
+    let digest = miden_crypto::utils::hex_to_bytes::<64>(concat!(
+        "0xcb29601efbee71f4dfbb7f1c2bdaeafdb212df6ae35f8bb1ee6c0a245b99f3f3",
+        "5a82957567a30cfb01ae28b94c7223a62c5c786e8624b8faddcb913e3ab2ce71",
+    ))
+    .unwrap();
+    let claim = |digest: &[u8]| {
+        let node = Node::chunks_from_bytes(&[input.as_slice(), digest].concat());
+        Node::try_data(frame, node.payload().as_chunks()).unwrap()
+    };
+    let valid = claim(&digest);
+    let mut chunks = valid.payload().as_chunks().to_vec();
+    session_from_witnesses(vec![hash_witness(valid)]).expect("the true digest is accepted");
+
+    // Both operations admit these lengths. Check the operation and each digest chunk separately.
+    assert_invalid_hash_claim(claim(&shake256(&input, 64)), "false SHA3-512 assertion");
+    for byte in [0, 63] {
+        let mut wrong = digest;
+        wrong[byte] ^= 1;
+        assert_invalid_hash_claim(claim(&wrong), "false SHA3-512 assertion");
+    }
+
+    // Truncating this limb to a u32 would recover the correct digest.
+    chunks[3][7] += Felt::new_unchecked(1 << 32);
+    assert_invalid_hash_claim(
+        Node::try_data(frame, chunks).unwrap(),
+        "malformed SHA3-512 assertion",
+    );
+}
+
+#[test]
+fn deferred_session_rejects_nonzero_sha3_512_input_padding() {
+    use miden_precompiles::fips202::{Fips202Request, sha3_512};
+
+    let input = [0x42; 71];
+    let frame = Fips202Request::Sha3_512 { input: 71 }.frame();
+    let mut payload = input.to_vec();
+    payload.resize(96, 0);
+    payload.extend(sha3_512(&input));
+    let claim = |bytes: &[u8]| {
+        let data = Node::chunks_from_bytes(bytes);
+        Node::try_data(frame, data.payload().as_chunks()).unwrap()
+    };
+    session_from_witnesses(vec![hash_witness(claim(&payload))]).expect("zero padding is valid");
+
+    payload[71] = 1;
+    assert_invalid_hash_claim(claim(&payload), "malformed SHA3-512 assertion");
+}
+
+#[test]
+fn deferred_session_shares_one_sha3_512_claim_between_two_and_nodes() {
+    use miden_air_definitions::precompiles::hash::chunk_node_sponge::fips202;
+    use miden_precompiles::fips202::{Fips202Request, sha3_512, shake256};
+
+    use crate::prover::hash::keccak::sponge;
+
+    let input = [0x5c; 64];
+    let mut state = state();
+    let mut register = |request: Fips202Request, output: &[u8]| {
+        let segments = [Node::chunks_from_bytes(&input), Node::chunks_from_bytes(output)];
+        let chunks =
+            [segments[0].payload().as_chunks(), segments[1].payload().as_chunks()].concat();
+        state
+            .register(Node::try_data(request.frame(), chunks.as_slice()).unwrap())
+            .unwrap()
+    };
+    let sha3 = register(Fips202Request::Sha3_512 { input: 64 }, &sha3_512(&input));
+    let shake = register(Fips202Request::Shake256 { input: 64, output: 64 }, &shake256(&input, 64));
+    // The root is AND(AND(AND(TRUE, sha3), shake), sha3).
+    for claim in [sha3, shake, sha3] {
+        state.log_statement(claim).unwrap();
+    }
+    let traces = session_from_witnesses(vec![state.witness()]).unwrap().finish();
+    traces.check();
+
+    // Each 64-byte claim takes one permutation, which is one 32-row period. The shared SHA3-512
+    // claim therefore occupies one period, and its first row counts both consumers.
+    let main = traces.mains()[0];
+    let first_rows: Vec<_> = main
+        .values
+        .chunks_exact(main.width)
+        .step_by(sponge::SPONGE_PERIOD)
+        .filter(|row| row[sponge::COL_ACT] == Felt::ONE)
+        .collect();
+    assert_eq!(first_rows.len(), 2);
+    let is_sha3_512 = |row: &[Felt]| row[sponge::COL_IS_SHA3_512] == Felt::ONE;
+    assert_eq!(first_rows.iter().filter(|row| is_sha3_512(row)).count(), 1);
+    for row in first_rows {
+        let consumers = if is_sha3_512(row) { 2 } else { 1 };
+        assert_eq!(row[fips202::COL_OFFSET + fips202::COL_MULT], Felt::from_u8(consumers));
+    }
+}
+
+#[test]
 fn deferred_session_rejects_false_and_malformed_shake256_claims() {
     use miden_precompiles::fips202::{shake256, shake256_frame};
 
@@ -125,21 +224,29 @@ fn deferred_session_rejects_false_and_malformed_shake256_claims() {
         (wrong_byte, "false SHAKE256 assertion"),
         (nonzero_padding, "malformed SHAKE256 assertion"),
     ] {
-        let mut state = state();
         let claim = Node::try_data(shake256_frame(0, 1), [input, output]).unwrap();
-        let root = state.register(claim).unwrap();
-        state.log_statement(root).unwrap();
-        let error = session_from_witnesses(vec![state.witness()]).err().unwrap();
-        assert!(
-            matches!(
-                &error,
-                crate::prover::PrecompileProvingError::Input(
-                    crate::prover::SessionInputError::Invalid { reason, .. }
-                ) if *reason == expected_reason
-            ),
-            "expected {expected_reason}: {error}"
-        );
+        assert_invalid_hash_claim(claim, expected_reason);
     }
+}
+
+fn hash_witness(claim: Node) -> PrecompileWitness {
+    let mut state = state();
+    let root = state.register(claim).unwrap();
+    state.log_statement(root).unwrap();
+    state.witness()
+}
+
+fn assert_invalid_hash_claim(claim: Node, expected_reason: &str) {
+    let error = session_from_witnesses(vec![hash_witness(claim)]).err().unwrap();
+    assert!(
+        matches!(
+            &error,
+            crate::prover::PrecompileProvingError::Input(
+                crate::prover::SessionInputError::Invalid { reason, .. }
+            ) if *reason == expected_reason
+        ),
+        "expected {expected_reason}: {error}"
+    );
 }
 
 #[test]

@@ -1,36 +1,13 @@
-//! Orchestration facade over the twelve-chiplet stack: the Keccak
-//! transcript, the uint store and its arithmetic relations, and the EC
-//! layer (group table + point store + group-law add).
+//! Builds the precompile traces for a deferred claim graph.
 //!
-//! [`Session`] owns the per-chiplet `*Requires` accumulators and lends
-//! them to the recording layers that do the wiring — the six-`&mut`
-//! [`KeccakNodeRequires::require`] call, the eval layer's node entries
-//! (which drive their own framed Eidos absorptions and the
-//! [`UintRequire`](crate::prover::uint::UintRequire) relation recording) — and
-//! owns the dependency-ordered trace-gen sweep (eval before its
-//! Eidos / BPL demand; round before BPL (round drives its per-row
-//! `BytePairLut` byte-check demand directly); the arithmetic ops' store
-//! demand before the store; BPL last, since every chiplet feeds it).
-//! Callers [`keccak`](Session::keccak) inputs into
-//! [`Truthy`] claim handles, fold them into the transcript with
-//! [`assert_and`](Session::assert_and), and
-//! [`finish`](Session::finish) the chosen root into a [`SessionTraces`]
-//! bundle.
+//! A [`Session`] records hash claims, integer operations and elliptic curve operations.
+//! Hash claims and equality checks yield [`Truthy`] handles. [`Session::assert_and`] combines
+//! two handles in order, and [`Session::finish`] builds the traces for the chosen root.
 //!
-//! **The public surface is DAG-aware only**: what a runner populating the
-//! statement from serialized deferred precompile calls needs — `keccak`,
-//! the [`UintNode`] value ops (`uint_leaf`, `uint_add` / `uint_sub` /
-//! `uint_mul`, the `uint_is` predicate), and the `Truthy`
-//! folds. Each value op lays one eval uint-op node over its
-//! children's hashes with the relation op recorded underneath; results
-//! intern with canonical `(value, modulus)` dedup, so equal values share
-//! a ptr — the `uint_is` completeness contract — and nodes intern by
-//! `(op, child hashes)` in the eval layer, mirroring keccak interning.
-//! Result pointers stay in binding and relation messages rather than operation frames.
-//!
-//! This produces traces only. Assembling the AIRs and provers and calling
-//! `prove_multi` (or a bus-balance check) is the caller's job — that's
-//! generic STARK usage, not chiplet wiring.
+//! The evaluation trace identifies an integer operation by its opcode and child hashes.
+//! The integer store assigns the same pointer to equal values with the same modulus,
+//! even when different expressions produce them.
+//! This lets [`Session::uint_is`] check equality without putting pointers in the hash frame.
 
 use alloc::{vec, vec::Vec};
 
@@ -57,7 +34,7 @@ use crate::prover::{
     hash::{
         chunk::trace::ChunkRequires,
         chunk_node_sponge::{
-            shake::Shake256,
+            fips202::Fips202Claim,
             trace::{generate_trace as chunk_node_sponge_trace, required_periods},
         },
         keccak::{
@@ -104,11 +81,7 @@ pub mod strategies;
 pub use miden_air::precompiles::ChipletAir;
 pub(crate) use miden_air::precompiles::NUM_CHIPLETS;
 
-/// Stateful builder over the full chiplet stack.
-///
-/// Holds the per-chiplet `*Requires` accumulators privately and threads
-/// them internally, so a caller only ever sees the DAG-level methods and
-/// the final [`finish`](Self::finish).
+/// Records the claims and intermediate values needed to build [`SessionTraces`].
 #[derive(Debug)]
 pub struct Session {
     eidos: EidosRequires,
@@ -117,7 +90,7 @@ pub struct Session {
     bpl: BytePairLutRequires,
     sponge: SpongeRequires,
     node: KeccakNodeRequires,
-    shake: Vec<Shake256>,
+    fips202: Vec<Fips202Claim>,
     sha512_compression: Sha512CompressionRequires,
     sha512_io: Sha512IoRequires,
     sha256_compression: Sha256CompressionRequires,
@@ -137,7 +110,7 @@ impl Session {
             bpl: BytePairLutRequires::new(),
             sponge: SpongeRequires::new(),
             node: KeccakNodeRequires::new(),
-            shake: Vec::new(),
+            fips202: Vec::new(),
             sha512_compression: Sha512CompressionRequires::new(),
             sha512_io: Sha512IoRequires::new(),
             sha256_compression: Sha256CompressionRequires::new(),
@@ -168,14 +141,14 @@ impl Session {
     /// Predict the exact padded main-trace heights without allocating or consuming the session.
     /// Returns `None` if any height calculation exceeds the host `usize` range.
     pub fn trace_heights(&self) -> Option<[usize; NUM_CHIPLETS]> {
-        let shake_perms =
-            self.shake.iter().try_fold(0usize, |n, op| n.checked_add(op.permutations()))?;
+        let fips202_perms =
+            self.fips202.iter().try_fold(0usize, |n, op| n.checked_add(op.permutations()))?;
         let chunk_count =
-            self.shake.iter().try_fold(self.chunk.total_chunks() as usize, |n, op| {
+            self.fips202.iter().try_fold(self.chunk.total_chunks() as usize, |n, op| {
                 n.checked_add(op.chunk_count())
             })?;
         let keccak_periods = self.sponge.total_active_rows() as usize / SPONGE_PERIOD;
-        let hash_rows = required_periods(keccak_periods.checked_add(shake_perms)?, chunk_count)
+        let hash_rows = required_periods(keccak_periods.checked_add(fips202_perms)?, chunk_count)
             .checked_mul(SPONGE_PERIOD)?;
         let chunk_node_sponge = hash_rows.checked_next_power_of_two()?.max(SPONGE_PERIOD);
         let uint = self.uint.store.trace_height()?.max(self.uint.mul.trace_height()?);
@@ -183,7 +156,7 @@ impl Session {
         Some([
             chunk_node_sponge,
             self.eidos.trace_height()?,
-            self.round.trace_height_with_additional_perms(shake_perms)?,
+            self.round.trace_height_with_additional_perms(fips202_perms)?,
             crate::prover::primitives::byte_pair_lut::TRACE_HEIGHT,
             self.eval.trace_height()?,
             uint,
@@ -196,31 +169,25 @@ impl Session {
         ])
     }
 
-    /// Checks the claimed output and records the same chunks on the Eidos and Keccak traces.
-    pub(crate) fn record_shake256(
+    /// Verifies the output and commits the frame and chunks to Eidos. [`Self::finish`]
+    /// assigns the chunks to the sponge after all Keccak-256 requests are known.
+    pub(crate) fn record_fips202(
         &mut self,
-        input_len: u32,
-        output_len: u32,
+        request: miden_precompiles::fips202::Fips202Request,
         chunks: &[DataChunk],
     ) -> Result<Truthy, PrecompileError> {
-        let invocation = Shake256::from_claim(input_len, output_len, chunks, &mut self.eidos)?;
-        let claim = self.eval.issue_shake(invocation.digest, self.shake.len());
-        self.shake.push(invocation);
+        let invocation = Fips202Claim::from_claim(request, chunks, &mut self.eidos)?;
+        let claim = self.eval.issue_fips202(invocation.digest, self.fips202.len());
+        self.fips202.push(invocation);
         Ok(claim)
     }
 
-    /// Record a Keccak-256 of `input`. Returns its digest and a [`Truthy`]
-    /// handle to the `Binding(H_keccak, True)` claim — fold the handle into
-    /// the transcript via [`assert_and`](Self::assert_and).
+    /// Returns the Keccak-256 digest of `input` and a handle to the claim. Use
+    /// [`Self::assert_and`] to include it in the transcript.
     ///
-    /// Interning is below this layer: identical input collapses onto one
-    /// keccak-node row (its `out_mult` bumped) and lays no fresh sponge /
-    /// chunk / Eidos work — but each call still yields its own handle,
-    /// whose uses are counted and forwarded to the provider at `finish`.
+    /// Repeated requests share one Keccak node and its sponge, chunk and Eidos records.
+    /// Each call returns a separate handle whose uses count toward the node's multiplicity.
     pub fn keccak(&mut self, input: &[u8]) -> (KeccakDigest, Truthy) {
-        // Seven disjoint fields borrowed in one expression — the borrow
-        // checker's field-splitting allows it (these are direct field
-        // accesses, not a `&mut self` method that re-borrows the rest).
         let out = self.node.require(
             input,
             &mut self.sponge,
@@ -529,9 +496,7 @@ impl Session {
         self.eval.record_and(a, b, &mut self.eidos)
     }
 
-    /// Left-fold claims into the transcript from a `ZERO_HASH` base:
-    /// `Hash(… Hash(Hash(0, h₀), h₁) …, hₙ)`. `assert_and_fold(keccaks)`
-    /// reproduces the left-leaning spine.
+    /// Folds claims in order, starting from the zero digest.
     #[cfg(test)]
     pub(crate) fn assert_and_fold(&mut self, handles: impl IntoIterator<Item = Truthy>) -> Truthy {
         let mut acc = self.zero();
@@ -541,17 +506,11 @@ impl Session {
         acc
     }
 
-    /// Generate every chiplet's main trace and bundle them. `root` is the
-    /// transcript's top claim (its hash becomes `public_root`); it must be
-    /// an asserted node, and every other issued handle must already be
-    /// consumed at least once — the eval chip's `generate_trace` panics otherwise.
+    /// Builds the chiplet traces with the hash of `root` as the public root.
     ///
-    /// The sweep runs in dependency order — eval first (its `out_mult`
-    /// checks feed BPL), the uint store's Range16 before BPL, BPL last
-    /// (every chiplet feeds it, including round and sponge's per-row byte
-    /// checks, driven directly). `finish` owns that order so callers
-    /// can't transpose it; each trace-gen consumes its accumulator, so a
-    /// chiplet can't be laid twice.
+    /// # Panics
+    /// Panics if `root` is not an unconsumed transcript node, if another claim has no
+    /// consumers, or if a recorded value is unused.
     pub fn finish(mut self, root: Truthy) -> SessionTraces {
         macro_rules! trace_span {
             ($name:literal, $expr:expr) => {{
@@ -567,13 +526,13 @@ impl Session {
         for (row, consumers) in self.eval.additional_keccak_uses() {
             self.node.add_consumers(row, consumers);
         }
-        for (index, consumers) in self.eval.shake_uses() {
-            self.shake[index].consumers = consumers;
+        for (index, consumers) in self.eval.fips202_uses() {
+            self.fips202[index].consumers = consumers;
         }
-        // Keccak-256 nodes occupy the first chunk and sponge rows. Allocate SHAKE256 spans
+        // Keccak-256 nodes occupy the first chunk and sponge rows. Allocate FIPS 202 spans
         // after them regardless of the order in which the witness supplied the claims.
-        let shake_rows: Vec<_> = self
-            .shake
+        let fips202_rows: Vec<_> = self
+            .fips202
             .into_iter()
             .map(|invocation| {
                 invocation.allocate(
@@ -590,11 +549,12 @@ impl Session {
         for (invocation, consumers) in self.eval.additional_sha256_uses() {
             self.sha256_io.add_consumers(invocation, consumers);
         }
-        // EcCreate rows hash the group pointer and bind it through their EcPoint consume.
+        // Build each trace before the tables that need its lookup counts. In particular,
+        // the byte-pair table must follow every source of byte and range checks.
         let eval = trace_span!("eval", eval_trace(self.eval, root));
         let chunk_node_sponge = trace_span!(
             "chunk_node_sponge",
-            chunk_node_sponge_trace(self.chunk, self.node, self.sponge, &shake_rows)
+            chunk_node_sponge_trace(self.chunk, self.node, self.sponge, &fips202_rows)
         );
         let eidos_compression =
             trace_span!("eidos_compression", eidos_compression_trace(self.eidos, &mut self.bpl));
@@ -607,25 +567,15 @@ impl Session {
             sha256_trace(self.sha256_compression, self.sha256_io, &mut self.bpl)
         );
         let round = trace_span!("keccak_round", round_trace(self.round, &mut self.bpl));
-        // The relation traces route their store demand as they lay, so
-        // they run before the store reads its provide multiplicities;
-        // every Range16 consumer fires before BPL. (The EC add chiplet
-        // consumes no UintVal — its predicates are ptr-level certificates
-        // already routed by the uint relations.)
+        // Integer additions and MSM scalar terms both read values from the integer store.
         let add = trace_span!("uint_add", uint_add_trace(self.uint.add, &mut self.uint.store));
-        // EcMsm routes its intros' literal-1 UintVal demand into the store,
-        // so it runs before the store reads its provide ledger.
         let msm = trace_span!("ec_msm", msm_trace(self.msm, &mut self.uint.store, &mut self.bpl));
-        // Mul routes its own store demand internally, ahead of the store
-        // reading its ledger — see `uint::store_mul::trace::generate_trace`.
+        // The combined trace counts multiplication operands before writing the store.
         let uint = trace_span!(
             "uint_store_mul",
             uint_trace(self.uint.store, self.uint.mul, &mut self.bpl)
         );
-        // The add relation routes its EcGroup / EcPoint demand as it lays,
-        // so it runs before the stores read their provide ledgers; it also
-        // raises the closure-cert ptr-ordering Range16 requires into BPL
-        // (which is traced last, below).
+        // Curve additions contribute group and point lookups to the curve store.
         let ec_add =
             trace_span!("ec_add", ec_add_trace(self.ec.add, &mut self.ec.store, &mut self.bpl));
         let ec = trace_span!("ec_store", ec_store_trace(self.ec.store));

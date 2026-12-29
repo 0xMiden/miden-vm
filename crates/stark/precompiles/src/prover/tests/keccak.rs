@@ -8,7 +8,7 @@ use std::{vec, vec::Vec};
 
 use miden_core::{
     Felt,
-    field::{PrimeCharacteristicRing, QuadFelt},
+    field::QuadFelt,
     utils::{Matrix, RowMajorMatrix},
 };
 use miden_stark::{
@@ -30,21 +30,11 @@ use crate::prover::{
             program::{self, SLOT_D_ROL_BEGIN},
         },
     },
-    logup::{Challenges, NUM_LOGUP_VALUES, NUM_RANDOMNESS},
+    logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS},
     primitives::byte_pair_lut::BytePairLutRequires,
-    relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
     session::{ChipletAir, Session},
-    tests::{bus_balance::session_stack_residual, lookup_column_folds},
+    tests::{bus_balance::session_stack_residual, lookup_challenges, lookup_column_folds},
 };
-
-fn lookup_challenges() -> Challenges<QuadFelt> {
-    Challenges::new(
-        QuadFelt::from_u64(101),
-        QuadFelt::from_u64(103),
-        MAX_MESSAGE_WIDTH,
-        NUM_BUS_IDS,
-    )
-}
 
 fn fractions_at(
     fractions: &LookupFractions<Felt, QuadFelt>,
@@ -60,14 +50,11 @@ fn fractions_at(
 // TESTS
 // ================================================================================================
 
-/// The round ledger for `states`: the production generator seeds each permutation from its
-/// round-0 state and derives the later rounds itself, so the remaining entries are unused.
+/// Returns the round ledger that records one permutation per input state.
 fn round_requires(states: &[[u64; 25]]) -> RoundRequires {
     let mut requires = RoundRequires::new();
-    for state in states {
-        for round in 0..NUM_ROUNDS {
-            requires.require_round(if round == 0 { *state } else { [0u64; 25] });
-        }
+    for &state in states {
+        requires.require_permutation(state);
     }
     requires
 }

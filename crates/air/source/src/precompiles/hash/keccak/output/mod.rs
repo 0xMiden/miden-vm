@@ -1,8 +1,8 @@
-//! Binds each SHAKE256 rate block to its committed, zero-padded output chunks.
+//! Checks the requested FIPS 202 output bytes against the committed output chunks.
 //!
-//! Rows align with the sponge permutation that supplies their bytes. The padded absorption
-//! block starts the output stream; subsequent squeeze blocks continue it until the requested
-//! byte count is exhausted. Both bands share the invocation boundaries and state addresses.
+//! The permutation that absorbs the padding produces the first output bytes. SHA3-512 uses
+//! its first eight lanes. SHAKE256 continues with squeeze permutations as needed. The final
+//! chunk must contain zeros after the requested bytes.
 
 use core::array;
 
@@ -50,7 +50,7 @@ pub(crate) fn eval_main<AB: LiftedAirBuilder<F = Felt>>(
     let extra: AB::Expr = p[sponge::PCOL_EXTRA].into();
     let act: AB::Expr = sponge[sponge::COL_IS_OUTPUT].into();
     let inv_last: AB::Expr = sponge[sponge::COL_IS_LAST_BLOCK].into();
-    let shake: AB::Expr = sponge[sponge::COL_IS_SHAKE].into();
+    let fips202: AB::Expr = sponge[sponge::COL_IS_FIPS].into();
     let pad: AB::Expr = sponge[sponge::COL_IS_PAD_BLOCK].into();
     let remaining: AB::Expr = local[COL_REMAINING].into();
     let avail: AB::Expr = local[COL_CHUNK_AVAIL].into();
@@ -90,7 +90,7 @@ pub(crate) fn eval_main<AB: LiftedAirBuilder<F = Felt>>(
         end * (remaining.clone() * local[COL_REMAINING_INV] + inv_last.clone() - AB::Expr::ONE),
     );
 
-    let start = first * shake * pad;
+    let start = first * fips202 * pad;
     builder.assert_zero(start.clone() * (remaining.clone() - sponge[sponge::COL_OUTPUT_LEN]));
     builder.assert_zero(start * (local[COL_CHUNK_PTR] - sponge[sponge::COL_OUTPUT_PTR]));
     builder.assert_zero(

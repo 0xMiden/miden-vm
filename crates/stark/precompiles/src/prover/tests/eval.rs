@@ -246,12 +246,7 @@ fn typed_relation_fold(row: Vec<Felt>, challenges: &Challenges<QuadFelt>) -> (Qu
 
 #[test]
 fn typed_relation_column_preserves_each_selected_message() {
-    let challenges = Challenges::new(
-        QuadFelt::from_u64(101),
-        QuadFelt::from_u64(103),
-        MAX_MESSAGE_WIDTH,
-        NUM_BUS_IDS,
-    );
+    let challenges = super::lookup_challenges();
     let mut payload = vec![Felt::ZERO; NUM_MAIN_COLS];
     payload[COL_PTR] = Felt::from(11u8);
     payload[COL_BOUND_PTR] = Felt::from(12u8);

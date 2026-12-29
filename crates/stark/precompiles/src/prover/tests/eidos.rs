@@ -20,6 +20,7 @@ use crate::prover::{
     logup::{Challenges, LookupMessage, NUM_RANDOMNESS, build_lookup_fractions},
     relations::{BusId, MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
     session::Session,
+    tests::lookup_challenges,
     transcript::eidos::{
         COL_CHAIN_HEAD_ID, COL_EIDOS_COMPRESSION_END, COL_HAS_SUCCESSOR, COL_IN_MULTIPLICITY,
         COL_INITIAL_MULTIPLICITY, COL_IS_CONTINUATION, COL_OUT_MULTIPLICITY, EidosBlockMsg,
@@ -62,12 +63,7 @@ fn full_empty_session_bus_stack_balances() {
     let mut session = Session::new();
     let root = session.assert_and_fold(core::iter::empty());
     let traces = session.finish(root);
-    let challenges = Challenges::new(
-        QuadFelt::from_u64(101),
-        QuadFelt::from_u64(103),
-        MAX_MESSAGE_WIDTH,
-        NUM_BUS_IDS,
-    );
+    let challenges = lookup_challenges();
     let residual = crate::prover::tests::bus_balance::session_stack_residual(
         &traces.mains(),
         &[],
@@ -146,15 +142,6 @@ fn set_cycle_metadata(
 fn cycle_digest(trace: &RowMajorMatrix<Felt>, cycle: usize) -> [Felt; 4] {
     let footer = (cycle + 1) * EIDOS_COMPRESSION_CYCLE_LEN - 1;
     core::array::from_fn(|idx| trace.values[footer * NUM_MAIN_COLS + footer_digest_col(idx)])
-}
-
-fn lookup_challenges() -> Challenges<QuadFelt> {
-    Challenges::new(
-        QuadFelt::from_u64(101),
-        QuadFelt::from_u64(103),
-        MAX_MESSAGE_WIDTH,
-        NUM_BUS_IDS,
-    )
 }
 
 fn eidos_balance(trace: &RowMajorMatrix<Felt>) -> HashMap<QuadFelt, Felt> {

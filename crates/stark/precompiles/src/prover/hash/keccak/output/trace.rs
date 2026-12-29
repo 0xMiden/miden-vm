@@ -1,4 +1,4 @@
-//! Witness generation for SHAKE256 output streams.
+//! Witness generation for FIPS 202 output segments.
 
 use alloc::vec::Vec;
 
@@ -44,7 +44,7 @@ fn selected_limb(lane: u64, take: u32) -> u32 {
     }
 }
 
-/// Fills the output columns of the composite trace on SHAKE output blocks.
+/// Fills the output columns of the composite trace on FIPS 202 output blocks.
 pub(crate) fn write_trace(
     invocations: Vec<Invocation>,
     trace: &mut RowMajorMatrix<Felt>,
