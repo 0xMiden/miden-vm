@@ -17,7 +17,15 @@ original proof on deferred status. The verifier checks the proof against its cla
 `Prover::prove_precompiles(Vec<PrecompileWitness>)` imports a nonempty batch into one Session and
 returns one proof. Its root metadata preserves input order and repeated roots.
 
-Use `Prover::with_hash_fn` to select the proof hash function.
+`Prover::with_hash_fn` selects the commitment hash for both STARKs. Use
+`Prover::with_vm_parameters` and `Prover::with_precompile_parameters` to choose their
+parameters independently. Both take `StarkParameters` with a log blowup from 3 to 6,
+a query count from 7 to 150 and a grinding schedule. A per-round schedule must cover
+every FRI fold and can have at most eleven entries.
+
+By default, ordinary VM and precompile proofs use 27 queries and blinded VM proofs use 29.
+Each STARK records its parameters in a 16-byte header. To accept non-default parameters,
+the verifier must require a positive minimum security level per STARK.
 
 Use `Processor::record_witness` before running the program to record a portable execution witness.
 
@@ -107,8 +115,9 @@ Relation configuration and runtime setup live in `miden-vm-stark::setup` and
 
 ### Hash Function Selection
 
-The prover defaults to Eidos. BLAKE3 and Keccak are also selectable for
-non-recursive proofs. Recursive Miden VM verification accepts only Eidos proofs.
+Native verification supports Eidos (the default), BLAKE3 and Keccak. Recursive verification
+requires Eidos. Each VM trace must have at least 64 rows for recursive verification, and a
+blinded VM proof must have an empty deferred root.
 
 ## Crate features
 Miden prover can be compiled with the following features:

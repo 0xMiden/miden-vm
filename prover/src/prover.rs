@@ -1,5 +1,6 @@
-use alloc::vec::Vec;
+use alloc::{vec, vec::Vec};
 
+use miden_air::{precompiles::policy, vm::config};
 use miden_core::{
     Word,
     deferred::{PrecompileLimits, PrecompileWitness},
@@ -8,10 +9,11 @@ use miden_core::{
     },
 };
 use miden_processor::{ExecutionWitness, TraceGenerationError, VmWitness, trace::VmTraceBudget};
+use miden_stark::proof::ProofLayout;
 use miden_utils_diagnostics::Diagnostic;
 use rand::CryptoRng;
 
-use crate::{PrecompileProvingError, VmProvingError};
+use crate::{PrecompileProvingError, StarkParameters, VmProvingError};
 
 /// A synchronous, configurable prover for Miden VM execution witnesses.
 ///
@@ -21,6 +23,8 @@ use crate::{PrecompileProvingError, VmProvingError};
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct Prover {
     hash_fn: HashFunction,
+    vm_parameters: Option<StarkParameters>,
+    precompile_parameters: StarkParameters,
     hash_lde_blocks: bool,
     max_prover_memory_bytes: u64,
     max_precompile_prover_memory_bytes: u64,
@@ -45,12 +49,32 @@ impl Prover {
     pub fn new() -> Self {
         Self {
             hash_fn: HashFunction::Eidos,
+            vm_parameters: None,
+            precompile_parameters: policy::default_parameters(),
             hash_lde_blocks: false,
             max_prover_memory_bytes: Self::DEFAULT_MAX_PROVER_MEMORY_BYTES,
             max_precompile_prover_memory_bytes: Self::DEFAULT_MAX_PRECOMPILE_PROVER_MEMORY_BYTES,
             verification_precompile_limits:
                 miden_precompiles::default_verification_precompile_limits(),
         }
+    }
+
+    /// Selects the VM proof's blowup, query count and grinding schedule.
+    /// The selection applies to both ordinary and blinded VM proofs.
+    #[must_use]
+    pub fn with_vm_parameters(mut self, parameters: StarkParameters) -> Self {
+        self.vm_parameters = Some(parameters);
+        self
+    }
+
+    /// Selects the precompile proof's blowup, query count and grinding schedule.
+    ///
+    /// [`Self::prove_precompiles`] uses these parameters for its batch. [`Self::prove_full`]
+    /// uses them only when the execution has precompile work.
+    #[must_use]
+    pub fn with_precompile_parameters(mut self, parameters: StarkParameters) -> Self {
+        self.precompile_parameters = parameters;
+        self
     }
 
     /// Sets the verification policy applied independently to each precompile witness.
@@ -97,7 +121,7 @@ impl Prover {
     /// Pass it to [`VmWitness::build_trace`] for diagnostics. Use [`Self::zk_trace_budget`]
     /// to check whether a blinded proof fits the same byte limit.
     pub fn trace_budget(&self) -> VmTraceBudget {
-        miden_vm_stark::memory::canonical_budget(self.max_prover_memory_bytes)
+        self.vm_budget(ProofLayout::Ordinary)
     }
 
     /// Returns the VM trace budget for [`Self::prove_zk`].
@@ -105,7 +129,7 @@ impl Prover {
     /// Pass it to [`VmWitness::build_trace`] to account for the extra memory used by
     /// trace repetition, masking and leaf salts under this prover's configured byte limit.
     pub fn zk_trace_budget(&self) -> VmTraceBudget {
-        miden_vm_stark::memory::budget_for(self.max_prover_memory_bytes, true)
+        self.vm_budget(ProofLayout::Blinded)
     }
 
     /// Sets the maximum modelled peak memory, in bytes, for proving a precompile witness.
@@ -172,7 +196,7 @@ impl Prover {
         let (vm, precompile) = witness.into_parts();
         let vm = self.prove_vm(vm, None)?;
         let precompile = precompile
-            .map(|witness| self.prove_precompile_for_root(witness, vm.precompile_root))
+            .map(|witness| self.prove_batch(vec![witness], Some(&[vm.precompile_root])))
             .transpose()?;
         Ok(CompleteProof::new(vm, precompile))
     }
@@ -205,28 +229,32 @@ impl Prover {
         &self,
         witnesses: Vec<PrecompileWitness>,
     ) -> Result<PrecompileProof, ProverError> {
-        miden_precompiles_stark::prover::prove_precompiles_with_limits_and_budget(
+        self.prove_batch(witnesses, None)
+    }
+
+    fn prove_batch(
+        &self,
+        witnesses: Vec<PrecompileWitness>,
+        expected_roots: Option<&[Word]>,
+    ) -> Result<PrecompileProof, ProverError> {
+        miden_precompiles_stark::prover::prove_batch(
             witnesses,
             self.hash_fn,
             &self.verification_precompile_limits,
+            expected_roots,
             self.max_precompile_prover_memory_bytes,
+            self.precompile_parameters,
         )
         .map_err(ProverError::PrecompileProofGeneration)
     }
 
-    fn prove_precompile_for_root(
-        &self,
-        witness: PrecompileWitness,
-        expected_root: Word,
-    ) -> Result<PrecompileProof, ProverError> {
-        miden_precompiles_stark::prover::prove_precompile_for_root_with_limits_and_budget(
-            witness,
-            expected_root,
-            self.hash_fn,
-            &self.verification_precompile_limits,
-            self.max_precompile_prover_memory_bytes,
-        )
-        .map_err(ProverError::PrecompileProofGeneration)
+    fn vm_parameters(&self, layout: ProofLayout) -> StarkParameters {
+        self.vm_parameters.unwrap_or_else(|| config::default_parameters(layout))
+    }
+
+    fn vm_budget(&self, layout: ProofLayout) -> VmTraceBudget {
+        let (pcs, _) = self.vm_parameters(layout).resolve(layout);
+        miden_vm_stark::memory::budget_for_pcs(self.max_prover_memory_bytes, &pcs)
     }
 
     fn prove_vm(
@@ -234,17 +262,16 @@ impl Prover {
         witness: VmWitness,
         rng: Option<&mut dyn CryptoRng>,
     ) -> Result<VmProof, ProverError> {
-        match rng {
-            Some(rng) => {
-                let trace = witness.build_trace(&self.zk_trace_budget())?;
-                miden_vm_stark::prover::prove_zk(trace, self.hash_fn, self.hash_lde_blocks, rng)
-            },
-            None => {
-                let trace = witness.build_trace(&self.trace_budget())?;
-                miden_vm_stark::prover::prove(trace, self.hash_fn, self.hash_lde_blocks)
-            },
-        }
-        .map_err(ProverError::VmProofGeneration)
+        let layout = if rng.is_some() {
+            ProofLayout::Blinded
+        } else {
+            ProofLayout::Ordinary
+        };
+        let prover = miden_vm_stark::prover::VmProver::new(self.vm_parameters(layout), rng);
+        let trace = witness.build_trace(&prover.trace_budget(self.max_prover_memory_bytes))?;
+        prover
+            .prove(trace, self.hash_fn, self.hash_lde_blocks)
+            .map_err(ProverError::VmProofGeneration)
     }
 }
 

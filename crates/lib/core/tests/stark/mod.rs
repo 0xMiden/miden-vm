@@ -5,7 +5,7 @@ use miden_assembly::{Assembler, testing::source_file};
 use miden_core::{
     Felt, WORD_SIZE, Word,
     program::{ExecutionClaim, KernelDescriptor, NUM_CLAIM_ELEMENTS},
-    proof::{ExecutionProof, HashFunction, PrecompileStatus},
+    proof::{ExecutionProof, HashFunction, StarkProof},
 };
 use miden_mast_package::Package;
 use miden_processor::{
@@ -15,6 +15,7 @@ use miden_processor::{
 use miden_stark::{
     grinding::GrindingSchedule,
     pcs::PcsParams,
+    proof::StarkParameters,
     recursive::advice::{RECURSIVE_LOG_BLOWUPS, packed_proof_parameters},
 };
 use miden_utils_testing::{
@@ -22,10 +23,7 @@ use miden_utils_testing::{
     recursive_verifier::{VerifierData, direct_verifier_data, generate_advice_inputs},
     stack_inputs_from_ints,
 };
-use miden_vm_stark::{
-    memory::{DEFAULT_MAX_PROVER_MEMORY_BYTES, ProvingBudget, memory_model},
-    recursive::RecursiveVerifierInputs,
-};
+use miden_vm_stark::recursive::RecursiveVerifierInputs;
 use rstest::rstest;
 
 use crate::support::security::{at_log_blowup, logup_grinding, nonuniform_grinding};
@@ -454,34 +452,30 @@ fn prove_fibonacci(
 
     let WitnessOutput { claim, witness, .. } =
         recursive_witness(EXAMPLE_FIB_SMALL, fib_stack_inputs(), None);
-    let (vm_witness, precompile_witness) = witness.into_parts();
-    assert!(precompile_witness.is_none());
-    let budget = ProvingBudget::new(
-        memory_model(&params).expect("the VM memory model fits"),
-        DEFAULT_MAX_PROVER_MEMORY_BYTES,
-    );
-    let trace = vm_witness.build_trace(&budget).unwrap();
-    let mut rng = StdRng::seed_from_u64(7);
-    let vm = miden_vm_stark::prover::prove_with_parameters(
-        trace,
-        params,
-        grinding,
-        params.mode().is_blinded().then_some(&mut rng),
-    )
-    .unwrap();
-    (ExecutionProof::new(vm, PrecompileStatus::Empty), claim)
+    let prover = Prover::new().with_vm_parameters(stark_parameters(params, grinding));
+    let proof = if params.mode().is_blinded() {
+        prover.prove_zk(witness, &mut StdRng::seed_from_u64(7))
+    } else {
+        prover.prove(witness)
+    };
+    (proof.unwrap(), claim)
+}
+
+fn stark_parameters(params: PcsParams, grinding: GrindingSchedule) -> StarkParameters {
+    StarkParameters::new(params.log_blowup(), params.num_queries(), grinding).unwrap()
+}
+
+/// The low byte of the first parameter word encodes the log blowup.
+fn with_log_blowup(proof: StarkProof, log_blowup: u8) -> StarkProof {
+    let (mut bytes, hash_fn) = proof.into_parts();
+    bytes[0] = log_blowup;
+    StarkProof::new(bytes, hash_fn)
 }
 
 fn generate_grinding_verifier_data(params: PcsParams, grinding: GrindingSchedule) -> VerifierData {
     let (proof, claim) = prove_fibonacci(params, grinding);
-    let inputs = RecursiveVerifierInputs::for_request_with_parameters(
-        vm_verify_proof_root(),
-        &proof,
-        &claim,
-        params,
-        grinding,
-    )
-    .unwrap();
+    let inputs =
+        RecursiveVerifierInputs::for_request(vm_verify_proof_root(), &proof, &claim).unwrap();
     direct_verifier_data(vm_verify_proof_root(), inputs, &claim)
 }
 
@@ -955,17 +949,9 @@ fn vm_verifies_proofs_at_every_log_blowup(
 ) {
     let params = at_log_blowup(preset, log_blowup);
     let grinding = config::grinding();
-    let (proof, claim) = prove_fibonacci(params, grinding);
-    let inputs_at = |params: PcsParams| {
-        RecursiveVerifierInputs::for_request_with_parameters(
-            vm_verify_proof_root(),
-            &proof,
-            &claim,
-            params,
-            grinding,
-        )
-    };
-    let inputs = inputs_at(params).expect("the host adapter must parse the proof");
+    let (mut proof, claim) = prove_fibonacci(params, grinding);
+    let inputs =
+        RecursiveVerifierInputs::for_request(vm_verify_proof_root(), &proof, &claim).unwrap();
     let data = direct_verifier_data(vm_verify_proof_root(), inputs, &claim);
     let native = check_grinding_proof(&data, params, &grinding);
     assert_eq!(native.protocol_params.log_blowup, u32::from(log_blowup));
@@ -976,8 +962,11 @@ fn vm_verifies_proofs_at_every_log_blowup(
             .expect("the parameters fit the recursive verifier")
             .map(|felt| felt.as_canonical_u64());
         assert_proof_parameter_changes_are_rejected(&data, &[("log blowup", felts)]);
+        let (_, mut vm, precompile) = proof.into_parts();
+        vm.proof = with_log_blowup(vm.proof, other);
+        proof = ExecutionProof::new(vm, precompile);
         assert!(
-            inputs_at(other_params).is_err(),
+            RecursiveVerifierInputs::for_request(vm_verify_proof_root(), &proof, &claim).is_err(),
             "the host adapter parsed a log blowup {log_blowup} proof at log blowup {other}"
         );
     }

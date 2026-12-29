@@ -25,6 +25,11 @@ pub use miden_processor::{
     ExecutionError, ExecutionOptions, ExecutionOutput, ExecutionWitness, FutureMaybeSend, Host,
     ProcessorError, SyncHost, TraceGenerationError, VmWitness,
 };
+pub use miden_stark::{
+    grinding::{FoldingGrinding, GrindingSchedule, PcsGrinding},
+    pcs::PcsParamsError,
+    proof::{StarkParameterError, StarkParameters},
+};
 pub use miden_vm_stark::prover::ProvingError as VmProvingError;
 pub use prover::{Prover, ProverError};
 

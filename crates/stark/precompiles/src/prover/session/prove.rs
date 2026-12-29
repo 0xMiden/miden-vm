@@ -2,10 +2,9 @@
 
 use alloc::{vec, vec::Vec};
 
-use miden_air::precompiles::{
-    ChipletAir, ChipletMultiAir,
-    policy::{precompile_grinding, precompile_pcs_params},
-};
+#[cfg(test)]
+use miden_air::precompiles::policy::{precompile_grinding, precompile_pcs_params};
+use miden_air::precompiles::{ChipletAir, ChipletMultiAir};
 #[cfg(test)]
 use miden_core::utils::RowMajorMatrix;
 use miden_core::{
@@ -22,7 +21,7 @@ use miden_stark::{
     grinding::GrindingSchedule,
     lmcs::Lmcs as LmcsTrait,
     pcs::PcsParams,
-    proof::{StarkOutput, StarkProofData},
+    proof::{StarkOutput, StarkProofData, encode_proof_parameters},
 };
 use serde::Serialize;
 use serde_wincode::SerdeCompat;
@@ -57,18 +56,18 @@ impl SessionTraces {
         check_constraints(&statement, test_challenger());
     }
 
-    /// Proves the whole chiplet stack with the requested hash function.
+    #[cfg(test)]
+    pub(crate) fn prove_stark(self, hash_fn: HashFunction) -> Result<StarkProof, ProveError> {
+        self.prove_stark_with_parameters(hash_fn, precompile_pcs_params(), precompile_grinding())
+    }
+
+    /// Proves all chiplets with the supplied PCS parameters and grinding schedule.
     #[tracing::instrument(
         target = "miden::vm::prove",
         level = "trace",
         name = "prove_stark",
         skip_all
     )]
-    pub(crate) fn prove_stark(self, hash_fn: HashFunction) -> Result<StarkProof, ProveError> {
-        self.prove_stark_with_parameters(hash_fn, precompile_pcs_params(), precompile_grinding())
-    }
-
-    /// Proves all chiplets with the supplied PCS parameters and grinding schedule.
     pub(crate) fn prove_stark_with_parameters(
         self,
         hash_fn: HashFunction,
@@ -76,7 +75,7 @@ impl SessionTraces {
         grinding: GrindingSchedule,
     ) -> Result<StarkProof, ProveError> {
         let digest = PRECOMPILE_RELATION_DIGEST;
-        match hash_fn {
+        let body = match hash_fn {
             HashFunction::Blake3_256 => {
                 self.prove_stark_with_config(&blake3_256_config(params, grinding, digest), hash_fn)
             },
@@ -86,7 +85,8 @@ impl SessionTraces {
             HashFunction::Eidos => {
                 self.prove_stark_with_config(&eidos_config(params, grinding, digest), hash_fn)
             },
-        }
+        }?;
+        Ok(encode_proof_parameters(body, &params, &grinding)?)
     }
 
     fn prove_stark_with_config<SC>(

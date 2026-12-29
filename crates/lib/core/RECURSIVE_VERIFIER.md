@@ -125,12 +125,16 @@ unchanged padded trace dimensions do not establish unchanged prover runtime.
 
 ## Review identity changes explicitly
 
-Relation digests, ACE circuit digests, and preprocessed commitments are pinned in the native
+Relation and ACE circuit digests are pinned in the
 [VM configuration](../../air/generated/src/vm/config.rs) and
-[PVM protocol](../../air/generated/src/precompiles/protocol.rs). The generators compare compiled
-circuit and relation digests with these pins and fail on a mismatch. They copy the preprocessed
-commitments into the blowup tables. Each backend checks the pins against the commitments its
-prover builds from the fixed tables.
+[PVM protocol](../../air/generated/src/precompiles/protocol.rs). The generators reject a
+mismatch between the compiled digests and these pins.
+
+The VM's `And8` and the PVM's `BytePairLut` have the same columns in the same order. Both
+backends check their preprocessed commitments against the shared
+[byte-pair commitments](../../air/generated/src/byte_pair_commitments.rs). The MASM blowup
+tables embed only the Eidos commitments. If one changes, regenerate both tables and check
+both verifier roots. Changes to Blake3 or Keccak commitments alone leave the roots unchanged.
 
 An intentional relation change updates its pins as an explicit reviewable edit before MASM
 regeneration. Check assembled verifier roots against [the root pins](../../../core/src/proof.rs)

@@ -1,7 +1,9 @@
 //! STARK proof types and structured transcript.
 //!
 //! This module defines the proof artifact types shared by prover and verifier:
-//! - [`StarkProofData`]: raw transcript data (field elements and commitments)
+//! - [`StarkParameters`]: blowup, query count and grinding schedule for one STARK
+//! - [`ProofHeader`]: parameters, layout and trace heights read before transcript decoding
+//! - [`StarkProofData`]: the STARK body (layout, original trace heights and transcript)
 //! - [`StarkDigest`]: binding digest committing to the entire interaction
 //! - [`StarkOutput`]: combined prover output (proof + digest)
 //! - [`StarkProof`]: structured parse-only view of the full protocol interaction
@@ -14,10 +16,15 @@
 
 extern crate alloc;
 
+mod header;
+pub(crate) mod params;
+
 use alloc::{vec, vec::Vec};
 
+pub use header::{HeaderError, ProofHeader, encode_proof_parameters};
 use p3_challenger::{CanFinalizeDigest, CanObserve};
 use p3_field::{ExtensionField, Field, TwoAdicField};
+pub use params::{LOG_FOLDING_ARITY, StarkParameterError, StarkParameters};
 use serde::{Deserialize, Serialize};
 
 // Re-exported here so the crate root does not need a dedicated `transcript` module: callers
@@ -38,7 +45,7 @@ use crate::{
 /// Commitment type alias for convenience.
 type Commitment<F, EF, SC> = <<SC as StarkConfig<F, EF>>::Lmcs as Lmcs>::Commitment;
 
-/// First byte of a native STARK proof and the layout tag used in recursive advice.
+/// Layout byte in the STARK body and in recursive advice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u8)]
 #[serde(try_from = "u8", into = "u8")]
@@ -67,8 +74,9 @@ impl From<ProofLayout> for u8 {
     }
 }
 
-/// STARK proof in wire order: layout tag, original log trace heights in instance order
-/// and transcript data.
+/// The STARK body contains the layout tag, original log trace heights in instance order
+/// and transcript data. VM and precompile proofs prepend the two parameter words
+/// read by [`ProofHeader`].
 ///
 /// Both sides derive the encoded heights from the AIRs, original heights and PCS parameters.
 /// Sorting by `(log_encoded_height, instance_index)` gives the private commitment order

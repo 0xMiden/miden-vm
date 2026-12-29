@@ -710,12 +710,13 @@ fn preparation_errors_still_precede_import_capacity_errors() {
     let witnesses =
         vec![fixture.open(false_claim), PrecompileWitness::from_entries(vec![]).unwrap()];
     let budget = prepared(&witnesses);
-    let error = crate::prover::deferred::session::prove(
+    let error = crate::prover::prove_batch(
         witnesses,
         HashFunction::Blake3_256,
         &limits,
         None,
         budget,
+        miden_air::precompiles::policy::default_parameters(),
     )
     .unwrap_err();
     assert!(matches!(
@@ -724,12 +725,13 @@ fn preparation_errors_still_precede_import_capacity_errors() {
     ));
     let witnesses = vec![fixture.open(false_claim), fixture.open(false_claim)];
     let budget = prepared(&witnesses);
-    let error = crate::prover::deferred::session::prove(
+    let error = crate::prover::prove_batch(
         witnesses,
         HashFunction::Blake3_256,
         &limits,
         Some(&[false_claim, TRUE_DIGEST]),
         budget,
+        miden_air::precompiles::policy::default_parameters(),
     )
     .unwrap_err();
     assert!(matches!(

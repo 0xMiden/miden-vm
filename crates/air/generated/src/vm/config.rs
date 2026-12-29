@@ -3,59 +3,51 @@
 //! This module owns the immutable VM PCS preset, protocol ID, and accepted relation and setup
 //! identities. Concrete runtime configuration construction belongs to the VM STARK backend.
 
-use core::num::NonZeroU32;
-
 use miden_core::Felt;
-use miden_stark::{
-    ProofMode,
-    grinding::{FoldingGrinding, PcsGrinding},
+pub use miden_stark::{
+    config::RelationDigest, grinding::GrindingSchedule, pcs::PcsParams, proof::LOG_FOLDING_ARITY,
 };
-pub use miden_stark::{config::RelationDigest, grinding::GrindingSchedule, pcs::PcsParams};
+use miden_stark::{
+    grinding::{FoldingGrinding, PcsGrinding},
+    proof::{ProofLayout, StarkParameters},
+};
+
+pub use crate::byte_pair_commitments::{
+    blake3_preprocessed_commitment, eidos_preprocessed_commitment, keccak_preprocessed_commitment,
+};
 
 // PCS PARAMETERS
 // ================================================================================================
 
 /// Base-two logarithm of the low-degree extension blowup used by canonical VM proofs.
 pub const LOG_BLOWUP: u8 = 3;
-/// Log2 of the FRI folding arity (arity = 4).
-pub const LOG_FOLDING_ARITY: u8 = 2;
-/// Log2 of the ordinary FRI remainder cap (128 coefficients).
-const LOG_FINAL_DEGREE: u8 = 7;
 /// Proof-of-work bits for FRI folding challenges.
 const FOLDING_POW_BITS: u8 = 4;
 /// Proof-of-work bits for DEEP composition polynomial.
 const DEEP_POW_BITS: u8 = 12;
-/// Number of FRI query repetitions.
-const NUM_QUERIES: usize = 27;
-/// Proof-of-work bits for the query phase. Together with 27 queries, this gives the query round
-/// exactly 96 conjectured bits; lowering either value drops the preset below that target.
+/// Proof-of-work bits for the query phase.
 const QUERY_POW_BITS: u8 = 17;
 
-/// Default PCS geometry shared by all hash function configurations.
-///
-/// These are protocol constants. They must not depend on the process environment or benchmark
-/// settings because the same factory is used by production provers and verifiers.
+/// Default STARK parameters for the VM layout, shared by all commitment hashes.
+pub fn default_parameters(layout: ProofLayout) -> StarkParameters {
+    let queries = match layout {
+        ProofLayout::Ordinary => 27,
+        ProofLayout::Blinded => 29,
+    };
+    StarkParameters::new(LOG_BLOWUP, queries, grinding()).expect("valid default VM parameters")
+}
+
+/// Default PCS parameters for an ordinary VM proof.
 pub fn pcs_params() -> PcsParams {
-    params_with_queries(NUM_QUERIES)
+    default_parameters(ProofLayout::Ordinary).resolve(ProofLayout::Ordinary).0
 }
 
-/// Private leaves use four independent salt elements.
-/// Blinded proofs extend a 128-coefficient FRI remainder to 144. If folding leaves only
-/// 64 ordinary coefficients, the prover adds eight for a total of 72.
+/// Default PCS parameters for a blinded VM proof.
+///
 /// With 29 queries and three quadratic-extension openings, each private column needs
-/// 2 × 29 + 3 × 2 = 64 random base-field coefficients.
+/// 2 * 29 + 3 * 2 = 64 random base-field coefficients.
 pub fn zk_pcs_params() -> PcsParams {
-    params_with_queries(29)
-        .with_mode(ProofMode::Blinded {
-            extra_final_coefficients: NonZeroU32::new(16).unwrap(),
-            salt_width: 4,
-        })
-        .expect("valid blinded VM remainder bound")
-}
-
-fn params_with_queries(queries: usize) -> PcsParams {
-    PcsParams::new(LOG_BLOWUP, LOG_FOLDING_ARITY, LOG_FINAL_DEGREE, queries)
-        .expect("invalid PCS parameters")
+    default_parameters(ProofLayout::Blinded).resolve(ProofLayout::Blinded).0
 }
 
 /// Default grinding schedule shared by all hash function configurations.
@@ -98,51 +90,15 @@ pub const ACE_CIRCUIT_DIGEST: [Felt; 4] = [
     Felt::new_unchecked(1248343258323250262),
 ];
 
-// Preprocessed commitments to the And8 table at the native VM preset.
-pub const BLAKE3_PREPROCESSED_COMMITMENT: [u8; 32] = [
-    237, 165, 181, 150, 170, 183, 11, 117, 116, 34, 106, 27, 89, 68, 113, 212, 124, 97, 90, 201,
-    199, 30, 220, 145, 185, 5, 104, 155, 67, 55, 138, 126,
-];
-pub const EIDOS_PREPROCESSED_COMMITMENT: [u64; 4] = [
-    1070440981155119101,
-    2022626773377316756,
-    6941685244114430330,
-    5172579525468662096,
-];
-pub const KECCAK_PREPROCESSED_COMMITMENT: [u64; 4] = [
-    8953595915908445159,
-    18286975921588085812,
-    1662605580119539545,
-    8308041584975270064,
-];
-
-/// Returns the Eidos preprocessed commitment at `log_blowup`, or `None` if no commitment is pinned.
-///
-/// At the native preset's log blowup, this is [`EIDOS_PREPROCESSED_COMMITMENT`].
-pub const fn eidos_preprocessed_commitment(log_blowup: u8) -> Option<[u64; 4]> {
-    match log_blowup {
-        LOG_BLOWUP => Some(EIDOS_PREPROCESSED_COMMITMENT),
-        4 => Some([
-            6996842398023604449,
-            3401346607419917221,
-            1128004831333890330,
-            5760773401096804541,
-        ]),
-        5 => Some([
-            4084399661674622862,
-            784734303695419545,
-            3568696037564673938,
-            6246578179339031967,
-        ]),
-        6 => Some([
-            4161201693518767835,
-            5056958084067190998,
-            1588163960628185276,
-            4120447645970032748,
-        ]),
-        _ => None,
-    }
-}
+/// Blake3 commitment to the `And8` table at the VM preset.
+pub const BLAKE3_PREPROCESSED_COMMITMENT: [u8; 32] = blake3_preprocessed_commitment(LOG_BLOWUP)
+    .expect("missing Blake3 commitment for the VM preset");
+/// Eidos commitment to the `And8` table at the VM preset.
+pub const EIDOS_PREPROCESSED_COMMITMENT: [u64; 4] =
+    eidos_preprocessed_commitment(LOG_BLOWUP).expect("missing Eidos commitment for the VM preset");
+/// Keccak commitment to the `And8` table at the VM preset.
+pub const KECCAK_PREPROCESSED_COMMITMENT: [u64; 4] = keccak_preprocessed_commitment(LOG_BLOWUP)
+    .expect("missing Keccak commitment for the VM preset");
 
 #[cfg(test)]
 mod tests {

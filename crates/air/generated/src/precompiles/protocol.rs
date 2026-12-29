@@ -7,9 +7,11 @@ pub use miden_air_definitions::precompiles::ace::PvmRecursiveAceCircuit;
 use miden_core::{Felt, Word};
 pub use miden_stark::security::{AirShape, LookupShape};
 
-/// Pinned identity and preprocessed commitments for the native precompile proof configurations.
-///
-/// For Eidos proofs at other blowups, see [`eidos_preprocessed_commitment`].
+pub use crate::byte_pair_commitments::{
+    blake3_preprocessed_commitment, eidos_preprocessed_commitment, keccak_preprocessed_commitment,
+};
+
+/// Pinned identity and preprocessed commitments at the precompile preset.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RelationPins {
     /// `Eidos(PROTOCOL_ID || ace_circuit_digest)`, binding the relation's circuit into the
@@ -19,9 +21,9 @@ pub struct RelationPins {
     pub ace_circuit_digest: [u64; 4],
     /// Preprocessed commitment to the `BytePairLut` table at the native Eidos preset.
     pub preprocessed_commitment: [u64; 4],
-    /// Preprocessed commitment for native proofs using Blake3.
+    /// Blake3 commitment to the `BytePairLut` table at the precompile preset.
     pub blake3_preprocessed_commitment: [u8; 32],
-    /// Preprocessed commitment for native proofs using Keccak.
+    /// Keccak commitment to the `BytePairLut` table at the precompile preset.
     pub keccak_preprocessed_commitment: [u64; 4],
 }
 
@@ -40,22 +42,12 @@ pub const PINS: RelationPins = RelationPins {
         8360183699605117126,
         1422827016949075464,
     ],
-    preprocessed_commitment: [
-        1070440981155119101,
-        2022626773377316756,
-        6941685244114430330,
-        5172579525468662096,
-    ],
-    blake3_preprocessed_commitment: [
-        237, 165, 181, 150, 170, 183, 11, 117, 116, 34, 106, 27, 89, 68, 113, 212,
-        124, 97, 90, 201, 199, 30, 220, 145, 185, 5, 104, 155, 67, 55, 138, 126,
-    ],
-    keccak_preprocessed_commitment: [
-        8953595915908445159,
-        18286975921588085812,
-        1662605580119539545,
-        8308041584975270064,
-    ],
+    preprocessed_commitment: eidos_preprocessed_commitment(super::policy::LOG_BLOWUP)
+        .expect("missing Eidos commitment for the precompile preset"),
+    blake3_preprocessed_commitment: blake3_preprocessed_commitment(super::policy::LOG_BLOWUP)
+        .expect("missing Blake3 commitment for the precompile preset"),
+    keccak_preprocessed_commitment: keccak_preprocessed_commitment(super::policy::LOG_BLOWUP)
+        .expect("missing Keccak commitment for the precompile preset"),
 };
 
 /// Relation digest of the precompile relation.
@@ -64,46 +56,18 @@ pub const PVM_RELATION_DIGEST: [u64; 4] = PINS.relation_digest;
 /// ACE circuit digest of the precompile relation.
 pub const PVM_ACE_CIRCUIT_DIGEST: [u64; 4] = PINS.ace_circuit_digest;
 
-/// Preprocessed commitment for native precompile proofs using Eidos.
+/// Eidos commitment to the `BytePairLut` table at the precompile preset.
 pub const PVM_PREPROCESSED_COMMITMENT: [u64; 4] = PINS.preprocessed_commitment;
 
-/// Preprocessed commitment for native precompile proofs using Blake3.
+/// Blake3 commitment to the `BytePairLut` table at the precompile preset.
 pub const PVM_BLAKE3_PREPROCESSED_COMMITMENT: [u8; 32] = PINS.blake3_preprocessed_commitment;
 
-/// Preprocessed commitment for native precompile proofs using Keccak.
+/// Keccak commitment to the `BytePairLut` table at the precompile preset.
 pub const PVM_KECCAK_PREPROCESSED_COMMITMENT: [u64; 4] = PINS.keccak_preprocessed_commitment;
 
 /// Pinned identity of the precompile relation.
 pub fn pins() -> &'static RelationPins {
     &PINS
-}
-
-/// Returns the Eidos preprocessed commitment at `log_blowup`, or `None` if no commitment is pinned.
-///
-/// At the native preset's log blowup, this is [`PVM_PREPROCESSED_COMMITMENT`].
-pub const fn eidos_preprocessed_commitment(log_blowup: u8) -> Option<[u64; 4]> {
-    match log_blowup {
-        super::policy::LOG_BLOWUP => Some(PVM_PREPROCESSED_COMMITMENT),
-        4 => Some([
-            6996842398023604449,
-            3401346607419917221,
-            1128004831333890330,
-            5760773401096804541,
-        ]),
-        5 => Some([
-            4084399661674622862,
-            784734303695419545,
-            3568696037564673938,
-            6246578179339031967,
-        ]),
-        6 => Some([
-            4161201693518767835,
-            5056958084067190998,
-            1588163960628185276,
-            4120447645970032748,
-        ]),
-        _ => None,
-    }
 }
 
 /// Geometry of the precompile relation, compiled from the chiplet AIRs.
@@ -192,6 +156,9 @@ mod tests {
         use miden_core::field::QuadFelt;
         use miden_stark::air::MultiAir;
 
+        const COMMITMENT_HINT: &str =
+            "Check the shared commitments in crates/air/generated/src/byte_pair_commitments.rs.";
+
         // Setup must be reconstructed from authored AIRs, independently of the production
         // evaluator adapter. Preprocessing only needs this list, not relation hook logic.
         struct AuthoredAirs([source::ChipletAir; source::NUM_CHIPLETS]);
@@ -217,7 +184,7 @@ mod tests {
                     .commitment(),
             ),
             PVM_BLAKE3_PREPROCESSED_COMMITMENT,
-            "{UPDATE_HINT}"
+            "{COMMITMENT_HINT}"
         );
         let keccak_config = miden_stark::config::keccak_config(
             policy::precompile_pcs_params(),
@@ -231,7 +198,7 @@ mod tests {
                     .commitment(),
             ),
             PVM_KECCAK_PREPROCESSED_COMMITMENT,
-            "{UPDATE_HINT}"
+            "{COMMITMENT_HINT}"
         );
         let config = miden_stark::config::eidos_config(
             policy::precompile_pcs_params(),
@@ -242,6 +209,6 @@ mod tests {
         let commitment = <[u64; 4]>::from(
             miden_stark::Preprocessed::build(&multi_air, &config).unwrap().commitment(),
         );
-        assert_eq!(commitment, PVM_PREPROCESSED_COMMITMENT, "{UPDATE_HINT}");
+        assert_eq!(commitment, PVM_PREPROCESSED_COMMITMENT, "{COMMITMENT_HINT}");
     }
 }

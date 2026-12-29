@@ -347,9 +347,10 @@ mod prover_api_lifecycle {
     use miden_precompiles::{UintDomain, UintPrecompile};
     use miden_vm::{
         DefaultHost, ExecutionClaim, ExecutionOptions, ExecutionProof, ExecutionWitness,
-        HashFunction, PrecompileLimits, PrecompileProof, PrecompileStatus, PrecompileWitness,
-        Processor, Program, Prover, ProverError, StackInputs, StackOutputs, StarkProof,
-        VerificationError, VerificationOutcome, Verifier, WitnessOutput,
+        FoldingGrinding, GrindingSchedule, HashFunction, PcsGrinding, PcsParamsError,
+        PrecompileLimits, PrecompileProof, PrecompileStatus, PrecompileWitness, Processor, Program,
+        Prover, ProverError, SecurityRequirement, StackInputs, StackOutputs, StarkParameters,
+        StarkProof, VerificationError, VerificationOutcome, Verifier, WitnessOutput,
     };
 
     use super::minimum_conjectured_security_level;
@@ -404,12 +405,213 @@ mod prover_api_lifecycle {
         assemble(&source)
     }
 
-    fn u256_witness(value: u64) -> ExecutionWitness {
-        Processor::new(&u256_program(value))
+    fn witness_for(program: &Program) -> ExecutionWitness {
+        Processor::new(program)
             .record_witness()
             .run_sync(&mut DefaultHost::default())
             .expect("execution should produce a witness")
             .witness
+    }
+
+    #[test]
+    fn unused_parameters_leave_the_other_stark_at_its_preset() {
+        let params = StarkParameters::new(4, 32, GrindingSchedule::NONE).unwrap();
+        let verifier = Verifier::new();
+        let prover = Prover::new().with_precompile_parameters(params);
+
+        // The same prover can produce a complete VM proof or defer the batch.
+        let plain = witness_for(&assemble("begin push.1 drop end"));
+        let claim = plain.claim();
+        let proof = prover.prove_full(plain).unwrap();
+        let outcome = verifier.verify(&claim, &proof).unwrap();
+        assert!(outcome.is_complete());
+        let vm = outcome.vm_security_parameters().protocol_params;
+        assert_eq!((vm.log_blowup, vm.num_queries), (3, 27));
+
+        let witness = witness_for(&u256_program(1));
+        let claim = witness.claim();
+        let deferred = prover.prove(witness).unwrap();
+        let root = verifier
+            .verify(&claim, &deferred)
+            .unwrap()
+            .outstanding_precompile_root()
+            .unwrap();
+        let PrecompileStatus::Deferred(batch) = deferred.precompile() else {
+            panic!("missing deferred batch")
+        };
+        let proof = Prover::new()
+            .with_vm_parameters(params)
+            .prove_precompiles(vec![batch.clone()])
+            .unwrap();
+        let pvm = verifier.verify_precompile(&proof, root).unwrap().protocol_params;
+        assert_eq!((pvm.log_blowup, pvm.num_queries), (3, 27));
+    }
+
+    /// A complete proof must pass at the lower of the two proven levels and fail one bit above it.
+    fn check_parameter_policy(
+        prover: Prover,
+    ) -> (ExecutionClaim, ExecutionProof, VerificationOutcome) {
+        let witness = witness_for(&u256_program(1));
+        let claim = witness.claim();
+        let proof = prover.prove_full(witness).unwrap();
+        let proof = ExecutionProof::read_from_bytes(&proof.to_bytes()).unwrap();
+        for verifier in [
+            Verifier::new(),
+            Verifier::new().with_min_conjectured_security_level_per_stark(0),
+            Verifier::new()
+                .with_security_requirement(SecurityRequirement::Proven(1))
+                .with_security_requirement(SecurityRequirement::Proven(0)),
+        ] {
+            assert!(matches!(
+                verifier.verify(&claim, &proof),
+                Err(VerificationError::MissingSecurityRequirement)
+            ));
+        }
+
+        let outcome = Verifier::new()
+            .with_min_conjectured_security_level_per_stark(1)
+            .verify(&claim, &proof)
+            .unwrap();
+        let vm = outcome.vm_security_parameters().proven_security_level();
+        let pvm = outcome.precompile_security_parameters().unwrap().proven_security_level();
+        let bits = vm.min(pvm);
+        let verify = |n| {
+            Verifier::new()
+                .with_security_requirement(SecurityRequirement::Proven(n))
+                .verify(&claim, &proof)
+        };
+        assert!(bits > 0);
+        assert_eq!(verify(bits).unwrap(), outcome);
+        assert!(matches!(
+            verify(bits + 1),
+            Err(VerificationError::InsufficientSecurityLevel { actual, .. }) if actual == bits
+        ));
+        (claim, proof, outcome)
+    }
+
+    #[test]
+    fn vm_minimum_applies_with_a_preset_batch() {
+        let pcs = PcsGrinding::new(12, FoldingGrinding::uniform(4), 17).unwrap();
+        let params = StarkParameters::new(3, 7, GrindingSchedule::from_pcs(pcs)).unwrap();
+        let (_, _, outcome) = check_parameter_policy(Prover::new().with_vm_parameters(params));
+        let vm = outcome.vm_security_parameters();
+        let pvm = outcome.precompile_security_parameters().unwrap();
+        assert!(vm.proven_security_level() < pvm.proven_security_level());
+    }
+
+    #[test]
+    fn batch_minimum_applies_with_a_preset_vm() {
+        // Only the grinding schedule differs from the default.
+        let params = StarkParameters::new(3, 27, GrindingSchedule::NONE).unwrap();
+        let (claim, proof, outcome) =
+            check_parameter_policy(Prover::new().with_precompile_parameters(params));
+        let vm = outcome.vm_security_parameters();
+        let pvm = outcome.precompile_security_parameters().unwrap();
+        assert!(pvm.proven_security_level() < vm.proven_security_level());
+
+        // A non-default batch must be refused before verifying the VM transcript.
+        let (_, mut vm, batch) = proof.into_parts();
+        let (mut bytes, hash) = vm.proof.into_parts();
+        *bytes.last_mut().unwrap() ^= 1;
+        vm.proof = StarkProof::new(bytes, hash);
+        let changed = ExecutionProof::new(vm, batch);
+        assert!(matches!(
+            Verifier::new().verify(&claim, &changed),
+            Err(VerificationError::MissingSecurityRequirement)
+        ));
+        assert!(matches!(
+            Verifier::new()
+                .with_security_requirement(SecurityRequirement::Proven(1))
+                .verify(&claim, &changed),
+            Err(VerificationError::StarkVerificationError(..))
+        ));
+    }
+
+    #[test]
+    fn vm_only_and_standalone_batch_proofs_use_their_own_parameters() {
+        let vm_schedule = GrindingSchedule::new(1, 0, 0, PcsGrinding::NONE).unwrap();
+        let pcs = PcsGrinding::new(2, FoldingGrinding::uniform(1), 3).unwrap();
+        let batch_schedule = GrindingSchedule::from_pcs(pcs);
+        let prover = Prover::new()
+            .with_vm_parameters(StarkParameters::new(4, 32, vm_schedule).unwrap())
+            .with_precompile_parameters(StarkParameters::new(3, 31, batch_schedule).unwrap());
+        let verifier = Verifier::new().with_security_requirement(SecurityRequirement::Proven(1));
+
+        let witness = witness_for(&assemble("begin push.1 drop end"));
+        let claim = witness.claim();
+        let proof = prover.prove_full(witness).unwrap();
+        let outcome = verifier.verify(&claim, &proof).unwrap();
+        assert!(outcome.precompile_security_parameters().is_none());
+        let vm = outcome.vm_security_parameters().protocol_params;
+        assert_eq!((vm.log_blowup, vm.num_queries, vm.lookup_pow_bits), (4, 32, 1));
+
+        let (vm, batch) = witness_for(&u256_program(1)).into_parts();
+        let proof = prover.prove_precompiles(vec![batch.unwrap()]).unwrap();
+        let pvm = verifier
+            .verify_precompile(&proof, vm.precompile_root())
+            .unwrap()
+            .protocol_params;
+        assert_eq!((pvm.log_blowup, pvm.num_queries, pvm.lookup_pow_bits), (3, 31, 0));
+        assert_eq!((pvm.deep_pow_bits, pvm.query_pow_bits), (2, 3));
+        assert_eq!(pvm.folding_grinding, FoldingGrinding::uniform(1));
+    }
+
+    #[test]
+    fn transport_preserves_vm_and_batch_parameters() -> Result<(), PcsParamsError> {
+        let folds = FoldingGrinding::per_round(&[2, 0, 1, 2, 3, 0])?;
+        let schedule = GrindingSchedule::new(1, 2, 3, PcsGrinding::new(4, folds, 5)?)?;
+        let prover = Prover::new()
+            .with_vm_parameters(StarkParameters::new(4, 32, schedule).unwrap())
+            .with_precompile_parameters(
+                StarkParameters::new(5, 14, GrindingSchedule::NONE).unwrap(),
+            );
+        for hash in [HashFunction::Eidos, HashFunction::Blake3_256, HashFunction::Keccak] {
+            let (claim, proof, outcome) = check_parameter_policy(prover.clone().with_hash_fn(hash));
+            let vm = outcome.vm_security_parameters();
+            let pvm = outcome.precompile_security_parameters().unwrap();
+            for parameters in [vm, pvm] {
+                assert_eq!(parameters.hash_fn, hash);
+                assert!(!parameters.protocol_params.mode.is_blinded());
+            }
+            assert_eq!((vm.protocol_params.log_blowup, vm.protocol_params.num_queries), (4, 32));
+            assert_eq!(vm.protocol_params.folding_grinding, folds);
+            assert_eq!((pvm.protocol_params.log_blowup, pvm.protocol_params.num_queries), (5, 14));
+            if hash == HashFunction::Eidos {
+                super::assert_recursive_verify(&claim, &proof);
+            }
+
+            let PrecompileStatus::Proven(batch) = proof.precompile() else {
+                panic!("missing batch")
+            };
+            let root = proof.vm().precompile_root;
+            let bits = pvm.proven_security_level();
+            assert!(bits < vm.proven_security_level());
+            assert!(matches!(
+                Verifier::new().verify_precompile(batch, root),
+                Err(VerificationError::MissingSecurityRequirement)
+            ));
+            let verifier =
+                Verifier::new().with_security_requirement(SecurityRequirement::Proven(bits));
+            assert_eq!(verifier.verify_precompile(batch, root).unwrap(), *pvm);
+            let strict =
+                Verifier::new().with_security_requirement(SecurityRequirement::Proven(bits + 1));
+            assert!(matches!(
+                strict.verify_precompile(batch, root),
+                Err(VerificationError::InsufficientSecurityLevel { actual, .. }) if actual == bits
+            ));
+
+            // Changing a valid difficulty must invalidate the proof even if the policy admits it.
+            let (_, mut vm, batch) = proof.into_parts();
+            let (mut bytes, hash) = vm.proof.into_parts();
+            bytes[3] ^= 1;
+            vm.proof = StarkProof::new(bytes, hash);
+            let changed = ExecutionProof::new(vm, batch);
+            assert!(matches!(
+                verifier.verify(&claim, &changed),
+                Err(VerificationError::StarkVerificationError(..))
+            ));
+        }
+        Ok(())
     }
 
     fn assert_execution_security_levels(
@@ -449,6 +651,13 @@ mod prover_api_lifecycle {
         let outcome = Verifier::new()
             .verify(&claim, proof)
             .expect("complete execution proof should verify");
+        assert_eq!(
+            Verifier::new()
+                .with_security_requirement(SecurityRequirement::Proven(0))
+                .verify(&claim, proof)
+                .unwrap(),
+            outcome
+        );
         assert!(outcome.is_complete());
         assert_eq!(
             outcome.precompile_security_parameters().is_some(),
@@ -460,12 +669,7 @@ mod prover_api_lifecycle {
 
     #[test]
     fn vm_witness_can_be_proved_directly() {
-        let program = assemble("begin push.1 drop end");
-        let witness = Processor::new(&program)
-            .record_witness()
-            .run_sync(&mut DefaultHost::default())
-            .expect("execution should produce a witness")
-            .witness;
+        let witness = witness_for(&assemble("begin push.1 drop end"));
         let claim = witness.claim();
         let (vm_witness, precompile_witness) = witness.into_parts();
         assert!(precompile_witness.is_none());
@@ -484,7 +688,7 @@ mod prover_api_lifecycle {
 
     #[test]
     fn direct_vm_witness_proving_rejects_precompile_work() {
-        let (vm_witness, precompile_witness) = u256_witness(1).into_parts();
+        let (vm_witness, precompile_witness) = witness_for(&u256_program(1)).into_parts();
         assert!(precompile_witness.is_some());
 
         let error = Prover::new()
@@ -520,10 +724,8 @@ mod prover_api_lifecycle {
     #[test]
     fn delegated_and_batched_precompile_proving_composes_across_transport() {
         let prover = Prover::new();
-        let WitnessOutput { claim: one_claim, witness, .. } = Processor::new(&u256_program(1))
-            .record_witness()
-            .run_sync(&mut DefaultHost::default())
-            .expect("root-one witness should record");
+        let witness = witness_for(&u256_program(1));
+        let one_claim = witness.claim();
         let one_deferred = prover
             .prove(witness)
             .expect("root-one execution should produce a deferred proof");
@@ -570,7 +772,7 @@ mod prover_api_lifecycle {
                 if found == actual && min == required
         ));
 
-        let two_witness = u256_witness(2);
+        let two_witness = witness_for(&u256_program(2));
         let two_claim = two_witness.claim();
         let two_deferred = Prover::new()
             .prove(two_witness)
@@ -734,7 +936,7 @@ mod execution_witness_serialization {
         serde::Serializable,
     };
     use miden_processor::{DefaultHost, HostLibrary, StackInputs};
-    use miden_prover::{HashFunction, Prover};
+    use miden_prover::{GrindingSchedule, HashFunction, Prover, StarkParameters};
     #[cfg(feature = "arbitrary")]
     use miden_utils_testing::proptest::prelude::*;
     use miden_verifier::Verifier;
@@ -949,6 +1151,7 @@ mod execution_witness_serialization {
 
         let precompile_proof = Prover::new()
             .with_hash_fn(HashFunction::Blake3_256)
+            .with_vm_parameters(StarkParameters::new(4, 32, GrindingSchedule::NONE).unwrap())
             .prove_precompiles(vec![portable.clone()])
             .expect("restored portable witness should prove directly");
         let complete = proof.complete(precompile_proof).expect("matching proof should complete");

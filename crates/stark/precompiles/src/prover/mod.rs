@@ -4,7 +4,8 @@ use alloc::vec::Vec;
 
 #[cfg(feature = "testing")]
 pub use deferred::session::testing;
-pub use deferred::session::{SessionInputError, WitnessLocation};
+pub use deferred::session::{SessionInputError, WitnessLocation, prove_batch};
+use miden_air::precompiles::policy::default_parameters;
 use miden_core::deferred::{PrecompileLimits, PrecompileWitness};
 pub use miden_core::proof::{HashFunction, PrecompileProof, StarkProof};
 use miden_precompiles::default_verification_precompile_limits;
@@ -74,7 +75,14 @@ pub fn prove_precompiles_with_limits_and_budget(
     verification_limits: &PrecompileLimits,
     max_prover_memory_bytes: u64,
 ) -> Result<PrecompileProof, PrecompileProvingError> {
-    deferred::session::prove(witnesses, hash_fn, verification_limits, None, max_prover_memory_bytes)
+    prove_batch(
+        witnesses,
+        hash_fn,
+        verification_limits,
+        None,
+        max_prover_memory_bytes,
+        default_parameters(),
+    )
 }
 
 /// Proves one witness after binding its prepared root to the execution-established root.
@@ -85,12 +93,13 @@ pub fn prove_precompile_for_root_with_limits_and_budget(
     verification_limits: &PrecompileLimits,
     max_prover_memory_bytes: u64,
 ) -> Result<PrecompileProof, PrecompileProvingError> {
-    deferred::session::prove(
+    prove_batch(
         alloc::vec![witness],
         hash_fn,
         verification_limits,
         Some(core::slice::from_ref(&expected_root)),
         max_prover_memory_bytes,
+        default_parameters(),
     )
 }
 
@@ -122,6 +131,8 @@ pub enum PrecompileProvingError {
 /// Errors produced by serialized precompile STARK proof generation.
 #[derive(Debug, thiserror::Error)]
 pub enum ProveError {
+    #[error(transparent)]
+    Parameters(#[from] miden_stark::proof::HeaderError),
     /// The chiplet stack declares preprocessed columns, but no preprocessed
     /// bundle was produced. This should not happen for the full session AIR set.
     #[error("chiplet stack declares preprocessed columns, but no preprocessed bundle was built")]

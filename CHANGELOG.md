@@ -4,6 +4,8 @@
 
 #### Features
 
+- [BREAKING] Each VM and precompile STARK now starts with a 16-byte header encoding its blowup, query count and grinding schedule. Proofs without this header are no longer accepted.
+- `Prover::with_vm_parameters` and `Prover::with_precompile_parameters` select parameters independently. A positive minimum security level allows non-default parameters and applies to every verified STARK.
 - Added `ProofSecurityParameters::try_finite_security_report(agreement)` to estimate the security of a two-opening VM or precompile STARK at a chosen agreement count in the Johnson range ([#4390](https://github.com/0xMiden/miden-vm/pull/4390)).
 - Added ML-DSA signing and verification for message words ([#4330](https://github.com/0xMiden/miden-vm/pull/4330)).
 - [BREAKING] Added SHAKE256 settlement to the precompile prover. The PVM verifier root changed ([#4335](https://github.com/0xMiden/miden-vm/pull/4335)).
@@ -14,6 +16,7 @@
 
 #### Changes
 
+- [BREAKING] Added a `Parameters` variant to `ProvingError` and `VerificationError` in `miden-vm-stark` and to `ProveError` and `VerifyError` in `miden-precompiles-stark`. Removed the testing helpers `RecursiveVerifierInputs::for_request_with_parameters` and `PvmRecursiveVerifierInputs::for_request_with_parameters`.
 - [BREAKING] The MVM and PVM recursive verifiers and security estimators accept blowups 8, 16, 32 and 64. All four procedure roots changed.
 - [BREAKING] `stark::proof_parameters::decode` returns the log blowup as its ninth output. `stark::utils::load_proof_parameters` must validate it before either `load_air_context` runs. `validate_inputs` caps the LDE at `2^32` rows. `LOG_BLOWUP_MIN` and `LOG_BLOWUP_MAX` replace `LOG_BLOWUP_FACTOR`. `parameters::blowup_constants` replaces the fixed preprocessed commitment, mask and depth. Removed `stark::security::FRI_FOLDING_BASE_BITS`.
 - [BREAKING] `MasmConstraintsEvalConfig::quotient_shift_ratio` replaces `quotient_inputs`. `miden_stark::security` now provides the shared Q16 constants, `SECURITY_CAP`, `bits_per_query` and `folding_base`. Removed `miden_air::vm::security::{COLLISION_RESISTANCE, FOLDING_COEFFICIENT}` and the PVM's per-hash setup getters and `PreprocessedHandle`.

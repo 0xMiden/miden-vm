@@ -15,12 +15,14 @@ use miden_core::{
 };
 use miden_crypto::field::BasedVectorSpace;
 
+pub use crate::proof::params::{
+    LOG_BLOWUPS as RECURSIVE_LOG_BLOWUPS, LOG_FOLDING_ARITY as RECURSIVE_LOG_FOLDING_ARITY,
+};
 use crate::{
-    ProofMode,
     grinding::GrindingSchedule,
     lmcs::{Lmcs, proof::BatchProofView},
     pcs::{OpenedValues, PcsParams},
-    proof::StarkProof,
+    proof::{StarkParameterError, StarkParameters, StarkProof},
 };
 
 /// A malformed proof component encountered while encoding recursive verifier advice.
@@ -64,16 +66,6 @@ impl AdviceError {
 /// Merkle store and content-addressed leaf data, without a relation's ACE circuit.
 pub type MerkleAdvice = (MerkleStore, Vec<(Word, Vec<Felt>)>);
 
-/// Log blowups accepted by the recursive verifier (`LOG_BLOWUP_MIN` and `LOG_BLOWUP_MAX` in
-/// `stark/constants.masm`).
-pub const RECURSIVE_LOG_BLOWUPS: core::ops::RangeInclusive<u8> = 3..=6;
-/// Base-two logarithm of the recursive verifier's FRI folding arity.
-pub const RECURSIVE_LOG_FOLDING_ARITY: u8 = 2;
-/// Base-two logarithm of the maximum number of FRI remainder coefficients.
-const RECURSIVE_LOG_FINAL_DEGREE: u8 = 7;
-/// Query counts accepted by the recursive verifier (`stark/constants.masm`).
-const RECURSIVE_QUERIES: core::ops::RangeInclusive<usize> = 7..=150;
-
 /// Packs the proof parameters for the recursive verifier into two felts.
 ///
 /// Both layouts use four-way FRI folds and a log blowup in [`RECURSIVE_LOG_BLOWUPS`].
@@ -97,59 +89,14 @@ pub fn packed_proof_parameters(
     params: &PcsParams,
     grinding: &GrindingSchedule,
 ) -> Result<[Felt; 2], AdviceError> {
-    // At the smallest blowup, a trace can have 2^29 rows. Reducing it to 2^7 coefficients
-    // takes (29 - 7) / 2 folds of arity four.
-    const FOLD_SLOTS: usize = 11;
-    const SLOT_BITS: usize = 5;
-
-    validate_recursive_geometry(*params)?;
-    let pcs = grinding.pcs();
-    let (tag, folds) = match pcs.folding().per_round_bits() {
-        Some(entries) => {
-            if entries.len() > FOLD_SLOTS {
-                return Err(AdviceError::UnsupportedGrinding {
-                    provided: entries.len(),
-                    max: FOLD_SLOTS,
-                });
-            }
-            let folds = entries
-                .iter()
-                .rev()
-                .fold(0u64, |acc, &bits| (acc << SLOT_BITS) | u64::from(bits));
-            (entries.len() as u8 + 1, folds)
+    let parameters = StarkParameters::from_pcs(params, grinding).map_err(|err| match err {
+        StarkParameterError::UnsupportedGrinding { provided, max } => {
+            AdviceError::UnsupportedGrinding { provided, max }
         },
-        None => (0, pcs.folding().uniform_bits().expect("uniform schedule") as u64),
-    };
-    let [queries_lo, queries_hi] = (params.num_queries() as u16).to_le_bytes();
-    let stark_params = u64::from_le_bytes([
-        params.log_blowup(),
-        queries_lo,
-        queries_hi,
-        grinding.auxiliary() as u8,
-        grinding.composition() as u8,
-        grinding.ood() as u8,
-        pcs.deep() as u8,
-        tag,
-    ]);
-    let fri_grinding = folds | ((pcs.query() as u64) << (FOLD_SLOTS * SLOT_BITS));
-    // The tag is at most 12 and the query difficulty occupies bits 55..60. Both fit in 60 bits.
-    Ok([Felt::new_unchecked(stark_params), Felt::new_unchecked(fri_grinding)])
-}
-
-fn validate_recursive_geometry(params: PcsParams) -> Result<(), AdviceError> {
-    let supported_geometry = RECURSIVE_LOG_BLOWUPS.contains(&params.log_blowup())
-        && params.log_folding_arity() == RECURSIVE_LOG_FOLDING_ARITY
-        && params.log_final_degree() == RECURSIVE_LOG_FINAL_DEGREE
-        && RECURSIVE_QUERIES.contains(&params.num_queries());
-    if let ProofMode::Blinded { extra_final_coefficients, salt_width } = params.mode()
-        && (extra_final_coefficients.get() != 16 || salt_width != 4)
-    {
-        return Err(AdviceError::UnsupportedParameters);
-    }
-    if !supported_geometry {
-        return Err(AdviceError::UnsupportedParameters);
-    }
-    Ok(())
+        _ => AdviceError::UnsupportedParameters,
+    })?;
+    // The schedule tag is at most 12. The last difficulty occupies bits 55..60.
+    Ok(parameters.words().map(Felt::new_unchecked))
 }
 
 /// Appends commitments, auxiliary finals, grinding witnesses, DEEP evaluations, and the FRI proof.
@@ -295,7 +242,10 @@ mod tests {
     use p3_matrix::dense::RowMajorMatrix;
 
     use super::*;
-    use crate::lmcs::row_list::RowList;
+    use crate::{
+        grinding::{FoldingGrinding, PcsGrinding},
+        lmcs::row_list::RowList,
+    };
 
     #[test]
     fn commitment_limbs_are_canonicalized_before_entering_advice() {
@@ -306,15 +256,10 @@ mod tests {
         );
     }
 
-    /// The two felts describe the supplied parameters, independently of either relation preset,
-    /// at every accepted log blowup, and settings the recursive verifier does not implement are
-    /// rejected.
+    /// The two felts encode the caller's parameters at every supported blowup.
     #[test]
     fn packed_proof_parameters_encode_the_supplied_parameters() {
-        use crate::{
-            grinding::{FoldingGrinding, PcsGrinding},
-            testing::params::blinded_mode,
-        };
+        use crate::testing::params::blinded_mode;
 
         let params = PcsParams::new(3, 2, 7, 150).unwrap();
         let schedule = |folding| {
@@ -355,6 +300,7 @@ mod tests {
             (3, 2, 6, 19),
             (3, 2, 7, 6),
             (3, 2, 7, 151),
+            (3, 2, 7, (1 << 16) + 7), // Narrowing to the two-byte field first would admit 7.
         ] {
             let params = PcsParams::new(log_blowup, log_arity, log_final_degree, queries).unwrap();
             assert_eq!(

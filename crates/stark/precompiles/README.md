@@ -17,9 +17,12 @@ Root order and repetitions are preserved, and empty batches or batches above `MA
 are rejected. The memory budget bounds conservative reservations for preparation and session
 construction, then the modelled proving peak before trace allocation.
 
-`verifier::verify_deferred` verifies a serialized STARK against an explicit aggregate root and
-returns authenticated security parameters. The caller enforces execution-root coverage and
-minimum-security requirements. The native verifier and recursive adapter read preprocessed
+`verifier::verify_deferred` checks a proof with the default parameters against an aggregate
+root. For other supported parameters, use `verifier::verify_deferred_with_parameters` and
+enforce a minimum on the returned security parameters. In both cases the caller checks
+that the batch covers the execution's precompile root.
+
+The native verifier and recursive adapter read preprocessed
 commitments from `miden_air::precompiles::protocol`. The `setup` module supplies configuration
 factories, the preprocessing cache and PVM security parameters. Proving uses the shared
 `miden_stark::memory` estimator.
@@ -32,5 +35,5 @@ The `constants-tools` feature enables the PVM MASM parameter and artifact genera
 and regeneration commands.
 
 Generic configuration factories and transcript observation come from `miden_stark::config`.
-The accepted PVM PCS preset comes from `miden_air::precompiles::policy`; the backend's
+`miden_air::precompiles::policy` defines the default PVM parameters.
 `setup::config::eidos_config` supplies the PVM transcript domain.

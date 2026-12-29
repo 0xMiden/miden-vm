@@ -20,9 +20,7 @@ use alloc::{
 };
 
 use miden_air::precompiles::{
-    ChipletAir, ChipletMultiAir, NUM_CHIPLETS,
-    policy::{precompile_grinding, precompile_pcs_params},
-    protocol::eidos_preprocessed_commitment,
+    ChipletAir, ChipletMultiAir, NUM_CHIPLETS, protocol::eidos_preprocessed_commitment,
 };
 use miden_core::{
     Felt, Word,
@@ -38,9 +36,7 @@ use miden_stark::{
     StarkConfig, VerifierInstance,
     air::Statement,
     config::protocol_challenger,
-    grinding::GrindingSchedule,
-    pcs::PcsParams,
-    proof::{StarkProof, StarkProofData},
+    proof::{ProofHeader, ProofLayout, StarkProof, StarkProofData},
     recursive::advice::{
         AdviceError, MerkleAdvice, append_proof_payload, build_merkle_advice, package_for_request,
         packed_proof_parameters,
@@ -69,8 +65,7 @@ impl PvmRecursiveVerifierInputs {
     ///
     /// Uses [`PrecompileProof::aggregate_root`] as the proof's claim. The MASM caller must compute
     /// the expected root from the deferred work it needs to settle and pass that root to
-    /// `pvm::verify_proof`. The STARK proof must use Eidos with the deployed PCS parameters and
-    /// grinding schedule.
+    /// `pvm::verify_proof`. The proof must use Eidos.
     ///
     /// # Errors
     ///
@@ -78,32 +73,6 @@ impl PvmRecursiveVerifierInputs {
     pub fn for_request(
         verifier_root: Word,
         proof: &PrecompileProof,
-    ) -> Result<Self, PvmRecursiveVerifierInputsError> {
-        Self::build_request(verifier_root, proof, precompile_pcs_params(), precompile_grinding())
-    }
-
-    /// Builds the same request as [`Self::for_request`] for an Eidos proof made with `params`
-    /// and `grinding`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the verifier does not support the PCS parameters, the explicit FRI
-    /// schedule exceeds 11 entries, or the proof cannot be converted into verifier advice.
-    #[cfg(feature = "testing")]
-    pub fn for_request_with_parameters(
-        verifier_root: Word,
-        proof: &PrecompileProof,
-        params: PcsParams,
-        grinding: GrindingSchedule,
-    ) -> Result<Self, PvmRecursiveVerifierInputsError> {
-        Self::build_request(verifier_root, proof, params, grinding)
-    }
-
-    fn build_request(
-        verifier_root: Word,
-        proof: &PrecompileProof,
-        params: PcsParams,
-        grinding: GrindingSchedule,
     ) -> Result<Self, PvmRecursiveVerifierInputsError> {
         if proof.roots.len() > MAX_PRECOMPILE_ROOTS {
             return Err(PvmRecursiveVerifierInputsError::UnsupportedRootCount {
@@ -114,7 +83,7 @@ impl PvmRecursiveVerifierInputs {
             .aggregate_root()
             .ok_or(PvmRecursiveVerifierInputsError::UnsupportedRootCount { roots: 0 })?;
         let claim = DeferredClaim::new(root);
-        let advice = build_verifier_advice(&proof.proof, claim, params, grinding)?;
+        let advice = build_verifier_advice(&proof.proof, claim)?;
         Ok(Self::package(verifier_root, claim, advice))
     }
 
@@ -183,8 +152,6 @@ impl From<AdviceError> for PvmRecursiveVerifierInputsError {
 fn build_verifier_advice(
     proof: &SerializedStarkProof,
     claim: DeferredClaim,
-    params: PcsParams,
-    grinding: GrindingSchedule,
 ) -> Result<AdviceInputs, PvmRecursiveVerifierInputsError> {
     if proof.hash_fn() != HashFunction::Eidos {
         return Err(PvmRecursiveVerifierInputsError::UnsupportedHashFunction);
@@ -195,29 +162,28 @@ fn build_verifier_advice(
             max: MAX_STARK_PROOF_BYTES,
         });
     }
-    if params.mode().is_blinded() {
-        return Err(AdviceError::UnsupportedParameters.into());
+    let header = ProofHeader::read(proof, NUM_CHIPLETS)
+        .map_err(|err| PvmRecursiveVerifierInputsError::ProofDeserialization(err.to_string()))?;
+    if header.layout == ProofLayout::Blinded {
+        return Err(PvmRecursiveVerifierInputsError::InvalidProofShape(
+            "blinded inner proofs are unsupported",
+        ));
     }
+    let (params, grinding) = header.parameters.resolve(header.layout);
+    let proof_parameters = packed_proof_parameters(&params, &grinding)?;
     let preprocessed_commitment = eidos_preprocessed_commitment(params.log_blowup())
         .ok_or(AdviceError::UnsupportedParameters)?;
-    let proof_parameters = packed_proof_parameters(&params, &grinding)?;
-
     let config =
         eidos_config(params, grinding, ace_constants::PVM_RELATION_DIGEST.map(Felt::new_unchecked));
     let proof_encoding_config = wincode::config::Configuration::default()
         .with_preallocation_size_limit::<MAX_STARK_PROOF_BYTES>();
     let proof_data: StarkProofData<Felt, Challenge, EidosConfig> =
         deserialize_schema_exact::<SerdeCompat<StarkProofData<Felt, Challenge, EidosConfig>>, _>(
-            proof.bytes(),
+            header.body,
             proof_encoding_config,
         )
         .map_err(|err| PvmRecursiveVerifierInputsError::ProofDeserialization(err.to_string()))?;
 
-    if proof_data.is_blinded() {
-        return Err(PvmRecursiveVerifierInputsError::InvalidProofShape(
-            "blinded inner proofs are unsupported",
-        ));
-    }
     let public_root = claim.root();
     let statement = Statement::new(
         ChipletMultiAir::new(),
@@ -272,15 +238,49 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recursive_inputs_reject_non_eidos_proofs_before_parsing() {
-        let proof = PrecompileProof {
-            proof: SerializedStarkProof::new(Vec::new(), HashFunction::Blake3_256),
-            roots: vec![Word::default()],
-        };
+    fn blinded_layout_is_rejected_before_transcript_decoding() {
+        use miden_air::vm::config;
+        use miden_stark::proof::encode_proof_parameters;
+
+        use crate::verifier::{VerifyError, verify_deferred};
+
+        // A complete frame with one noncanonical field element and no commitments.
+        let mut bytes = vec![ProofLayout::Blinded.into()];
+        bytes.extend((NUM_CHIPLETS as u64).to_le_bytes());
+        bytes.extend([16; NUM_CHIPLETS]);
+        bytes.extend(1u64.to_le_bytes());
+        bytes.extend(u64::MAX.to_le_bytes());
+        bytes.extend(0u64.to_le_bytes());
+        let proof = SerializedStarkProof::new(bytes, HashFunction::Eidos);
+        let proof =
+            encode_proof_parameters(proof, &config::zk_pcs_params(), &config::grinding()).unwrap();
+        let claim = DeferredClaim::new(Word::default());
         assert!(matches!(
-            PvmRecursiveVerifierInputs::for_request(Word::default(), &proof),
-            Err(PvmRecursiveVerifierInputsError::UnsupportedHashFunction),
+            verify_deferred(&proof, claim.root()),
+            Err(VerifyError::Verifier(miden_stark::VerifierError::Shape(
+                miden_stark::ShapeError::UnsupportedBlinding
+            )))
         ));
+        assert!(matches!(
+            build_verifier_advice(&proof, claim),
+            Err(PvmRecursiveVerifierInputsError::InvalidProofShape(
+                "blinded inner proofs are unsupported"
+            ))
+        ));
+    }
+
+    #[test]
+    fn recursive_inputs_reject_non_eidos_proofs_before_parsing() {
+        for hash in [HashFunction::Blake3_256, HashFunction::Keccak] {
+            let proof = PrecompileProof {
+                proof: SerializedStarkProof::new(Vec::new(), hash),
+                roots: vec![Word::default()],
+            };
+            assert!(matches!(
+                PvmRecursiveVerifierInputs::for_request(Word::default(), &proof),
+                Err(PvmRecursiveVerifierInputsError::UnsupportedHashFunction),
+            ));
+        }
     }
 
     #[test]
@@ -311,51 +311,6 @@ mod tests {
                     if roots == root_count,
             ));
         }
-    }
-
-    /// Unsupported proof parameters are rejected before the proof bytes are parsed.
-    #[test]
-    fn parameter_validation_precedes_proof_deserialization() {
-        use miden_stark::{
-            grinding::{FoldingGrinding, PcsGrinding},
-            pcs::PcsParams,
-        };
-
-        let claim = DeferredClaim::new(Word::default());
-        let malformed = SerializedStarkProof::new(vec![0xff; 8], HashFunction::Eidos);
-        let advice = |params, grinding| build_verifier_advice(&malformed, claim, params, grinding);
-        let (preset, grinding) = (precompile_pcs_params(), precompile_grinding());
-        let (b, q) = (preset.log_blowup(), preset.num_queries());
-
-        let with = |log_blowup, num_queries| {
-            PcsParams::new(
-                log_blowup,
-                preset.log_folding_arity(),
-                preset.log_final_degree(),
-                num_queries,
-            )
-            .unwrap()
-        };
-        let blinded = preset.with_mode(miden_air::vm::config::zk_pcs_params().mode()).unwrap();
-        for params in [with(2, q), with(7, q), with(b, 6), with(b, 151), blinded] {
-            assert!(matches!(
-                advice(params, grinding),
-                Err(PvmRecursiveVerifierInputsError::InvalidProofShape(msg))
-                    if msg == AdviceError::UnsupportedParameters.message()
-            ));
-        }
-        let folds = FoldingGrinding::per_round(&[0; 12]).unwrap();
-        let too_many_folds = GrindingSchedule::from_pcs(PcsGrinding::new(0, folds, 0).unwrap());
-        assert!(matches!(
-            advice(preset, too_many_folds),
-            Err(PvmRecursiveVerifierInputsError::InvalidGrindingSchedule(
-                AdviceError::UnsupportedGrinding { provided: 12, .. }
-            ))
-        ));
-        assert!(matches!(
-            advice(preset, grinding),
-            Err(PvmRecursiveVerifierInputsError::ProofDeserialization(_))
-        ));
     }
 
     #[test]
@@ -389,7 +344,6 @@ mod tests {
         assert_eq!(package.claim_commitment(), claim.commitment());
     }
 
-    /// Pins the complete packaged advice for the current PVM proof fixture.
     #[test]
     fn packaged_advice_matches_current_fixture() {
         use miden_core::{crypto::hash::Blake3_256, serde::Serializable};
@@ -407,11 +361,9 @@ mod tests {
             ),
             roots: vec![Word::new(root)],
         };
-        let inputs = PvmRecursiveVerifierInputs::for_request(
-            Word::new([21, 22, 23, 24].map(Felt::new_unchecked)),
-            &proof,
-        )
-        .unwrap();
+        let verifier_root = Word::new([21, 22, 23, 24].map(Felt::new_unchecked));
+        let inputs = PvmRecursiveVerifierInputs::for_request(verifier_root, &proof).unwrap();
+
         assert!(inputs.advice().stack().is_empty());
         // Preserve every store entry while making HashMap iteration order irrelevant.
         let mut nodes: Vec<_> = inputs

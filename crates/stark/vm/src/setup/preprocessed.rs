@@ -29,14 +29,13 @@ mod tests {
     use miden_stark::{
         config::{blake3_256_config, keccak_config},
         pcs::PcsParams,
-        recursive::advice::RECURSIVE_LOG_BLOWUPS,
     };
 
     use super::*;
     use crate::setup::config::eidos_config;
 
-    const UPDATE_HINT: &str =
-        "If the relation changed intentionally, update the pins and the verifier root.";
+    const COMMITMENT_HINT: &str =
+        "Check the shared commitments in crates/air/generated/src/byte_pair_commitments.rs.";
 
     #[test]
     fn preprocessed_commitments_match_the_pins() {
@@ -44,20 +43,8 @@ mod tests {
         let grinding = config::grinding();
         let digest = config::RELATION_DIGEST;
 
-        let blake3 = setup(&blake3_256_config(preset, grinding, digest)).unwrap();
-        let keccak = setup(&keccak_config(preset, grinding, digest)).unwrap();
-        assert_eq!(
-            <[u8; 32]>::from(blake3.commitment()),
-            config::BLAKE3_PREPROCESSED_COMMITMENT,
-            "Blake3 preprocessed commitment is stale. {UPDATE_HINT}"
-        );
-        assert_eq!(
-            <[u64; 4]>::from(keccak.commitment()),
-            config::KECCAK_PREPROCESSED_COMMITMENT,
-            "Keccak preprocessed commitment is stale. {UPDATE_HINT}"
-        );
-
-        for log_blowup in RECURSIVE_LOG_BLOWUPS {
+        let air = MidenMultiAir::new();
+        for log_blowup in 3..=6 {
             let params = PcsParams::new(
                 log_blowup,
                 preset.log_folding_arity(),
@@ -65,12 +52,29 @@ mod tests {
                 preset.num_queries(),
             )
             .expect("valid PCS parameters");
+
+            let blake3 = blake3_256_config(params, grinding, digest);
+            let commitment = Preprocessed::build(&air, &blake3).unwrap().commitment();
+            assert_eq!(
+                Some(<[u8; 32]>::from(commitment)),
+                config::blake3_preprocessed_commitment(log_blowup),
+                "Blake3 commitment at log blowup {log_blowup}. {COMMITMENT_HINT}"
+            );
+
+            let keccak = keccak_config(params, grinding, digest);
+            let commitment = Preprocessed::build(&air, &keccak).unwrap().commitment();
+            assert_eq!(
+                Some(<[u64; 4]>::from(commitment)),
+                config::keccak_preprocessed_commitment(log_blowup),
+                "Keccak commitment at log blowup {log_blowup}. {COMMITMENT_HINT}"
+            );
+
             let config = eidos_config(params, grinding, digest);
             let eidos = setup(&config).unwrap();
             assert_eq!(
                 Some(<[u64; 4]>::from(eidos.commitment())),
                 config::eidos_preprocessed_commitment(log_blowup),
-                "Eidos preprocessed commitment is stale at log blowup {log_blowup}. {UPDATE_HINT}"
+                "Eidos commitment at log blowup {log_blowup}. {COMMITMENT_HINT}"
             );
             #[cfg(feature = "std")]
             assert!(

@@ -30,7 +30,12 @@ pub fn budget_for(limit_bytes: u64, blinded: bool) -> ProvingBudget<MIDEN_AIR_CO
     } else {
         miden_air::vm::config::pcs_params()
     };
-    let model = memory_model(&params).expect("canonical VM model fits");
+    budget_for_pcs(limit_bytes, &params)
+}
+
+/// Accounts for the selected LDE size and the mask required by the query count.
+pub fn budget_for_pcs(limit_bytes: u64, pcs: &PcsParams) -> ProvingBudget<MIDEN_AIR_COUNT> {
+    let model = memory_model(pcs).expect("supported VM model fits");
     ProvingBudget::new(model, limit_bytes)
 }
 
