@@ -15,13 +15,12 @@ pub use miden_core::{
     program::{ExecutionClaim, KernelDescriptor, ProgramInfo, StackInputs, StackOutputs},
     proof::{
         CompleteProof, ExecutionProof, ExecutionProofCompatibility,
-        ExecutionProofCompatibilityError, HashFunction, PrecompileProof, PrecompileStatus,
-        StarkProof, VmProof,
+        ExecutionProofCompatibilityError, HashFunction, PrecompileProof, PrecompileStatus, VmProof,
     },
 };
 use miden_core::{
     deferred::{MAX_PRECOMPILE_ROOTS, PrecompileRegistry, TRUE_DIGEST},
-    proof::{CURRENT_PVM_VERIFIER_ROOT, CURRENT_VM_VERIFIER_ROOT, MAX_STARK_PROOF_BYTES},
+    proof::{CURRENT_PVM_VERIFIER_ROOT, CURRENT_VM_VERIFIER_ROOT},
 };
 pub use miden_stark::security::{
     DecodingRegime, FiniteSecurityReport, ProofSecurityParameters, ProvenSecurityReport,
@@ -60,23 +59,60 @@ const VERIFIER_SUPPORT_V2: VerifierSupport = VerifierSupport {
 // VERIFIER
 // ================================================================================================
 
+/// Minimum whole-bit level required of each verified STARK.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub enum SecurityRequirement {
+    /// Use the conjectured estimate.
+    Conjectured(u32),
+    /// Use the proven estimate.
+    Proven(u32),
+}
+
+impl SecurityRequirement {
+    /// Checks a verified STARK's authenticated parameters against this requirement.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VerificationError::InsufficientSecurityLevel`] if the estimate falls below
+    /// the required number of bits.
+    pub fn check(self, parameters: &ProofSecurityParameters) -> Result<(), VerificationError> {
+        let required = self.minimum_bits();
+        let actual = match self {
+            Self::Conjectured(_) => parameters.conjectured_security_level(),
+            Self::Proven(_) => parameters.proven_security_level(),
+        };
+        if actual < required {
+            return Err(VerificationError::InsufficientSecurityLevel { actual, required });
+        }
+        Ok(())
+    }
+
+    /// Returns the minimum number of bits required of each STARK.
+    pub const fn minimum_bits(self) -> u32 {
+        match self {
+            Self::Conjectured(bits) | Self::Proven(bits) => bits,
+        }
+    }
+}
+
 /// Verifier for deferred and complete Miden execution proofs.
 #[derive(Debug, Clone)]
 pub struct Verifier {
     precompile_registry: Arc<PrecompileRegistry>,
     verification_precompile_limits: PrecompileLimits,
-    min_security_level: Option<u32>,
+    security_requirement: Option<SecurityRequirement>,
 }
 
 impl Verifier {
-    /// Creates a verifier with the canonical precompile registry and verification limits, and no
-    /// minimum security level.
+    /// Accepts only the default parameters for each STARK's relation and layout.
+    /// Uses the canonical precompile registry and verification limits.
     pub fn new() -> Self {
         Self {
             precompile_registry: Arc::new(miden_precompiles::registry()),
             verification_precompile_limits:
                 miden_precompiles::default_verification_precompile_limits(),
-            min_security_level: None,
+            security_requirement: None,
         }
     }
 
@@ -87,7 +123,19 @@ impl Verifier {
         self
     }
 
-    /// Requires a conjectured score of at least `min_security_level` bits per verified STARK.
+    /// Sets the minimum security level for each STARK, including standalone batches.
+    ///
+    /// A positive minimum admits any supported parameters that meet it, and applies even
+    /// to proofs using the defaults. Zero restricts acceptance to the default parameters
+    /// for each relation and layout. The VM check precedes deferred witness evaluation.
+    #[must_use]
+    pub fn with_security_requirement(mut self, requirement: SecurityRequirement) -> Self {
+        self.security_requirement = (requirement.minimum_bits() > 0).then_some(requirement);
+        self
+    }
+
+    /// Sets the minimum conjectured score in bits per verified STARK.
+    /// A positive minimum allows non-default parameters. Zero requires the defaults.
     ///
     /// The conjectured score estimates query error for random words and omits list-size
     /// losses in algebraic rounds. This check alone does not establish worst-case soundness.
@@ -95,16 +143,10 @@ impl Verifier {
     /// [`ProofSecurityParameters::proven_security_report`] on the authenticated parameters
     /// returned by successful verification.
     ///
-    /// The minimum applies independently to the VM STARK and any supplied precompile STARK,
-    /// including standalone calls to [`Self::verify_precompile`]. It is checked using authenticated
-    /// parameters after each STARK verifies. The VM check precedes deferred witness evaluation.
-    /// Successful results still return the actual authenticated security parameters.
-    pub fn with_min_conjectured_security_level_per_stark(
-        mut self,
-        min_security_level: u32,
-    ) -> Self {
-        self.min_security_level = Some(min_security_level);
-        self
+    /// Equivalent to [`Self::with_security_requirement`] with [`SecurityRequirement::Conjectured`].
+    #[must_use]
+    pub fn with_min_conjectured_security_level_per_stark(self, min_security_level: u32) -> Self {
+        self.with_security_requirement(SecurityRequirement::Conjectured(min_security_level))
     }
 
     /// Returns the compatibility declared by proofs produced by the current prover.
@@ -126,14 +168,14 @@ impl Verifier {
     /// verified and any precompile root that remains outstanding. Callers can use
     /// [`ProofSecurityParameters::conjectured_security_level`] or
     /// [`ProofSecurityParameters::proven_security_level`] to estimate each verified proof's
-    /// security level. If configured, the minimum conjectured security level is enforced for each
-    /// verified STARK, before evaluating a deferred witness in the VM's case.
+    /// security level. The verifier checks each STARK independently and checks the VM
+    /// before evaluating any deferred witness.
     ///
     /// # Errors
     ///
     /// Returns an error if the proof structure is invalid, a required STARK rejects, deferred
     /// witness evaluation fails, the witness root does not match the VM-authenticated root, or a
-    /// verified STARK's conjectured security level is below the configured minimum.
+    /// verified STARK fails the parameter policy.
     pub fn verify(
         &self,
         claim: &ExecutionClaim,
@@ -171,18 +213,15 @@ impl Verifier {
                 (None, None)
             },
             PrecompileStatus::Proven(precompile) => {
-                self.validate_precompile(precompile, vm.precompile_root)?;
+                self.preflight_precompile(precompile, vm.precompile_root)?;
                 (None, Some(precompile))
             },
         };
 
-        self.preflight_vm_stark(claim, vm)?;
-        if let Some(precompile) = precompile {
-            self.preflight_precompile_stark(precompile)?;
-        }
-
         let vm_security_parameters = self.verify_vm(claim, vm)?;
-        self.check_security_level(&vm_security_parameters)?;
+        if let Some(requirement) = self.security_requirement {
+            requirement.check(&vm_security_parameters)?;
+        }
         // Authenticate the VM statement and enforce the configured minimum security before
         // performing potentially expensive witness evaluation.
         if let PrecompileStatus::Deferred(witness) = proof.precompile() {
@@ -195,9 +234,8 @@ impl Verifier {
             }
             prepared.evaluate()?;
         }
-        let precompile_security_parameters = precompile
-            .map(|precompile| self.verify_precompile(precompile, vm.precompile_root))
-            .transpose()?;
+        let precompile_security_parameters =
+            precompile.map(|precompile| self.verify_batch(precompile)).transpose()?;
 
         Ok(VerificationOutcome::new(
             vm_security_parameters,
@@ -219,37 +257,34 @@ impl Verifier {
     /// # Errors
     ///
     /// Returns an error if the artifact shape or expected-root coverage is invalid, or if the
-    /// precompile STARK rejects or its conjectured security level is below the configured minimum.
+    /// precompile STARK rejects or fails the parameter policy.
     pub fn verify_precompile(
         &self,
         proof: &PrecompileProof,
         expected_root: DeferredRoot,
     ) -> Result<ProofSecurityParameters, VerificationError> {
-        self.validate_precompile(proof, expected_root)?;
-        self.preflight_precompile_stark(proof)?;
+        self.preflight_precompile(proof, expected_root)?;
+        self.verify_batch(proof)
+    }
 
+    fn verify_batch(
+        &self,
+        proof: &PrecompileProof,
+    ) -> Result<ProofSecurityParameters, VerificationError> {
         let aggregate_root =
             proof.aggregate_root().expect("precompile roots were checked to be non-empty");
         let security_parameters =
-            miden_precompiles_stark::verifier::verify_deferred(&proof.proof, aggregate_root)?;
-        self.check_security_level(&security_parameters)?;
+            miden_precompiles_stark::verifier::verify_deferred_with_parameters(
+                &proof.proof,
+                aggregate_root,
+            )?;
+        if let Some(requirement) = self.security_requirement {
+            requirement.check(&security_parameters)?;
+        }
         Ok(security_parameters)
     }
 
-    fn check_security_level(
-        &self,
-        parameters: &ProofSecurityParameters,
-    ) -> Result<(), VerificationError> {
-        if let Some(required) = self.min_security_level {
-            let actual = parameters.conjectured_security_level();
-            if actual < required {
-                return Err(VerificationError::InsufficientSecurityLevel { actual, required });
-            }
-        }
-        Ok(())
-    }
-
-    fn validate_precompile(
+    fn preflight_precompile(
         &self,
         proof: &PrecompileProof,
         expected_root: DeferredRoot,
@@ -274,28 +309,14 @@ impl Verifier {
             return Err(VerificationError::InsufficientPrecompileRootCoverage);
         }
 
-        Ok(())
+        let uses_defaults =
+            miden_precompiles_stark::verifier::uses_default_parameters(&proof.proof)?;
+        self.check_parameters(uses_defaults)
     }
 
-    fn preflight_vm_stark(
-        &self,
-        claim: &ExecutionClaim,
-        proof: &VmProof,
-    ) -> Result<(), VerificationError> {
-        miden_vm_stark::verifier::preflight(proof).map_err(|error| {
-            VerificationError::StarkVerificationError(claim.program_root(), Box::new(error))
-        })
-    }
-
-    fn preflight_precompile_stark(&self, proof: &PrecompileProof) -> Result<(), VerificationError> {
-        let size = proof.proof.bytes().len();
-        if size > MAX_STARK_PROOF_BYTES {
-            return Err(VerificationError::PrecompileStarkVerification(
-                miden_precompiles_stark::verifier::VerifyError::ProofTooLarge {
-                    size,
-                    max: MAX_STARK_PROOF_BYTES,
-                },
-            ));
+    fn check_parameters(&self, uses_defaults: bool) -> Result<(), VerificationError> {
+        if !uses_defaults && self.security_requirement.is_none() {
+            return Err(VerificationError::MissingSecurityRequirement);
         }
         Ok(())
     }
@@ -311,9 +332,13 @@ impl Verifier {
         claim: &ExecutionClaim,
         proof: &VmProof,
     ) -> Result<ProofSecurityParameters, VerificationError> {
-        miden_vm_stark::verifier::verify(claim, proof).map_err(|error| {
+        let vm_error = |error| {
             VerificationError::StarkVerificationError(claim.program_root(), Box::new(error))
-        })
+        };
+        let uses_defaults =
+            miden_vm_stark::verifier::uses_default_parameters(proof).map_err(vm_error)?;
+        self.check_parameters(uses_defaults)?;
+        miden_vm_stark::verifier::verify_with_parameters(claim, proof).map_err(vm_error)
     }
 }
 
@@ -376,7 +401,9 @@ impl VerificationOutcome {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum VerificationError {
-    #[error("conjectured security level is {actual} bits, below the required {required} bits")]
+    #[error("non-default STARK parameters require a positive minimum security level")]
+    MissingSecurityRequirement,
+    #[error("security level is {actual} bits, below the required {required} bits")]
     InsufficientSecurityLevel { actual: u32, required: u32 },
     #[error("execution proof format {0} is not supported")]
     UnsupportedProofFormat(u8),
@@ -430,6 +457,7 @@ mod tests {
     use miden_core::{
         Felt,
         deferred::{DEFERRED_AND_FRAME, PrecompileWitness, PrecompileWitnessEntry},
+        proof::{MAX_STARK_PROOF_BYTES, StarkProof},
     };
 
     use super::*;
@@ -569,9 +597,18 @@ mod tests {
         type CheckError = fn(VerificationError) -> bool;
 
         let required = root(1);
-        Verifier::new()
-            .validate_precompile(&precompile_proof(vec![required; MAX_PRECOMPILE_ROOTS]), required)
-            .unwrap();
+        // A batch at the root limit reaches the STARK header check.
+        assert!(matches!(
+            Verifier::new().verify_precompile(
+                &precompile_proof(vec![required; MAX_PRECOMPILE_ROOTS]),
+                required
+            ),
+            Err(VerificationError::PrecompileStarkVerification(
+                PrecompileVerificationError::Parameters(
+                    miden_stark::proof::HeaderError::InvalidEncoding
+                )
+            ))
+        ));
         let cases: Vec<(PrecompileProof, Word, CheckError)> = vec![
             (precompile_proof(vec![]), required, |error| {
                 matches!(error, VerificationError::EmptyPrecompileRoots)
@@ -657,12 +694,19 @@ mod tests {
     }
 
     #[test]
-    fn ordered_root_coverage_reaches_vm_stark_verification() {
+    fn ordered_root_coverage_reaches_precompile_header_check() {
         let vm_root = root(2);
         let proof = complete(vm_root, Some(vec![root(1), vm_root, root(3)]));
 
         let error = Verifier::new().verify(&claim(), &proof).unwrap_err();
-        assert!(matches!(error, VerificationError::StarkVerificationError(..)));
+        assert!(matches!(
+            error,
+            VerificationError::PrecompileStarkVerification(
+                PrecompileVerificationError::Parameters(
+                    miden_stark::proof::HeaderError::InvalidEncoding
+                )
+            )
+        ));
     }
 
     #[test]

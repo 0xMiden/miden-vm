@@ -22,35 +22,53 @@ parameters.
 Stack inputs are in push order (the last value is on top), while stack outputs are in pop order (the
 first value is on top).
 
-`Verifier::verify` returns a `VerificationOutcome` containing the authenticated security parameters
-of each STARK component actually verified. Use
-`Verifier::new().with_min_conjectured_security_level_per_stark(required_bits)` to require a minimum
-conjectured security level for each STARK, including standalone `verify_precompile` calls. The VM's
-authenticated parameters are checked before native deferred-witness evaluation; complete proofs
-also check the precompile STARK's authenticated parameters. A level equal to the minimum is
-accepted. Insufficient security returns
+### Proof parameters and security requirements
+
+`Verifier::new()` accepts only the default parameters for each STARK. Ordinary VM
+and precompile proofs default to 27 queries, blinded VM proofs to 29. The verifier
+checks the blowup, query count and grinding schedule before verifying the VM.
+
+A positive minimum admits any supported parameters that meet it. The verifier
+checks each STARK separately, including those with default parameters. It checks
+the VM before evaluating a deferred witness. The same minimum applies to precompile
+batches verified separately.
+
+```rust
+use miden_verifier::{SecurityRequirement, Verifier};
+
+let verifier = Verifier::new().with_security_requirement(SecurityRequirement::Proven(100));
+```
+
+Choose `SecurityRequirement::Conjectured(bits)` to enforce the conjectured score.
+For either requirement, zero restores the restriction to default parameters.
+A score below a positive minimum returns
 `VerificationError::InsufficientSecurityLevel { actual, required }`.
 
 This per-STARK minimum is not an end-to-end security guarantee. For example, a proof with two
 96-bit STARKs provides about 95 bits under the union bound. Callers that require 96 bits for the
 complete proof need extra margin.
 
-By default, no minimum is enforced. Successful results always retain the actual authenticated
-parameters, so callers can estimate the corresponding security levels themselves. Use
+`VerificationOutcome` returns the authenticated security parameters for each verified STARK. Use
 `parameters.conjectured_security_level()` or `parameters.proven_security_level()` for a whole-bit
 level. `parameters.proven_security_report()` exposes both unique- and list-decoding bounds and
 selects the stronger complete bound, including DEEP batching and lookup soundness. Proven bounds
 retain the hash and Fiat-Shamir assumptions, including Eidos pseudorandomness. Recursive consumers
 can pass the verified descriptor to `stark::security::compute_proven_security_level` and compare its
 conservative whole-bit bound with their own threshold. `miden_core_lib::proven_security_estimator_root()`
-exposes that procedure's root. The built-in native minimum policy uses conjectured security.
+exposes that procedure's root.
+
+To apply an additional requirement to a verified STARK, use `requirement.check(parameters)`.
+For a finite estimate at a chosen agreement count, use
+`parameters.try_finite_security_report(agreement)`.
+
 Deferred verification exposes the authenticated obligation through
-`outstanding_precompile_root()`; complete verification returns no outstanding root. See the
+`outstanding_precompile_root()`. Complete verification returns no outstanding root. See the
 [deferred-proof semantics](../docs/src/design/deferred/semantics.md) for the full proof policy.
 
 Recursive advice preparation is owned by `miden-vm-stark::recursive` and
 `miden-precompiles-stark::recursive`. Import those backends directly when constructing the inputs
-consumed by the MASM relation verifiers.
+consumed by the MASM relation verifiers. Both require Eidos. The VM advice builder also
+requires at least 64 rows in each original trace and an empty deferred root for blinded proofs.
 
 ## Crate features
 

@@ -180,7 +180,7 @@ it sets a ceiling of zero. Missing fields inherit defaults. Unknown keys, unsupp
 | `resources.precompile-prover-memory` | 64 GiB | Budget for the precompile proving stage. |
 | `proving.hasher` | `"eidos"` | Commitment hash. Choices are `"eidos"`, `"blake3-256"` and `"keccak"`. |
 | `proving.hash-lde-blocks` | `false` | Hash completed blocks during the final VM trace low-degree extension where the commitment scheme supports it. |
-| `verification.min-security-bits` | Unset | Minimum conjectured score in bits for each verified STARK. This heuristic omits the list-size penalty in algebraic rounds. |
+| `verification.min-security-bits` | Unset | A positive value admits any supported parameters meeting this minimum conjectured score in bits per STARK. Zero or unset requires the default parameters. The conjectured score omits the list-size penalty in algebraic rounds. |
 | `display.num-outputs` | 16 | Stack elements to print, up to the number available. Output files always contain all stack outputs. |
 | `bundle.release` | `false` | Strip debug symbols when writing a bundled library or kernel. |
 

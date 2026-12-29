@@ -505,46 +505,67 @@ fn insufficient_budget_rejects_before_building_traces() {
     });
 }
 
-/// Tests the exact byte-budget boundary computed from actual padded chiplet heights.
 #[test]
-fn prove_precompiles_with_budget_corner_cases() {
+fn precompile_budget_uses_the_selected_blowup() {
+    use miden_stark::{grinding::GrindingSchedule, pcs::PcsParams, proof::StarkParameters};
+
     let synthetic = synthetic_keccak_state(b"abc");
-
-    // Measure the exact modelled peak for the state's real (small) padded chiplet heights.
-    let traces = session_from_witnesses(vec![synthetic.state.witness()])
-        .expect("Keccak-only witness should import")
-        .finish();
-    let heights: [usize; NUM_CHIPLETS] = traces.mains().map(Matrix::height);
-    let params = precompile_pcs_params();
-    let exact_peak =
+    let witnesses = || vec![synthetic.state.witness()];
+    let heights: [usize; NUM_CHIPLETS] = session_from_witnesses(witnesses())
+        .unwrap()
+        .finish()
+        .mains()
+        .map(Matrix::height);
+    let peak = |params| {
         memory::prover_peak_bytes::<Felt, QuadFelt, _>(&ChipletMultiAir::new(), &heights, &params)
-            .expect("modelled peak fits in u64");
+            .unwrap()
+    };
+    let check_error = |result, peak, budget| {
+        let Err(err) = result else {
+            panic!("a budget of {budget} bytes admitted a batch requiring {peak} bytes");
+        };
+        assert!(
+            matches!(
+                err,
+                PrecompileProvingError::MemoryBudgetExceeded { estimated_bytes, budget_bytes }
+                    if estimated_bytes == peak && budget_bytes == budget
+            ),
+            "expected a peak of {peak} bytes and a budget of {budget} bytes, got {err:?}"
+        );
+    };
 
-    // At the exact peak, the budget check passes and the state proves.
-    prove_precompiles_with_budget(
-        vec![synthetic.state.witness()],
-        HashFunction::Blake3_256,
-        exact_peak,
-    )
-    .expect("budget equal to the exact modelled peak must succeed");
+    let preset = precompile_pcs_params();
+    let preset_peak = peak(preset);
+    let prove_preset =
+        |budget| prove_precompiles_with_budget(witnesses(), HashFunction::Blake3_256, budget);
+    prove_preset(preset_peak).unwrap();
+    check_error(prove_preset(preset_peak - 1), preset_peak, preset_peak - 1);
 
-    // One byte under the exact peak, the budget check must fail with the typed error.
-    let err = prove_precompiles_with_budget(
-        vec![synthetic.state.witness()],
-        HashFunction::Blake3_256,
-        exact_peak - 1,
+    // Derive the expected peak independently of the batch prover's parameter selection.
+    let selected = PcsParams::new(
+        4,
+        preset.log_folding_arity(),
+        preset.log_final_degree(),
+        preset.num_queries(),
     )
-    .expect_err("budget one byte under the exact modelled peak must fail");
-    assert!(
-        matches!(
-            err,
-            PrecompileProvingError::MemoryBudgetExceeded { estimated_bytes, budget_bytes }
-                if estimated_bytes == exact_peak && budget_bytes == exact_peak - 1
-        ),
-        "expected MemoryBudgetExceeded {{ estimated_bytes: {exact_peak}, budget_bytes: {} }}, \
-         got: {err:?}",
-        exact_peak - 1
-    );
+    .unwrap();
+    let selected_peak = peak(selected);
+    assert!(preset_peak < selected_peak);
+    let parameters = StarkParameters::new(4, preset.num_queries(), GrindingSchedule::NONE).unwrap();
+    let prove_selected = |budget| {
+        crate::prover::prove_batch(
+            witnesses(),
+            HashFunction::Eidos,
+            &miden_precompiles::default_verification_precompile_limits(),
+            None,
+            budget,
+            parameters,
+        )
+    };
+    for budget in [preset_peak, selected_peak - 1] {
+        check_error(prove_selected(budget), selected_peak, budget);
+    }
+    prove_selected(selected_peak).unwrap();
 }
 
 /// Each `HashFunction` selects a distinct preprocessed-bundle cache slot

@@ -1,23 +1,29 @@
 //! Canonical STARK parameters and protocol version of the precompile relation.
 
-use miden_stark::grinding::{FoldingGrinding, PcsGrinding};
-pub use miden_stark::{grinding::GrindingSchedule, pcs::PcsParams};
+pub use miden_stark::{grinding::GrindingSchedule, pcs::PcsParams, proof::LOG_FOLDING_ARITY};
+use miden_stark::{
+    grinding::{FoldingGrinding, PcsGrinding},
+    proof::{ProofLayout, StarkParameters},
+};
+
 pub const LOG_BLOWUP: u8 = 3;
-pub const LOG_FOLDING_ARITY: u8 = 2;
+
 /// Protocol version included in the PVM relation digest.
 ///
 /// The circuit digest binds the generated circuit, but not external multi-AIR assertions such as
 /// `ChipletMultiAir::eval_external`. Changes to those semantics require a protocol-version bump.
 /// The Miden VM and PVM use distinct protocol versions.
 pub const PROTOCOL_ID: u64 = 4;
+
+/// Default STARK parameters for a precompile batch.
+pub fn default_parameters() -> StarkParameters {
+    StarkParameters::new(LOG_BLOWUP, 27, precompile_grinding())
+        .expect("valid default precompile parameters")
+}
+
+/// Default PCS parameters for the precompile relation.
 pub fn precompile_pcs_params() -> PcsParams {
-    PcsParams::new(
-        LOG_BLOWUP, // must be >= log_quotient_degree
-        LOG_FOLDING_ARITY,
-        7,  // log_final_degree
-        27, // num_queries
-    )
-    .expect("invalid precompile PCS parameters")
+    default_parameters().resolve(ProofLayout::Ordinary).0
 }
 
 /// Canonical grinding schedule of the precompile relation.

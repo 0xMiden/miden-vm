@@ -46,7 +46,9 @@ use miden_stark::{
 
 use super::{
     grinding::{self, GrindingSite},
+    stark_parameters,
     verifier_stack::{CALLER_WORD, VERIFIER_RETURN, VerifierStack},
+    with_log_blowup,
 };
 use crate::{
     helpers::{masm_push_word, masm_store_felts},
@@ -284,14 +286,8 @@ fn pvm_verifies_a_session_mixing_every_precompile() {
 #[test]
 fn pvm_verifies_grinding_before_every_challenge() {
     let grinding = nonuniform_grinding();
-    let proof = prove_keccak_claim_with_grinding(&[0x61; 32], grinding);
-    let inputs = PvmRecursiveVerifierInputs::for_request_with_parameters(
-        pvm_verify_proof_root(),
-        &proof,
-        precompile_pcs_params(),
-        grinding,
-    )
-    .expect("host adapter must parse the proof");
+    let proof = prove_keccak_claim_with_parameters(precompile_pcs_params(), grinding);
+    let inputs = PvmRecursiveVerifierInputs::for_request(pvm_verify_proof_root(), &proof).unwrap();
     assert_pvm_verifies_with(&inputs, precompile_pcs_params(), &grinding);
     assert_pvm_rejects_tampering(&inputs);
 }
@@ -306,16 +302,8 @@ fn pvm_verifies_grinding_before_every_challenge() {
 fn pvm_verifies_proofs_at_every_log_blowup(#[values(3, 4, 5, 6)] log_blowup: u8) {
     let params = at_log_blowup(precompile_pcs_params(), log_blowup);
     let grinding = precompile_grinding();
-    let proof = prove_keccak_claim_with_parameters(&[0x61; 32], params, grinding);
-    let inputs_at = |params: PcsParams| {
-        PvmRecursiveVerifierInputs::for_request_with_parameters(
-            pvm_verify_proof_root(),
-            &proof,
-            params,
-            grinding,
-        )
-    };
-    let inputs = inputs_at(params).expect("host adapter must parse the proof");
+    let mut proof = prove_keccak_claim_with_parameters(params, grinding);
+    let inputs = PvmRecursiveVerifierInputs::for_request(pvm_verify_proof_root(), &proof).unwrap();
     let native = assert_pvm_verifies_with(&inputs, params, &grinding);
     assert_eq!(native.protocol_params.log_blowup, u32::from(log_blowup));
 
@@ -328,8 +316,9 @@ fn pvm_verifies_proofs_at_every_log_blowup(#[values(3, 4, 5, 6)] log_blowup: u8)
             stream[..PROOF_PARAMETER_COUNT].copy_from_slice(&felts);
         });
         assert_pvm_rejects(&advice, inputs.claim_commitment());
+        proof.proof = with_log_blowup(proof.proof, other);
         assert!(
-            inputs_at(other_params).is_err(),
+            PvmRecursiveVerifierInputs::for_request(pvm_verify_proof_root(), &proof).is_err(),
             "the host adapter parsed a log blowup {log_blowup} proof at log blowup {other}"
         );
     }
@@ -341,14 +330,9 @@ fn pvm_verifies_proofs_at_every_log_blowup(#[values(3, 4, 5, 6)] log_blowup: u8)
 fn pvm_reaches_100_conjectured_bits_with_logup_grinding() {
     for (logup_bits, expected_level) in [(0, 97), (3, 100)] {
         let grinding = logup_grinding(logup_bits);
-        let proof = prove_keccak_claim_with_grinding(&[0x61; 32], grinding);
-        let inputs = PvmRecursiveVerifierInputs::for_request_with_parameters(
-            pvm_verify_proof_root(),
-            &proof,
-            precompile_pcs_params(),
-            grinding,
-        )
-        .unwrap();
+        let proof = prove_keccak_claim_with_parameters(precompile_pcs_params(), grinding);
+        let inputs =
+            PvmRecursiveVerifierInputs::for_request(pvm_verify_proof_root(), &proof).unwrap();
         assert_eq!(pvm_log_max_height(&inputs), 16);
         let native = assert_pvm_verifies_with(&inputs, precompile_pcs_params(), &grinding);
         assert_eq!(
@@ -382,14 +366,8 @@ fn pvm_checks_each_grinding_witness_before_its_challenge() {
     });
 
     let schedule = nonuniform_grinding();
-    let proof = prove_keccak_claim_with_grinding(&[0x61; 32], schedule);
-    let inputs = PvmRecursiveVerifierInputs::for_request_with_parameters(
-        pvm_verify_proof_root(),
-        &proof,
-        precompile_pcs_params(),
-        schedule,
-    )
-    .expect("host adapter must parse the proof");
+    let proof = prove_keccak_claim_with_parameters(precompile_pcs_params(), schedule);
+    let inputs = PvmRecursiveVerifierInputs::for_request(pvm_verify_proof_root(), &proof).unwrap();
     let sites = pvm_grinding_sites(&inputs, &schedule);
     assert!(sites.iter().any(|site| site.fold && site.difficulty == 0));
     grinding::assert_grinding_witnesses_are_checked(&stream_values(&inputs), &sites, |stream| {
@@ -562,7 +540,9 @@ fn assert_pvm_rejects_tampering(inputs: &PvmRecursiveVerifierInputs) {
 fn pvm_test_session_checks_the_memory_budget_at_its_parameters() {
     let witnesses = || vec![keccak_claim_witness(&[0x61; 32])];
     let limits = default_verification_precompile_limits();
-    assert!(testing::import(witnesses(), &limits).is_ok(), "the fixture fits at the preset");
+    let session = testing::import(witnesses(), &limits).expect("the fixture fits at the preset");
+    let proof = session.build_trace().prove().unwrap();
+    verify_deferred(&proof.proof, proof.roots[0]).unwrap();
 
     let params = at_log_blowup(precompile_pcs_params(), 20);
     let imported =
@@ -575,27 +555,14 @@ pub(super) fn prove_keccak_claim(input: &[u8]) -> PrecompileProof {
         .expect("fixture must produce a PVM STARK proof")
 }
 
-/// Proves the claim of [`prove_keccak_claim`] with `grinding` in place of the preset schedule.
-fn prove_keccak_claim_with_grinding(input: &[u8], grinding: GrindingSchedule) -> PrecompileProof {
-    prove_keccak_claim_with_parameters(input, precompile_pcs_params(), grinding)
-}
-
-/// Proves the claim of [`prove_keccak_claim`] with `params` and `grinding` in place of the preset.
 fn prove_keccak_claim_with_parameters(
-    input: &[u8],
     params: PcsParams,
     grinding: GrindingSchedule,
 ) -> PrecompileProof {
-    testing::import_with_parameters(
-        vec![keccak_claim_witness(input)],
-        &default_verification_precompile_limits(),
-        params,
-        grinding,
-    )
-    .expect("the fixture must fit the verification limits")
-    .build_trace()
-    .prove()
-    .expect("fixture must produce a PVM STARK proof")
+    miden_utils_testing::Prover::new()
+        .with_precompile_parameters(stark_parameters(params, grinding))
+        .prove_precompiles(vec![keccak_claim_witness(&[0x61; 32])])
+        .expect("fixture must produce a PVM STARK proof")
 }
 
 /// The portable witness for the claim that `input` hashes to its Keccak-256 digest.

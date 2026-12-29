@@ -6,7 +6,7 @@ use alloc::{
     vec::Vec,
 };
 
-use miden_air::precompiles::{ChipletMultiAir, NUM_CHIPLETS, policy::precompile_pcs_params};
+use miden_air::precompiles::{ChipletMultiAir, NUM_CHIPLETS};
 use miden_air_definitions::precompiles::hash::keccak::node::{MAX_SPONGE_PERMS, SPONGE_RATE_BYTES};
 use miden_core::{
     Felt,
@@ -17,6 +17,7 @@ use miden_core::{
     },
     field::QuadFelt,
     program::domain::DeferredChunksDomain,
+    proof::{HashFunction, PrecompileProof},
 };
 use miden_crypto::hash::eidos::EidosDomain;
 use miden_precompiles::{
@@ -24,7 +25,11 @@ use miden_precompiles::{
     UintBinaryOp, UintDomain, UintOp, UintPrecompile, chunks_to_bytes_exact,
     fips202::shake256_frame_lengths, n_chunks,
 };
-use miden_stark::{memory, pcs::PcsParams};
+use miden_stark::{
+    memory,
+    pcs::PcsParams,
+    proof::{ProofLayout, StarkParameters},
+};
 
 use super::capacity::{self, MemoryBudget};
 use crate::prover::{
@@ -163,13 +168,18 @@ pub(crate) fn session_from_witnesses(
     import_witnesses(witnesses, &miden_precompiles::default_verification_precompile_limits())
 }
 
-pub(crate) fn prove(
+/// Proves a batch with the given witness limits and memory budget.
+///
+/// If supplied, `expected_roots` must contain one root per witness in the same order. The prover
+/// checks each witness against its expected root before importing it into the session.
+pub fn prove_batch(
     witnesses: Vec<PrecompileWitness>,
-    hash_fn: miden_core::proof::HashFunction,
+    hash_fn: HashFunction,
     verification_limits: &PrecompileLimits,
     expected_roots: Option<&[Digest]>,
     max_prover_memory_bytes: u64,
-) -> Result<miden_core::proof::PrecompileProof, PrecompileProvingError> {
+    parameters: StarkParameters,
+) -> Result<PrecompileProof, PrecompileProvingError> {
     let imported = {
         let _span = tracing::trace_span!(target: "miden::vm::trace", "build_session").entered();
         import_witnesses_with_roots(
@@ -183,16 +193,15 @@ pub(crate) fn prove(
         .session
         .trace_heights()
         .ok_or(PrecompileProvingError::MemoryEstimateOverflow)?;
-    check_proving_budget(&heights, precompile_pcs_params(), max_prover_memory_bytes)?;
+    let (params, grinding) = parameters.resolve(ProofLayout::Ordinary);
+    check_proving_budget(&heights, params, max_prover_memory_bytes)?;
 
     let traces = {
         let _span = tracing::trace_span!(target: "miden::vm::trace", "build_trace").entered();
         imported.session.finish(imported.root)
     };
-    Ok(miden_core::proof::PrecompileProof {
-        proof: traces.prove_stark(hash_fn)?,
-        roots: imported.roots,
-    })
+    let proof = traces.prove_stark_with_parameters(hash_fn, params, grinding)?;
+    Ok(PrecompileProof { proof, roots: imported.roots })
 }
 
 fn check_proving_budget(
@@ -215,7 +224,7 @@ fn check_proving_budget(
 /// Phase boundaries for measuring the Eidos precompile prover.
 #[cfg(feature = "testing")]
 pub mod testing {
-    use miden_air::precompiles::policy::precompile_grinding;
+    use miden_air::precompiles::policy::{precompile_grinding, precompile_pcs_params};
     use miden_core::{
         deferred::{PrecompileLimits, PrecompileWitness},
         proof::{HashFunction, PrecompileProof},
@@ -223,10 +232,7 @@ pub mod testing {
     };
     use miden_stark::grinding::GrindingSchedule;
 
-    use super::{
-        PcsParams, WitnessSession, check_proving_budget, import_witnesses_with_roots,
-        precompile_pcs_params,
-    };
+    use super::{PcsParams, WitnessSession, check_proving_budget, import_witnesses_with_roots};
     use crate::prover::{
         DEFAULT_MAX_PRECOMPILE_PROVER_MEMORY_BYTES, PrecompileProvingError, session::SessionTraces,
     };
@@ -301,8 +307,9 @@ pub mod testing {
                 .collect()
         }
 
-        /// Generates the Eidos STARK with the session's parameters and packages the ordered public
-        /// roots.
+        /// Proves the batch with the session's Eidos parameters and returns the ordered roots.
+        ///
+        /// Returns an error if the parameters cannot be encoded in the proof header.
         pub fn prove(self) -> Result<PrecompileProof, PrecompileProvingError> {
             Ok(PrecompileProof {
                 proof: self.traces.prove_stark_with_parameters(

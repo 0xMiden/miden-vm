@@ -2,11 +2,7 @@
 
 use alloc::{vec, vec::Vec};
 
-use miden_air::precompiles::{
-    ChipletAir, ChipletMultiAir,
-    policy::{precompile_grinding, precompile_pcs_params},
-    protocol,
-};
+use miden_air::precompiles::{ChipletAir, ChipletMultiAir, NUM_CHIPLETS, policy, protocol};
 use miden_core::{
     Felt,
     deferred::DeferredRoot,
@@ -19,7 +15,7 @@ use miden_stark::{
     air::Statement,
     config::{blake3_256_config, keccak_config, protocol_challenger},
     lmcs::Lmcs as LmcsTrait,
-    proof::StarkProofData,
+    proof::{HeaderError, ProofHeader, ProofLayout, StarkProofData},
     security::ProofSecurityParameters,
 };
 use serde::de::DeserializeOwned;
@@ -30,8 +26,13 @@ use crate::setup::{
     security,
 };
 
-/// Verifies a precompile STARK against an explicit deferred root and returns its authenticated
-/// security parameters.
+/// Checks whether the header declares the default parameters for a precompile proof.
+/// Only successful verification authenticates the declaration.
+pub fn uses_default_parameters(proof: &StarkProof) -> Result<bool, VerifyError> {
+    Ok(read_header(proof)?.parameters == policy::default_parameters())
+}
+
+/// Verifies a precompile STARK with the default parameters against the given deferred root.
 ///
 /// The returned parameters include the largest chiplet trace height and the DEEP term count
 /// implied by the commitment scheme's column alignment. The PCS parameters and commitment
@@ -40,6 +41,61 @@ pub fn verify_deferred(
     proof: &StarkProof,
     public_root: DeferredRoot,
 ) -> Result<ProofSecurityParameters, VerifyError> {
+    if !uses_default_parameters(proof)? {
+        return Err(HeaderError::Unsupported.into());
+    }
+    verify_deferred_with_parameters(proof, public_root)
+}
+
+/// Verifies a precompile STARK using the parameters in its header.
+/// The caller must enforce its security requirement on the returned parameters.
+pub fn verify_deferred_with_parameters(
+    proof: &StarkProof,
+    public_root: DeferredRoot,
+) -> Result<ProofSecurityParameters, VerifyError> {
+    let header = read_header(proof)?;
+    let (params, grinding) = header.parameters.resolve(header.layout);
+    match proof.hash_fn() {
+        HashFunction::Blake3_256 => {
+            let config = blake3_256_config(params, grinding, PRECOMPILE_RELATION_DIGEST);
+            verify_stark_with_config(
+                &config,
+                proof.hash_fn(),
+                protocol::blake3_preprocessed_commitment(params.log_blowup())
+                    .ok_or(HeaderError::Unsupported)?
+                    .into(),
+                header.body,
+                public_root,
+            )
+        },
+        HashFunction::Keccak => {
+            let config = keccak_config(params, grinding, PRECOMPILE_RELATION_DIGEST);
+            verify_stark_with_config(
+                &config,
+                proof.hash_fn(),
+                protocol::keccak_preprocessed_commitment(params.log_blowup())
+                    .ok_or(HeaderError::Unsupported)?
+                    .into(),
+                header.body,
+                public_root,
+            )
+        },
+        HashFunction::Eidos => {
+            let config = eidos_config(params, grinding, PRECOMPILE_RELATION_DIGEST);
+            verify_stark_with_config(
+                &config,
+                proof.hash_fn(),
+                protocol::eidos_preprocessed_commitment(params.log_blowup())
+                    .ok_or(HeaderError::Unsupported)?
+                    .into(),
+                header.body,
+                public_root,
+            )
+        },
+    }
+}
+
+fn read_header(proof: &StarkProof) -> Result<ProofHeader<'_>, VerifyError> {
     if proof.bytes().len() > MAX_STARK_PROOF_BYTES {
         return Err(VerifyError::ProofTooLarge {
             size: proof.bytes().len(),
@@ -47,40 +103,14 @@ pub fn verify_deferred(
         });
     }
 
-    let params = precompile_pcs_params();
-    match proof.hash_fn() {
-        HashFunction::Blake3_256 => {
-            let config =
-                blake3_256_config(params, precompile_grinding(), PRECOMPILE_RELATION_DIGEST);
-            verify_stark_with_config(
-                &config,
-                proof.hash_fn(),
-                protocol::PVM_BLAKE3_PREPROCESSED_COMMITMENT.into(),
-                proof.bytes(),
-                public_root,
-            )
-        },
-        HashFunction::Keccak => {
-            let config = keccak_config(params, precompile_grinding(), PRECOMPILE_RELATION_DIGEST);
-            verify_stark_with_config(
-                &config,
-                proof.hash_fn(),
-                protocol::PVM_KECCAK_PREPROCESSED_COMMITMENT.into(),
-                proof.bytes(),
-                public_root,
-            )
-        },
-        HashFunction::Eidos => {
-            let config = eidos_config(params, precompile_grinding(), PRECOMPILE_RELATION_DIGEST);
-            verify_stark_with_config(
-                &config,
-                proof.hash_fn(),
-                protocol::PVM_PREPROCESSED_COMMITMENT.into(),
-                proof.bytes(),
-                public_root,
-            )
-        },
+    let header = ProofHeader::read(proof, NUM_CHIPLETS).map_err(|err| match err {
+        HeaderError::TrailingBytes => wincode::error::ReadError::TrailingBytes.into(),
+        err => VerifyError::Parameters(err),
+    })?;
+    if header.layout == ProofLayout::Blinded {
+        return Err(VerifyError::Verifier(miden_stark::ShapeError::UnsupportedBlinding.into()));
     }
+    Ok(header)
 }
 
 type PreprocessedCommitment<SC> =
@@ -111,10 +141,6 @@ where
     )
     .expect("chiplet statement inputs are valid");
 
-    if proof.is_blinded() {
-        return Err(VerifyError::Verifier(miden_stark::ShapeError::UnsupportedBlinding.into()));
-    }
-
     let challenger = protocol_challenger(config);
 
     let verifier = VerifierInstance::new(config, &statement, Some(preprocessed_commitment))?;
@@ -132,6 +158,8 @@ where
 /// Why precompile STARK verification rejected a proof.
 #[derive(Debug, thiserror::Error)]
 pub enum VerifyError {
+    #[error(transparent)]
+    Parameters(#[from] HeaderError),
     /// The serialized STARK proof bytes could not be decoded for the selected hash function.
     #[error("failed to deserialize STARK proof: {0}")]
     Deserialization(#[from] wincode::error::ReadError),
@@ -195,7 +223,7 @@ mod tests {
             HashFunction::Eidos,
         );
 
-        verify_deferred(&proof, root).expect("current Eidos proof must verify");
+        verify_deferred(&proof, root).unwrap();
         assert!(verify_deferred(&proof, TRUE_DIGEST).is_err());
     }
 

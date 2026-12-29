@@ -1,7 +1,7 @@
 use alloc::{vec, vec::Vec};
 
 use ::serde::Serialize;
-use miden_air::vm::{MidenMultiAir, config};
+use miden_air::vm::{MIDEN_AIR_COUNT, MidenMultiAir, config};
 use miden_air_definitions::vm::VmTrace;
 use miden_core::{
     Felt,
@@ -15,17 +15,22 @@ use miden_stark::{
     grinding::GrindingSchedule,
     lmcs::Lmcs,
     pcs::PcsParams,
-    proof::StarkProofData,
+    proof::{HeaderError, ProofLayout, StarkParameters, StarkProofData, encode_proof_parameters},
 };
 use rand::CryptoRng;
 use serde_wincode::{SerdeCompat, wincode};
 use tracing::instrument;
 
-use crate::setup::{config::eidos_config, preprocessed};
+use crate::{
+    memory::{self, ProvingBudget},
+    setup::{config::eidos_config, preprocessed},
+};
 
 /// Failure while producing a VM STARK proof.
 #[derive(Debug, thiserror::Error)]
 pub enum ProvingError {
+    #[error(transparent)]
+    Parameters(#[from] HeaderError),
     #[error(transparent)]
     Prover(#[from] ProverError),
     #[error("failed to serialize VM STARK proof: {0}")]
@@ -48,7 +53,11 @@ pub fn prove(
     hash_fn: HashFunction,
     hash_lde_blocks: bool,
 ) -> Result<VmProof, ProvingError> {
-    prove_vm(trace, hash_fn, hash_lde_blocks, config::pcs_params(), config::grinding(), None)
+    VmProver::new(config::default_parameters(ProofLayout::Ordinary), None).prove(
+        trace,
+        hash_fn,
+        hash_lde_blocks,
+    )
 }
 
 /// Proves a completed VM trace using fresh private randomness for masks and leaf salts.
@@ -67,14 +76,49 @@ pub fn prove_zk(
     hash_lde_blocks: bool,
     rng: &mut dyn CryptoRng,
 ) -> Result<VmProof, ProvingError> {
-    prove_vm(
+    VmProver::new(config::default_parameters(ProofLayout::Blinded), Some(rng)).prove(
         trace,
         hash_fn,
         hash_lde_blocks,
-        config::zk_pcs_params(),
-        config::grinding(),
-        Some(rng),
     )
+}
+
+/// Proves one VM trace with the same parameters used to budget its construction.
+pub struct VmProver<'a> {
+    pcs: PcsParams,
+    grinding: GrindingSchedule,
+    rng: Option<&'a mut dyn CryptoRng>,
+}
+
+impl<'a> VmProver<'a> {
+    /// Configures the VM proof and its trace budget.
+    /// A fresh, securely seeded RNG selects the blinded layout described in [`prove_zk`].
+    pub fn new(parameters: StarkParameters, rng: Option<&'a mut dyn CryptoRng>) -> Self {
+        let layout = if rng.is_some() {
+            ProofLayout::Blinded
+        } else {
+            ProofLayout::Ordinary
+        };
+        let (pcs, grinding) = parameters.resolve(layout);
+        Self { pcs, grinding, rng }
+    }
+
+    /// Returns the budget to use when building the trace.
+    pub fn trace_budget(&self, limit_bytes: u64) -> ProvingBudget<MIDEN_AIR_COUNT> {
+        memory::budget_for_pcs(limit_bytes, &self.pcs)
+    }
+
+    /// Proves the completed trace with the configured parameters.
+    ///
+    /// For blinded proofs the privacy limitations and panic conditions of [`prove_zk`] apply.
+    pub fn prove(
+        self,
+        trace: VmTrace,
+        hash_fn: HashFunction,
+        hash_lde_blocks: bool,
+    ) -> Result<VmProof, ProvingError> {
+        prove_vm(trace, hash_fn, hash_lde_blocks, self.pcs, self.grinding, self.rng)
+    }
 }
 
 /// Proves a completed VM trace with Eidos commitments and the supplied PCS parameters and
@@ -85,7 +129,7 @@ pub fn prove_zk(
 ///
 /// Returns an error if the estimated peak memory at `params` exceeds
 /// [the default VM budget](crate::memory::DEFAULT_MAX_PROVER_MEMORY_BYTES), the estimate
-/// overflows, or proving fails.
+/// overflows, the parameters cannot be encoded in the proof header, or proving fails.
 #[cfg(feature = "testing")]
 pub fn prove_with_parameters(
     trace: VmTrace,
@@ -99,7 +143,7 @@ pub fn prove_with_parameters(
 
 #[cfg(feature = "testing")]
 fn check_proving_budget(
-    heights: &[usize; miden_air::vm::MIDEN_AIR_COUNT],
+    heights: &[usize; MIDEN_AIR_COUNT],
     params: PcsParams,
 ) -> Result<(), ProvingError> {
     use crate::memory::{DEFAULT_MAX_PROVER_MEMORY_BYTES, prover_peak_bytes};
@@ -134,7 +178,7 @@ fn prove_vm(
         trace_len_summary.eidos_compression_rows(),
         trace_len_summary.byte_pair_lookup_rows(),
         trace_len_summary.padded_trace_len(),
-        crate::memory::prover_peak_bytes(&trace_len_summary.padded_heights(), &params)
+        memory::prover_peak_bytes(&trace_len_summary.padded_heights(), &params)
     );
 
     let precompile_root = trace.precompile_root();
@@ -170,7 +214,8 @@ fn prove_vm(
         },
     }?;
 
-    let proof = miden_core::proof::StarkProof::new(proof_bytes, hash_fn);
+    let body = miden_core::proof::StarkProof::new(proof_bytes, hash_fn);
+    let proof = encode_proof_parameters(body, &params, &grinding)?;
     Ok(VmProof { proof, precompile_root })
 }
 

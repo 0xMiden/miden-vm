@@ -28,22 +28,22 @@ use alloc::{
 };
 
 use miden_air::vm::{MIDEN_AIR_COUNT, MidenMultiAir, config};
-use miden_air_definitions::vm::PublicInputs;
+use miden_air_definitions::vm::{PublicInputs, trace::MIN_TRACE_LEN};
 use miden_core::{
     Felt, Word,
     advice::AdviceInputs,
     field::QuadFelt,
     program::ExecutionClaim,
-    proof::{ExecutionProof, HashFunction, MAX_STARK_PROOF_BYTES},
+    proof::{
+        ExecutionProof, HashFunction, MAX_STARK_PROOF_BYTES, StarkProof as SerializedStarkProof,
+    },
 };
 use miden_serde_utils::deserialize_schema_exact;
 use miden_stark::{
     PreprocessedValidationError, StarkConfig, VerifierInstance,
     air::Statement,
     config::protocol_challenger,
-    grinding::GrindingSchedule,
-    pcs::PcsParams,
-    proof::{ProofLayout, StarkProof, StarkProofData},
+    proof::{ProofHeader, ProofLayout, StarkProof, StarkProofData},
     recursive::advice::{
         AdviceError, MerkleAdvice, append_proof_payload, build_merkle_advice, package_for_request,
         packed_proof_parameters,
@@ -52,7 +52,7 @@ use miden_stark::{
 };
 use serde_wincode::{SerdeCompat, wincode};
 
-use crate::setup::config::{eidos_config, pcs_params_for_layout};
+use crate::setup::config::eidos_config;
 
 // TYPES
 // ================================================================================================
@@ -78,8 +78,9 @@ pub struct RecursiveVerifierInputs {
 impl RecursiveVerifierInputs {
     /// Builds a proof package addressed by the verifier and claim commitments.
     ///
-    /// The VM component must be an Eidos proof. Blinded proofs require an empty
-    /// deferred root (`TRUE_DIGEST`). Use an ordinary proof for deferred execution.
+    /// Reads the parameters from the Eidos VM proof header.
+    /// Each original trace must have at least 64 rows. Blinded proofs require an empty
+    /// deferred root (`TRUE_DIGEST`).
     ///
     /// # Errors
     ///
@@ -89,27 +90,24 @@ impl RecursiveVerifierInputs {
         proof: &ExecutionProof,
         claim: &ExecutionClaim,
     ) -> Result<Self, RecursiveVerifierInputsError> {
-        Ok(build_verifier_inputs(proof, claim, None, config::grinding())?
-            .into_request_package(verifier_root))
-    }
-
-    /// Builds the same request as [`Self::for_request`] for an Eidos proof made with `params`
-    /// and `grinding`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the verifier does not support the PCS parameters, the explicit FRI
-    /// schedule exceeds 11 entries, or the proof cannot be converted into verifier advice.
-    #[cfg(feature = "testing")]
-    pub fn for_request_with_parameters(
-        verifier_root: Word,
-        proof: &ExecutionProof,
-        claim: &ExecutionClaim,
-        params: PcsParams,
-        grinding: GrindingSchedule,
-    ) -> Result<Self, RecursiveVerifierInputsError> {
-        Ok(build_verifier_inputs(proof, claim, Some(params), grinding)?
-            .into_request_package(verifier_root))
+        let vm = proof.vm();
+        if vm.proof.hash_fn() != HashFunction::Eidos {
+            return Err(RecursiveVerifierInputsError::UnsupportedHashFunction(vm.proof.hash_fn()));
+        }
+        let pub_inputs = PublicInputs::new(
+            claim.to_program_info(),
+            *claim.stack_inputs(),
+            *claim.stack_outputs(),
+            vm.precompile_root,
+        );
+        let claim_commitment = claim.commitment();
+        let kernel = claim.kernel();
+        // MASM authenticates the claim and infers the procedure count from the kernel witness.
+        let advice = build_verifier_advice(&vm.proof, &pub_inputs)?.with_map([
+            (claim_commitment, claim.to_elements().to_vec()),
+            (kernel.commitment(), Word::words_as_elements(kernel.proc_hashes()).to_vec()),
+        ]);
+        Ok(Self { advice, claim_commitment }.into_request_package(verifier_root))
     }
 
     /// Returns the VM advice inputs.
@@ -133,42 +131,6 @@ impl RecursiveVerifierInputs {
         self.advice = package_for_request(verifier_root, self.claim_commitment, self.advice);
         self
     }
-}
-
-/// Builds the raw advice consumed by `vm::verify_proof` before request packaging.
-fn build_verifier_inputs(
-    proof: &ExecutionProof,
-    claim: &ExecutionClaim,
-    params: Option<PcsParams>,
-    grinding: GrindingSchedule,
-) -> Result<RecursiveVerifierInputs, RecursiveVerifierInputsError> {
-    let vm = proof.vm();
-    let stark = &vm.proof;
-    if stark.hash_fn() != HashFunction::Eidos {
-        return Err(RecursiveVerifierInputsError::UnsupportedHashFunction(stark.hash_fn()));
-    }
-    let pub_inputs = PublicInputs::new(
-        claim.to_program_info(),
-        *claim.stack_inputs(),
-        *claim.stack_outputs(),
-        vm.precompile_root,
-    );
-
-    let claim_commitment = claim.commitment();
-    let mut inputs =
-        build_from_proof_bytes(stark.bytes(), &pub_inputs, claim_commitment, params, grinding)?;
-
-    // The MASM verifier authenticates this preimage against the caller-provided commitment.
-    inputs.advice = core::mem::take(&mut inputs.advice)
-        .with_map([(claim_commitment, claim.to_elements().to_vec())]);
-
-    let kernel = claim.kernel();
-    // The MASM verifier derives the procedure count from the value length.
-    let kernel_witness = Word::words_as_elements(kernel.proc_hashes()).to_vec();
-    inputs.advice =
-        core::mem::take(&mut inputs.advice).with_map([(kernel.commitment(), kernel_witness)]);
-
-    Ok(inputs)
 }
 
 /// Errors returned while building the advice for recursive verification.
@@ -205,36 +167,30 @@ impl From<AdviceError> for RecursiveVerifierInputsError {
 // ADVICE CONSTRUCTION
 // ================================================================================================
 
-fn build_from_proof_bytes(
-    proof_bytes: &[u8],
+fn build_verifier_advice(
+    proof: &SerializedStarkProof,
     pub_inputs: &PublicInputs,
-    claim_commitment: Word,
-    params: Option<PcsParams>,
-    grinding: GrindingSchedule,
-) -> Result<RecursiveVerifierInputs, RecursiveVerifierInputsError> {
-    if proof_bytes.len() > MAX_STARK_PROOF_BYTES {
+) -> Result<AdviceInputs, RecursiveVerifierInputsError> {
+    if proof.bytes().len() > MAX_STARK_PROOF_BYTES {
         return Err(RecursiveVerifierInputsError::ProofTooLarge {
-            size: proof_bytes.len(),
+            size: proof.bytes().len(),
             max: MAX_STARK_PROOF_BYTES,
         });
     }
-    // Custom parameters are known before parsing. The deployed preset depends on the proof layout.
-    let (proof, params, proof_parameters) = if let Some(params) = params {
-        let packed = packed_proof_parameters(&params, &grinding)?;
-        (deserialize_proof(proof_bytes)?, params, packed)
-    } else {
-        let proof = deserialize_proof(proof_bytes)?;
-        let params = pcs_params_for_layout(proof.layout());
-        (proof, params, packed_proof_parameters(&params, &grinding)?)
-    };
-    if proof.is_blinded() && pub_inputs.deferred_root() != miden_core::deferred::TRUE_DIGEST {
-        return Err(RecursiveVerifierInputsError::InvalidProofShape(
-            "blinded proofs require an empty deferred root",
-        ));
-    }
+    let header = ProofHeader::read(proof, MIDEN_AIR_COUNT)
+        .map_err(|err| RecursiveVerifierInputsError::ProofDeserialization(err.to_string()))?;
+    check_shape(
+        header.log_trace_heights,
+        header.layout == ProofLayout::Blinded,
+        pub_inputs.deferred_root(),
+    )
+    .map_err(RecursiveVerifierInputsError::InvalidProofShape)?;
+    let (params, grinding) = header.parameters.resolve(header.layout);
+    let proof_parameters = packed_proof_parameters(&params, &grinding)?;
     let preprocessed_commitment = config::eidos_preprocessed_commitment(params.log_blowup())
         .ok_or(AdviceError::UnsupportedParameters)?;
     let config = eidos_config(params, grinding, config::RELATION_DIGEST);
+    let proof = deserialize_proof(header.body)?;
 
     let (public_values, aux_inputs) = pub_inputs.to_air_inputs();
     let challenger = protocol_challenger(&config);
@@ -250,7 +206,18 @@ fn build_from_proof_bytes(
 
     let (stark, _digest) = StarkProof::from_data(&verifier_instance, &proof, challenger)?;
 
-    build_advice(proof_parameters, &stark, proof.layout(), pub_inputs, claim_commitment)
+    build_advice(proof_parameters, &stark, proof.layout(), pub_inputs)
+}
+
+/// MASM checks each original height before repeating any trace for blinding.
+fn check_shape(log_heights: &[u8], blinded: bool, deferred_root: Word) -> Result<(), &'static str> {
+    if log_heights.iter().any(|&h| u32::from(h) < MIN_TRACE_LEN.ilog2()) {
+        return Err("recursive VM proofs require at least 64 rows per AIR");
+    }
+    if blinded && deferred_root != miden_core::deferred::TRUE_DIGEST {
+        return Err("blinded proofs require an empty deferred root");
+    }
+    Ok(())
 }
 
 /// Deserializes a wincode-encoded Eidos STARK proof, bounding preallocation and rejecting
@@ -270,20 +237,12 @@ fn build_advice(
     stark: &StarkProof<Challenge, RecursiveLmcs>,
     layout: ProofLayout,
     pub_inputs: &PublicInputs,
-    claim_commitment: Word,
-) -> Result<RecursiveVerifierInputs, RecursiveVerifierInputsError> {
+) -> Result<AdviceInputs, RecursiveVerifierInputsError> {
     if stark.all_aux_values.len() != MIDEN_AIR_COUNT {
         return Err(RecursiveVerifierInputsError::InvalidProofShape(
             "unexpected number of aux-final groups",
         ));
     }
-
-    // This stream contains the verifier inputs derived from the proof. The claim preimage and
-    // kernel witness live in the advice map and are authenticated by the verifier against
-    // commitments supplied by the consumer.
-    //
-    // The section order below mirrors the consumption-order list in the module doc; both are
-    // pinned against the MASM verifier by the stark e2e differential tests.
 
     let mut advice_stack = proof_parameters.to_vec();
     advice_stack.push(Felt::from_u8(layout.into()));
@@ -308,12 +267,10 @@ fn build_advice(
 
     let (store, advice_map) = build_merkle_data(stark)?;
 
-    let advice = AdviceInputs::default()
+    Ok(AdviceInputs::default()
         .with_stack(advice_stack.into())
         .with_map(advice_map)
-        .with_merkle_store(store);
-
-    Ok(RecursiveVerifierInputs { advice, claim_commitment })
+        .with_merkle_store(store))
 }
 
 // MERKLE DATA
@@ -378,6 +335,20 @@ mod tests {
         )
     }
 
+    #[test]
+    fn recursive_minimum_applies_to_each_original_trace() {
+        for blinded in [false, true] {
+            let check =
+                |heights: &[u8]| check_shape(heights, blinded, miden_core::deferred::TRUE_DIGEST);
+            assert!(check(&[6, 6, 6, 16]).is_ok());
+            for i in 0..3 {
+                let mut heights = [6, 6, 6, 16];
+                heights[i] = 5;
+                assert!(check(&heights).is_err());
+            }
+        }
+    }
+
     /// The top-level entry rejects non-Eidos proofs up front, before touching the proof bytes.
     #[test]
     fn recursive_verifier_inputs_reject_non_eidos_proofs() {
@@ -398,7 +369,9 @@ mod tests {
         let proof =
             VmProof::read_from_bytes(include_bytes!("../../tests/fixtures/vm_eidos_v1_0.bin"))
                 .unwrap();
-        let mut bytes = proof.proof.bytes().to_vec();
+        let header = ProofHeader::read(&proof.proof, MIDEN_AIR_COUNT).unwrap();
+        let mut bytes = header.body.to_vec();
+        deserialize_proof(&bytes).unwrap();
         for tag in [1, 3, u8::MAX] {
             bytes[0] = tag;
             assert!(matches!(
@@ -421,49 +394,6 @@ mod tests {
                 size: actual,
                 max: MAX_STARK_PROOF_BYTES,
             } if actual == size
-        ));
-    }
-
-    /// Unsupported proof parameters are rejected before the proof bytes are parsed.
-    #[test]
-    fn parameter_validation_precedes_proof_deserialization() {
-        use miden_stark::{
-            grinding::{FoldingGrinding, PcsGrinding},
-            pcs::PcsParams,
-        };
-
-        let malformed = proof_with(vec![0xff; 8], HashFunction::Eidos);
-        let claim = empty_claim();
-        let inputs =
-            |params, grinding| build_verifier_inputs(&malformed, &claim, Some(params), grinding);
-        let (preset, grinding) = (config::pcs_params(), config::grinding());
-        let (b, q) = (preset.log_blowup(), preset.num_queries());
-
-        for (log_blowup, num_queries) in [(2, q), (7, q), (b, 6), (b, 151)] {
-            let params = PcsParams::new(
-                log_blowup,
-                preset.log_folding_arity(),
-                preset.log_final_degree(),
-                num_queries,
-            )
-            .unwrap();
-            assert!(matches!(
-                inputs(params, grinding),
-                Err(RecursiveVerifierInputsError::InvalidProofShape(msg))
-                    if msg == AdviceError::UnsupportedParameters.message()
-            ));
-        }
-        let folds = FoldingGrinding::per_round(&[0; 12]).unwrap();
-        let too_many_folds = GrindingSchedule::from_pcs(PcsGrinding::new(0, folds, 0).unwrap());
-        assert!(matches!(
-            inputs(preset, too_many_folds),
-            Err(RecursiveVerifierInputsError::InvalidGrindingSchedule(
-                AdviceError::UnsupportedGrinding { provided: 12, .. }
-            ))
-        ));
-        assert!(matches!(
-            inputs(preset, grinding),
-            Err(RecursiveVerifierInputsError::ProofDeserialization(_))
         ));
     }
 
@@ -510,7 +440,6 @@ mod tests {
         );
     }
 
-    /// Pins the complete packaged advice from a fixed, independently verified VM proof.
     #[test]
     fn packaged_advice_matches_current_fixture() {
         use miden_core::{
@@ -529,14 +458,10 @@ mod tests {
             StackInputs::default(),
             StackOutputs::default(),
         );
-        crate::verifier::verify(&claim, &vm).expect("pinned VM proof must verify");
+        crate::verifier::verify(&claim, &vm).unwrap();
+        let verifier_root = Word::new([21, 22, 23, 24].map(Felt::new_unchecked));
         let proof = ExecutionProof::new(vm, PrecompileStatus::Empty);
-        let inputs = RecursiveVerifierInputs::for_request(
-            Word::new([21, 22, 23, 24].map(Felt::new_unchecked)),
-            &proof,
-            &claim,
-        )
-        .unwrap();
+        let inputs = RecursiveVerifierInputs::for_request(verifier_root, &proof, &claim).unwrap();
 
         assert!(inputs.advice().stack().is_empty());
         // AdviceMap is ordered; MerkleStore uses HashMap under std, so sort its complete

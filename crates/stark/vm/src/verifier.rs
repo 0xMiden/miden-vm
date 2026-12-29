@@ -1,7 +1,7 @@
 //! Native verification of a VM STARK against an explicit execution claim.
 use alloc::vec;
 
-use miden_air::vm::{MidenMultiAir, config};
+use miden_air::vm::{MIDEN_AIR_COUNT, MidenMultiAir, config};
 use miden_air_definitions::vm::PublicInputs;
 use miden_core::{
     Felt,
@@ -15,17 +15,14 @@ use miden_stark::{
     air::Statement,
     config::{blake3_256_config, keccak_config, protocol_challenger},
     lmcs::Lmcs,
-    proof::{ProofLayout, StarkProofData},
+    proof::{HeaderError, ProofHeader, StarkProofData},
     security::ProofSecurityParameters,
     verifier::VerifierError,
 };
 use serde::de::DeserializeOwned;
 use serde_wincode::{SerdeCompat, wincode};
 
-use crate::{
-    security,
-    setup::config::{eidos_config, pcs_params_for_layout},
-};
+use crate::{security, setup::config::eidos_config};
 
 type PreprocessedCommitment<SC> = <<SC as StarkConfig<Felt, QuadFelt>>::Lmcs as Lmcs>::Commitment;
 
@@ -38,7 +35,14 @@ pub fn preflight(proof: &VmProof) -> Result<(), VerificationError> {
     Ok(())
 }
 
-/// Verifies the VM STARK against `claim` and returns authenticated security parameters.
+/// Checks whether the header declares the default parameters for its layout.
+/// Only successful verification authenticates the declaration.
+pub fn uses_default_parameters(proof: &VmProof) -> Result<bool, VerificationError> {
+    let header = read_header(proof)?;
+    Ok(header.parameters == config::default_parameters(header.layout))
+}
+
+/// Verifies a VM STARK with the default parameters for its layout against `claim`.
 ///
 /// The proof binds the execution to `proof.precompile_root`, which commits to the deferred
 /// computations requested during that execution. Those computations require separate verification.
@@ -47,7 +51,25 @@ pub fn verify(
     claim: &ExecutionClaim,
     proof: &VmProof,
 ) -> Result<ProofSecurityParameters, VerificationError> {
-    preflight(proof)?;
+    if !uses_default_parameters(proof)? {
+        return Err(HeaderError::Unsupported.into());
+    }
+    verify_with_parameters(claim, proof)
+}
+
+/// Verifies a VM STARK using the parameters in its header.
+///
+/// The caller must check the returned security parameters and discharge any deferred
+/// precompile obligation described in [`verify`].
+pub fn verify_with_parameters(
+    claim: &ExecutionClaim,
+    proof: &VmProof,
+) -> Result<ProofSecurityParameters, VerificationError> {
+    let header = read_header(proof)?;
+    let stark = &proof.proof;
+    let (pcs_params, grinding) = header.parameters.resolve(header.layout);
+    let proof_bytes = header.body;
+
     let pub_inputs = PublicInputs::new(
         claim.to_program_info(),
         *claim.stack_inputs(),
@@ -55,14 +77,6 @@ pub fn verify(
         proof.precompile_root,
     );
     let (public_values, aux_inputs) = pub_inputs.to_air_inputs();
-
-    let stark = &proof.proof;
-    let proof_bytes = stark.bytes();
-    // The tag selects a candidate PCS preset. Verification binds the preset and original
-    // heights to the transcript and derives the capacity before returning security information.
-    let tag = *proof_bytes.first().ok_or(VerificationError::InvalidLayout)?;
-    let layout = ProofLayout::try_from(tag).map_err(|_| VerificationError::InvalidLayout)?;
-    let pcs_params = pcs_params_for_layout(layout);
 
     // `air_inputs` are the public values read by the AIRs (stack i/o). `aux_inputs` are the
     // statement inputs read during observation/boundary correction. The lifted verifier absorbs
@@ -73,43 +87,59 @@ pub fn verify(
     let num_kernel_procedures = claim.kernel().proc_hashes().len() as u32;
     match stark.hash_fn() {
         HashFunction::Blake3_256 => {
-            let config = blake3_256_config(pcs_params, config::grinding(), config::RELATION_DIGEST);
+            let config = blake3_256_config(pcs_params, grinding, config::RELATION_DIGEST);
             verify_stark_proof(
                 &config,
                 stark.hash_fn(),
                 num_kernel_procedures,
                 &statement,
                 proof_bytes,
-                config::BLAKE3_PREPROCESSED_COMMITMENT.into(),
+                config::blake3_preprocessed_commitment(pcs_params.log_blowup())
+                    .ok_or(HeaderError::Unsupported)?
+                    .into(),
             )
         },
         HashFunction::Eidos => {
-            let config = eidos_config(pcs_params, config::grinding(), config::RELATION_DIGEST);
+            let config = eidos_config(pcs_params, grinding, config::RELATION_DIGEST);
             verify_stark_proof(
                 &config,
                 stark.hash_fn(),
                 num_kernel_procedures,
                 &statement,
                 proof_bytes,
-                config::EIDOS_PREPROCESSED_COMMITMENT.into(),
+                config::eidos_preprocessed_commitment(pcs_params.log_blowup())
+                    .ok_or(HeaderError::Unsupported)?
+                    .into(),
             )
         },
         HashFunction::Keccak => {
-            let config = keccak_config(pcs_params, config::grinding(), config::RELATION_DIGEST);
+            let config = keccak_config(pcs_params, grinding, config::RELATION_DIGEST);
             verify_stark_proof(
                 &config,
                 stark.hash_fn(),
                 num_kernel_procedures,
                 &statement,
                 proof_bytes,
-                config::KECCAK_PREPROCESSED_COMMITMENT.into(),
+                config::keccak_preprocessed_commitment(pcs_params.log_blowup())
+                    .ok_or(HeaderError::Unsupported)?
+                    .into(),
             )
         },
     }
 }
 
-/// Verifies the VM STARK and derives its security parameters from the authenticated encoded
-/// height, blinding mode, and configuration used to verify it.
+fn read_header(proof: &VmProof) -> Result<ProofHeader<'_>, VerificationError> {
+    preflight(proof)?;
+    let stark = &proof.proof;
+    ProofHeader::read(stark, MIDEN_AIR_COUNT).map_err(|err| match err {
+        HeaderError::InvalidLayout => VerificationError::InvalidLayout,
+        HeaderError::TrailingBytes => wincode::error::ReadError::TrailingBytes.into(),
+        err => VerificationError::Parameters(err),
+    })
+}
+
+/// Verifies the VM STARK and derives its security parameters from the authenticated
+/// trace capacity, blinding mode and verifier configuration.
 ///
 /// Pre-seeds the challenger with protocol parameters. The lifted multi-AIR verifier then
 /// absorbs the AIR public values and statement `aux_inputs` (program hash, final deferred
@@ -152,6 +182,8 @@ where
 /// Errors that can occur during low-level STARK proof verification.
 #[derive(Debug, thiserror::Error)]
 pub enum VerificationError {
+    #[error(transparent)]
+    Parameters(#[from] HeaderError),
     #[error("missing or unsupported VM STARK proof layout")]
     InvalidLayout,
     #[error("failed to deserialize proof: {0}")]

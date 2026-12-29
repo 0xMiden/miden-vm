@@ -1,7 +1,7 @@
 use miden_core::{
     Felt,
     field::{BasedVectorSpace, PrimeCharacteristicRing, QuadFelt},
-    proof::{MAX_STARK_PROOF_BYTES, PrecompileProof},
+    proof::{MAX_STARK_PROOF_BYTES, PrecompileProof, StarkProof as SerializedStarkProof},
 };
 use miden_crypto::hash::eidos::BLOCK_LEN as EIDOS_RATE;
 use miden_processor::{ProcessorError, operation::OperationError};
@@ -11,7 +11,7 @@ use miden_stark::{
     air::{MultiAir, Statement},
     config::{EidosConfig, protocol_challenger},
     lmcs::proof::BatchProofView,
-    proof::{StarkProof, StarkProofData},
+    proof::{ProofHeader, StarkProof, StarkProofData},
     testing::{Coset, canonical_domain},
 };
 use rstest::rstest;
@@ -30,14 +30,15 @@ const Q_GZ: [u32; 2] = [31, 37];
 /// Derives every sampled DEEP query from the native transcript and authenticated row openings.
 /// Sampling order and duplicate indices are preserved; no MASM advice or memory enters the oracle.
 fn native_queries<MA: MultiAir<Felt, QuadFelt>>(
-    bytes: &[u8],
+    proof: &SerializedStarkProof,
     config: &EidosConfig,
     statement: &Statement<Felt, QuadFelt, MA>,
     preprocessed: [u64; 4],
 ) -> Vec<[Felt; 4]> {
+    let header = ProofHeader::read(proof, statement.airs().len()).unwrap();
     let data =
         deserialize_schema_exact::<SerdeCompat<StarkProofData<Felt, QuadFelt, EidosConfig>>, _>(
-            bytes,
+            header.body,
             wincode::config::Configuration::default()
                 .with_preallocation_size_limit::<MAX_STARK_PROOF_BYTES>(),
         )
@@ -133,7 +134,7 @@ pub(super) fn check_vm_queries(source: &str) {
         Statement::new(MidenMultiAir::new(), vec![(0, public_values)], aux_inputs).unwrap();
     let config = eidos_config(config::pcs_params(), config::grinding(), config::RELATION_DIGEST);
     let expected = native_queries(
-        proof.vm().proof.bytes(),
+        &proof.vm().proof,
         &config,
         &statement,
         config::EIDOS_PREPROCESSED_COMMITMENT,
@@ -197,8 +198,7 @@ pub(super) fn check_pvm_queries(test: &miden_utils_testing::Test, proof: &Precom
         precompile_grinding(),
         PVM_RELATION_DIGEST.map(Felt::new_unchecked),
     );
-    let expected =
-        native_queries(proof.proof.bytes(), &config, &statement, PVM_PREPROCESSED_COMMITMENT);
+    let expected = native_queries(&proof.proof, &config, &statement, PVM_PREPROCESSED_COMMITMENT);
     assert_stored_queries(test, &expected);
 }
 

@@ -37,7 +37,11 @@ Authored constraints and statement semantics live in `miden_air_definitions::vm`
 consumes native evaluators and embedded ACE instructions from `miden-air` without compiling AIRs
 at runtime.
 
-`miden_air::vm::config` defines PCS presets and pins the relation digest, circuit digest, and
+`verifier::verify` accepts the default parameters for the proof's layout. To accept
+other supported parameters, call `verifier::verify_with_parameters` and enforce a
+minimum on the returned security parameters.
+
+`miden_air::vm::config` defines the defaults and pins the relation digest, circuit digest, and
 preprocessed commitments.
 `setup::config::eidos_config` supplies the VM transcript domain. Generated security geometry and
 constants live in `miden_air::vm::security`; this backend's `security` module constructs the

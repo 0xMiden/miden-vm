@@ -45,11 +45,14 @@ pub use miden_processor::{
     RecordWitness, StepStatus, SyncHost, TraceGenerationError, WitnessOutput, advice, crypto,
     field, serde, trace, utils,
 };
-pub use miden_prover::{PrecompileProvingError, Prover, ProverError, VmProvingError};
+pub use miden_prover::{
+    FoldingGrinding, GrindingSchedule, PcsGrinding, PcsParamsError, PrecompileProvingError, Prover,
+    ProverError, StarkParameterError, StarkParameters, VmProvingError,
+};
 pub use miden_verifier::{
     DecodingRegime, FiniteSecurityReport, PrecompileVerificationError, ProofSecurityParameters,
-    ProvenSecurityReport, RegimeReport, SecurityEstimateError, SecurityReport, SecurityTerm,
-    StarkVerificationError, VerificationError, VerificationOutcome, Verifier,
+    ProvenSecurityReport, RegimeReport, SecurityEstimateError, SecurityReport, SecurityRequirement,
+    SecurityTerm, StarkVerificationError, VerificationError, VerificationOutcome, Verifier,
 };
 pub use miden_vm_stark::memory as trace_memory;
 
