@@ -1,4 +1,8 @@
-use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+    vec::Vec,
+};
 
 use miden_air_definitions::vm::trace::{
     RowIndex,
@@ -7,14 +11,12 @@ use miden_air_definitions::vm::trace::{
     },
 };
 use miden_core::{
-    EMPTY_WORD, FMP_ADDR, FMP_INIT_VALUE, Felt, ONE, Word, ZERO,
+    Felt, ONE, Word, ZERO,
     crypto::merkle::MerklePath,
-    field::PrimeCharacteristicRing,
     mast::{
-        BasicBlockNode, JoinNode, LoopNode, MastForest, MastForestId, MastNode, MastNodeExt,
-        MastNodeId, SparseMastForest, SparseMastForestBuilder, SplitNode, VisitKind,
+        MastForest, MastForestId, MastNode, MastNodeExt, MastNodeId, SparseMastForest,
+        SparseMastForestBuilder, VisitKind,
     },
-    operations::Operation,
     program::MIN_STACK_DEPTH,
     serde::{ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable},
     utils::Idx,
@@ -24,19 +26,17 @@ use super::{
     block_stack::{BlockInfo, BlockStack, ExecutionContextInfo},
     stack::OverflowTable,
     trace_state::{
-        AceReplay, AdviceReplay, BitwiseReplay, BlockAddressReplay, BlockStackReplay,
-        CoreTraceFragmentContext, CoreTraceState, DecoderState, ExecutionContextReplay,
-        ExecutionContextSystemInfo, ExecutionReplay, HasherRequestReplay, HasherResponseReplay,
-        KernelReplay, MastForestResolutionReplay, MemoryReadsReplay, MemoryWritesReplay,
-        RangeCheckerReplay, StackOverflowReplay, StackState, SystemState,
+        AdviceReplay, CoreTraceFragmentContext, CoreTraceState, DecoderState,
+        ExecutionContextReplay, ExecutionContextSystemInfo, ExecutionReplay, HasherController,
+        MastForestResolutionReplay, MemoryReadsReplay, StackOverflowReplay, StackState,
+        SystemState,
     },
-    utils::split_u32_into_u16,
 };
 use crate::{
-    AceError, ContextId, Continuation, FastProcessor, ProcessorError,
+    AceError, Continuation, FastProcessor, ProcessorError,
     continuation_stack::ContinuationStack,
     processor::{Processor, StackInterface, SystemInterface},
-    trace::chiplets::{CircuitEvaluation, PTR_OFFSET_ELEM, PTR_OFFSET_WORD},
+    trace::chiplets::AceRowBudget,
     tracer::{OperationHelperRegisters, Tracer},
 };
 
@@ -46,6 +46,7 @@ use crate::{
 /// Execution state snapshot, used to record the state at the start of a trace fragment.
 #[derive(Debug)]
 struct StateSnapshot {
+    controller_rows: u64,
     state: CoreTraceState,
     /// Continuation stack with forest references already translated to [`MastForestId`]s into the
     /// `mast_forest_store` of the [`TraceReplay`] being built.
@@ -65,8 +66,8 @@ pub(crate) struct TraceReplay {
     /// Sparse MAST forests, one per source [`MastForest`] visited during execution.
     ///
     /// Each entry contains only the [`MastNode`]s that were actually visited, while preserving the
-    /// original [`MastNodeId`]s of the source forest. References from `CoreTraceFragmentContext`,
-    /// `MastForestResolutionReplay`, and `HasherOp::HashBasicBlock` are encoded as
+    /// original [`MastNodeId`]s of the source forest. References from `CoreTraceFragmentContext`
+    /// and `MastForestResolutionReplay` are encoded as
     /// [`MastForestId`]s into this vector.
     ///
     /// Serialized entries are trusted sparse replay data. Their node and digest maps are not
@@ -74,14 +75,7 @@ pub(crate) struct TraceReplay {
     /// <https://github.com/0xMiden/miden-vm/issues/3303>.
     pub(crate) mast_forest_store: Vec<Arc<SparseMastForest>>,
 
-    // Replays that contain additional data needed to generate u32 range-lookup multiplicities and
-    // chiplets columns.
-    pub(crate) range_checker_replay: RangeCheckerReplay,
-    pub(crate) memory_writes: MemoryWritesReplay,
-    pub(crate) bitwise_replay: BitwiseReplay,
-    pub(crate) hasher_for_chiplet: HasherRequestReplay,
-    pub(crate) kernel_replay: KernelReplay,
-    pub(crate) ace_replay: AceReplay,
+    pub(crate) merkle_paths: Vec<MerklePath>,
 
     /// The number of rows per core trace fragment, except for the last fragment which may be
     /// shorter.
@@ -99,12 +93,7 @@ impl Serializable for TraceReplay {
             forest.write_into(target);
         }
         self.core_trace_contexts.write_into(target);
-        self.range_checker_replay.write_into(target);
-        self.memory_writes.write_into(target);
-        self.bitwise_replay.write_into(target);
-        self.hasher_for_chiplet.write_into(target);
-        self.kernel_replay.write_into(target);
-        self.ace_replay.write_into(target);
+        self.merkle_paths.write_into(target);
         self.fragment_size.write_into(target);
         self.max_stack_depth.write_into(target);
     }
@@ -129,12 +118,7 @@ impl Deserializable for TraceReplay {
         let context = Self {
             mast_forest_store,
             core_trace_contexts: Vec::<CoreTraceFragmentContext>::read_from(source)?,
-            range_checker_replay: RangeCheckerReplay::read_from(source)?,
-            memory_writes: MemoryWritesReplay::read_from(source)?,
-            bitwise_replay: BitwiseReplay::read_from(source)?,
-            hasher_for_chiplet: HasherRequestReplay::read_from(source)?,
-            kernel_replay: KernelReplay::read_from(source)?,
-            ace_replay: AceReplay::read_from(source)?,
+            merkle_paths: Vec::read_from(source)?,
             fragment_size: usize::read_from(source)?,
             max_stack_depth: usize::read_from(source)?,
         };
@@ -202,10 +186,6 @@ fn validate_trace_generation_context_forest_ids(
         }
     }
 
-    for forest_id in context.hasher_for_chiplet.iter_hash_basic_block_forest_ids() {
-        validate_mast_forest_id(forest_id, store_len, "hasher HashBasicBlock replay")?;
-    }
-
     Ok(())
 }
 
@@ -250,22 +230,21 @@ pub struct ExecutionTracer {
     overflow_replay: StackOverflowReplay,
 
     block_stack: BlockStack,
-    block_stack_replay: BlockStackReplay,
+    block_stack_replay: VecDeque<Felt>,
     execution_context_replay: ExecutionContextReplay,
 
-    hasher_chiplet_shim: HasherChipletShim,
+    controller: HasherController,
+    merkle_update_roots: VecDeque<Word>,
+    aead_xof_count: usize,
     memory_reads: MemoryReadsReplay,
     advice: AdviceReplay,
     external: MastForestResolutionReplay,
 
-    // Replays that contain additional data needed to generate u32 range-lookup multiplicities and
-    // chiplets columns.
-    range_checker: RangeCheckerReplay,
-    memory_writes: MemoryWritesReplay,
-    bitwise: BitwiseReplay,
-    kernel: KernelReplay,
-    hasher_for_chiplet: HasherRequestReplay,
-    ace: AceReplay,
+    merkle_paths: Vec<MerklePath>,
+    // Live sizing and limits only. Core replay rediscovers the invocations.
+    memory_rows: u64,
+    bitwise_rows: u64,
+    ace_budget: AceRowBudget,
 
     // Output
     fragment_contexts: Vec<CoreTraceFragmentContext>,
@@ -298,10 +277,6 @@ pub struct ExecutionTracer {
     /// `finalize_clock_cycle` because `finalize_clock_cycle` is only called when the operation
     /// succeeds (i.e., the stack depth check passes).
     pending_restore_context: bool,
-
-    /// Flag set in `start_clock_cycle` when an `EvalCircuit` operation is encountered, consumed
-    /// in `finalize_clock_cycle` to record the memory reads performed by the operation.
-    is_eval_circuit_op: bool,
 }
 
 impl ExecutionTracer {
@@ -313,17 +288,17 @@ impl ExecutionTracer {
             overflow_table: OverflowTable::default(),
             overflow_replay: StackOverflowReplay::default(),
             block_stack: BlockStack::default(),
-            block_stack_replay: BlockStackReplay::default(),
+            block_stack_replay: VecDeque::new(),
             execution_context_replay: ExecutionContextReplay::default(),
-            hasher_chiplet_shim: HasherChipletShim::default(),
+            controller: HasherController::default(),
+            merkle_update_roots: VecDeque::default(),
+            aead_xof_count: 0,
             memory_reads: MemoryReadsReplay::default(),
-            range_checker: RangeCheckerReplay::default(),
-            memory_writes: MemoryWritesReplay::default(),
             advice: AdviceReplay::default(),
-            bitwise: BitwiseReplay::default(),
-            kernel: KernelReplay::default(),
-            hasher_for_chiplet: HasherRequestReplay::default(),
-            ace: AceReplay::default(),
+            merkle_paths: Vec::default(),
+            memory_rows: 0,
+            bitwise_rows: 0,
+            ace_budget: AceRowBudget::default(),
             external: MastForestResolutionReplay::default(),
             fragment_contexts: Vec::new(),
             mast_forest_builders: Vec::new(),
@@ -331,7 +306,6 @@ impl ExecutionTracer {
             fragment_size,
             max_stack_depth,
             pending_restore_context: false,
-            is_eval_circuit_op: false,
         }
     }
 
@@ -424,24 +398,19 @@ impl ExecutionTracer {
         };
 
         let core_rows = clock.as_usize().checked_add(1)?; // final HALT row
-        // Controller addresses start at one. The shim has already charged every basic-block
-        // batch and every Merkle path level (both paths for an update).
-        let controller_rows = usize::try_from(self.hasher_chiplet_shim.addr - 1).ok()?;
+        let controller_rows = usize::try_from(self.controller.rows).ok()?;
         let chiplets = super::parallel::recorded_chiplet_lengths(
             controller_rows.checked_next_multiple_of(CONTROLLER_TRACE_ALIGNMENT)?,
-            kernel,
-            self.fragment_contexts
-                .iter()
-                .map(|ctx| &ctx.replay.memory_reads)
-                .chain(core::iter::once(&self.memory_reads)),
-            &self.memory_writes,
-            &self.bitwise,
-            &self.ace,
+            kernel.proc_hashes().len(),
+            usize::try_from(self.memory_rows).ok()?,
+            usize::try_from(self.bitwise_rows).ok()?,
+            self.ace_budget.used(),
+            self.aead_xof_count,
         )?;
         // One compression per controller request, plus XOF requests which bypass the
         // controller. The Eidos AIR coalesces repeated requests when building the trace.
         let eidos_rows = (controller_rows / CONTROLLER_ROWS_PER_HASHER_OP)
-            .checked_add(self.hasher_for_chiplet.aead_xof_count())?
+            .checked_add(self.aead_xof_count)?
             .checked_mul(EIDOS_COMPRESSION_CYCLE_LEN)?;
         let padded = |rows: usize| Some(rows.checked_next_power_of_two()?.max(MIN_TRACE_LEN));
         let heights = [
@@ -479,12 +448,7 @@ impl ExecutionTracer {
         TraceReplay {
             core_trace_contexts: self.fragment_contexts,
             mast_forest_store,
-            range_checker_replay: self.range_checker,
-            memory_writes: self.memory_writes,
-            bitwise_replay: self.bitwise,
-            kernel_replay: self.kernel,
-            hasher_for_chiplet: self.hasher_for_chiplet,
-            ace_replay: self.ace,
+            merkle_paths: self.merkle_paths,
             fragment_size: self.fragment_size,
             max_stack_depth: self.max_stack_depth,
         }
@@ -541,6 +505,7 @@ impl ExecutionTracer {
         let translated_stack = self.translate_continuation_stack(continuation_stack);
 
         self.state_snapshot = Some(StateSnapshot {
+            controller_rows: self.controller.rows,
             state: CoreTraceState {
                 system: system_state,
                 decoder: decoder_state,
@@ -552,77 +517,10 @@ impl ExecutionTracer {
     }
 
     #[inline(always)]
-    fn record_control_node_start<P: Processor>(
-        &mut self,
-        node: &MastNode,
-        processor: &P,
-        current_forest: &MastForest,
-    ) {
+    fn record_control_node_start<P: Processor>(&mut self, node: &MastNode, processor: &P) {
         let ctx_info = match node {
-            MastNode::Join(node) => {
-                let child1_hash = current_forest
-                    .get_node_by_id(node.first())
-                    .expect("join node's first child expected to be in the forest")
-                    .digest();
-                let child2_hash = current_forest
-                    .get_node_by_id(node.second())
-                    .expect("join node's second child expected to be in the forest")
-                    .digest();
-                self.hasher_for_chiplet.record_hash_control_block(
-                    child1_hash,
-                    child2_hash,
-                    JoinNode::DOMAIN,
-                    node.digest(),
-                );
-
-                None
-            },
-            MastNode::Split(node) => {
-                let child1_hash = current_forest
-                    .get_node_by_id(node.on_true())
-                    .expect("split node's true child expected to be in the forest")
-                    .digest();
-                let child2_hash = current_forest
-                    .get_node_by_id(node.on_false())
-                    .expect("split node's false child expected to be in the forest")
-                    .digest();
-                self.hasher_for_chiplet.record_hash_control_block(
-                    child1_hash,
-                    child2_hash,
-                    SplitNode::DOMAIN,
-                    node.digest(),
-                );
-
-                None
-            },
-            MastNode::Loop(node) => {
-                let body_hash = current_forest
-                    .get_node_by_id(node.body())
-                    .expect("loop node's body expected to be in the forest")
-                    .digest();
-
-                self.hasher_for_chiplet.record_hash_control_block(
-                    body_hash,
-                    EMPTY_WORD,
-                    LoopNode::DOMAIN,
-                    node.digest(),
-                );
-
-                None
-            },
-            MastNode::Call(node) => {
-                let callee_hash = current_forest
-                    .get_node_by_id(node.callee())
-                    .expect("call node's callee expected to be in the forest")
-                    .digest();
-
-                self.hasher_for_chiplet.record_hash_control_block(
-                    callee_hash,
-                    EMPTY_WORD,
-                    node.domain(),
-                    node.digest(),
-                );
-
+            MastNode::Join(_) | MastNode::Split(_) | MastNode::Loop(_) => None,
+            MastNode::Call(_) => {
                 let overflow_addr = self.overflow_table.last_update_clk_in_current_ctx();
                 Some(ExecutionContextInfo::new(
                     processor.system().ctx(),
@@ -632,13 +530,6 @@ impl ExecutionTracer {
                 ))
             },
             MastNode::Dyn(dyn_node) => {
-                self.hasher_for_chiplet.record_hash_control_block(
-                    EMPTY_WORD,
-                    EMPTY_WORD,
-                    dyn_node.domain(),
-                    dyn_node.digest(),
-                );
-
                 if dyn_node.is_dyncall() {
                     // DYNCALL drops the top stack element (the memory address holding the
                     // callee hash) and records the stack state *after* the drop as the new
@@ -681,22 +572,23 @@ impl ExecutionTracer {
             ),
         };
 
-        let block_addr = self.hasher_chiplet_shim.record_hash_control_block();
-        let parent_addr = self.block_stack.push(block_addr, ctx_info);
-        self.block_stack_replay.record_node_start_parent_addr(parent_addr);
+        let block_addr = self.controller.reserve(1);
+        self.block_stack.push(block_addr, ctx_info);
     }
 
-    /// Records the block address for an END operation based on the block being popped.
+    /// Only inherited nodes need a witness entry. START reserves all of a block's controller
+    /// rows, so even after RESPAN its one-based address stays within that reservation.
     #[inline(always)]
     fn record_node_end(&mut self, block_info: &BlockInfo) {
-        let (prev_addr, prev_parent_addr) = if self.block_stack.is_empty() {
-            (ZERO, ZERO)
-        } else {
-            let prev_block = self.block_stack.peek();
-            (prev_block.addr, prev_block.parent_addr)
-        };
-        self.block_stack_replay
-            .record_node_end(block_info.addr, prev_addr, prev_parent_addr);
+        let snapshot = self.state_snapshot.as_ref().expect("fragment has started");
+        if block_info.addr.as_canonical_u64() <= snapshot.controller_rows {
+            let ancestor = if self.block_stack.is_empty() {
+                ZERO
+            } else {
+                self.block_stack.peek().parent_addr
+            };
+            self.block_stack_replay.push_back(ancestor);
+        }
     }
 
     /// Records the execution context system info for CALL/SYSCALL/DYNCALL operations.
@@ -717,7 +609,6 @@ impl ExecutionTracer {
     fn finish_current_fragment_context(&mut self) {
         if let Some(snapshot) = self.state_snapshot.take() {
             // Extract the replays
-            let (hasher_replay, block_addr_replay) = self.hasher_chiplet_shim.extract_replay();
             let memory_reads_replay = core::mem::take(&mut self.memory_reads);
             let advice_replay = core::mem::take(&mut self.advice);
             let external_replay = core::mem::take(&mut self.external);
@@ -728,8 +619,8 @@ impl ExecutionTracer {
             let trace_state = CoreTraceFragmentContext {
                 state: snapshot.state,
                 replay: ExecutionReplay {
-                    hasher: hasher_replay,
-                    block_address: block_addr_replay,
+                    merkle_update_roots: core::mem::take(&mut self.merkle_update_roots),
+                    controller_rows: snapshot.controller_rows,
                     memory_reads: memory_reads_replay,
                     advice: advice_replay,
                     mast_forest_resolution: external_replay,
@@ -754,10 +645,13 @@ impl ExecutionTracer {
         self.overflow_table.push(new_overflow_value, processor.system().clock());
     }
 
-    /// Pops a value from the overflow table and records it for replay.
+    /// Only pops of values pushed before this fragment require a witness entry.
     #[inline(always)]
     fn decrement_stack_size(&mut self) {
-        if let Some(popped_value) = self.overflow_table.pop() {
+        if let Some((popped_value, pushed_at)) = self.overflow_table.pop()
+            && pushed_at
+                < self.state_snapshot.as_ref().expect("fragment has started").state.system.clk
+        {
             let new_overflow_addr = self.overflow_table.last_update_clk_in_current_ctx();
             self.overflow_replay.record_pop_overflow(popped_value, new_overflow_addr);
         }
@@ -812,24 +706,18 @@ impl Tracer for ExecutionTracer {
                 } else if op.decrements_stack_size() {
                     self.decrement_stack_size();
                 }
-
-                if matches!(op, Operation::EvalCircuit) {
-                    self.is_eval_circuit_op = true;
-                }
             },
             Continuation::StartNode(mast_node_id) => match &current_forest[mast_node_id] {
                 MastNode::Join(_) | MastNode::Loop(_) => {
                     self.record_control_node_start(
                         &current_forest[mast_node_id],
                         processor,
-                        current_forest,
                     );
                 },
                 MastNode::Split(_) => {
                     self.record_control_node_start(
                         &current_forest[mast_node_id],
                         processor,
-                        current_forest,
                     );
                     self.decrement_stack_size();
                 },
@@ -837,7 +725,6 @@ impl Tracer for ExecutionTracer {
                     self.record_control_node_start(
                         &current_forest[mast_node_id],
                         processor,
-                        current_forest,
                     );
                     self.overflow_table.start_context();
                 },
@@ -845,7 +732,6 @@ impl Tracer for ExecutionTracer {
                     self.record_control_node_start(
                         &current_forest[mast_node_id],
                         processor,
-                        current_forest,
                     );
                     // DYN and DYNCALL both drop the memory address from the stack.
                     self.decrement_stack_size();
@@ -858,16 +744,9 @@ impl Tracer for ExecutionTracer {
                     }
                 },
                 MastNode::Block(basic_block_node) => {
-                    let forest_id = self.forest_id(current_forest);
-                    self.hasher_for_chiplet.record_hash_basic_block(
-                        forest_id,
-                        mast_node_id,
-                        basic_block_node.digest(),
-                    );
                     let block_addr =
-                        self.hasher_chiplet_shim.record_hash_basic_block(basic_block_node);
-                    let parent_addr = self.block_stack.push(block_addr, None);
-                    self.block_stack_replay.record_node_start_parent_addr(parent_addr);
+                        self.controller.reserve(basic_block_node.num_op_batches() as u64);
+                    self.block_stack.push(block_addr, None);
                 },
                 MastNode::External(_) => unreachable!(
                     "start_clock_cycle is guaranteed not to be called on external nodes"
@@ -934,187 +813,54 @@ impl Tracer for ExecutionTracer {
     }
 
     #[inline(always)]
-    fn record_hasher_compress(
-        &mut self,
-        input_state: [Felt; STATE_WIDTH],
-        output_state: [Felt; STATE_WIDTH],
-    ) {
-        self.hasher_for_chiplet.record_compress_input(input_state);
-        self.hasher_chiplet_shim.record_compression_output(output_state);
+    fn record_hasher_compress(&mut self, _input: [Felt; STATE_WIDTH], _cv: Word) -> Felt {
+        self.controller.reserve(1)
     }
 
     #[inline(always)]
-    fn record_hasher_aead_xof(
-        &mut self,
-        ctx: ContextId,
-        clk: RowIndex,
-        input_state: [Felt; STATE_WIDTH],
-    ) {
-        self.hasher_for_chiplet.record_aead_xof_input(ctx, clk, input_state);
+    fn record_hasher_aead_xof(&mut self, _clk: RowIndex, _input: [Felt; STATE_WIDTH]) {
+        self.aead_xof_count += 1;
     }
 
     #[inline(always)]
-    fn record_hasher_build_merkle_root(
+    fn record_merkle_path(
         &mut self,
-        node: Word,
-        path: Option<&MerklePath>,
+        path: Option<MerklePath>,
         depth: Felt,
-        index: Felt,
-        output_root: Word,
-    ) {
-        let path = path.expect("execution tracer expects a valid Merkle path");
-        self.hasher_chiplet_shim.record_build_merkle_root(path, output_root);
-        self.hasher_for_chiplet.record_build_merkle_root(node, path.clone(), index);
-        self.range_checker.record_merkle_depth(depth);
-        self.range_checker.record_merkle_index(index);
-    }
-
-    #[inline(always)]
-    fn record_hasher_update_merkle_root(
-        &mut self,
-        old_value: Word,
-        new_value: Word,
-        path: Option<&MerklePath>,
-        depth: Felt,
-        index: Felt,
-        old_root: Word,
-        new_root: Word,
-    ) {
-        let path = path.expect("execution tracer expects a valid Merkle path");
-        self.hasher_chiplet_shim.record_update_merkle_root(path, old_root, new_root);
-        self.hasher_for_chiplet.record_update_merkle_root(
-            old_value,
-            new_value,
-            path.clone(),
-            index,
-        );
-        self.range_checker.record_merkle_depth(depth);
-        self.range_checker.record_merkle_index(index);
-    }
-
-    #[inline(always)]
-    fn record_memory_read_element(
-        &mut self,
-        element: Felt,
-        addr: Felt,
-        ctx: ContextId,
-        clk: RowIndex,
-    ) {
-        self.memory_reads.record_read_element(element, addr, ctx, clk);
-    }
-
-    #[inline(always)]
-    fn record_memory_read_word(&mut self, word: Word, addr: Felt, ctx: ContextId, clk: RowIndex) {
-        self.memory_reads.record_read_word(word, addr, ctx, clk);
-    }
-
-    #[inline(always)]
-    fn record_memory_write_element(
-        &mut self,
-        element: Felt,
-        addr: Felt,
-        ctx: ContextId,
-        clk: RowIndex,
-    ) {
-        self.memory_writes.record_write_element(element, addr, ctx, clk);
-    }
-
-    #[inline(always)]
-    fn record_memory_write_word(&mut self, word: Word, addr: Felt, ctx: ContextId, clk: RowIndex) {
-        self.memory_writes.record_write_word(word, addr, ctx, clk);
-    }
-
-    #[inline(always)]
-    fn record_memory_read_dword(
-        &mut self,
-        words: [Word; 2],
-        addr: Felt,
-        ctx: ContextId,
-        clk: RowIndex,
-    ) {
-        self.memory_reads.record_read_word(words[0], addr, ctx, clk);
-        self.memory_reads.record_read_word(words[1], addr + PTR_OFFSET_WORD, ctx, clk);
-    }
-
-    #[inline(always)]
-    fn record_dyncall_memory(
-        &mut self,
-        callee_hash: Word,
-        read_addr: Felt,
-        read_ctx: ContextId,
-        fmp_ctx: ContextId,
-        clk: RowIndex,
-    ) {
-        self.memory_reads.record_read_word(callee_hash, read_addr, read_ctx, clk);
-        self.memory_writes.record_write_element(FMP_INIT_VALUE, FMP_ADDR, fmp_ctx, clk);
-    }
-
-    #[inline(always)]
-    fn record_aead_stream(
-        &mut self,
-        plaintext: [Word; 2],
-        src_addr: Felt,
-        keystream: [Felt; 16],
-        ciphertext: [Felt; 16],
-        dst_addr: Felt,
-        ctx: ContextId,
-        clk: RowIndex,
-    ) {
-        let ciphertext_words = [
-            [ciphertext[0], ciphertext[1], ciphertext[2], ciphertext[3]].into(),
-            [ciphertext[4], ciphertext[5], ciphertext[6], ciphertext[7]].into(),
-            [ciphertext[8], ciphertext[9], ciphertext[10], ciphertext[11]].into(),
-            [ciphertext[12], ciphertext[13], ciphertext[14], ciphertext[15]].into(),
-        ];
-
-        // Each 4-row stream half emits a read interaction, so mirror the executor's duplicate
-        // source-word reads in the replay consumed by parallel trace generation.
-        self.memory_reads.record_read_word(plaintext[0], src_addr, ctx, clk);
-        self.memory_reads.record_read_word(plaintext[0], src_addr, ctx, clk);
-        self.memory_reads
-            .record_read_word(plaintext[1], src_addr + PTR_OFFSET_WORD, ctx, clk);
-        self.memory_reads
-            .record_read_word(plaintext[1], src_addr + PTR_OFFSET_WORD, ctx, clk);
-        for (i, word) in ciphertext_words.into_iter().enumerate() {
-            self.memory_writes.record_write_word(
-                word,
-                dst_addr + Felt::new_unchecked((i * 4) as u64),
-                ctx,
-                clk,
-            );
+        _: Felt,
+        _: Word,
+        _: Word,
+        update: Option<(Word, Word)>,
+    ) -> Felt {
+        self.merkle_paths
+            .push(path.expect("execution tracer expects a valid Merkle path"));
+        if let Some((_, new_root)) = update {
+            self.merkle_update_roots.push_back(new_root);
         }
-
-        let trace_ctx = Felt::new_unchecked(u32::from(ctx) as u64);
-        let trace_clk = Felt::from(clk);
-        self.bitwise
-            .record_aead_stream(crate::trace::trace_state::AeadStreamReplayEntry {
-                ctx: trace_ctx,
-                clk: trace_clk,
-                src_ptr: src_addr,
-                dst_ptr: dst_addr,
-                lane_base: ZERO,
-                plaintext: plaintext[0].into(),
-                keystream: keystream[..8].try_into().expect("low keystream chunk has 8 lanes"),
-                ciphertext: ciphertext[..8].try_into().expect("low ciphertext chunk has 8 lanes"),
-            });
-        self.bitwise
-            .record_aead_stream(crate::trace::trace_state::AeadStreamReplayEntry {
-                ctx: trace_ctx,
-                clk: trace_clk,
-                src_ptr: src_addr + PTR_OFFSET_WORD,
-                dst_ptr: dst_addr + Felt::new_unchecked(8),
-                lane_base: Felt::new_unchecked(8),
-                plaintext: plaintext[1].into(),
-                keystream: keystream[8..].try_into().expect("high keystream chunk has 8 lanes"),
-                ciphertext: ciphertext[8..].try_into().expect("high ciphertext chunk has 8 lanes"),
-            });
+        self.controller.reserve_merkle_path(depth, update.is_some())
     }
 
     #[inline(always)]
-    fn record_pipe(&mut self, words: [Word; 2], addr: Felt, ctx: ContextId, clk: RowIndex) {
+    fn record_memory_read_element(&mut self, element: Felt) {
+        self.memory_reads.elements_read.push_back(element);
+        self.memory_rows += 1;
+    }
+
+    #[inline(always)]
+    fn record_memory_read_word(&mut self, word: Word) {
+        self.memory_reads.words_read.push_back(word);
+        self.memory_rows += 1;
+    }
+
+    #[inline(always)]
+    fn record_memory_write(&mut self) {
+        self.memory_rows += 1;
+    }
+
+    #[inline(always)]
+    fn record_pipe(&mut self, words: [Word; 2]) {
         self.advice.record_pop_stack_dword(words);
-        self.memory_writes.record_write_word(words[0], addr, ctx, clk);
-        self.memory_writes.record_write_word(words[1], addr + PTR_OFFSET_WORD, ctx, clk);
+        self.memory_rows += 2;
     }
 
     #[inline(always)]
@@ -1128,52 +874,24 @@ impl Tracer for ExecutionTracer {
     }
 
     #[inline(always)]
-    fn record_u32and(&mut self, a: Felt, b: Felt) {
-        self.bitwise.record_u32and(a, b);
+    fn record_u32and(&mut self, _a: u32, _b: u32) {
+        self.bitwise_rows += 1;
     }
 
     #[inline(always)]
-    fn record_u32xor(&mut self, a: Felt, b: Felt) {
-        self.bitwise.record_u32xor(a, b);
+    fn record_u32xor(&mut self, _a: u32, _b: u32) {
+        self.bitwise_rows += 1;
     }
 
     #[inline(always)]
-    fn record_u32_range_checks(&mut self, u32_lo: Felt, u32_hi: Felt) {
-        let (t1, t0) = split_u32_into_u16(u32_lo.as_canonical_u64());
-        let (t3, t2) = split_u32_into_u16(u32_hi.as_canonical_u64());
-
-        self.range_checker.record_range_check_u32([t0, t1, t2, t3]);
-    }
-
-    #[inline(always)]
-    fn record_u32div_range_checks(
-        &mut self,
-        quotient: Felt,
-        remainder: Felt,
-        remainder_diff: Felt,
-    ) {
-        self.record_u32_range_checks(quotient, remainder);
-        let (d1, d0) = split_u32_into_u16(remainder_diff.as_canonical_u64());
-        self.range_checker.record_u32div_remainder_diff([d0, d1]);
-    }
-
-    #[inline(always)]
-    fn record_kernel_proc_access(&mut self, proc_hash: Word) {
-        self.kernel.record_kernel_proc_access(proc_hash);
-    }
-
-    #[inline(always)]
-    fn record_circuit_evaluation(
-        &mut self,
-        circuit_evaluation: CircuitEvaluation,
-    ) -> Result<(), AceError> {
-        self.ace.record_circuit_evaluation(circuit_evaluation)
+    fn record_circuit(&mut self, num_rows: usize) -> Result<(), AceError> {
+        self.ace_budget.charge(num_rows)
     }
 
     #[inline(always)]
     fn finalize_clock_cycle(
         &mut self,
-        processor: &FastProcessor,
+        _processor: &FastProcessor,
         _op_helper_registers: OperationHelperRegisters,
         _current_forest: &Arc<MastForest>,
     ) -> Result<(), ProcessorError> {
@@ -1194,39 +912,6 @@ impl Tracer for ExecutionTracer {
             );
 
             self.pending_restore_context = false;
-        }
-
-        // Record all memory reads performed during EvalCircuit operations. We run this in
-        // `finalize_clock_cycle` to ensure that the memory reads are only recorded if the operation
-        // succeeds (and hence the values read from the stack can be assumed to be valid).
-        if self.is_eval_circuit_op {
-            let ptr = processor.stack_get(0);
-            let num_read = processor.stack_get(1).as_canonical_u64();
-            let num_eval = processor.stack_get(2).as_canonical_u64();
-            let ctx = processor.ctx();
-            let clk = processor.clock();
-
-            let num_read_rows = num_read / 2;
-
-            let mut addr = ptr;
-            for _ in 0..num_read_rows {
-                let word = processor
-                    .memory()
-                    .read_word(ctx, addr, clk)
-                    .expect("EvalCircuit memory read should not fail after successful execution");
-                self.memory_reads.record_read_word(word, addr, ctx, clk);
-                addr += PTR_OFFSET_WORD;
-            }
-            for _ in 0..num_eval {
-                let element = processor
-                    .memory()
-                    .read_element(ctx, addr)
-                    .expect("EvalCircuit memory read should not fail after successful execution");
-                self.memory_reads.record_read_element(element, addr, ctx, clk);
-                addr += PTR_OFFSET_ELEM;
-            }
-
-            self.is_eval_circuit_op = false;
         }
 
         Ok(())
@@ -1255,98 +940,9 @@ fn node_id_for_visit<F>(continuation: &Continuation<F>) -> Option<MastNodeId> {
     }
 }
 
-// HASHER CHIPLET SHIM
-// ================================================================================================
-
-const NUM_HASHER_ROWS_PER_OP: u64 = CONTROLLER_ROWS_PER_HASHER_OP as u64;
-
-/// Implements a shim for the hasher chiplet, where the responses of the hasher chiplet are emulated
-/// and recorded for later replay.
-///
-/// This is used to simulate hasher operations in parallel trace generation without needing to
-/// actually generate the hasher trace. All hasher operations are recorded during fast execution and
-/// then replayed during core trace generation.
-#[derive(Debug)]
-pub struct HasherChipletShim {
-    /// The address of the next MAST node encountered during execution. This field is used to keep
-    /// track of the number of rows in the hasher chiplet, from which the address of the next MAST
-    /// node is derived. A Merkle update can consume 128 controller rows in one VM cycle, so the
-    /// cycle limit alone does not keep this counter within 32 bits. Trace construction enforces
-    /// its own row limit during replay.
-    addr: u64,
-    /// Replay for the hasher chiplet responses, recording only the hasher chiplet responses.
-    hasher_replay: HasherResponseReplay,
-    block_addr_replay: BlockAddressReplay,
-}
-
-impl HasherChipletShim {
-    /// Creates a new [HasherChipletShim].
-    pub fn new() -> Self {
-        Self {
-            addr: 1,
-            hasher_replay: HasherResponseReplay::default(),
-            block_addr_replay: BlockAddressReplay::default(),
-        }
-    }
-
-    /// Records the address returned from a call to `Hasher::hash_control_block()`.
-    pub fn record_hash_control_block(&mut self) -> Felt {
-        let block_addr = Felt::from_u64(self.addr);
-
-        self.block_addr_replay.record_block_address(block_addr);
-        self.addr += NUM_HASHER_ROWS_PER_OP;
-
-        block_addr
-    }
-
-    /// Records the address returned from a call to `Hasher::hash_basic_block()`.
-    pub fn record_hash_basic_block(&mut self, basic_block_node: &BasicBlockNode) -> Felt {
-        let block_addr = Felt::from_u64(self.addr);
-
-        self.block_addr_replay.record_block_address(block_addr);
-        self.addr += NUM_HASHER_ROWS_PER_OP * basic_block_node.num_op_batches() as u64;
-
-        block_addr
-    }
-    /// Records the output of one Eidos compression request.
-    pub fn record_compression_output(&mut self, hashed_state: [Felt; 12]) {
-        self.hasher_replay.record_compression(Felt::from_u64(self.addr), hashed_state);
-        self.addr += NUM_HASHER_ROWS_PER_OP;
-    }
-
-    /// Records the result of a call to `Hasher::build_merkle_root()`.
-    pub fn record_build_merkle_root(&mut self, path: &MerklePath, computed_root: Word) {
-        self.hasher_replay
-            .record_build_merkle_root(Felt::from_u64(self.addr), computed_root);
-        self.addr += NUM_HASHER_ROWS_PER_OP * u64::from(path.depth());
-    }
-
-    /// Records the result of a call to `Hasher::update_merkle_root()`.
-    pub fn record_update_merkle_root(&mut self, path: &MerklePath, old_root: Word, new_root: Word) {
-        self.hasher_replay
-            .record_update_merkle_root(Felt::from_u64(self.addr), old_root, new_root);
-
-        // The Merkle path is verified twice: once for the old root and once for the new root.
-        self.addr += 2 * NUM_HASHER_ROWS_PER_OP * u64::from(path.depth());
-    }
-
-    pub fn extract_replay(&mut self) -> (HasherResponseReplay, BlockAddressReplay) {
-        (
-            core::mem::take(&mut self.hasher_replay),
-            core::mem::take(&mut self.block_addr_replay),
-        )
-    }
-}
-
-impl Default for HasherChipletShim {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 #[cfg(test)]
 mod serialization_tests {
-    use miden_core::mast::BasicBlockNodeBuilder;
+    use miden_core::{mast::BasicBlockNodeBuilder, operations::Operation};
 
     use super::*;
 
@@ -1354,12 +950,7 @@ mod serialization_tests {
         TraceReplay {
             mast_forest_store: Vec::new(),
             core_trace_contexts: Vec::new(),
-            range_checker_replay: RangeCheckerReplay::default(),
-            memory_writes: MemoryWritesReplay::default(),
-            bitwise_replay: BitwiseReplay::default(),
-            hasher_for_chiplet: HasherRequestReplay::default(),
-            kernel_replay: KernelReplay::default(),
-            ace_replay: AceReplay::default(),
+            merkle_paths: Vec::default(),
             fragment_size,
             max_stack_depth,
         }
@@ -1382,7 +973,7 @@ mod serialization_tests {
         CoreTraceState {
             system: SystemState {
                 clk: RowIndex::from(0u32),
-                ctx: ContextId::root(),
+                ctx: crate::ContextId::root(),
                 fn_hash: Word::default(),
                 deferred_root: Word::default(),
             },
@@ -1400,12 +991,7 @@ mod serialization_tests {
                 continuation: ContinuationStack::default(),
                 initial_mast_forest_id: MastForestId::from(0u32),
             }],
-            range_checker_replay: RangeCheckerReplay::default(),
-            memory_writes: MemoryWritesReplay::default(),
-            bitwise_replay: BitwiseReplay::default(),
-            hasher_for_chiplet: HasherRequestReplay::default(),
-            kernel_replay: KernelReplay::default(),
-            ace_replay: AceReplay::default(),
+            merkle_paths: Vec::default(),
             fragment_size: 1,
             max_stack_depth: MIN_STACK_DEPTH,
         }
@@ -1478,18 +1064,5 @@ mod serialization_tests {
             context,
             "core trace fragment MastForestResolutionReplay",
         );
-    }
-
-    #[test]
-    fn trace_generation_context_read_rejects_bad_hasher_replay_forest_id() {
-        let mut context = valid_trace_generation_context();
-        let basic_block = BasicBlockNodeBuilder::new(vec![Operation::Noop]).build().unwrap();
-        context.hasher_for_chiplet.record_hash_basic_block(
-            MastForestId::from(1u32),
-            MastNodeId::from(0),
-            basic_block.digest(),
-        );
-
-        assert_context_read_rejects_bad_forest_id(context, "hasher HashBasicBlock replay");
     }
 }

@@ -16,9 +16,6 @@ mod stack_ops;
 mod sys_ops;
 mod u32_ops;
 
-#[cfg(test)]
-pub(crate) use eval_circuit::eval_circuit_impl;
-
 // CONSTANTS
 // ================================================================================================
 
@@ -190,7 +187,7 @@ where
         Operation::Pipe => io_ops::op_pipe(processor, tracer)?,
 
         // ----- cryptographic operations -----------------------------------------------------
-        Operation::Compress => crypto_ops::op_compress(processor, tracer)?,
+        Operation::Compress => crypto_ops::op_compress(processor, tracer),
         Operation::MpVerify(err_code) => crypto_ops::op_mpverify(processor, *err_code, tracer)?,
         Operation::MrUpdate => crypto_ops::op_mrupdate(processor, tracer)?,
         Operation::FriE2F4 => fri_ops::op_fri_ext2fold4(processor)?,

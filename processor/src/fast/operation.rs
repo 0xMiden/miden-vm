@@ -1,9 +1,8 @@
 use alloc::vec::Vec;
 
-use miden_air_definitions::vm::trace::{RowIndex, chiplets::hasher::HasherState};
+use miden_air_definitions::vm::trace::RowIndex;
 use miden_core::{
     Felt, WORD_SIZE, Word, ZERO,
-    chiplets::{eidos_compression, hasher::compress_state},
     crypto::merkle::MerklePath,
     deferred::{Digest, PrecompileError},
     program::MIN_STACK_DEPTH,
@@ -11,11 +10,12 @@ use miden_core::{
 };
 
 use crate::{
-    ContextId, FastProcessor, ProcessorError,
+    AceError, ContextId, FastProcessor, ProcessorError,
     advice::AdviceProvider,
     errors::OperationError,
     fast::{INITIAL_STACK_TOP_IDX, SystemCallState, memory::Memory},
     processor::{HasherInterface, Processor, StackInterface, SystemInterface},
+    trace::chiplets::CircuitInvocation,
 };
 
 impl Processor for FastProcessor {
@@ -32,6 +32,16 @@ impl Processor for FastProcessor {
 
     #[inline(always)]
     fn stack_mut(&mut self) -> &mut Self::Stack {
+        self
+    }
+
+    #[inline(always)]
+    fn system(&self) -> &Self::System {
+        self
+    }
+
+    #[inline(always)]
+    fn system_mut(&mut self) -> &mut Self::System {
         self
     }
 
@@ -55,39 +65,12 @@ impl Processor for FastProcessor {
         self
     }
 
-    #[inline(always)]
-    fn system(&self) -> &Self::System {
-        self
-    }
-
-    #[inline(always)]
-    fn system_mut(&mut self) -> &mut Self::System {
-        self
+    fn eval_circuit(&mut self, invocation: CircuitInvocation) -> Result<(), AceError> {
+        invocation.check(&self.memory)
     }
 }
 
 impl HasherInterface for FastProcessor {
-    #[inline(always)]
-    fn compress(
-        &mut self,
-        mut input_state: HasherState,
-    ) -> Result<(Felt, HasherState), OperationError> {
-        compress_state(&mut input_state);
-
-        // Return a default value for the address, as it is not needed in trace generation.
-        Ok((ZERO, input_state))
-    }
-
-    #[inline(always)]
-    fn compress_aead_xof(
-        &mut self,
-        _ctx: ContextId,
-        _clk: RowIndex,
-        state: HasherState,
-    ) -> Result<[Felt; 16], OperationError> {
-        Ok(eidos_compression::compress_raw_xof_lanes(&state).map(Felt::from_u32))
-    }
-
     #[inline(always)]
     fn verify_merkle_root(
         &mut self,
@@ -96,13 +79,11 @@ impl HasherInterface for FastProcessor {
         path: Option<&MerklePath>,
         index: Felt,
         on_err: impl FnOnce() -> OperationError,
-    ) -> Result<Felt, OperationError> {
+    ) -> Result<(), OperationError> {
         let path = path.expect("fast processor expects a valid Merkle path");
-        match path.verify(index.as_canonical_u64(), value, &claimed_root) {
-            // Return a default value for the address, as it is not needed in trace generation.
-            Ok(_) => Ok(ZERO),
-            Err(_) => Err(on_err()),
-        }
+        path.verify(index.as_canonical_u64(), value, &claimed_root)
+            .map(|_| ())
+            .map_err(|_| on_err())
     }
 
     #[inline(always)]
@@ -114,7 +95,7 @@ impl HasherInterface for FastProcessor {
         path: Option<&MerklePath>,
         index: Felt,
         on_err: impl FnOnce() -> OperationError,
-    ) -> Result<(Felt, Word), OperationError> {
+    ) -> Result<Word, OperationError> {
         let path = path.expect("fast processor expects a valid Merkle path");
 
         // Verify the old value against the claimed old root.
@@ -122,11 +103,7 @@ impl HasherInterface for FastProcessor {
             return Err(on_err());
         };
 
-        // Compute the new root.
-        let new_root =
-            path.compute_root(index.as_canonical_u64(), new_value).map_err(|_| on_err())?;
-
-        Ok((ZERO, new_root))
+        path.compute_root(index.as_canonical_u64(), new_value).map_err(|_| on_err())
     }
 }
 

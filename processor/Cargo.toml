@@ -46,7 +46,6 @@ miden-precompiles.workspace = true
 miden-utils-diagnostics.workspace = true
 
 # External dependencies
-itertools.workspace = true
 paste.workspace = true
 p3-maybe-rayon.workspace = true
 rayon = { workspace = true, optional = true }

@@ -1,7 +1,6 @@
-use alloc::{boxed::Box, collections::BTreeMap, sync::Arc, vec::Vec};
+use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 use core::borrow::{Borrow, BorrowMut};
 
-use itertools::Itertools;
 use miden_air_definitions::vm::{
     AIRS, ChipletsLengths, CoreCols, MIDEN_AIR_COUNT, MidenAir, StackCols, SystemCols,
     TraceLenSummary, VmTrace,
@@ -14,8 +13,9 @@ use miden_air_definitions::vm::{
 };
 use miden_core::{
     Felt, ONE, Word, ZERO,
+    crypto::merkle::MerklePath,
     field::{PrimeCharacteristicRing, batch_inversion_allow_zeros},
-    mast::{ExecutableMastForest, MastForestId, MastNode, SparseMastForest},
+    mast::{ExecutableMastForest, MastForestId, MastNode, MastNodeExt, SparseMastForest},
     operations::opcodes,
     program::{KernelDescriptor, MIN_STACK_DEPTH},
     utils::Idx,
@@ -26,19 +26,20 @@ use tracing::instrument;
 use super::{
     chiplets::{self, Chiplets},
     execution_tracer::TraceReplay,
-    trace_state::{
-        AceReplay, BitwiseOp, BitwiseReplay, BitwiseReplayEntry, CoreTraceFragmentContext,
-        CoreTraceState, ExecutionReplay, HasherOp, HasherRequestReplay, KernelReplay,
-        MemoryWritesReplay, RangeCheckerReplay,
-    },
+    trace_state::{CoreTraceFragmentContext, CoreTraceState, ExecutionReplay},
 };
 use crate::{
-    ContextId, Continuation, VmWitness,
+    Continuation, VmWitness,
     continuation_stack::ContinuationStack,
     trace::{
         TraceGenerationError, VmTraceBudget,
-        chiplets::{Ace, AeadStream, Bitwise, Hasher, KernelRom, Memory},
-        parallel::{processor::ReplayProcessor, tracer::CoreTraceGenerationTracer},
+        chiplets::{
+            Ace, AceRowBudget, AeadStream, Bitwise, Hasher, KernelRom, Memory, ReplayedCompression,
+        },
+        parallel::{
+            processor::{MemoryAccess, ReplayProcessor},
+            tracer::{CoreTraceGenerationTracer, ReplayedHash},
+        },
         range::RangeChecker,
         utils::RowMajorTraceWriter,
     },
@@ -114,12 +115,7 @@ impl VmWitness {
         let TraceReplay {
             core_trace_contexts,
             mast_forest_store,
-            range_checker_replay,
-            memory_writes,
-            bitwise_replay: bitwise,
-            kernel_replay,
-            hasher_for_chiplet,
-            ace_replay,
+            merkle_paths,
             fragment_size,
             max_stack_depth,
         } = trace;
@@ -151,30 +147,37 @@ impl VmWitness {
             ));
         }
 
-        let chiplets = initialize_chiplets(
-            program_info.kernel().clone(),
-            &core_trace_contexts,
-            memory_writes,
+        let ReplayedCore {
+            mut core_trace_data,
+            mut range_checker,
+            kernel_rom,
             bitwise,
-            kernel_replay,
-            hasher_for_chiplet,
-            ace_replay,
-            &mast_forest_store,
-            max_trace_len,
-        )?;
-
-        let eidos_compression_trace_len = chiplets.eidos_compression_trace_len();
-        let eidos_compression_height = pad_to_trace_length(eidos_compression_trace_len);
-        let range_checker =
-            initialize_range_checker(range_checker_replay, &chiplets, eidos_compression_height);
-
-        let mut core_trace_data = generate_core_trace_row_major(
+            memory_accesses,
+            ace_rows,
+            hashes,
+        } = generate_core_trace_row_major(
             core_trace_contexts,
             program_info.kernel().clone(),
             fragment_size,
             &mast_forest_store,
             max_stack_depth,
         )?;
+
+        let chiplets = initialize_chiplets(
+            kernel_rom,
+            memory_accesses,
+            ace_rows,
+            bitwise,
+            merkle_paths,
+            hashes,
+            max_trace_len,
+        )?;
+
+        let eidos_compression_trace_len = chiplets.eidos_compression_trace_len();
+        let eidos_compression_height = pad_to_trace_length(eidos_compression_trace_len);
+        chiplets.append_range_checks(&mut range_checker);
+        chiplets
+            .append_eidos_compression_range_checks(eidos_compression_height, &mut range_checker);
 
         let core_trace_len = core_trace_data.len() / CORE_STORAGE_WIDTH;
 
@@ -225,11 +228,13 @@ impl VmWitness {
         .expect("trace builder pads every AIR to a power of two that covers its unpadded rows");
 
         // Each segment is built at its own per-AIR height (no cross-padding to the unified max).
-        let ((chiplets_trace, eidos_compression_trace, mut and8_counts), ()) = join(
+        let (traces, ()) = join(
             || chiplets.into_traces(chiplets_height, eidos_compression_height),
             || pad_core_row_major(&mut core_trace_data, core_height),
         );
 
+        let (chiplets_trace, eidos_compression_trace, mut and8_counts) =
+            traces.map_err(crate::ProcessorError::from)?;
         range_checker.write_range_counts(&mut and8_counts);
         let and8_lookup_trace = chiplets::build_and8_lookup_trace(&and8_counts);
         debug_assert_eq!(and8_lookup_trace.len(), byte_pair_lookup_rows * NUM_AND8_LOOKUP_COLS);
@@ -295,6 +300,16 @@ fn validate_heights_within_max_trace_len(
     Ok(())
 }
 
+struct ReplayedCore {
+    core_trace_data: Vec<Felt>,
+    range_checker: RangeChecker,
+    kernel_rom: KernelRom,
+    bitwise: Bitwise,
+    memory_accesses: Vec<Vec<MemoryAccess>>,
+    ace_rows: usize,
+    hashes: Vec<Vec<ReplayedHash>>,
+}
+
 /// Generates row-major core trace in parallel from the provided trace fragment contexts.
 fn generate_core_trace_row_major(
     core_trace_contexts: Vec<CoreTraceFragmentContext>,
@@ -302,7 +317,7 @@ fn generate_core_trace_row_major(
     fragment_size: usize,
     mast_forest_store: &[Arc<SparseMastForest>],
     max_stack_depth: usize,
-) -> Result<Vec<Felt>, TraceGenerationError> {
+) -> Result<ReplayedCore, TraceGenerationError> {
     let num_fragments = core_trace_contexts.len();
     let total_allocated_rows = num_fragments * fragment_size;
 
@@ -322,11 +337,18 @@ fn generate_core_trace_row_major(
         })
         .collect();
 
-    // Build the core trace fragments in parallel
+    // Recompute the total from the actual replayed operands before materializing ACE reads.
+    let ace_budget = AceRowBudget::default();
     let fragment_results: Result<Vec<_>, TraceGenerationError> = core_trace_contexts
         .into_par_iter()
         .zip(writers.into_par_iter())
-        .map(|(trace_state, writer)| {
+        .enumerate()
+        .map(|(index, (trace_state, writer))| {
+            // Concatenating fragment logs is valid only if each starts at its assigned clock.
+            if trace_state.state.system.clk.as_usize() != index * fragment_size {
+                return Err(TraceGenerationError::InvalidReplay("inconsistent fragment clock"));
+            }
+            let initial_rows = trace_state.replay.controller_rows;
             let (mut processor, mut tracer, mut continuation_stack, mut current_forest) =
                 split_trace_fragment_context(
                     trace_state,
@@ -334,6 +356,7 @@ fn generate_core_trace_row_major(
                     fragment_size,
                     mast_forest_store,
                     max_stack_depth,
+                    &ace_budget,
                 )?;
 
             processor.execute(
@@ -343,7 +366,15 @@ fn generate_core_trace_row_major(
                 &mut tracer,
             )?;
 
-            Ok(tracer.into_final_state())
+            if !processor.merkle_update_roots.is_empty() {
+                return Err(TraceGenerationError::InvalidReplay(
+                    "unused Merkle update roots in fragment",
+                ));
+            }
+            if !processor.memory_reads_replay.is_empty() {
+                return Err(TraceGenerationError::InvalidReplay("unused memory reads in fragment"));
+            }
+            Ok((initial_rows, tracer.into_final_state(), processor.memory_accesses))
         })
         .collect();
     let fragment_results = fragment_results?;
@@ -352,7 +383,33 @@ fn generate_core_trace_row_major(
     let mut system_rows = Vec::new();
     let mut total_core_trace_rows = 0;
 
-    for final_state in fragment_results {
+    // Indexed parallel collection preserves fragment order, including across context switches.
+    let mut memory_accesses = Vec::new();
+    let mut controller_rows = 0;
+    let mut hashes = Vec::new();
+    let mut bitwise = Bitwise::default();
+    let mut range_checker = RangeChecker::new();
+    let mut kernel_rom = KernelRom::new(kernel);
+    for (initial_rows, final_state, accesses) in fragment_results {
+        if initial_rows != controller_rows {
+            return Err(TraceGenerationError::InvalidReplay(
+                "inconsistent fragment controller offset",
+            ));
+        }
+        controller_rows = final_state.controller_rows;
+        bitwise.append(final_state.bitwise);
+        for proc_hash in final_state.kernel_accesses {
+            kernel_rom.access_proc(proc_hash)?;
+        }
+        for value in final_state.range_checks {
+            range_checker.add_value(value);
+        }
+        if !final_state.hashes.is_empty() {
+            hashes.push(final_state.hashes);
+        }
+        if !accesses.is_empty() {
+            memory_accesses.push(accesses);
+        }
         stack_rows.push(final_state.last_stack_cols);
         system_rows.push(final_state.last_system_cols);
         total_core_trace_rows += final_state.num_rows_written;
@@ -405,7 +462,15 @@ fn generate_core_trace_row_major(
         ))?,
     );
 
-    Ok(core_trace_data)
+    Ok(ReplayedCore {
+        core_trace_data,
+        range_checker,
+        kernel_rom,
+        memory_accesses,
+        ace_rows: ace_budget.used(),
+        bitwise,
+        hashes,
+    })
 }
 
 /// Fill each LOOP row's `group_count` with the number of loop-body END rows that return to that
@@ -569,86 +634,58 @@ fn push_halt_opcode_row(
     core_trace_data.extend_from_slice(&row_data);
 }
 
-/// Initializes the range-check multiplicity collector from recorded execution and chiplet requests.
-fn initialize_range_checker(
-    range_checker_replay: RangeCheckerReplay,
-    chiplets: &Chiplets,
-    eidos_compression_height: usize,
-) -> RangeChecker {
-    let mut range_checker = RangeChecker::new();
-
-    // Add all range checks recorded during execution.
-    for values in range_checker_replay {
-        range_checker.add_range_checks(values.as_ref());
-    }
-
-    // Add all hasher- and memory-related range checks.
-    chiplets.append_range_checks(&mut range_checker);
-
-    chiplets.append_eidos_compression_range_checks(eidos_compression_height, &mut range_checker);
-
-    range_checker
-}
-
-/// Replays recorded operations to populate chiplet traces. Results were already used during
-/// execution; this pass only needs the trace-recording side effects.
+/// Build chiplet state, recovering ACE inputs and AEAD plaintext at each invocation clock.
 fn initialize_chiplets(
-    kernel: KernelDescriptor,
-    core_trace_contexts: &[CoreTraceFragmentContext],
-    memory_writes: MemoryWritesReplay,
-    bitwise: BitwiseReplay,
-    kernel_replay: KernelReplay,
-    hasher_for_chiplet: HasherRequestReplay,
-    ace_replay: AceReplay,
-    mast_forest_store: &[Arc<SparseMastForest>],
+    kernel_rom: KernelRom,
+    memory_accesses: Vec<Vec<MemoryAccess>>,
+    ace_rows: usize,
+    bitwise: Bitwise,
+    merkle_paths: Vec<MerklePath>,
+    hashes: Vec<Vec<ReplayedHash>>,
     max_trace_len: usize,
 ) -> Result<Chiplets, TraceGenerationError> {
+    // ACE and AEAD each expand a single access into multiple rows. Count these before
+    // materializing either chiplet so the hasher receives the remaining row budget.
+    let mut memory_rows = 0;
+    let mut aead_count = 0;
+    for access in memory_accesses.iter().flatten() {
+        match access {
+            MemoryAccess::EvalCircuit(_) => {},
+            MemoryAccess::AeadStream(_) => aead_count += 1,
+            _ => memory_rows += 1,
+        }
+    }
     let non_hasher_trace_len = non_hasher_trace_len(
-        &kernel,
-        core_trace_contexts,
-        &memory_writes,
-        &bitwise,
-        &ace_replay,
+        kernel_rom.trace_len(),
+        memory_rows,
+        ace_rows,
+        bitwise.trace_len(),
+        aead_count,
         max_trace_len,
     )?;
     let max_hasher_trace_len = max_trace_len - non_hasher_trace_len;
 
-    let (hasher, (bitwise_chiplets, (memory, (ace, kernel_rom)))) = join(
+    let (hasher, memory_chiplets) = join(
         || {
             build_hasher_chiplet(
-                hasher_for_chiplet.into_ops(),
-                mast_forest_store,
+                merkle_paths,
+                hashes.into_iter().flatten(),
                 max_hasher_trace_len,
                 max_trace_len,
             )
         },
-        || {
-            join(
-                || build_bitwise_chiplets(bitwise, max_trace_len),
-                || {
-                    join(
-                        || build_memory_chiplet(memory_writes, core_trace_contexts, max_trace_len),
-                        || {
-                            join(
-                                || build_ace_chiplet(ace_replay, max_trace_len),
-                                || build_kernel_rom_chiplet(kernel, kernel_replay, max_trace_len),
-                            )
-                        },
-                    )
-                },
-            )
-        },
+        || build_memory_chiplet(memory_accesses.into_iter().flatten(), max_trace_len),
     );
 
     let hasher = hasher?;
-    let (bitwise, aead_stream) = bitwise_chiplets?;
+    let (memory, ace, aead_stream) = memory_chiplets?;
     let chiplets = Chiplets {
         hasher,
         aead_stream,
         bitwise,
-        memory: memory?,
-        ace: ace?,
-        kernel_rom: kernel_rom?,
+        memory,
+        ace,
+        kernel_rom,
     };
     debug_assert_eq!(
         non_hasher_trace_len,
@@ -664,43 +701,39 @@ fn initialize_chiplets(
 }
 
 fn non_hasher_trace_len(
-    kernel: &KernelDescriptor,
-    core_trace_contexts: &[CoreTraceFragmentContext],
-    memory_writes: &MemoryWritesReplay,
-    bitwise: &BitwiseReplay,
-    ace: &AceReplay,
+    kernel_rows: usize,
+    memory_rows: usize,
+    ace_rows: usize,
+    bitwise_rows: usize,
+    aead_count: usize,
     max_trace_len: usize,
 ) -> Result<usize, TraceGenerationError> {
-    recorded_chiplet_lengths(
-        0,
-        kernel,
-        core_trace_contexts.iter().map(|ctx| &ctx.replay.memory_reads),
-        memory_writes,
-        bitwise,
-        ace,
-    )
-    .and_then(|lengths| lengths.checked_trace_len())
-    .filter(|&total| total <= max_trace_len)
-    .ok_or(TraceGenerationError::TraceLenExceeded(max_trace_len))
+    recorded_chiplet_lengths(0, kernel_rows, memory_rows, bitwise_rows, ace_rows, aead_count)
+        .and_then(|lengths| lengths.checked_trace_len())
+        .filter(|&total| total <= max_trace_len)
+        .ok_or(TraceGenerationError::TraceLenExceeded(max_trace_len))
 }
 
-pub(super) fn recorded_chiplet_lengths<'a>(
+pub(super) fn recorded_chiplet_lengths(
     hasher_rows: usize,
-    kernel: &KernelDescriptor,
-    mut reads: impl Iterator<Item = &'a super::trace_state::MemoryReadsReplay>,
-    writes: &MemoryWritesReplay,
-    bitwise: &BitwiseReplay,
-    ace: &AceReplay,
+    kernel_rows: usize,
+    memory_rows: usize,
+    bitwise_rows: usize,
+    ace_rows: usize,
+    aead_count: usize,
 ) -> Option<ChipletsLengths> {
-    let memory_rows = reads.try_fold(writes.num_accesses()?, |total, replay| {
-        total.checked_add(replay.num_accesses()?)
-    })?;
+    // Two eight-lane entries per stream, each with two reads and two writes.
+    let aead_entries = aead_count.checked_mul(2)?;
+    let bitwise_rows =
+        bitwise_rows.checked_add(aead_entries.checked_mul(chiplets::AEAD_STREAM_CYCLE_LEN)?)?;
+    let memory_rows = memory_rows.checked_add(aead_entries.checked_mul(4)?)?;
     Some(ChipletsLengths::from_parts(
         hasher_rows,
-        bitwise.trace_len()?,
-        memory_rows,
-        ace.trace_len()?,
-        kernel.proc_hashes().len(),
+        bitwise_rows,
+        // Each ACE row adds a memory read that is absent from the witness.
+        memory_rows.checked_add(ace_rows)?,
+        ace_rows,
+        kernel_rows,
     ))
 }
 
@@ -721,44 +754,56 @@ fn check_replayed_merkle_path(path: &[Word], index: Felt) -> Result<(), TraceGen
     Ok(())
 }
 
-/// Replays recorded requests against the witness's sparse forests.
+/// Materialize the controller in the same order as core replay, retaining digest memoization.
 fn build_hasher_chiplet(
-    ops: impl IntoIterator<Item = HasherOp>,
-    mast_forest_store: &[Arc<SparseMastForest>],
+    paths: impl IntoIterator<Item = MerklePath>,
+    hashes: impl IntoIterator<Item = ReplayedHash>,
     max_controller_trace_len: usize,
     max_eidos_compression_trace_len: usize,
 ) -> Result<Hasher, TraceGenerationError> {
     let mut hasher = Hasher::default();
-    for hasher_op in ops {
-        match hasher_op {
-            HasherOp::Compress(input_state) => {
-                let _ = hasher.compress(input_state);
-            },
-            HasherOp::AeadXof(ctx, clk, input_state) => {
-                let _ = hasher.compress_aead_xof(ctx, clk, input_state);
-            },
-            HasherOp::HashControlBlock((h1, h2, domain, expected_hash)) => {
-                let _ = hasher.hash_control_block(h1, h2, domain, expected_hash);
-            },
-            HasherOp::HashBasicBlock((forest_id, node_id, expected_hash)) => {
-                let forest = lookup_mast_forest(mast_forest_store, forest_id)?;
-                let node = forest.get_node_by_id(node_id).ok_or(
-                    TraceGenerationError::InvalidReplay("invalid node ID in hasher replay"),
-                )?;
-                let MastNode::Block(block) = node else {
+    let mut paths = paths.into_iter();
+    for hash in hashes {
+        match hash {
+            ReplayedHash::Compression(op) => {
+                if let ReplayedCompression::Packed { addr, .. } = &op
+                    && *addr != hasher.next_row_addr()
+                {
                     return Err(TraceGenerationError::InvalidReplay(
-                        "expected basic block node in hasher replay",
+                        "inconsistent compression address",
+                    ));
+                }
+                hasher.record_replayed_compression(op);
+            },
+            ReplayedHash::Control { left, right, domain, digest } => {
+                hasher.hash_control_block(left, right, domain, digest);
+            },
+            ReplayedHash::BasicBlock(forest, node_id) => {
+                let Some(MastNode::Block(block)) = forest.get_node_by_id(node_id) else {
+                    return Err(TraceGenerationError::InvalidReplay(
+                        "expected basic block in replayed hash",
                     ));
                 };
-                let _ = hasher.hash_basic_block(block.op_batches(), expected_hash);
+                hasher.hash_basic_block(block.op_batches(), block.digest());
             },
-            HasherOp::BuildMerkleRoot((value, path, index)) => {
+            ReplayedHash::Merkle { depth, index, value, root, update } => {
+                let path = paths
+                    .next()
+                    .ok_or(TraceGenerationError::InvalidReplay("missing Merkle path"))?;
                 check_replayed_merkle_path(&path, index)?;
-                let _ = hasher.build_merkle_root(value, &path, index);
-            },
-            HasherOp::UpdateMerkleRoot((old_value, new_value, path, index)) => {
-                check_replayed_merkle_path(&path, index)?;
-                hasher.update_merkle_root(old_value, new_value, &path, index);
+                if path.len() as u64 != depth.as_canonical_u64() {
+                    return Err(TraceGenerationError::InvalidReplay("Merkle path depth mismatch"));
+                }
+                // Compare the roots produced by the chiplet so each path is hashed only once per
+                // leg.
+                let matches = if let Some((new_value, new_root)) = update {
+                    hasher.update_merkle_root(value, new_value, &path, index) == (root, new_root)
+                } else {
+                    hasher.build_merkle_root(value, &path, index).1 == root
+                };
+                if !matches {
+                    return Err(TraceGenerationError::InvalidReplay("Merkle root mismatch"));
+                }
             },
         }
         if hasher.trace_len() > max_controller_trace_len
@@ -767,136 +812,49 @@ fn build_hasher_chiplet(
             return Err(TraceGenerationError::TraceLenExceeded(max_eidos_compression_trace_len));
         }
     }
+    if paths.next().is_some() {
+        return Err(TraceGenerationError::InvalidReplay("unused Merkle path"));
+    }
     Ok(hasher)
 }
 
-fn build_bitwise_chiplets(
-    bitwise_replay: BitwiseReplay,
-    max_trace_len: usize,
-) -> Result<(Bitwise, AeadStream), TraceGenerationError> {
-    let mut bitwise = Bitwise::default();
-    let mut aead_stream = AeadStream::default();
-    for entry in bitwise_replay {
-        match entry {
-            BitwiseReplayEntry::U32(BitwiseOp::U32And, a, b) => {
-                bitwise.u32and(a, b)?;
-            },
-            BitwiseReplayEntry::U32(BitwiseOp::U32Xor, a, b) => {
-                bitwise.u32xor(a, b)?;
-            },
-            BitwiseReplayEntry::AeadStream(entry) => {
-                aead_stream.record(*entry)?;
-            },
-        }
-        if bitwise.trace_len() + aead_stream.trace_len() > max_trace_len {
-            return Err(TraceGenerationError::TraceLenExceeded(max_trace_len));
-        }
-    }
-    Ok((bitwise, aead_stream))
-}
-
+/// Replay the ordered fragment logs, checking every read against the memory state at its
+/// clock. Expand ACE reads and AEAD reads and writes before the next access.
 fn build_memory_chiplet(
-    memory_writes: MemoryWritesReplay,
-    core_trace_contexts: &[CoreTraceFragmentContext],
+    accesses: impl IntoIterator<Item = MemoryAccess>,
     max_trace_len: usize,
-) -> Result<Memory, TraceGenerationError> {
-    enum MemoryAccess {
-        ReadElement(Felt, ContextId, RowIndex),
-        WriteElement(Felt, Felt, ContextId, RowIndex),
-        ReadWord(Felt, ContextId, RowIndex),
-        WriteWord(Felt, Word, ContextId, RowIndex),
-    }
-
-    impl MemoryAccess {
-        fn clk(&self) -> RowIndex {
-            match self {
-                MemoryAccess::ReadElement(_, _, clk) => *clk,
-                MemoryAccess::WriteElement(_, _, _, clk) => *clk,
-                MemoryAccess::ReadWord(_, _, clk) => *clk,
-                MemoryAccess::WriteWord(_, _, _, clk) => *clk,
-            }
-        }
-    }
-
+) -> Result<(Memory, Ace, AeadStream), TraceGenerationError> {
     let mut memory = Memory::default();
-    let elements_written: Box<dyn Iterator<Item = MemoryAccess>> =
-        Box::new(memory_writes.iter_elements_written().map(|(element, addr, ctx, clk)| {
-            MemoryAccess::WriteElement(*addr, *element, *ctx, *clk)
-        }));
-    let words_written: Box<dyn Iterator<Item = MemoryAccess>> = Box::new(
-        memory_writes
-            .iter_words_written()
-            .map(|(word, addr, ctx, clk)| MemoryAccess::WriteWord(*addr, *word, *ctx, *clk)),
-    );
-    let elements_read: Box<dyn Iterator<Item = MemoryAccess>> =
-        Box::new(core_trace_contexts.iter().flat_map(|ctx| {
-            ctx.replay
-                .memory_reads
-                .iter_read_elements()
-                .map(|(_, addr, ctx, clk)| MemoryAccess::ReadElement(addr, ctx, clk))
-        }));
-    let words_read: Box<dyn Iterator<Item = MemoryAccess>> =
-        Box::new(core_trace_contexts.iter().flat_map(|ctx| {
-            ctx.replay
-                .memory_reads
-                .iter_read_words()
-                .map(|(_, addr, ctx, clk)| MemoryAccess::ReadWord(addr, ctx, clk))
-        }));
-
-    [elements_written, words_written, elements_read, words_read]
-        .into_iter()
-        .kmerge_by(|a, b| a.clk() < b.clk())
-        .try_for_each(|mem_access| {
-            match mem_access {
-                MemoryAccess::ReadElement(addr, ctx, clk) => {
-                    memory.read(ctx, addr, clk).map(|_| ())?
-                },
-                MemoryAccess::WriteElement(addr, element, ctx, clk) => {
-                    memory.write(ctx, addr, clk, element)?
-                },
-                MemoryAccess::ReadWord(addr, ctx, clk) => {
-                    memory.read_word(ctx, addr, clk).map(|_| ())?
-                },
-                MemoryAccess::WriteWord(addr, word, ctx, clk) => {
-                    memory.write_word(ctx, addr, clk, word)?
-                },
-            }
-            if memory.trace_len() > max_trace_len {
-                return Err(TraceGenerationError::TraceLenExceeded(max_trace_len));
-            }
-            Ok(())
-        })?;
-
-    Ok(memory)
-}
-
-fn build_ace_chiplet(
-    ace_replay: AceReplay,
-    max_trace_len: usize,
-) -> Result<Ace, TraceGenerationError> {
     let mut ace = Ace::default();
-    for (clk, circuit_eval) in ace_replay {
-        ace.add_circuit_evaluation(clk, circuit_eval);
-        if ace.trace_len() > max_trace_len {
+    let mut aead_stream = AeadStream::default();
+    for access in accesses {
+        match access {
+            MemoryAccess::AeadStream(op) => aead_stream.apply(*op, &mut memory)?,
+            MemoryAccess::EvalCircuit(invocation) => ace.read_circuit(invocation, &mut memory)?,
+            MemoryAccess::ReadElement(addr, value, ctx, clk) => {
+                if memory.read(ctx, addr, clk)? != value {
+                    return Err(TraceGenerationError::InvalidReplay(
+                        "memory element replay mismatch",
+                    ));
+                }
+            },
+            MemoryAccess::WriteElement(addr, value, ctx, clk) => {
+                memory.write(ctx, addr, clk, value)?
+            },
+            MemoryAccess::ReadWord(addr, word, ctx, clk) => {
+                if memory.read_word(ctx, addr, clk)? != word {
+                    return Err(TraceGenerationError::InvalidReplay("memory word replay mismatch"));
+                }
+            },
+            MemoryAccess::WriteWord(addr, word, ctx, clk) => {
+                memory.write_word(ctx, addr, clk, word)?
+            },
+        }
+        if memory.trace_len() > max_trace_len {
             return Err(TraceGenerationError::TraceLenExceeded(max_trace_len));
         }
     }
-    Ok(ace)
-}
-
-fn build_kernel_rom_chiplet(
-    kernel: KernelDescriptor,
-    kernel_replay: KernelReplay,
-    max_trace_len: usize,
-) -> Result<KernelRom, TraceGenerationError> {
-    let mut kernel_rom = KernelRom::new(kernel);
-    for proc_hash in kernel_replay {
-        kernel_rom.access_proc(proc_hash)?;
-        if kernel_rom.trace_len() > max_trace_len {
-            return Err(TraceGenerationError::TraceLenExceeded(max_trace_len));
-        }
-    }
-    Ok(kernel_rom)
+    Ok((memory, ace, aead_stream))
 }
 
 /// Pads the core trace to `core_height` rows (HALT template, CLK incremented per row).
@@ -992,6 +950,7 @@ fn split_trace_fragment_context<'a>(
     fragment_size: usize,
     mast_forest_store: &[Arc<SparseMastForest>],
     max_stack_depth: usize,
+    ace_budget: &'a AceRowBudget,
 ) -> Result<SplitFragmentContext<'a>, TraceGenerationError> {
     let CoreTraceFragmentContext {
         state: CoreTraceState { system, decoder, stack },
@@ -1002,14 +961,17 @@ fn split_trace_fragment_context<'a>(
                 stack_overflow: stack_overflow_replay,
                 memory_reads: memory_reads_replay,
                 advice: advice_replay,
-                hasher: hasher_response_replay,
-                block_address: block_address_replay,
+                merkle_update_roots,
+                controller_rows,
                 mast_forest_resolution: mast_forest_resolution_replay,
             },
         continuation,
         initial_mast_forest_id,
     } = fragment_context;
 
+    if controller_rows > MAX_TRACE_LEN as u64 {
+        return Err(TraceGenerationError::TraceLenExceeded(MAX_TRACE_LEN));
+    }
     let translated_continuation =
         translate_snapshot_continuation_stack(continuation, mast_forest_store)?;
 
@@ -1023,14 +985,19 @@ fn split_trace_fragment_context<'a>(
         execution_context_replay,
         advice_replay,
         memory_reads_replay,
-        hasher_response_replay,
+        merkle_update_roots,
         mast_forest_resolution_replay,
         mast_forest_store.to_vec(),
         max_stack_depth,
         fragment_size.into(),
     );
-    let tracer =
-        CoreTraceGenerationTracer::new(writer, decoder, block_address_replay, block_stack_replay);
+    let tracer = CoreTraceGenerationTracer::new(
+        writer,
+        decoder,
+        controller_rows,
+        block_stack_replay,
+        ace_budget,
+    );
 
     Ok((processor, tracer, translated_continuation, initial_mast_forest))
 }

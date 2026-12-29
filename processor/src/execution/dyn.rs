@@ -63,6 +63,8 @@ where
         },
     };
 
+    state.tracer.record_memory_read_word(callee_hash);
+
     // Drop the memory address from the stack. This needs to be done before saving the context.
     if let Err(err) = state.processor.stack_mut().decrement_size() {
         return ControlFlow::Break(InternalBreakReason::from(BreakReason::Err(
@@ -91,12 +93,8 @@ where
                 BreakReason::Err(state.error_with_current_context(err)).into(),
             );
         }
-        state
-            .tracer
-            .record_dyncall_memory(callee_hash, mem_addr, read_ctx, new_ctx, clk);
-    } else {
-        state.tracer.record_memory_read_word(callee_hash, mem_addr, read_ctx, clk);
-    };
+        state.tracer.record_memory_write();
+    }
 
     // A DYN node has no execution child to carry its source occurrence into the selected target.
     // Preserve its inline rows as runtime context until the matching FinishDyn continuation.
@@ -193,6 +191,8 @@ where
         },
     };
 
+    state.tracer.record_memory_read_word(callee_hash);
+
     // Drop the memory address from the stack. This needs to be done before saving the context.
     if let Err(err) = state.processor.stack_mut().decrement_size() {
         return ControlFlow::Break(InternalBreakReason::from(BreakReason::Err(
@@ -221,12 +221,8 @@ where
                 BreakReason::Err(state.error_with_current_context(err)).into(),
             );
         }
-        state
-            .tracer
-            .record_dyncall_memory(callee_hash, mem_addr, read_ctx, new_ctx, clk);
-    } else {
-        state.tracer.record_memory_read_word(callee_hash, mem_addr, read_ctx, clk);
-    };
+        state.tracer.record_memory_write();
+    }
 
     // Update continuation stack
     // -----------------------------

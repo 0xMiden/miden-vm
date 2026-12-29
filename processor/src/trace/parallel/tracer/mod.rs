@@ -1,8 +1,15 @@
-use alloc::sync::Arc;
+use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
 
-use miden_air_definitions::vm::{StackCols, SystemCols};
+use miden_air_definitions::vm::{
+    StackCols, SystemCols,
+    trace::{
+        RowIndex,
+        chiplets::hasher::{HasherState, MERKLE_DEPTH_RANGE_SCALE},
+    },
+};
 use miden_core::{
     Felt, ONE, Word, ZERO,
+    crypto::merkle::MerklePath,
     mast::{ExecutableMastForest, MastNode, MastNodeExt, MastNodeId, SparseMastForest},
     program::MIN_STACK_DEPTH,
 };
@@ -10,25 +17,46 @@ use miden_core::{
 use super::{
     super::{
         block_stack::ExecutionContextInfo,
-        trace_state::{
-            BlockAddressReplay, BlockStackReplay, DecoderState, StackState, SystemState,
-        },
-        utils::RowMajorTraceWriter,
+        trace_state::{DecoderState, HasherController, StackState, SystemState},
+        utils::{RowMajorTraceWriter, split_u32_into_u16},
     },
     core_trace_fragment::BasicBlockContext,
     processor::ReplayProcessor,
 };
 use crate::{
-    Continuation, ProcessorError,
+    AceError, Continuation, ProcessorError,
     continuation_stack::ContinuationStack,
-    trace::trace_state::{EndBlockFlags, EndBlockStackEntryKind},
-    tracer::{OperationHelperRegisters, Tracer},
+    trace::{
+        chiplets::{AceRowBudget, Bitwise, ReplayedCompression},
+        trace_state::{EndBlockFlags, EndBlockStackEntryKind},
+    },
+    tracer::{OperationHelperRegisters, Tracer, merkle_index_helper_values},
 };
 
 mod trace_row;
 
 // TRACER FINAL STATE
 // ================================================================================================
+
+/// Hasher requests emitted in execution order. Only Merkle requests still need witness data.
+#[derive(Debug)]
+pub(in crate::trace::parallel) enum ReplayedHash {
+    Compression(ReplayedCompression),
+    Control {
+        left: Word,
+        right: Word,
+        domain: Felt,
+        digest: Word,
+    },
+    BasicBlock(Arc<SparseMastForest>, MastNodeId),
+    Merkle {
+        depth: Felt,
+        index: Felt,
+        value: Word,
+        root: Word,
+        update: Option<(Word, Word)>,
+    },
+}
 
 /// The final state of a [`CoreTraceGenerationTracer`] after trace generation completes.
 ///
@@ -39,6 +67,11 @@ pub(crate) struct TracerFinalState {
     pub last_stack_cols: StackCols<Felt>,
     pub last_system_cols: SystemCols<Felt>,
     pub num_rows_written: usize,
+    pub controller_rows: u64,
+    pub(super) hashes: Vec<ReplayedHash>,
+    pub bitwise: Bitwise,
+    pub(super) kernel_accesses: Vec<Word>,
+    pub range_checks: Vec<u16>,
 }
 
 // CORE TRACE GENERATION TRACER
@@ -58,14 +91,18 @@ pub(crate) struct CoreTraceGenerationTracer<'a> {
     writer: RowMajorTraceWriter<'a, Felt>,
     /// The index of the next row to write in the trace fragment.
     row_write_index: usize,
+    ace_budget: &'a AceRowBudget,
 
     /// The decoder state being replayed, tracking the current and parent block addresses.
     decoder_state: DecoderState,
-    /// Replays the sequence of block addresses that were assigned during the initial execution.
-    block_address_replay: BlockAddressReplay,
-    /// Replays block stack push/pop operations (parent address and block context) from the
-    /// initial execution.
-    block_stack_replay: BlockStackReplay,
+    /// Advances from the fragment's initial row count as operations claim controller rows.
+    controller: HasherController,
+    hashes: Vec<ReplayedHash>,
+    bitwise: Bitwise,
+    kernel_accesses: Vec<Word>,
+    range_checks: Vec<u16>,
+    /// Ancestor addresses below the two retained in the decoder state.
+    block_stack_replay: VecDeque<Felt>,
 
     /// Buffered stack trace column data from the current clock cycle. Written to the fragment on
     /// the *next* clock cycle (since stack columns are one row behind), and returned via
@@ -107,14 +144,20 @@ impl<'a> CoreTraceGenerationTracer<'a> {
     pub fn new(
         writer: RowMajorTraceWriter<'a, Felt>,
         decoder_state: DecoderState,
-        block_address_replay: BlockAddressReplay,
-        block_stack_replay: BlockStackReplay,
+        controller_rows: u64,
+        block_stack_replay: VecDeque<Felt>,
+        ace_budget: &'a AceRowBudget,
     ) -> Self {
         Self {
             writer,
             row_write_index: 0,
+            ace_budget,
             decoder_state,
-            block_address_replay,
+            controller: HasherController { rows: controller_rows },
+            hashes: Vec::new(),
+            bitwise: Bitwise::default(),
+            kernel_accesses: Vec::new(),
+            range_checks: Vec::new(),
             block_stack_replay,
             stack_cols: None,
             system_cols: None,
@@ -141,11 +184,35 @@ impl<'a> CoreTraceGenerationTracer<'a> {
                 fn_hash: [ZERO; miden_core::WORD_SIZE],
             }),
             num_rows_written: self.row_write_index,
+            controller_rows: self.controller.rows,
+            hashes: self.hashes,
+            bitwise: self.bitwise,
+            kernel_accesses: self.kernel_accesses,
+            range_checks: self.range_checks,
         }
     }
 
     // HELPER METHODS
     // --------------------------------------------------------------------------------------------
+
+    fn record_control_hash(&mut self, node: &impl MastNodeExt, left: Word, right: Word) {
+        self.hashes.push(ReplayedHash::Control {
+            left,
+            right,
+            domain: node.domain(),
+            digest: node.digest(),
+        });
+    }
+
+    fn record_merkle_range_checks(&mut self, depth: Felt, index: Felt) {
+        // The instruction checks depth in 1..=64 before invoking the tracer.
+        let depth = depth.as_canonical_u64() as u16;
+        let (_, limbs) = merkle_index_helper_values(index);
+        self.range_checks.extend([depth, (depth - 1) * MERKLE_DEPTH_RANGE_SCALE]);
+        self.range_checks.extend(limbs);
+        // Doubling the top limb enforces that the index helper fits in 63 bits.
+        self.range_checks.push(2 * limbs[3]);
+    }
 
     /// Fills a trace row for a `StartNode` continuation based on the type of node being started.
     fn fill_start_row(
@@ -155,9 +222,17 @@ impl<'a> CoreTraceGenerationTracer<'a> {
         current_forest: &Arc<SparseMastForest>,
     ) -> Result<(), ProcessorError> {
         let node = get_node_in_forest(current_forest, node_id)?;
+        // A basic block reserves all batches at START. RESPAN only moves the decoder.
+        let count = match node {
+            MastNode::Block(block) => block.num_op_batches() as u64,
+            _ => 1,
+        };
+        self.decoder_state
+            .replay_node_start(self.controller.reserve(count), &mut self.block_stack_replay);
 
         match node {
             MastNode::Block(basic_block_node) => {
+                self.hashes.push(ReplayedHash::BasicBlock(current_forest.clone(), node_id));
                 self.fill_basic_block_start_trace_row(
                     &processor.system,
                     &processor.stack,
@@ -197,6 +272,7 @@ impl<'a> CoreTraceGenerationTracer<'a> {
                 )?;
             },
             MastNode::Dyn(dyn_node) => {
+                self.record_control_hash(dyn_node, Word::default(), Word::default());
                 let callee_hash = self.dyn_callee_hash.take().ok_or(ProcessorError::Internal(
                     "dyn callee hash not stored at start of clock cycle",
                 ))?;
@@ -364,12 +440,11 @@ impl<'a> CoreTraceGenerationTracer<'a> {
             };
 
             if let MastNode::Dyn(_) = node {
-                let (word_read, _addr, _ctx, _clk) =
-                    processor.memory_reads_replay.iter_read_words().next().ok_or(
-                        ProcessorError::Internal(
-                            "dyn node reads the procedure hash (word) from memory",
-                        ),
-                    )?;
+                let word_read = processor.memory_reads_replay.words_read.front().copied().ok_or(
+                    ProcessorError::Internal(
+                        "dyn node reads the procedure hash (word) from memory",
+                    ),
+                )?;
                 return Ok(Some(word_read));
             }
         }
@@ -428,11 +503,6 @@ impl Tracer for CoreTraceGenerationTracer<'_> {
 
         match continuation {
             StartNode(node_id) => {
-                self.decoder_state.replay_node_start(
-                    &mut self.block_address_replay,
-                    &mut self.block_stack_replay,
-                )?;
-
                 self.fill_start_row(*node_id, processor, current_forest)?;
             },
             FinishJoin(node_id) => {
@@ -592,6 +662,68 @@ impl Tracer for CoreTraceGenerationTracer<'_> {
 
         Ok(())
     }
+
+    fn record_hasher_compress(&mut self, input: HasherState, cv: Word) -> Felt {
+        let addr = self.controller.reserve(1);
+        self.hashes.push(ReplayedHash::Compression(ReplayedCompression::Packed {
+            addr,
+            input,
+            cv,
+        }));
+        addr
+    }
+
+    fn record_hasher_aead_xof(&mut self, clk: RowIndex, input: HasherState) {
+        self.hashes
+            .push(ReplayedHash::Compression(ReplayedCompression::AeadXof { clk, input }));
+    }
+
+    fn record_merkle_path(
+        &mut self,
+        _: Option<MerklePath>,
+        depth: Felt,
+        index: Felt,
+        value: Word,
+        root: Word,
+        update: Option<(Word, Word)>,
+    ) -> Felt {
+        self.record_merkle_range_checks(depth, index);
+        self.hashes.push(ReplayedHash::Merkle { depth, index, value, root, update });
+        self.controller.reserve_merkle_path(depth, update.is_some())
+    }
+
+    fn record_kernel_proc_access(&mut self, proc_hash: Word) {
+        self.kernel_accesses.push(proc_hash);
+    }
+
+    fn record_circuit(&mut self, num_rows: usize) -> Result<(), AceError> {
+        self.ace_budget.charge(num_rows)
+    }
+
+    fn record_u32and(&mut self, a: u32, b: u32) {
+        self.bitwise.u32and(a, b);
+    }
+
+    fn record_u32xor(&mut self, a: u32, b: u32) {
+        self.bitwise.u32xor(a, b);
+    }
+
+    fn record_u32_range_checks(&mut self, lo: Felt, hi: Felt) {
+        let (t1, t0) = split_u32_into_u16(lo.as_canonical_u64());
+        let (t3, t2) = split_u32_into_u16(hi.as_canonical_u64());
+        self.range_checks.extend([t0, t1, t2, t3]);
+    }
+
+    fn record_u32div_range_checks(
+        &mut self,
+        quotient: Felt,
+        remainder: Felt,
+        remainder_diff: Felt,
+    ) {
+        self.record_u32_range_checks(quotient, remainder);
+        let (d1, d0) = split_u32_into_u16(remainder_diff.as_canonical_u64());
+        self.range_checks.extend([d0, d1]);
+    }
 }
 
 // HELPER FUNCTIONS
@@ -636,9 +768,8 @@ mod tests {
         trace::{
             parallel::CORE_TRACE_WIDTH,
             trace_state::{
-                AdviceReplay, ExecutionContextReplay, HasherResponseReplay,
-                MastForestResolutionReplay, MemoryReadsReplay, StackOverflowReplay, StackState,
-                SystemState,
+                AdviceReplay, ExecutionContextReplay, MastForestResolutionReplay,
+                MemoryReadsReplay, StackOverflowReplay, StackState, SystemState,
             },
             utils::RowMajorTraceWriter,
         },
@@ -693,7 +824,7 @@ mod tests {
             ExecutionContextReplay::default(),
             AdviceReplay::default(),
             MemoryReadsReplay::default(),
-            HasherResponseReplay::default(),
+            Default::default(),
             MastForestResolutionReplay::default(),
             vec![forest.clone()],
             crate::ExecutionOptions::DEFAULT_MAX_STACK_DEPTH,
@@ -703,11 +834,13 @@ mod tests {
         let mut buffer = vec![ZERO; CORE_TRACE_WIDTH];
         let writer = RowMajorTraceWriter::new(&mut buffer, CORE_TRACE_WIDTH);
 
+        let ace_budget = AceRowBudget::default();
         let tracer = CoreTraceGenerationTracer::new(
             writer,
             DecoderState { current_addr: ZERO, parent_addr: ZERO },
-            BlockAddressReplay::default(),
-            BlockStackReplay::default(),
+            0,
+            VecDeque::new(),
+            &ace_budget,
         );
 
         // Call the method under test.

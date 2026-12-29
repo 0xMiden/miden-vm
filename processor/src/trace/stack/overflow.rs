@@ -19,10 +19,6 @@ impl OverflowStackEntry {
     pub fn new(value: Felt, clk: RowIndex) -> Self {
         Self { value, clk }
     }
-
-    pub fn value(&self) -> Felt {
-        self.value
-    }
 }
 
 /// Represents an overflow stack at a given context.
@@ -149,14 +145,12 @@ impl OverflowTable {
             .push(OverflowStackEntry::new(value, clk));
     }
 
-    /// Removes the last value from the overflow table in the current context, if any, and returns
-    /// it.
-    pub fn pop(&mut self) -> Option<Felt> {
+    /// Returns the popped value and the clock at which it was pushed.
+    pub fn pop(&mut self) -> Option<(Felt, RowIndex)> {
         self.get_current_overflow_stack_mut()
             .expect("overflow table should always have at least one stack")
             .pop()
-            .as_ref()
-            .map(OverflowStackEntry::value)
+            .map(|entry| (entry.value, entry.clk))
     }
 
     /// Starts the specified context.

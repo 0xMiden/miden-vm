@@ -276,6 +276,7 @@ impl<'a> CoreTraceGenerationTracer<'a> {
         let callee_hash: Word = get_digest_in_forest(current_forest, call_node.callee())?;
         let zero_hash = Word::default();
 
+        self.record_control_hash(call_node, callee_hash, zero_hash);
         let decoder_row = DecoderRow::new_control_flow(
             if call_node.is_syscall() {
                 opcodes::SYSCALL
@@ -353,6 +354,7 @@ impl<'a> CoreTraceGenerationTracer<'a> {
         let child1_hash: Word = get_digest_in_forest(current_forest, join_node.first())?;
         let child2_hash: Word = get_digest_in_forest(current_forest, join_node.second())?;
 
+        self.record_control_hash(join_node, child1_hash, child2_hash);
         let decoder_row = DecoderRow::new_control_flow(
             opcodes::JOIN,
             (child1_hash, child2_hash),
@@ -379,6 +381,7 @@ impl<'a> CoreTraceGenerationTracer<'a> {
         let body_hash: Word = get_digest_in_forest(current_forest, loop_node.body())?;
         let zero_hash = Word::default();
 
+        self.record_control_hash(loop_node, body_hash, zero_hash);
         let decoder_row = DecoderRow::new_control_flow(
             opcodes::LOOP,
             (body_hash, zero_hash),
@@ -428,6 +431,7 @@ impl<'a> CoreTraceGenerationTracer<'a> {
         let on_true_hash: Word = get_digest_in_forest(current_forest, split_node.on_true())?;
         let on_false_hash: Word = get_digest_in_forest(current_forest, split_node.on_false())?;
 
+        self.record_control_hash(split_node, on_true_hash, on_false_hash);
         let decoder_row = DecoderRow::new_control_flow(
             opcodes::SPLIT,
             (on_true_hash, on_false_hash),

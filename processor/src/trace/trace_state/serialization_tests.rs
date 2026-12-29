@@ -1,4 +1,4 @@
-use alloc::vec::Vec;
+use alloc::{string::ToString, vec::Vec};
 
 use miden_core::{
     mast::MastForestId,
@@ -39,10 +39,7 @@ fn stack_state_read_rejects_depth_below_minimum() {
 #[test]
 fn execution_replay_round_trip_preserves_replay_order() {
     let mut replay = ExecutionReplay::default();
-    replay.block_stack.record_node_start_parent_addr(Felt::from_u32(7));
-    replay
-        .block_stack
-        .record_node_end(Felt::from_u32(9), Felt::from_u32(8), Felt::from_u32(7));
+    replay.block_stack.push_back(Felt::from_u32(7));
     replay.execution_context.record_execution_context(ExecutionContextSystemInfo {
         parent_ctx: ContextId::from(3),
         parent_fn_hash: Word::from([ONE, ZERO, ZERO, ZERO]),
@@ -53,18 +50,10 @@ fn execution_replay_round_trip_preserves_replay_order() {
     replay
         .stack_overflow
         .record_restore_context_overflow_addr(17, Felt::from_u32(16));
-    replay.memory_reads.record_read_element(
-        Felt::from_u32(21),
-        Felt::from_u32(20),
-        ContextId::from(4),
-        RowIndex::from(5_u32),
-    );
-    replay.memory_reads.record_read_word(
-        Word::from([Felt::from_u32(1), Felt::from_u32(2), Felt::from_u32(3), Felt::from_u32(4)]),
-        Felt::from_u32(24),
-        ContextId::from(4),
-        RowIndex::from(6_u32),
-    );
+    replay.memory_reads.elements_read.push_back(Felt::from_u32(21));
+    let word =
+        Word::from([Felt::from_u32(1), Felt::from_u32(2), Felt::from_u32(3), Felt::from_u32(4)]);
+    replay.memory_reads.words_read.push_back(word);
     replay.advice.record_pop_stack(Felt::from_u32(31));
     replay
         .advice
@@ -73,8 +62,8 @@ fn execution_replay_round_trip_preserves_replay_order() {
         Word::from([Felt::from_u32(6), ZERO, ZERO, ZERO]),
         Word::default(),
     ]);
-    replay.hasher.record_compression(Felt::from_u32(40), [Felt::from_u32(41); 12]);
-    replay.block_address.record_block_address(Felt::from_u32(50));
+    replay.merkle_update_roots.push_back(Word::from([Felt::from_u32(41); 4]));
+    replay.controller_rows = 50;
     replay
         .mast_forest_resolution
         .record_resolution(MastNodeId::from(2), MastForestId::from(1));
@@ -82,11 +71,7 @@ fn execution_replay_round_trip_preserves_replay_order() {
     let bytes = replay.to_bytes();
     let mut restored = ExecutionReplay::read_from_bytes(&bytes).unwrap();
 
-    assert_eq!(restored.block_stack.replay_node_start_parent_addr().unwrap(), Felt::from_u32(7));
-    let node_end = restored.block_stack.replay_node_end().unwrap();
-    assert_eq!(node_end.ended_node_addr, Felt::from_u32(9));
-    assert_eq!(node_end.prev_addr, Felt::from_u32(8));
-    assert_eq!(node_end.prev_parent_addr, Felt::from_u32(7));
+    assert_eq!(restored.block_stack.pop_front(), Some(Felt::from_u32(7)));
     let ctx = restored.execution_context.replay_execution_context().unwrap();
     assert_eq!(ctx.parent_ctx, ContextId::from(3));
     assert_eq!(ctx.parent_fn_hash, Word::from([ONE, ZERO, ZERO, ZERO]));
@@ -98,14 +83,8 @@ fn execution_replay_round_trip_preserves_replay_order() {
         restored.stack_overflow.replay_restore_context_overflow_addr().unwrap(),
         (17, Felt::from_u32(16))
     );
-    assert_eq!(
-        restored.memory_reads.replay_read_element(Felt::from_u32(20)).unwrap(),
-        Felt::from_u32(21)
-    );
-    assert_eq!(
-        restored.memory_reads.replay_read_word(Felt::from_u32(24)).unwrap(),
-        Word::from([Felt::from_u32(1), Felt::from_u32(2), Felt::from_u32(3), Felt::from_u32(4)])
-    );
+    assert_eq!(restored.memory_reads.elements_read.pop_front(), Some(Felt::from_u32(21)));
+    assert_eq!(restored.memory_reads.words_read.pop_front(), Some(word));
     assert_eq!(restored.advice.replay_pop_stack().unwrap(), Felt::from_u32(31));
     assert_eq!(
         restored.advice.replay_pop_stack_word().unwrap(),
@@ -116,10 +95,10 @@ fn execution_replay_round_trip_preserves_replay_order() {
         [Word::from([Felt::from_u32(6), ZERO, ZERO, ZERO]), Word::default()]
     );
     assert_eq!(
-        restored.hasher.replay_compression().unwrap(),
-        (Felt::from_u32(40), [Felt::from_u32(41); 12])
+        restored.merkle_update_roots.pop_front(),
+        Some(Word::from([Felt::from_u32(41); 4]))
     );
-    assert_eq!(restored.block_address.replay_block_address().unwrap(), Felt::from_u32(50));
+    assert_eq!(restored.controller_rows, 50);
     assert_eq!(
         restored.mast_forest_resolution.replay_resolution().unwrap(),
         (MastNodeId::from(2), MastForestId::from(1))

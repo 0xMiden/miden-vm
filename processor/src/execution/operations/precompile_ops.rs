@@ -9,7 +9,7 @@ use miden_core::{
 use crate::{
     ProcessorError,
     errors::OperationError,
-    processor::{HasherInterface, Processor, StackInterface, SystemInterface},
+    processor::{Processor, StackInterface, SystemInterface},
     tracer::{OperationHelperRegisters, Tracer},
 };
 
@@ -39,15 +39,11 @@ pub(super) fn op_log_deferred<P: Processor, T: Tracer>(
     hasher_state[BLOCK_HI_RANGE].copy_from_slice(statement_digest.as_slice());
     hasher_state[CV_RANGE].copy_from_slice(DEFERRED_AND_INIT_CV.as_slice());
 
-    let (addr, output_state) = processor.hasher().compress(hasher_state)?;
-
-    let state_new: Word = output_state[CV_RANGE].try_into().unwrap();
+    let (addr, state_new) = super::crypto_ops::compress(hasher_state, tracer);
 
     processor.system_mut().log_deferred_statement(statement_digest, state_new)?;
 
     processor.stack_mut().set_word(0, &state_new);
-
-    tracer.record_hasher_compress(hasher_state, output_state);
 
     Ok(OperationHelperRegisters::LogDeferred { addr, state_prev })
 }

@@ -3,7 +3,10 @@ use alloc::{collections::BTreeMap, vec::Vec};
 use miden_air_definitions::vm::trace::RowIndex;
 use miden_core::{EMPTY_WORD, Felt, WORD_SIZE, Word, ZERO};
 
-use crate::{ContextId, ExecutionOptions, MemoryAddress, MemoryError, processor::MemoryInterface};
+use crate::{
+    ContextId, ExecutionOptions, MemoryAddress, MemoryError, processor::MemoryInterface,
+    trace::chiplets::AeadStreamInvocation,
+};
 
 /// The memory for the processor.
 ///
@@ -84,6 +87,22 @@ impl Memory {
         let word = self.read_word_impl(ctx, addr)?.unwrap_or(EMPTY_WORD);
 
         Ok(word)
+    }
+
+    /// Reads a validated, word-aligned span in a single traversal. Unwritten words are zero,
+    /// including gaps before, between and after the stored words.
+    pub(crate) fn read_words(
+        &self,
+        ctx: ContextId,
+        start: u32,
+        count: u32,
+    ) -> impl Iterator<Item = Word> {
+        let last = start + count.saturating_sub(1) * WORD_SIZE as u32;
+        let mut stored = self.memory.range((ctx, start)..=(ctx, last)).peekable();
+        (0..count).map(move |i| {
+            let addr = start + i * WORD_SIZE as u32;
+            stored.next_if(|((_, a), _)| *a == addr).map_or(EMPTY_WORD, |(_, word)| *word)
+        })
     }
 
     /// Writes an element to memory at the provided address in the provided context.
@@ -293,5 +312,15 @@ impl MemoryInterface for Memory {
         word: Word,
     ) -> Result<(), MemoryError> {
         Memory::write_word(self, ctx, addr, clk, word)
+    }
+
+    fn aead_stream(&mut self, op: AeadStreamInvocation) -> Result<(), MemoryError> {
+        let entries = op.encrypt(|addr| self.read_word(op.ctx, addr, op.clk))?;
+        for entry in entries {
+            for (addr, word) in entry.writes() {
+                self.write_word(op.ctx, addr, op.clk, word)?;
+            }
+        }
+        Ok(())
     }
 }
