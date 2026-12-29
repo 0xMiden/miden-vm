@@ -10,7 +10,7 @@ use core::fmt;
 use crate::pcs::PcsParamsError;
 
 /// Largest supported difficulty. A 31-bit challenge mask fits a `usize` on 32- and 64-bit targets.
-const MAX_GRINDING_BITS: u8 = 31;
+pub(crate) const MAX_GRINDING_BITS: u8 = 31;
 
 /// Largest number of entries in an explicit FRI schedule. A domain whose size fits in a `u64`
 /// needs at most 63 binary folds.

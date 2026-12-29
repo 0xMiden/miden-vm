@@ -1,14 +1,13 @@
-//! Independent Eidos security references and MASM comparison constants.
+//! Native Eidos reports and MASM comparison constants.
+#[cfg(test)]
+use miden_air_definitions::shared::geometry::DEEP_CHALLENGES;
 use miden_core::proof::HashFunction;
-#[cfg(test)]
-use miden_stark::security::EIDOS_CHALLENGE_SAMPLE_BITS;
 use miden_stark::security::{
-    CHALLENGE_FIELD_BITS, COLLISION_RESISTANCE, InstanceShape, LOG2_E, LookupShape, ProtocolParams,
-    SecurityReport, SecurityTerm, security_report_with_hash,
+    CHALLENGE_FIELD_BITS, COLLISION_RESISTANCE, InstanceShape, LookupShape,
+    ProofSecurityParameters, ProtocolParams, SecurityReport,
 };
-use p3_security::budget::report::LOOKUP_LABEL;
 #[cfg(test)]
-use p3_security::fixed;
+use miden_stark::security::{EIDOS_CHALLENGE_SAMPLE_BITS, fixed};
 
 use super::AIR_SHAPE;
 
@@ -28,34 +27,33 @@ pub const LOOKUP_SHAPE: LookupShape = match AIR_SHAPE.lookup {
 // fixed-point format, the security cap, the FRI query rate and the folding base, are in
 // `miden_stark::security`.
 
-/// Q16 upper bound on the log2 of the lookup round's error coefficient.
+/// Q16 loss for the lookup round's error coefficient.
 #[cfg(test)]
-pub(crate) const LOOKUP_COEFFICIENT: u64 = fixed::ceil_log2(
+pub(crate) const LOOKUP_COEFFICIENT: u64 = fixed::log_loss(
     (LOOKUP_SHAPE.max_message_width as u64 + 2) * LOOKUP_SHAPE.fractions_per_row as u64,
 );
 
-/// Q16 upper bound on the log2 of the constraint-composition round's error coefficient.
+/// Q16 loss for the constraint-composition round's error coefficient.
 #[cfg(test)]
 pub(crate) const COMPOSITION_COEFFICIENT: u64 =
-    fixed::ceil_log2(AIR_SHAPE.num_composed_constraints as u64);
+    fixed::log_loss(AIR_SHAPE.num_composed_constraints as u64);
 
-/// Q16 upper bound on the log2 of the out-of-domain round's error coefficient.
+/// Q16 upper bound on the log2 of the height-independent OOD coefficient.
 ///
-/// The round's error size is `max(d * (H + combo - 1) + (H - 1), (c + 1) * H + combo - 1)` for a
-/// trace height `H`, maximum constraint degree `d`, out-of-domain point count `combo`, and
-/// quotient chunk count `c <= d`. At `combo = 2` that is at most `(d + 1) * H + (d - 1)`, which
-/// `(d + 2) * H` bounds for every trace height at or above `d - 1`. Dividing out `H` leaves this
-/// height-independent coefficient, so `OOD_BASE - log_max_height` stays a lower bound on the
-/// round.
+/// For two opening points, trace height `H`, maximum constraint degree `d` and `c`
+/// quotient chunks, the OOD degree bound is
+/// `max(d * (H + 1) + H - 1, (c + 1) * H + 1)`.
+/// Here `d >= 2` and `c <= d`, so the first term dominates. For `H >= d - 1` it is
+/// at most `(d + 2) * H`. This leaves the factor `d + 2` after accounting for height.
 #[cfg(test)]
 pub(crate) const OOD_COEFFICIENT: u64 =
-    fixed::ceil_log2(AIR_SHAPE.max_constraint_degree as u64 + AIR_SHAPE.max_combo as u64);
+    fixed::log_loss(AIR_SHAPE.max_constraint_degree as u64 + AIR_SHAPE.max_combo as u64);
 
-/// Q16 upper bound on the log2 of the DEEP round's error coefficient.
+/// Q16 upper bound on `log2((W - 1) + (P - 1))` for `W` columns opened at `P` points.
 #[cfg(test)]
-pub(crate) const DEEP_COEFFICIENT: u64 = fixed::ceil_log2(match AIR_SHAPE.num_deep_terms {
-    Some(n) => n as u64,
-    None => 0,
+pub(crate) const DEEP_COEFFICIENT: u64 = fixed::log_loss(match AIR_SHAPE.num_deep_terms {
+    Some(terms) => (terms - DEEP_CHALLENGES) as u64,
+    None => panic!("canonical AIR has DEEP terms"),
 });
 
 /// Lookup grinding applied before the lookup challenges are sampled.
@@ -91,35 +89,6 @@ const fn deployed_instance(log_max_height: u32) -> InstanceShape {
     }
 }
 
-/// Upper bound on `log2(1 + boundary / (fractions_per_row · 2^log_max_height))`, in fixed point,
-/// via `log2(1 + x) <= x · log2(e)`.
-///
-/// The generic lookup bound counts `fractions_per_row * 2^log_max_height` terms. The PVM boundary
-/// also adds one lookup fraction for every fixed `UintVal` and `EcGroup` message, for a total
-/// of [`super::FIXED_LOOKUP_ERROR_TERMS`] additional terms per proof. These terms are not
-/// included in the production AIR shape's per-row count, so their contribution is accounted for
-/// separately. Both divisions round up, which keeps the correction conservative.
-fn fixed_boundary_correction(log_max_height: u32) -> u64 {
-    let numerator = u64::from(super::FIXED_LOOKUP_ERROR_TERMS) * LOG2_E;
-    numerator
-        .div_ceil(LOOKUP_SHAPE.fractions_per_row as u64)
-        .div_ceil(1u64 << log_max_height)
-}
-
-/// Applies the contribution from the fixed `UintVal` and `EcGroup` boundary messages to the lookup
-/// term.
-fn apply_fixed_boundary_correction(report: SecurityReport, log_max_height: u32) -> SecurityReport {
-    let correction = fixed_boundary_correction(log_max_height);
-    let terms = (*report.terms()).map(|term| {
-        if term.label == LOOKUP_LABEL {
-            SecurityTerm::new(term.label, term.bits.saturating_sub(correction))
-        } else {
-            term
-        }
-    });
-    SecurityReport::new(terms)
-}
-
 /// Computes an Eidos chiplet-stack proof's conjectured security level, per protocol round.
 ///
 /// `log_max_height` is the largest chiplet trace height bound by the proof transcript. The lookup
@@ -133,7 +102,19 @@ fn apply_fixed_boundary_correction(report: SecurityReport, log_max_height: u32) 
 /// This native function also accepts values outside that domain, which are not part of the MASM
 /// estimator's contract.
 pub fn security_report(params: &ProtocolParams, log_max_height: u32) -> SecurityReport {
-    let instance = deployed_instance(log_max_height);
-    let report = security_report_with_hash(params, &instance, &AIR_SHAPE, HashFunction::Eidos);
-    apply_fixed_boundary_correction(report, log_max_height)
+    fixed_air_parameters(params, log_max_height).conjectured_security_report()
+}
+
+pub(super) fn fixed_air_parameters(
+    params: &ProtocolParams,
+    log_max_height: u32,
+) -> ProofSecurityParameters {
+    ProofSecurityParameters {
+        protocol_params: *params,
+        instance_shape: deployed_instance(log_max_height),
+        hash_fn: HashFunction::Eidos,
+        air_shape: AIR_SHAPE,
+        num_ood_points: super::NUM_OOD_POINTS,
+        num_lookup_boundary_terms: super::FIXED_LOOKUP_ERROR_TERMS,
+    }
 }

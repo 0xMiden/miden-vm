@@ -5,10 +5,10 @@
 //! in the VM STARK backend. Independent comparison checks use
 //! `miden_air_definitions::compiler::vm::derive_air_shape`.
 
-use miden_stark::security::EIDOS_CHALLENGE_SAMPLE_BITS;
+use miden_air_definitions::shared::geometry::DEEP_CHALLENGES;
 /// Types describing the generated AIR and lookup shapes.
 pub use miden_stark::security::{AirShape, LookupShape};
-use p3_security::fixed;
+use miden_stark::security::{EIDOS_CHALLENGE_SAMPLE_BITS, fixed};
 
 use crate::vm::config;
 
@@ -44,30 +44,29 @@ pub const RAW_WIDTHS: &[(usize, usize, usize)] =
 // fixed-point format, the security cap, the FRI query rate and the folding base, are in
 // `miden_stark::security`.
 
-/// Q16 upper bound on the log2 of the lookup round's error coefficient.
-pub(crate) const LOOKUP_COEFFICIENT: u64 = fixed::ceil_log2(
+/// Q16 loss for the lookup round's error coefficient.
+pub(crate) const LOOKUP_COEFFICIENT: u64 = fixed::log_loss(
     (LOOKUP_SHAPE.max_message_width as u64 + 2) * LOOKUP_SHAPE.fractions_per_row as u64,
 );
 
-/// Q16 upper bound on the log2 of the constraint-composition round's error coefficient.
+/// Q16 loss for the constraint-composition round's error coefficient.
 pub(crate) const COMPOSITION_COEFFICIENT: u64 =
-    fixed::ceil_log2(AIR_SHAPE.num_composed_constraints as u64);
+    fixed::log_loss(AIR_SHAPE.num_composed_constraints as u64);
 
-/// Q16 upper bound on the log2 of the out-of-domain round's error coefficient.
+/// Q16 upper bound on the log2 of the height-independent OOD coefficient.
 ///
-/// The round's error size is `max(d * (H + combo - 1) + (H - 1), (c + 1) * H + combo - 1)` for a
-/// trace height `H`, maximum constraint degree `d`, out-of-domain point count `combo`, and
-/// quotient chunk count `c <= d`. At `combo = 2` that is at most `(d + 1) * H + (d - 1)`, which
-/// `(d + 2) * H` bounds for every trace height at or above `d - 1`. Dividing out `H` leaves this
-/// height-independent coefficient, so `OOD_BASE - log_max_height` stays a lower bound on the
-/// round.
+/// For two opening points, trace height `H`, maximum constraint degree `d` and `c`
+/// quotient chunks, the OOD degree bound is
+/// `max(d * (H + 1) + H - 1, (c + 1) * H + 1)`.
+/// Here `d >= 2` and `c <= d`, so the first term dominates. For `H >= d - 1` it is
+/// at most `(d + 2) * H`. This leaves the factor `d + 2` after accounting for height.
 pub const OOD_COEFFICIENT: u64 =
-    fixed::ceil_log2(AIR_SHAPE.max_constraint_degree as u64 + AIR_SHAPE.max_combo as u64);
+    fixed::log_loss(AIR_SHAPE.max_constraint_degree as u64 + AIR_SHAPE.max_combo as u64);
 
-/// Q16 upper bound on the log2 of the DEEP round's error coefficient.
-pub(crate) const DEEP_COEFFICIENT: u64 = fixed::ceil_log2(match AIR_SHAPE.num_deep_terms {
-    Some(n) => n as u64,
-    None => 0,
+/// Q16 upper bound on `log2((W - 1) + (P - 1))` for `W` columns opened at `P` points.
+pub(crate) const DEEP_COEFFICIENT: u64 = fixed::log_loss(match AIR_SHAPE.num_deep_terms {
+    Some(terms) => (terms - DEEP_CHALLENGES) as u64,
+    None => panic!("canonical AIR has DEEP terms"),
 });
 
 /// Grinding applied before the out-of-domain point is sampled.

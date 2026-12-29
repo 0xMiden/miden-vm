@@ -1,21 +1,20 @@
 //! Native checks for the mathematics used by the common recursive security estimator.
 
 use miden_air::vm::{config, security as metadata};
+use miden_air_definitions::shared::geometry::NUM_OOD_POINTS;
 use miden_core::program::KernelDescriptor;
 use miden_stark::{
     grinding::FoldingGrinding,
     security::{
         EIDOS_CHALLENGE_SAMPLE_BITS, FIXED_POINT_FRACTIONAL_BITS, FIXED_POINT_ONE, LOG2_E,
-        SECURITY_CAP,
+        SECURITY_CAP, fixed,
     },
 };
-use miden_vm_stark::security::{self, ProofSecurityParameters, ProtocolParams};
-use p3_security::{
-    budget::{
-        AirShape, SecurityReport,
-        report::{COMPOSITION_LABEL, DEEP_COMPOSITION_LABEL, FOLDING_LABEL, OUT_OF_DOMAIN_LABEL},
-    },
-    fixed,
+use miden_vm_stark::security::{
+    self, AirShape, ProofSecurityParameters, ProtocolParams, SecurityReport,
+};
+use p3_security::budget::report::{
+    COMPOSITION_LABEL, DEEP_COMPOSITION_LABEL, FOLDING_LABEL, OUT_OF_DOMAIN_LABEL,
 };
 
 use crate::support::security::{
@@ -56,7 +55,7 @@ fn security_parameters(
     parameters
 }
 
-/// Checks the lookup slack bound at every coefficient and every remainder where either the exact
+/// Checks the lookup slack bound at every coefficient and every remainder where either the native
 /// or bounded fractional-bit decision can change.
 #[test]
 fn lookup_slack_bound_is_conservative_at_every_transition() {
@@ -74,13 +73,17 @@ fn lookup_slack_bound_is_conservative_at_every_transition() {
 
     for a in 2..=COEFFICIENT_MAX {
         let (q, g, bounded_slack) = bound(a);
-        let exact_slack = q * FIXED_POINT_ONE - fixed::ceil_log2(a);
+        let native_slack = q * FIXED_POINT_ONE - fixed::log_loss(a);
 
         assert!(
-            bounded_slack <= exact_slack,
-            "slack bound exceeds the exact slack at {a}: {bounded_slack} > {exact_slack}"
+            bounded_slack <= native_slack,
+            "slack bound exceeds the native slack at {a}: {bounded_slack} > {native_slack}"
         );
-        assert_eq!(exact_slack == 0, g == 0, "zero slack must coincide with a power of two at {a}");
+        assert_eq!(
+            native_slack == 0,
+            g == 0,
+            "zero slack must coincide with a power of two at {a}"
+        );
 
         let remainders = [
             0,
@@ -90,19 +93,19 @@ fn lookup_slack_bound_is_conservative_at_every_transition() {
             bounded_slack,
             bounded_slack + 1,
             bounded_slack + 2,
-            exact_slack.saturating_sub(2),
-            exact_slack.saturating_sub(1),
-            exact_slack,
-            exact_slack + 1,
-            exact_slack + 2,
+            native_slack.saturating_sub(2),
+            native_slack.saturating_sub(1),
+            native_slack,
+            native_slack + 1,
+            native_slack + 2,
         ];
         for r_f in remainders.into_iter().filter(|r_f| *r_f <= 65_535) {
-            let exact_bit = i64::from(exact_slack < r_f);
+            let native_bit = i64::from(native_slack < r_f);
             let bounded_bit = i64::from(bounded_slack < r_f);
             assert!(
-                bounded_bit >= exact_bit && bounded_bit - exact_bit <= 1,
+                bounded_bit >= native_bit && bounded_bit - native_bit <= 1,
                 "fractional-bit decision out of band at A = {a}, remainder {r_f}: bounded \
-                 {bounded_bit} vs exact {exact_bit}"
+                 {bounded_bit} vs native {native_bit}"
             );
         }
     }
@@ -212,22 +215,33 @@ fn ood_and_composition_whole_bit_formulas_match_native_rounding() {
 /// The MASM DEEP calculation needs only an integer logarithm, at every log blowup.
 #[test]
 fn deep_whole_bit_formula_matches_native_fixed_point_rounding() {
-    let one = FIXED_POINT_ONE;
+    let base = miden_stark::security::protocol_params(&config::pcs_params(), &config::grinding());
     for log_blowup in LOG_BLOWUPS {
-        for n in 1..=u64::from(MAX_DEEP_TERMS) {
+        for terms in NUM_OOD_POINTS + 1..=MAX_DEEP_TERMS {
+            let columns = terms - NUM_OOD_POINTS;
+            let degree = (columns - 1) + (NUM_OOD_POINTS - 1);
+            let loss = ceil_log2(u64::from(degree));
+            let shape = AirShape {
+                num_deep_terms: Some(terms),
+                ..metadata::AIR_SHAPE
+            };
             for height in [ESTIMATOR_LOG_HEIGHT_MIN, log_height_max(log_blowup)] {
                 for pow_bits in [0, POW_BITS_MAX] {
-                    let native = (EIDOS_CHALLENGE_SAMPLE_BITS
-                        - fixed::ceil_log2(n)
-                        - (height + log_blowup) * one
-                        + pow_bits * one)
-                        .min(SECURITY_CAP)
-                        / one;
-                    let masm =
-                        (SAMPLE_BITS - ceil_log2(n) - height - log_blowup + pow_bits).min(CAP_BITS);
+                    let params = ProtocolParams {
+                        log_blowup: log_blowup as u32,
+                        deep_pow_bits: pow_bits as u32,
+                        ..base
+                    };
+                    let report = security_parameters(params, height as u32, shape, 0)
+                        .try_conjectured_security_report()
+                        .unwrap();
+                    let deep =
+                        report.terms().iter().find(|t| t.label == DEEP_COMPOSITION_LABEL).unwrap();
+                    let native = deep.bits / FIXED_POINT_ONE;
+                    let masm = (SAMPLE_BITS - loss - height - log_blowup + pow_bits).min(CAP_BITS);
                     assert_eq!(
                         masm, native,
-                        "log_blowup={log_blowup}, n={n}, height={height}, pow_bits={pow_bits}"
+                        "log_blowup={log_blowup}, terms={terms}, height={height}, pow_bits={pow_bits}"
                     );
                 }
             }
