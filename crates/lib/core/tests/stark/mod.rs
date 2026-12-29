@@ -992,8 +992,16 @@ fn vm_grinding_sites(
     schedule: &GrindingSchedule,
 ) -> Vec<grinding::GrindingSite> {
     const MAIN_OFFSET: usize = FIRST_LOG_HEIGHT + ADVICE_SUPPLIED_HEIGHTS;
+    let challenger = vm_public_inputs::statement_challenger(
+        config::pcs_params(),
+        *schedule,
+        &data.initial_stack(),
+        &data.proof_stream[DEFERRED_ROOT_OFFSET..FIRST_LOG_HEIGHT],
+        &data.proof_stream[FIRST_LOG_HEIGHT..MAIN_OFFSET],
+    );
     grinding::grinding_sites(
-        data.proof_stream.len(),
+        &data.proof_stream,
+        challenger,
         MAIN_OFFSET,
         0,
         vm_log_max_height(data) as usize,

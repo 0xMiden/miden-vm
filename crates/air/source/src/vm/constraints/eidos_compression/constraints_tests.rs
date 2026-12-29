@@ -188,7 +188,7 @@ fn inactive_footer_aux_pins_close_zero_denominator_rows() {
     LookupAir::eval(&air, &mut lookup_builder);
     lookup_builder.finish();
 
-    assert!(!builder.extension_evaluations.is_empty());
+    assert_eq!(builder.extension_evaluations.len(), NUM_LOGUP_COLS + 2);
     assert!(builder.extension_evaluations.iter().all(|&value| value == QuadFelt::ZERO));
     builder.extension_evaluations.clear();
 

@@ -43,6 +43,8 @@ use miden_stark::{
     lookup::{Challenges, LookupFractions, LookupMessage, build_lookup_fractions},
 };
 use miden_vm_stark::setup::config::eidos_config;
+use p3_air::DebugConstraintBuilder;
+use p3_matrix::{dense::RowMajorMatrixView, stack::ViewPair};
 
 use super::{
     build_trace_from_ops, build_trace_from_ops_with_inputs, lookup_harness::InteractionLog,
@@ -151,14 +153,17 @@ fn test_word(value: usize) -> Word {
 /// One (numerator, denominator) pair per And8 lookup group.
 type And8Row = [(QuadFelt, QuadFelt); AND8_COLUMN_SHAPE.len()];
 
+fn and8_challenges() -> [QuadFelt; 2] {
+    [QuadFelt::new([Felt::from_u32(7), Felt::ONE]), QuadFelt::from_u32(13)]
+}
+
 /// Check the production auxiliary columns against fractions collected independently of the scan.
 fn checked_and8_aux(
     main: &RowMajorMatrix<Felt>,
     preprocessed: &RowMajorMatrix<Felt>,
 ) -> (RowMajorMatrix<QuadFelt>, Vec<And8Row>) {
     let air = MidenAir::AND8_LOOKUP;
-    let alpha = QuadFelt::new([Felt::from_u32(7), Felt::ONE]);
-    let beta = QuadFelt::from_u32(13);
+    let [alpha, beta] = and8_challenges();
     let challenges = Challenges::new(alpha, beta, MIDEN_MAX_MESSAGE_WIDTH, BusId::COUNT);
     let fractions = build_lookup_fractions(&air, main, Some(preprocessed), &[], &challenges);
     assert_eq!(fractions.shape(), &AND8_COLUMN_SHAPE);
@@ -847,20 +852,54 @@ fn and8_suffix_and_fraction_columns_bind_interior_and_final_rows() {
         .preprocessed_trace()
         .expect("And8 AIR must declare its fixed byte-pair table");
 
-    let (mut aux, folds) = checked_and8_aux(&and8_matrix, &preprocessed);
+    let (mut aux, _) = checked_and8_aux(&and8_matrix, &preprocessed);
     // A cyclic read of the first accumulator would change the last-row equation.
     assert_ne!(aux.values[0], QuadFelt::ZERO);
+    let challenges = and8_challenges();
     for row in [AND8_TABLE_ROWS / 2 + 37, aux.height() - 1] {
-        for (col, &fold) in folds[row].iter().enumerate() {
+        // Evaluate only this row. The preceding transition also reads the mutated accumulator.
+        let last = row + 1 == aux.height();
+        let failures = |aux: &RowMajorMatrix<QuadFelt>| {
+            let mut builder = DebugConstraintBuilder::new_with_permutation(
+                row,
+                row_pair(&and8_matrix, row),
+                row_pair(&preprocessed, row),
+                &[],
+                Felt::from_bool(row == 0),
+                Felt::from_bool(last),
+                Felt::from_bool(!last),
+                row_pair(aux, row),
+                &challenges,
+                &[],
+                &[],
+            );
+            <MidenAir as LiftedAir<Felt, QuadFelt>>::eval(
+                &MidenAir::AND8_LOOKUP,
+                &mut builder,
+                &(),
+            );
+            builder.failures().iter().map(|failure| failure.constraint).collect::<Vec<_>>()
+        };
+        assert!(failures(&aux).is_empty(), "honest And8 row {row}");
+
+        // The transition and last-row equations precede the three fraction equations.
+        let suffix = usize::from(last);
+        for col in 0..aux.width() {
             let index = row * aux.width() + col;
             aux.values[index] += QuadFelt::ONE;
-            assert!(
-                !and8_column_holds(&aux, row, col, fold),
-                "And8 auxiliary mutation survived at row {row}, column {col}",
-            );
+            let expected = if col == 0 { vec![suffix] } else { vec![suffix, col + 1] };
+            assert_eq!(failures(&aux), expected, "And8 row {row}, column {col}");
             aux.values[index] -= QuadFelt::ONE;
         }
     }
+}
+
+fn row_pair<T: Clone + Send + Sync>(matrix: &RowMajorMatrix<T>, row: usize) -> ViewPair<'_, T> {
+    let view = |i: usize| {
+        let start = i * matrix.width();
+        RowMajorMatrixView::new_row(&matrix.values[start..start + matrix.width()])
+    };
+    ViewPair::new(view(row), view((row + 1) % matrix.height()))
 }
 
 #[test]
