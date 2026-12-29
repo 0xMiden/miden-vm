@@ -222,6 +222,9 @@ mod tests {
     use super::*;
     use crate::{default_verification_precompile_limits, registry};
 
+    /// The segment limit written out, so that a change to `MAX_SEGMENT_BYTES` fails these tests.
+    const SEGMENT_LIMIT: u32 = 2_097_152;
+
     fn claim(params: [u32; 3], chunks: Vec<[Felt; 8]>) -> PrecompileWitness {
         PrecompileWitness::from_entries(vec![PrecompileWitnessEntry::Data {
             frame: EidosFrame::new(Fips202PrecompileDomain::TAG, params),
@@ -232,7 +235,7 @@ mod tests {
 
     #[test]
     fn shake256_frame_limits_each_segment_independently() {
-        let max = MAX_SEGMENT_BYTES;
+        let max = SEGMENT_LIMIT;
         for (input, output) in [(max, 0), (0, max), (max, max)] {
             let frame = shake256_frame(input, output);
             assert_eq!(shake256_frame_lengths(frame), Some((input, output)));
@@ -278,7 +281,7 @@ mod tests {
             (params, vec![message]),
             (params, vec![message, output, zero]),
             ([2, 1, 1], vec![message, output]),
-            ([1, 0, MAX_SEGMENT_BYTES + 1], vec![zero, zero]),
+            ([1, 0, SEGMENT_LIMIT + 1], vec![zero, zero]),
         ] {
             assert!(claim(params, data).prepare(Arc::clone(&registry), &limits).is_err());
         }
@@ -292,11 +295,11 @@ mod tests {
     #[test]
     fn sha3_512_checks_the_input_bound_and_digest_length() {
         let registry = registry();
-        for input in [0, 33, 64, MAX_SEGMENT_BYTES] {
+        for input in [0, 33, 64, SEGMENT_LIMIT] {
             let request = Fips202Request::Sha3_512 { input };
             assert_eq!(Fips202Request::from_frame(request.frame()), Some(request));
         }
-        for params in [[2, MAX_SEGMENT_BYTES + 1, 64], [2, 64, 63], [2, 64, 65], [3, 64, 64]] {
+        for params in [[2, SEGMENT_LIMIT + 1, 64], [2, 64, 63], [2, 64, 65], [3, 64, 64]] {
             let frame = EidosFrame::for_domain(Fips202PrecompileDomain, params);
             let err = registry.decode_precompile_frame(frame).expect_err("invalid frame");
             assert!(matches!(err.root(), PrecompileError::InvalidNode), "{params:?}: {err:?}");
