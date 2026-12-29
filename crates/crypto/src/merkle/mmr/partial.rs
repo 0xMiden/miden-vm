@@ -1823,6 +1823,20 @@ mod tests {
     }
 
     #[test]
+    fn inner_nodes_includes_last_leaf_in_even_forest() {
+        // With six leaves, the last peak pairs leaves 4 and 5.
+        let mmr = Mmr::try_from_iter(LEAVES[..6].iter().copied()).unwrap();
+        let proof = mmr.open(5).unwrap();
+        let mut partial: PartialMmr = mmr.peaks().into();
+        partial.track(5, proof.leaf(), proof.merkle_path()).unwrap();
+
+        let store: MerkleStore = partial.inner_nodes([(5, proof.leaf())].into_iter()).collect();
+        let peak = mmr.peaks().peaks()[1];
+        let path = store.get_path(peak, NodeIndex::new(1, 1).unwrap()).unwrap().path;
+        assert_eq!(path, *proof.merkle_path());
+    }
+
+    #[test]
     fn untrack_invalid_position_returns_empty_vec() {
         // The docs promise an empty vec for a position invalid for the forest;
         // from_leaf_pos must not panic first.
