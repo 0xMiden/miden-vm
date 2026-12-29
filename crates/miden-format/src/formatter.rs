@@ -3986,6 +3986,10 @@ end
                 "proc\n# own line\nhelper\n    nop\nend\n",
             ),
             (
+                "proc\n    # own line\nhelper\n    nop\nend\n",
+                "proc\n# own line\nhelper\n    nop\nend\n",
+            ),
+            (
                 "@locals(1)\npub proc # first\n# second\nhelper\n    nop\nend\n",
                 "@locals(1)\npub proc # first\n# second\nhelper\n    nop\nend\n",
             ),
