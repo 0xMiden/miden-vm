@@ -68,6 +68,7 @@ pub mod crypto;
 pub mod rand;
 
 pub mod recursive_verifier;
+pub mod runtime_advice;
 
 mod test_builders;
 #[cfg(all(feature = "arbitrary", not(target_family = "wasm")))]
