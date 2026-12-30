@@ -1,7 +1,12 @@
 //! Behavioral oracles for the PVM statement and shape transcript hook.
 
-use miden_air::precompiles::{ChipletAir, ChipletMultiAir};
+use miden_air::precompiles::{
+    ChipletAir, ChipletMultiAir, PVM_RELATION_DIGEST,
+    protocol::{PVM_PREPROCESSED_COMMITMENT, eidos_preprocessed_commitment},
+};
 use miden_core::{Felt, Word, field::QuadFelt};
+use miden_crypto::hash::eidos::MidenEidosChallenger;
+use miden_precompiles_stark::setup::config::eidos_config;
 use miden_stark::{
     TraceShape,
     air::Statement,
@@ -10,7 +15,6 @@ use miden_stark::{
     pcs::PcsParams,
     recursive::advice::packed_proof_parameters,
 };
-use miden_vm_stark::setup::config::eidos_config;
 use p3_challenger::{CanObserve, FieldChallenger};
 
 use super::pvm_layout_const;
@@ -19,6 +23,31 @@ use crate::helpers::{masm_push_word, masm_store_felts, read_memory_felt, stark_c
 const ROOT: [u64; 4] = [101, 102, 103, 104];
 const HEIGHTS: [u8; 12] = [6, 7, 8, 16, 10, 11, 12, 13, 14, 15, 9, 17];
 const MAIN_COMMITMENT: [u64; 4] = [201, 202, 203, 204];
+
+pub(super) fn statement_challenger(
+    params: PcsParams,
+    grinding: GrindingSchedule,
+    root: Word,
+    heights: Vec<u8>,
+) -> MidenEidosChallenger {
+    let config = eidos_config(params, grinding, PVM_RELATION_DIGEST.map(Felt::new_unchecked));
+    let mut challenger = protocol_challenger(&config);
+    challenger.observe_slice(
+        &eidos_preprocessed_commitment(params.log_blowup())
+            .unwrap()
+            .map(Felt::new_unchecked),
+    );
+    let statement = Statement::<Felt, QuadFelt, _>::new(
+        ChipletMultiAir::new(),
+        vec![(ChipletAir::TRANSCRIPT_EVAL_INDEX, root.as_elements().to_vec())],
+        vec![],
+    )
+    .expect("PVM statement must match the native relation");
+    let shape =
+        TraceShape::from_log_heights::<Felt, QuadFelt, _>(statement.airs(), heights).unwrap();
+    statement.observe(&mut challenger, &shape);
+    challenger
+}
 
 fn pvm_masm_const(name: &str) -> u64 {
     let source = include_str!("../../asm/sys/pvm/parameters.masm");
@@ -51,13 +80,16 @@ fn stage_statement_and_shape() -> String {
     )
 }
 
-fn transcript_source() -> String {
+/// Returns the source and its advice stack, which holds the two proof-parameter felts.
+fn transcript_source(params: PcsParams, grinding: &GrindingSchedule) -> (String, [u64; 2]) {
     let setup = stage_statement_and_shape();
     let main = masm_push_word(&Word::new(MAIN_COMMITMENT.map(Felt::new_unchecked)));
     let relation = masm_push_word(&Word::new(pvm_word("RELATION_DIGEST").map(Felt::new_unchecked)));
     let preprocessed =
-        masm_push_word(&Word::new(pvm_word("PREPROCESSED_COMMITMENT").map(Felt::new_unchecked)));
-    format!(
+        masm_push_word(&Word::new(PVM_PREPROCESSED_COMMITMENT.map(Felt::new_unchecked)));
+    let parameters = packed_proof_parameters(&params, grinding).unwrap();
+    let log_height = HEIGHTS.iter().max().unwrap();
+    let source = format!(
         r#"
         use {{
             LOG_TRACE_LENGTH_PTR, PREPROCESSED_TRACE_COM_PTR, RELATION_DIGEST_PTR
@@ -76,8 +108,7 @@ fn transcript_source() -> String {
             mem_storew_le.PREPROCESSED_TRACE_COM_PTR dropw
 
             exec.utils::load_proof_parameters
-            exec.utils::validate_inputs
-            push.{max_height} mem_store.LOG_TRACE_LENGTH_PTR
+            push.{log_height} mem_store.LOG_TRACE_LENGTH_PTR
             exec.random_coin::init_seed
 
             exec.public_inputs::process_public_inputs
@@ -88,8 +119,8 @@ fn transcript_source() -> String {
             swap drop
         end
         "#,
-        max_height = HEIGHTS.iter().max().unwrap(),
-    )
+    );
+    (source, parameters.map(|felt| felt.as_canonical_u64()))
 }
 
 #[rstest::rstest]
@@ -98,30 +129,19 @@ fn transcript_source() -> String {
 fn pvm_public_input_hook_matches_the_rust_challenger(#[case] folding: FoldingGrinding) {
     let params = PcsParams::new(3, 2, 7, 27).unwrap();
     let grinding = GrindingSchedule::from_pcs(PcsGrinding::new(12, folding, 17).unwrap());
-    let header = packed_proof_parameters(&params, &grinding)
-        .expect("valid PVM parameters")
-        .map(|felt| felt.as_canonical_u64());
-    let (output, _) = build_test!(&transcript_source(), &[], &header)
+    let (source, advice) = transcript_source(params, &grinding);
+    let (output, _) = build_test!(&source, &[], &advice)
         .execute_for_output()
         .expect("PVM public-input hook must execute");
 
-    let relation_digest = pvm_word("RELATION_DIGEST");
-    let preprocessed_commitment = pvm_word("PREPROCESSED_COMMITMENT");
     let public_inputs_ptr = pvm_layout_const("PUBLIC_INPUTS_PTR");
     let preprocessed_com_ptr = stark_constant("PREPROCESSED_TRACE_COM_PTR");
-    let config = eidos_config(params, grinding, relation_digest.map(Felt::new_unchecked));
-    let mut challenger = protocol_challenger(&config);
-    challenger.observe_slice(&preprocessed_commitment.map(Felt::new_unchecked));
-    let statement = Statement::<Felt, QuadFelt, _>::new(
-        ChipletMultiAir::new(),
-        vec![(ChipletAir::TRANSCRIPT_EVAL_INDEX, ROOT.map(Felt::new_unchecked).to_vec())],
-        vec![],
-    )
-    .expect("PVM statement must match the native relation");
-    let shape =
-        TraceShape::from_log_heights::<Felt, QuadFelt, _>(statement.airs(), HEIGHTS.to_vec())
-            .unwrap();
-    statement.observe(&mut challenger, &shape);
+    let mut challenger = statement_challenger(
+        params,
+        grinding,
+        Word::new(ROOT.map(Felt::new_unchecked)),
+        HEIGHTS.to_vec(),
+    );
     challenger.observe_slice(&MAIN_COMMITMENT.map(Felt::new_unchecked));
     let mut cv_oracle = challenger.clone();
     let expected_cv: [Felt; 4] = core::array::from_fn(|_| cv_oracle.sample_algebra_element());
@@ -156,7 +176,7 @@ fn pvm_public_input_hook_matches_the_rust_challenger(#[case] folding: FoldingGri
             "public root extension coordinate {i} was not zeroed"
         );
     }
-    for (i, expected) in preprocessed_commitment.into_iter().enumerate() {
+    for (i, expected) in PVM_PREPROCESSED_COMMITMENT.into_iter().enumerate() {
         assert_eq!(
             read_memory_felt(&output, preprocessed_com_ptr + i as u32),
             Felt::new_unchecked(expected),

@@ -548,7 +548,7 @@ fn prove_precompiles_with_budget_corner_cases() {
 }
 
 /// Each `HashFunction` selects a distinct preprocessed-bundle cache slot
-/// (`crate::setup::preprocessed`, keyed by LMCS type). Proving and
+/// (`crate::setup::preprocessed`, keyed by config type and log blowup). Proving and
 /// verifying twice per hash function exercises bundle reuse and agreement
 /// with the verifier's pinned commitment for every slot, guarding against
 /// a mismatched or stale bundle being reused across hash functions.

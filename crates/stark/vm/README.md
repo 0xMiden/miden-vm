@@ -2,7 +2,7 @@
 
 This crate implements the VM relation: STARK proving and verification, concrete setup and
 configuration, security reporting, and recursive verifier inputs. Native verification is
-available without default features. `std` enables shared setup and circuit caches; `prover`
+available without default features. `std` enables shared preprocessing and circuit caches; `prover`
 enables proving, and `concurrent` enables parallel computation.
 
 Execution and trace construction live in `miden-processor`. Both packages use the completed
@@ -28,7 +28,7 @@ commitment scheme supports it.
 `miden_stark::memory::ProverMemoryModel` and the caller's byte limit. Processor applies an early
 chiplet cap, a raw fragment-buffer check, and a budget check on the final padded heights.
 The model estimates dominant VM proving allocations, including preprocessing and hash scratch.
-It does not bound total process memory, concurrent proofs, or cached setups for other configurations.
+It does not bound total process memory, concurrent proofs, or cached preprocessed bundles for other configurations.
 
 Use `miden_vm_stark::debug::check_constraints(&trace)` to evaluate production constraints over a
 completed trace. `VmTrace` provides trace inspection and buffer access.
@@ -37,7 +37,8 @@ Authored constraints and statement semantics live in `miden_air_definitions::vm`
 consumes native evaluators and embedded ACE instructions from `miden-air` without compiling AIRs
 at runtime.
 
-`miden_air::vm::config` defines PCS presets and accepted relation, circuit, and setup digests;
+`miden_air::vm::config` defines PCS presets and pins the relation digest, circuit digest, and
+preprocessed commitments.
 `setup::config::eidos_config` supplies the VM transcript domain. Generated security geometry and
 constants live in `miden_air::vm::security`; this backend's `security` module constructs the
 VM-specific inputs to the shared estimator. Generic configuration factories and security estimators
@@ -99,7 +100,7 @@ identifies the Eidos lookup pair that needs this cancellation.
 An AIR of height `n` repeats its rows `r` times to reach `m = n*r`. The
 subsequent lift to `L` multiplies degrees by `L/m`. Repetition gives the
 encoder room for the masks, while lifting preserves the relative degree.
-The committed LDE has `8m` points before lifting.
+At log blowup `b`, the committed LDE has `2^b * m` points before lifting.
 
 Let `D` be the AIR's ordinary quotient chunk count. The compiler checks that
 counting transition selectors as degree one raises the maximum constraint
@@ -164,8 +165,9 @@ without evaluating every constraint on every original trace row.
 ### Proven soundness estimates for blinded proofs
 
 The [native estimator](../core/src/security.rs) grades both decoding regimes and takes
-the stronger complete bound. Let `H` be the lifted trace height, `N = 8H` the LDE size
-and `K = 9H/8` the initial coefficient count implied by the FRI remainder length.
+the stronger complete bound. For the blinded preset, let `H` be the lifted trace height,
+`N = 8H` the LDE size and `K = 9H/8` the initial coefficient count implied by the
+FRI remainder length.
 Opening each column at two points gives an expanded rate `r = (K + 2)/N`.
 
 - Unique decoding uses agreement `(1 + r)/2`.
@@ -256,8 +258,8 @@ the error from simulating salted commitments in this hybrid is at most
 prime. The first term covers calls using a still-hidden salt block at any
 chaining value. The second covers duplicate salts. Count both honest and
 adversarial calls, including all attempted grinding lanes. There are three
-salted trees with `8L` leaves each. The extra coset requires a root of order `16L`, so
-`L <= 2^28` and `M <= 3 * 2^31`. At
+salted trees with `2^b * L` leaves each. The native verifier reserves one extra
+domain bit for the quotient, so `2^b * L <= 2^31` and `M <= 3 * 2^31`. At
 `Q = 2^64`, the salt term is approximately `2^-159.4`. For the implemented
 prover, add the caller CSPRNG's distinguishing advantage and the advantage of
 distinguishing ChaCha12 streams from independent random bytes across all tree

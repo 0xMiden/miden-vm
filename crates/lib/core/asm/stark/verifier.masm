@@ -29,10 +29,10 @@ use miden::core::stark::utils
 #! Before calling this procedure, a relation wrapper must:
 #!
 #! - set the layout flag and, for blinded proofs, the extra coefficient count and salt width;
-#! - store the two proof-parameter felts with `utils::load_proof_parameters` so this procedure can
-#!   check their encoding and bind the decoded parameters;
-#! - store its relation digest, preprocessed commitment at `PREPROCESSED_TRACE_COM_PTR`, and
-#!   canonical AIR heights; and
+#! - load and check the proof parameters with `utils::load_proof_parameters`, which stores their
+#!   decoded values for this procedure to bind;
+#! - store its relation digest, its constants for the proof's log blowup with
+#!   `utils::store_blowup_constants`, and canonical AIR heights; and
 #! - supply the five hooks listed above in the documented ABI order.
 #!
 #! The relation's ACE READ vector must place the lookup challenges at `AUX_RAND_ELEM_PTR` and
@@ -44,11 +44,12 @@ use miden::core::stark::utils
 #! must be derived by regeneration, while any hand-written copy must be pinned to that source.
 #!
 #! LOG_TRACE_LENGTH_PTR holds the checked log capacity. It must cover every original AIR
-#! height and be at least LOG_FINAL_DEGREE - 1.
+#! height. The verifier checks that the log capacity is at least LOG_FINAL_DEGREE - 1
+#! and that the LDE domain contains at most 2^LOG_LDE_SIZE_MAX points.
 #!
 #! Protocol parameters:
 #!
-#! - Blowup factor: 8.
+#! - Blowup factor: from the proof parameters, `2^LOG_BLOWUP_MIN` through `2^LOG_BLOWUP_MAX`.
 #! - FRI folding and remainder bounds: generated in `pcs/fri/parameters.masm`.
 #! - Constraint folding, OOD evaluations, and aux-trace values use the quadratic extension field.
 #!
@@ -71,8 +72,10 @@ pub proc verify(hooks: types::VerifierHooks) -> types::StackProofParameters
     exec.utils::store_dynamically_executed_procedures
     # => [...]
 
-    # Validate the proof parameters and store their decoded values.
+    # Validate the maximum trace height, then derive the fold count and remainder size from it.
+    # An explicit fold schedule must cover that count. Both run before the transcript starts.
     exec.utils::validate_inputs
+    exec.helper::generate_fri_parameters
     # => [...]
 
     # Initialize the Eidos challenger with DSFS seeding and derive trace domain parameters.
@@ -149,15 +152,7 @@ pub proc verify(hooks: types::VerifierHooks) -> types::StackProofParameters
     exec.random_coin::check_deep_pow_and_generate_deep_composition_random_coefficients
 
     #============================================
-    #   2) Compute and store the number of FRI
-    #      layers and the remainder polynomial size.
-    #============================================
-
-    exec.helper::generate_fri_parameters
-    # => [...]
-
-    #============================================
-    #   3) Load and reseed with FRI layer commitments
+    #   2) Load and reseed with FRI layer commitments
     #      and draw the folding challenges for
     #      computing the degree respecting projection
     #============================================
@@ -166,7 +161,7 @@ pub proc verify(hooks: types::VerifierHooks) -> types::StackProofParameters
     # => [...]
 
     #============================================
-    #   4) Load the remainder polynomial and absorb
+    #   3) Load the remainder polynomial and absorb
     #      it into the transcript.
     #============================================
 
@@ -174,7 +169,7 @@ pub proc verify(hooks: types::VerifierHooks) -> types::StackProofParameters
     # => [...]
 
     #============================================
-    #   5) Check FRI Queries PoW nonce and sample query indices
+    #   4) Check FRI Queries PoW nonce and sample query indices
     #============================================
 
     # Compute the pointer to the first query using the pointer to
@@ -185,7 +180,7 @@ pub proc verify(hooks: types::VerifierHooks) -> types::StackProofParameters
     # => [...]
 
     #============================================
-    #   6) Compute evaluations of DEEP composition
+    #   5) Compute evaluations of DEEP composition
     #   polynomial at randomly chosen query positions
     #============================================
 
@@ -193,7 +188,7 @@ pub proc verify(hooks: types::VerifierHooks) -> types::StackProofParameters
     # => [...]
 
     #============================================
-    #   7) Call the FRI verifier
+    #   6) Call the FRI verifier
     #============================================
 
     exec.frie2f4::verify

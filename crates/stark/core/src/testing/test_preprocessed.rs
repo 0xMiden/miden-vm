@@ -375,7 +375,7 @@ fn single_air_with_preprocessed() {
             missing_commitment,
             Err(PreprocessedValidationError::PresenceMismatch { expected: true, actual: false })
         ),
-        "preprocessed statements require the setup commitment",
+        "preprocessed statements require a commitment",
     );
 }
 
@@ -549,6 +549,64 @@ fn setup_rejects_incorrect_declared_height() {
     Preprocessed::build(&PreprocMultiAir { airs: vec![air] }, &test_config());
 }
 
+/// Concurrent first calls share one bundle, which equals a direct build. Another log blowup and
+/// another multi-AIR type each get their own bundle, and an oversized blowup returns `DomainError`.
+#[cfg(feature = "std")]
+#[test]
+fn preprocessed_cache_shares_one_bundle_per_log_blowup() {
+    use crate::{DomainError, prover::PreprocessedCache};
+
+    static CACHE: PreprocessedCache = PreprocessedCache::new();
+    let statement = row_counter_statement(vec![row_index_trace(8)]);
+    let multi_air = statement.statement().multi_air();
+    let config = test_config();
+
+    let shared = std::thread::scope(|scope| {
+        let handles = core::array::from_fn::<_, 4, _>(|_| {
+            scope.spawn(|| CACHE.get(multi_air, &config).unwrap().expect("has preprocessed"))
+        });
+        let setups = handles.map(|handle| handle.join().unwrap());
+        assert!(setups.iter().all(|setup| Arc::ptr_eq(setup, &setups[0])));
+        setups[0].clone()
+    });
+    let direct = Preprocessed::build(multi_air, &config).expect("has preprocessed");
+    assert_eq!(shared.commitment(), direct.commitment());
+
+    let config_at = |log_blowup| {
+        let mut config = test_config();
+        let pcs = config.pcs;
+        config.pcs = PcsParams::new(
+            log_blowup,
+            pcs.log_folding_arity(),
+            pcs.log_final_degree(),
+            pcs.num_queries(),
+        )
+        .expect("valid PCS params");
+        config
+    };
+    let larger_config = config_at(config.pcs.log_blowup() + 1);
+    let larger = CACHE.get(multi_air, &larger_config).unwrap().expect("has preprocessed");
+    assert!(!Arc::ptr_eq(&shared, &larger));
+    assert_ne!(shared.commitment(), larger.commitment());
+    let larger_direct = Preprocessed::build(multi_air, &larger_config).expect("has preprocessed");
+    assert_eq!(larger.commitment(), larger_direct.commitment());
+
+    let mixed_airs = vec![MixedAir::RowCounter(RowCounterAir::new(shifted_row_index_trace(8)))];
+    let mixed = PreprocMultiAir { airs: mixed_airs };
+    let mixed_setup = CACHE.get(&mixed, &config).unwrap().expect("has preprocessed");
+    let mixed_direct = Preprocessed::build(&mixed, &config).expect("has preprocessed");
+    assert_eq!(mixed_setup.commitment(), mixed_direct.commitment());
+    assert_ne!(mixed_setup.commitment(), shared.commitment());
+
+    let tables = row_counter_statement(vec![row_index_trace(4), row_index_trace(8)]);
+    let bound = <Felt as p3_field::TwoAdicField>::TWO_ADICITY.min((usize::BITS - 1) as usize);
+    let oversized = config_at(bound as u8 - 1);
+    assert_eq!(
+        CACHE.get(tables.statement().multi_air(), &oversized).err(),
+        Some(DomainError::LdeOrderTooLarge { log_lde_order: bound + 2, bound })
+    );
+}
+
 #[test]
 fn reuses_setup_with_equal_table_heights_and_variable_main_height() {
     let config = test_config();
@@ -620,7 +678,7 @@ fn rejects_wrong_trusted_preprocessed_commitment() {
 
     assert!(
         verifier_instance.verify(&output.proof, test_challenger()).is_err(),
-        "verification must reject a proof checked against the wrong trusted setup commitment",
+        "verification must reject a proof checked against the wrong preprocessed commitment",
     );
 }
 
