@@ -1010,7 +1010,15 @@ fn test_mmr_add_cycle_baselines() {
     // One nop and five drops independently isolate the same four instrumentation cycles.
     assert_eq!(clock_delta(0, "exec.empty"), 5);
     assert_eq!(clock_delta(0, "exec.consume"), 9);
-    for (count, expected) in [(0, 154), (1, 202), (3, 251), (7, 301), (15, 351), (31, 401)] {
+    for (count, expected) in [
+        (0, 154),
+        (1, 202),
+        (3, 251),
+        (7, 301),
+        (15, 351),
+        (31, 401),
+        (2_147_483_647, 1701),
+    ] {
         assert_eq!(clock_delta(count, "exec.mmr::add") - 4, expected, "leaf count {count}");
     }
 }
