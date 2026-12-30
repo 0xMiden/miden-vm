@@ -79,13 +79,13 @@ pub proc mod_12289(value: u64) -> Coefficient
     # => [res_hi, res_lo, a_lo, a_hi, ...], the two limbs of M * q
 
     adv_push
-    # Advice values are untrusted. U32SUB/U32ADD only constrain their output limbs in the AIR,
-    # so we must validate the remainder before feeding it into u32 arithmetic.
+    # Use one copy of the proposed remainder r to check r < M and keep the other
+    # to verify a = M * q + r.
     dup u32assert2
     push.M
     u32overflowing_sub
     # => [borrow, diff, r, res_hi, res_lo, a_lo, a_hi, ...]
-    # borrow = 1 when r < M (underflow). Assert borrow != 0, then drop diff.
+    # Subtracting M from r must borrow.
     assert.err="comparison failed: modulus" drop
     # => [r, res_hi, res_lo, a_lo, a_hi, ...]
 

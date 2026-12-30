@@ -53,9 +53,9 @@ without adding bridge rows or extending a VM trace.
 
 Range-check requests come from:
 
-- selected operand-stack [`u32` operations](./stack/u32_ops.md#range-checks), which request four
-  checks for decoder helper values; `U32DIV` requests two additional checks for its remainder
-  bound;
+- [u32 operations](./stack/u32_ops.md#range-checks) request four checks for `U32SPLIT` and
+  `U32ASSERT2`, eight for `U32ADD`, `U32SUB` and `U32MUL`, and ten for `U32ADD3`, `U32MADD`
+  and `U32DIV`
 - `MPVERIFY` and `MRUPDATE`, which request checks for the depth $d$ and
   $2^{10}(d - 1)$, accepting exactly $1 \le d \le 64$;
 - each `MPVERIFY` or `MRUPDATE`, which requests checks for the four limbs

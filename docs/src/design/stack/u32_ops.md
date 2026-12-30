@@ -7,23 +7,26 @@ sidebar_position: 5
 In this section we describe semantics and AIR constraints of operations over u32 values (i.e., 32-bit unsigned integers) as they are implemented in Miden VM. Unless stated otherwise, $s_0$ denotes the top of the stack, $s_1$ the next element, $s_2$ the third element, and so on.
 
 ### Range checks
-Most operations described below require some number of 16-bit range checks (i.e., verifying that the value of a field element is smaller than $2^{16}$). The number of required range checks varies between $2$ and $4$, depending on the operation. However, to simplify the constraint system, we force each relevant operation to consume exactly $4$ range checks. `U32DIV` performs two additional range checks for its remainder bound, as described below.
+The processor and the AIR require every input and output of `U32ADD`, `U32ADD3`, `U32SUB`,
+`U32MUL`, `U32MADD` and `U32DIV` to fit in a u32. For each word $x$, the prover supplies its
+high 16-bit limb $h$. The AIR looks up both $h$ and $x - 2^{16} h$ in the
+[16-bit range table](../range.md). If both lookups succeed, $x$ is at most $2^{32}-1$.
 
-To perform these range checks, the prover puts the values into helper registers $h_0, ..., h_3$
-and removes four unit-multiplicity `RangeCheck` messages from the typed LogUp relation described in
-the [16-bit range-check](../range.md) documentation. The fixed `And8LookupAir` table supplies the
-matching messages; there is no range-checker execution-trace component.
+The four helpers $(h_0,h_1,h_2,h_3)$ hold the high limbs of $(s_0,s_1,s'_0,s'_1)$ in stack
+order. The AIR packs the requests into existing Core LogUp columns on the operation's row.
 
-This operation is enforced via the following constraint. Note that since constraints cannot include divisions, the actual constraint which is enforced will be expressed equivalently with all denominators multiplied through, resulting in a constraint of degree 5.
+| Column | Requests |
+| --- | --- |
+| 0 | The four high limbs |
+| 2 | The four low limbs derived from the stack |
+| 3 | Both limbs of $s_2$ on `U32ADD3` and `U32MADD`, or both limbs of the remainder bound on `U32DIV` |
 
-$$
-b_{range}' = b_{range} - \frac{1}{R(h_0)} - \frac{1}{R(h_1)} - \frac{1}{R(h_2)} - \frac{1}{R(h_3)} \text{ | degree} = 5
-$$
+For the two three-input operations, $h_5$ holds the high limb of $s_2$. Column 3 also handles
+the stack overflow pop when the stack depth exceeds 16. The fixed table counts repeated limbs
+with their full multiplicity. No additional execution or chiplet rows are needed.
 
-Here $R$ is the challenge reduction for the typed `RangeCheck` message. The displayed equation is
-only the request side: `And8LookupAir` adds the matching table messages with their recorded
-multiplicities. It also omits the [selector flag](./op_constraints.md#operation-flags), which turns
-the request on only for the relevant operations.
+`U32SPLIT` and `U32ASSERT2` supply all four limbs directly in $h_0$ through $h_3$ and use
+only the four range checks in column 0. `U32SPLIT` accepts any field element as input.
 
 ### Checking element validity
 Another primitive which is required by most of the operations described below is checking whether four 16-bit values form a valid field element. Assume $t_0$, $t_1$, $t_2$, and $t_3$ are known to be 16-bit values, and we want to verify that $2^{48} \cdot t_3 + 2^{32} \cdot t_2 + 2^{16} \cdot t_1 + t_0$ is a valid field element.
@@ -69,10 +72,10 @@ Assume $s_0$ is the element at the top of the stack. The `U32SPLIT` operation co
 
 ![u32split](../../img/design/stack/u32_operations/U32SPLIT.png)
 
-To facilitate this operation, the prover sets values in $h_0, ..., h_3$ to 16-bit limbs of $a$ with $h_0$ being the least significant limb. Thus, stack transition for this operation must satisfy the following constraints:
+To facilitate this operation, the prover sets values in $h_0, ..., h_3$ to 16-bit limbs of $s_0$ with $h_0$ being the least significant limb. Thus, stack transition for this operation must satisfy the following constraints:
 
 $$
-s_{0} = 2^{48} \cdot h_3 + 2^{32} \cdot h_2 + 2^{16} \cdot h_1 + h_0 \text{ | degree} = 1
+s_0 = s'_0 + 2^{32} s'_1 \text{ | degree} = 1
 $$
 
 $$
@@ -109,172 +112,90 @@ The effect of this operation on the rest of the stack is:
 * **No change** starting from position $0$ - i.e., the state of the stack does not change.
 
 ## U32ADD
-Assume $s_0$ and $s_1$ are the values at the top of the stack which are known to be smaller than $2^{32}$. The `U32ADD` operation computes $(c,d) \leftarrow s_0 + s_1$, where $c$ contains the low 32-bits of the result, and $d$ is the carry bit. The output stack is `[c, d, ...]` with $c$ on top. The diagram below illustrates this graphically.
+`U32ADD` adds two u32 inputs and returns the low word $s'_0$ and carry bit $s'_1$.
 
 ![u32add](../../img/design/stack/u32_operations/U32ADD.png)
 
-To facilitate this operation, the prover sets values in $h_0$, $h_1$, and $h_2$ to 16-bit limbs of $s_0 + s_1$ with $h_0$ being the least significant limb. Value in $h_3$ is set to $0$. Thus, stack transition for this operation must satisfy the following constraints:
-
 $$
-s_0 + s_1 = 2^{32} \cdot h_2 + 2^{16} \cdot h_1 + h_0 \text{ | degree} = 1
+s_0+s_1 = s'_0 + 2^{32} s'_1,\qquad h_3 = 0
 $$
 
-$$
-s_0' = 2^{16} \cdot h_1 + h_0 \text{ | degree} = 1
-$$
-
-$$
-s_1' = h_2 \text{ | degree} = 1
-$$
-
-$$
-h_3 = 0 \text{ | degree} = 1
-$$
-
-In addition to the above constraints, we also need to verify that values in $h_0, ..., h_3$ are smaller than $2^{16}$, which we can do using 16-bit range checks as described [previously](#range-checks).
+Setting the high limb of the carry to zero keeps the right side below $2^{48}$, so the
+equation holds over the integers. The carry is at most 1.
 
 The effect of this operation on the rest of the stack is:
 * **No change** starting from position $2$.
 
 ## U32ADD3
-Assume $s_0$, $s_1$, and $s_2$ are the values at the top of the stack which are known to be smaller than
-$2^{32}$. The `U32ADD3` operation computes $(\mathsf{sum}, \mathsf{carry}) \leftarrow s_0 + s_1 + s_2$,
-where $\mathsf{sum}$ contains the low 32 bits of the result and $\mathsf{carry}$ contains the
-high 32 bits. The diagram below illustrates this graphically.
+`U32ADD3` adds three u32 inputs and returns the low word $s'_0$ and carry $s'_1$.
 
 ![u32add3](../../img/design/stack/u32_operations/U32ADD3.png)
 
-To facilitate this operation, the prover sets values in $h_0$, $h_1$, and $h_2$ to 16-bit limbs of $s_0 + s_1 + s_2$ with $h_0$ being the least significant limb. Value in $h_3$ is set to $0$. Thus, stack transition for this operation must satisfy the following constraints:
-
 $$
-s_0 + s_1 + s_2 = 2^{32} \cdot h_2 + 2^{16} \cdot h_1 + h_0 \text{ | degree} = 1
+s_0+s_1+s_2 = s'_0 + 2^{32} s'_1,\qquad h_3 = 0
 $$
 
-$$
-s_0' = 2^{16} \cdot h_1 + h_0 \text{ | degree} = 1
-$$
-
-$$
-s_1' = h_2 \text{ | degree} = 1
-$$
-
-$$
-h_3 = 0 \text{ | degree} = 1
-$$
-
-In addition to the above constraints, we also need to verify that values in $h_0, ..., h_3$ are smaller than $2^{16}$, which we can do using 16-bit range checks as described [previously](#range-checks).
+Setting the high limb of the carry to zero keeps the right side below $2^{48}$, so the
+equation holds over the integers. The carry is at most 2.
 
 The effect of this operation on the rest of the stack is:
 * **Left shift** starting from position $3$.
 
 ## U32SUB
-Assume $s_0$ and $s_1$ are the values at the top of the stack which are known to be smaller than $2^{32}$. The `U32SUB` operation computes $(\text{borrow}, \text{diff}) \leftarrow s_1 - s_0$, where `diff` contains the 32-bit result in two's complement, and `borrow` is the borrow bit. The diagram below illustrates this graphically.
+`U32SUB` subtracts $s_0$ from $s_1$ and returns the borrow bit $s'_0$ and the difference
+$s'_1$ modulo $2^{32}$.
 
 ![u32sub](../../img/design/stack/u32_operations/U32SUB.png)
 
-To facilitate this operation, the prover sets values in $h_0$ and $h_1$ to the low and the high 16-bit limbs of $s_1 - s_0$ respectively. Values in $h_2$ and $h_3$ are set to $0$. Thus, stack transition for this operation must satisfy the following constraints:
-
 $$
-s_1 = s_0 + s_1' - 2^{32} \cdot s_0' \text{ | degree} = 1
+s_1 = s_0 + s'_1 - 2^{32} s'_0,\qquad s'_0 (s'_0-1)=0
 $$
-
-$$
-s_0'^2 - s_0' = 0 \text{ | degree} = 2
-$$
-
-$$
-s_1' = 2^{16} \cdot h_1 + h_0 \text{ | degree} = 1
-$$
-
-In addition to the above constraints, we also need to verify that values in $h_0, ..., h_3$ are smaller than $2^{16}$, which we can do using 16-bit range checks as described [previously](#range-checks).
 
 The effect of this operation on the rest of the stack is:
 * **No change** starting from position $2$.
 
 ## U32MUL
-Assume $s_0$ and $s_1$ are the values at the top of the stack which are known to be smaller than $2^{32}$. The `U32MUL` operation computes $(c, d) \leftarrow s_0 \cdot s_1$, where $c$ and $d$ contain the low and the high 32-bits of the result respectively. The output stack is `[c, d, ...]` with $c$ on top. The diagram below illustrates this graphically.
+`U32MUL` multiplies two u32 inputs and returns the low word $s'_0$ and high word $s'_1$.
 
 ![u32mul](../../img/design/stack/u32_operations/U32MUL.png)
 
-To facilitate this operation, the prover sets values in $h_0, ..., h_3$ to 16-bit limbs of $s_0 \cdot s_1$ with $h_0$ being the least significant limb. Thus, stack transition for this operation must satisfy the following constraints:
-
 $$
-s_0 \cdot s_1 = 2^{48} \cdot h_3 + 2^{32} \cdot h_2 + 2^{16} \cdot h_1 + h_0 \text{ | degree} = 2
+s_0 \cdot s_1 = s'_0 + 2^{32} s'_1
 $$
 
-$$
-s_0' = 2^{16} \cdot h_1 + h_0 \text{ | degree} = 1
-$$
-
-$$
-s_1' = 2^{16} \cdot h_3 + h_2 \text{ | degree} = 1
-$$
-
-In addition to the above constraints, we also need to verify that values in $h_0, ..., h_3$ are smaller than $2^{16}$, which we can do using 16-bit range checks as described [previously](#range-checks). Also, we need to make sure that values in $h_0, ..., h_3$, when combined, form a valid field element, which we can do by putting a nondeterministic value $m$ into helper register $h_4$ and using the technique described [here](#checking-element-validity).
+The [element validity check](#checking-element-validity) uses $h_4$ as the inverse witness
+for the two output words.
 
 The effect of this operation on the rest of the stack is:
 * **No change** starting from position $2$.
 
 ## U32MADD
-Assume $s_0$, $s_1$, and $s_2$ are the values at the top of the stack which are known to be smaller than
-$2^{32}$. The `U32MADD` operation computes $(\mathsf{lo}, \mathsf{hi}) \leftarrow s_0 \cdot s_1 + s_2$,
-where $\mathsf{lo}$ and $\mathsf{hi}$ contain the low and the high 32 bits of the result. The
-diagram below illustrates this graphically.
+`U32MADD` multiplies $s_0$ by $s_1$, adds $s_2$ and returns the low word $s'_0$ and high word $s'_1$.
 
 ![u32madd](../../img/design/stack/u32_operations/U32MADD.png)
 
-To facilitate this operation, the prover sets values in $h_0, ..., h_3$ to 16-bit limbs of $s_0 \cdot s_1 + s_2$ with $h_0$ being the least significant limb. Thus, stack transition for this operation must satisfy the following constraints:
-
 $$
-s_0 \cdot s_1 + s_2 = 2^{48} \cdot h_3 + 2^{32} \cdot h_2 + 2^{16} \cdot h_1 + h_0 \text{ | degree} = 2
+s_0 \cdot s_1 + s_2 = s'_0 + 2^{32} s'_1
 $$
 
-$$
-s_0' = 2^{16} \cdot h_1 + h_0 \text{ | degree} = 1
-$$
-
-$$
-s_1' = 2^{16} \cdot h_3 + h_2 \text{ | degree} = 1
-$$
-
-In addition to the above constraints, we also need to verify that values in $h_0, ..., h_3$ are smaller than $2^{16}$, which we can do using 16-bit range checks as described [previously](#range-checks). Also, we need to make sure that values in $h_0, ..., h_3$, when combined, form a valid field element, which we can do by putting a nondeterministic value $m$ into helper register $h_4$ and using the technique described [here](#checking-element-validity).
-
-**Note**: that the above constraints guarantee the correctness of the operation iff $s_0 \cdot s_1 + s_2$ cannot overflow field modules (which is the case for the field with modulus $2^{64} - 2^{32} + 1$).
+The [element validity check](#checking-element-validity) uses $h_4$ as the inverse witness
+for the two output words. The largest result is $(2^{32}-1)^2+(2^{32}-1)=p-1$.
 
 The effect of this operation on the rest of the stack is:
 * **Left shift** starting from position $3$.
 
 ## U32DIV
-Assume the divisor $s_0$ is at the top of the stack and the dividend $s_1$ is below it, and both are
-smaller than $2^{32}$. The `U32DIV` operation computes $(r, q) \leftarrow s_1 / s_0$, where $r$ is
-the remainder and $q$ is the quotient.
+`U32DIV` divides $s_1$ by $s_0$ and returns the remainder $s'_0$ and quotient $s'_1$.
 
 ![u32div](../../img/design/stack/u32_operations/U32DIV.png)
 
-To facilitate this operation, the prover sets values in $h_0$ and $h_1$ to the low and high
-16-bit limbs of $q$, values in $h_2$ and $h_3$ to the low and high 16-bit limbs of $r$, and values
-in $h_4$ and $h_5$ to the low and high 16-bit limbs of $(s_0-r-1)$. Thus, the stack transition must
-satisfy the following constraints:
-
 $$
-s_1 = s_0 \cdot s_1' + s_0' \text{ | degree} = 2
+s_1 = s_0 \cdot s'_1 + s'_0,\qquad s_0 - s'_0 - 1 = 2^{16} h_5 + h_4
 $$
 
-$$
-s_1' = 2^{16} \cdot h_1 + h_0 \text{ | degree} = 1
-$$
-
-$$
-s_0' = 2^{16} \cdot h_3 + h_2 \text{ | degree} = 1
-$$
-
-$$
-s_0 - s_0' - 1 = 2^{16} \cdot h_5 + h_4 \text{ | degree} = 1
-$$
-
-All six helpers are range-checked to 16 bits. This directly bounds $q$ and $r$ to 32 bits, while
-the final constraint establishes $r < s_0$. The division identity therefore cannot wrap and
-determines the unique integer quotient and remainder.
+The two 16-bit limbs $h_4$ and $h_5$ bound the difference $s_0 - s'_0 - 1$ to a u32.
+This proves $s'_0 < s_0$ and excludes division by zero. With all four stack words bounded,
+the product plus the remainder is at most $p-1$, so the division identity cannot wrap.
 
 The effect of this operation on the rest of the stack is:
 * **No change** starting from position $2$.
@@ -293,7 +214,7 @@ $$
 
 The leading $0$ selects AND. The bitwise chiplet adds the matching message with multiplicity $+1$.
 
-**Note**: unlike for many other u32 operations, bitwise AND operation does not assume that the values at the top of the stack are smaller than $2^{32}$. This is because the lookup will fail for any inputs which are not 32-bit integers.
+The bitwise lookup requires both inputs to fit in a u32.
 
 The effect of this operation on the rest of the stack is:
 * **Left shift** starting from position $2$.
@@ -311,7 +232,7 @@ The operation removes one typed `Bitwise` message from the LogUp relation, with 
 
 The leading $1$ selects XOR. The bitwise chiplet adds the matching message with multiplicity $+1$.
 
-**Note**: unlike for many other u32 operations, bitwise XOR operation does not assume that the values at the top of the stack are smaller than $2^{32}$. This is because the lookup will fail for any inputs which are not 32-bit integers.
+The bitwise lookup requires both inputs to fit in a u32.
 
 The effect of this operation on the rest of the stack is:
 * **Left shift** starting from position $2$.

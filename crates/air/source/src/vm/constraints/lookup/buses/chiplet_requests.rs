@@ -1,9 +1,7 @@
-//! Decoder-side chiplet and U32DIV range-check requests.
+//! Decoder-side chiplet and u32 arithmetic range-check requests.
 //!
-//! This column carries requests for the hasher, bitwise, memory, ACE init, and kernel ROM chiplets,
-//! plus `BusId::RangeCheck` requests for the final two U32DIV helper limbs.
-//! The U32DIV range-check batch shares this column because its opcode is disjoint from every
-//! chiplet-request branch and its degree fits the column bound.
+//! Arithmetic opcodes use the four slots in this column to check the low limbs of the first
+//! two inputs and both outputs. Their high limbs are checked by the block-stack column.
 //!
 //! Every interaction is folded into a single [`miden_stark::lookup::LookupColumn::group`] call.
 
@@ -14,9 +12,12 @@ use miden_stark::lookup::{Deg, LookupBatch, LookupColumn, LookupGroup};
 
 use super::super::operations::{aead_stream, merkle};
 use crate::vm::{
-    constraints::lookup::{
-        main_air::{MainBusContext, MainLookupBuilder},
-        messages::{AceInitMsg, BitwiseMsg, HasherMsg, KernelRomMsg, MemoryMsg, RangeMsg},
+    constraints::{
+        constants::TWO_POW_16,
+        lookup::{
+            main_air::{MainBusContext, MainLookupBuilder},
+            messages::{AceInitMsg, BitwiseMsg, HasherMsg, KernelRomMsg, MemoryMsg, RangeMsg},
+        },
     },
     trace::{
         chiplets::hasher::{BLOCK_LEN, CONTROLLER_ROWS_PER_HASHER_OP, CV_LEN},
@@ -28,13 +29,10 @@ use crate::vm::{
 
 /// Upper bound on fractions this emitter pushes into its column per row.
 ///
-/// Every branch here is gated by one mutually exclusive decoder-opcode flag. The heaviest
-/// branch is MRUPDATE, whose batch emits 4 removes (merkle_old_init + return_hash +
-/// merkle_new_init + return_hash). MPVERIFY emits its two hasher requests plus the direct range
-/// check of canonical-index witness limb y3. No branch exceeds 4.
+/// MRUPDATE and the u32 arithmetic operations each emit four removes on disjoint rows.
 pub(in crate::vm::constraints::lookup) const MAX_INTERACTIONS_PER_ROW: usize = 4;
 
-/// Emit decoder-side chiplet and U32DIV range-check requests.
+/// Emit decoder-side chiplet and u32 arithmetic range-check requests.
 pub(in crate::vm::constraints::lookup) fn emit_chiplet_requests<LB>(
     builder: &mut LB,
     main_ctx: &MainBusContext<LB>,
@@ -399,28 +397,20 @@ pub(in crate::vm::constraints::lookup) fn emit_chiplet_requests<LB>(
                         Deg { v: 5, u: 6 },
                     );
 
-                    // --- U32DIV remainder-bound range check ---
-                    // U32DIV uses h4/h5 for the low/high limbs of divisor - remainder - 1.
-                    // Together with the AIR binding, range-checking these limbs enforces
-                    // remainder < divisor.
-                    // Its opcode is disjoint from every chiplet-request branch in this column, so
-                    // these two removals do not increase the column's per-row interaction bound.
+                    // The high limb h and the linear expression x - 2^16 h must both be u16.
+                    // The input/output order matches the four user-op helpers.
                     g.batch(
-                        "u32div_remainder_diff_range",
-                        op_flags.u32div(),
+                        "u32_arithmetic_low_limbs",
+                        op_flags.u32_arithmetic(),
                         move |b| {
-                            b.remove(
-                                "u32div_remainder_diff_lo",
-                                RangeMsg { value: user_helpers[4].into() },
-                                Deg { v: 6, u: 7 },
-                            );
-                            b.remove(
-                                "u32div_remainder_diff_hi",
-                                RangeMsg { value: user_helpers[5].into() },
-                                Deg { v: 6, u: 7 },
-                            );
+                            let words = [s0, s1, stk_next_0, stk_next.get(1)];
+                            for (word, high) in words.into_iter().zip(user_helpers) {
+                                let value =
+                                    LB::Expr::from(word) - LB::Expr::from(high) * TWO_POW_16;
+                                b.remove("u32_low_limb", RangeMsg { value }, Deg { v: 3, u: 4 });
+                            }
                         },
-                        Deg { v: 7, u: 8 }, // (V, U) = (1 + 6, 2 + 6)
+                        Deg { v: 6, u: 7 },
                     );
 
                     // --- U32AND / U32XOR ---

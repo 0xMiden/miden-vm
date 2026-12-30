@@ -19,7 +19,7 @@ use std::collections::HashMap;
 
 use miden_air::vm::{MidenMultiAir, config};
 use miden_air_definitions::vm::{
-    AeadStreamCols, ControllerCols, MidenAir, VmTrace,
+    AeadStreamCols, ControllerCols, MIDEN_AIR_COUNT, MidenAir, VmTrace,
     logup::{BusId, HasherCompressionLinkMsg, MIDEN_MAX_MESSAGE_WIDTH},
     trace::{
         CHIPLETS_WIDTH, RowIndex,
@@ -735,6 +735,23 @@ pub(super) fn assert_global_lookup_balance_rejects(
     and8_matrix: &RowMajorMatrix<Felt>,
     expected_bus: &str,
 ) {
+    let (_, delta) =
+        lookup_delta(trace, core_matrix, chip_matrix, eidos_compression_matrix, and8_matrix);
+    assert!(
+        !delta.is_empty(),
+        "{label}: mutation did not change the {expected_bus} lookup multiset",
+    );
+}
+
+/// Returns the change in net multiplicity for each lookup message. Encode expected messages
+/// with the same challenges used for both traces.
+pub(super) fn lookup_delta(
+    trace: &VmTrace,
+    core_matrix: &RowMajorMatrix<Felt>,
+    chip_matrix: &RowMajorMatrix<Felt>,
+    eidos_compression_matrix: &RowMajorMatrix<Felt>,
+    and8_matrix: &RowMajorMatrix<Felt>,
+) -> (Challenges<QuadFelt>, HashMap<QuadFelt, Felt>) {
     let (honest_core, honest_chiplets, honest_eidos, honest_and8) =
         trace.main_trace().clone().into_air_matrices();
     let raw = rand::random::<[Felt; 4]>();
@@ -752,7 +769,7 @@ pub(super) fn assert_global_lookup_balance_rejects(
         &honest_and8,
         &challenges,
     );
-    let attacked = lookup_multiplicities(
+    let mut delta = lookup_multiplicities(
         core_matrix,
         chip_matrix,
         eidos_compression_matrix,
@@ -760,16 +777,11 @@ pub(super) fn assert_global_lookup_balance_rejects(
         &challenges,
     );
 
-    let mut delta = honest;
-    for (denominator, multiplicity) in attacked {
+    for (denominator, multiplicity) in honest {
         *delta.entry(denominator).or_insert(Felt::ZERO) -= multiplicity;
     }
     delta.retain(|_, multiplicity| *multiplicity != Felt::ZERO);
-
-    assert!(
-        !delta.is_empty(),
-        "{label}: mutation did not change the {expected_bus} lookup multiset",
-    );
+    (challenges, delta)
 }
 
 fn lookup_multiplicities(
@@ -818,10 +830,6 @@ fn aead_stream_rows(trace: &VmTrace) -> impl Iterator<Item = usize> + '_ {
 }
 
 /// Asserts that caller-supplied Eidos per-AIR matrices violate at least one AIR constraint.
-///
-/// This keeps mutation tests on the same four-AIR statement and transcript configuration as the
-/// production prover. The panic hook is temporarily suppressed because the debug checker reports
-/// the first violated constraint by panicking.
 pub(super) fn assert_trace_constraints_reject(
     trace: &VmTrace,
     core_matrix: RowMajorMatrix<Felt>,
@@ -829,6 +837,19 @@ pub(super) fn assert_trace_constraints_reject(
     eidos_compression_matrix: RowMajorMatrix<Felt>,
     and8_matrix: RowMajorMatrix<Felt>,
 ) {
+    let matrices = [core_matrix, chip_matrix, eidos_compression_matrix, and8_matrix];
+    assert!(
+        !trace_constraints_hold(trace, matrices),
+        "mutated trace should violate AIR constraints"
+    );
+}
+
+/// Checks replacement matrices against the original public inputs. The debug checker reports
+/// constraint violations by panicking, so suppress its panic hook for expected failures.
+pub(super) fn trace_constraints_hold(
+    trace: &VmTrace,
+    matrices: [RowMajorMatrix<Felt>; MIDEN_AIR_COUNT],
+) -> bool {
     let (public_values, aux_inputs) = trace.public_inputs().to_air_inputs();
     let statement = Statement::<Felt, QuadFelt, _>::new(
         MidenMultiAir::new(),
@@ -836,11 +857,8 @@ pub(super) fn assert_trace_constraints_reject(
         aux_inputs,
     )
     .expect("valid statement inputs");
-    let prover_statement = ProverStatement::new(
-        statement,
-        vec![core_matrix, chip_matrix, eidos_compression_matrix, and8_matrix],
-    )
-    .expect("valid trace shapes");
+    let prover_statement =
+        ProverStatement::new(statement, matrices.into()).expect("valid trace shapes");
 
     let config = eidos_config(config::pcs_params(), config::grinding(), config::RELATION_DIGEST);
     let _guard = PANIC_HOOK_LOCK.lock().expect("panic hook lock poisoned");
@@ -850,7 +868,7 @@ pub(super) fn assert_trace_constraints_reject(
         debug::check_constraints(&prover_statement, config.challenger());
     }));
     std::panic::set_hook(panic_hook);
-    assert!(result.is_err(), "mutated trace should violate AIR constraints");
+    result.is_ok()
 }
 
 #[test]

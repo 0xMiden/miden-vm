@@ -1,8 +1,8 @@
 //! Stack overflow table bus (`BusId::StackOverflowTable`).
 //!
-//! Stack-overflow table interactions share this column with the low three limbs of the Merkle
-//! canonical-index witness. The opcode families are row-disjoint: MPVERIFY and MRUPDATE are
-//! no-shift operations, so neither can activate a stack-overflow add/remove.
+//! U32ADD3 and U32MADD batch both limbs of their third operand with any overflow pop.
+//! U32DIV checks the two remainder-bound limbs here. It preserves stack depth, as do the
+//! MPVERIFY and MRUPDATE rows that check the low three limbs of the Merkle index witness.
 //!
 //! - **Right shift** (add): when an item is pushed past `stack[15]`, record `(clk, s15, b1)` — the
 //!   cycle, spilled value, and link to the previous overflow row.
@@ -11,19 +11,22 @@
 //!   `(b1, s15', hasher_state[5])` because the caller's post-pop overflow pointer is staged in h5
 //!   while `b1'` is reset.
 
-use miden_stark::lookup::{Deg, LookupColumn, LookupGroup};
+use miden_stark::lookup::{Deg, LookupBatch, LookupColumn, LookupGroup};
 use p3_field::Dup;
 
 use super::super::operations::merkle;
-use crate::vm::constraints::lookup::{
-    main_air::{MainBusContext, MainLookupBuilder},
-    messages::StackOverflowMsg,
+use crate::vm::constraints::{
+    constants::TWO_POW_16,
+    lookup::{
+        main_air::{MainBusContext, MainLookupBuilder},
+        messages::{RangeMsg, StackOverflowMsg},
+    },
+    utils::BoolNot,
 };
 
 /// Upper bound on fractions this emitter pushes into its column per row.
 ///
-/// Stack-overflow interactions contribute one fraction; MPVERIFY/MRUPDATE contribute the three
-/// low canonical-index limbs. The branches are opcode-disjoint, so at most three fire per row.
+/// The largest batches are a ternary u32 op with a pop and the three Merkle index limbs.
 pub(in crate::vm::constraints::lookup) const MAX_INTERACTIONS_PER_ROW: usize = 3;
 
 /// Emit the stack overflow table bus.
@@ -47,8 +50,15 @@ pub(in crate::vm::constraints::lookup) fn emit_stack_overflow<LB>(
     // `op_flags.overflow() = (b0 - 16) * h0`, degree 2. Aliased once so each removal can cheaply
     // duplicate the expression.
     let f_overflow = op_flags.overflow();
-    let f_left_shift_overflow = op_flags.left_shift() * f_overflow.dup();
-    let f_dyncall_overflow = op_flags.dyncall() * f_overflow;
+    let ternary = op_flags.u32_ternary();
+    let f_left_shift_overflow = (op_flags.left_shift() - ternary.dup()) * f_overflow.dup();
+    let f_dyncall_overflow = op_flags.dyncall() * f_overflow.dup();
+    let pop = || StackOverflowMsg {
+        clk: b1.into(),
+        val: s15_next.into(),
+        prev: b1_next.into(),
+    };
+    let helpers = local.decoder.user_op_helpers();
 
     builder.next_column(
         |col| {
@@ -64,19 +74,54 @@ pub(in crate::vm::constraints::lookup) fn emit_stack_overflow<LB>(
                             val: s15.into(),
                             prev: b1.into(),
                         },
-                        Deg { v: 6, u: 7 },
+                        Deg { v: 5, u: 6 },
                     );
 
-                    // Left shift with non-empty overflow: remove `(b1, s15', b1')`.
-                    g.remove(
-                        "left_shift",
-                        f_left_shift_overflow,
-                        || StackOverflowMsg {
-                            clk: b1.into(),
-                            val: s15_next.into(),
-                            prev: b1_next.into(),
+                    g.remove("left_shift", f_left_shift_overflow, pop, Deg { v: 7, u: 8 });
+
+                    // Both ternary gates have degree 5. With a pop the three denominators
+                    // bring U to degree 8, so the auxiliary constraint has degree 9.
+                    let third_limbs = || {
+                        let high = LB::Expr::from(helpers[5]);
+                        let low = LB::Expr::from(local.stack.get(2)) - high.clone() * TWO_POW_16;
+                        [low, high]
+                    };
+                    g.batch(
+                        "u32_ternary",
+                        ternary.dup() * f_overflow.not(),
+                        |b| {
+                            for value in third_limbs() {
+                                b.remove("u32_third_limb", RangeMsg { value }, Deg { v: 5, u: 6 });
+                            }
+                        },
+                        Deg { v: 6, u: 7 },
+                    );
+                    g.batch(
+                        "u32_ternary_with_pop",
+                        ternary * f_overflow,
+                        |b| {
+                            for value in third_limbs() {
+                                b.remove("u32_third_limb", RangeMsg { value }, Deg { v: 5, u: 6 });
+                            }
+                            b.remove("left_shift", pop(), Deg { v: 5, u: 6 });
                         },
                         Deg { v: 7, u: 8 },
+                    );
+
+                    g.batch(
+                        "u32div_remainder_diff_range",
+                        op_flags.u32div(),
+                        |b| {
+                            for limb in &helpers[4..6] {
+                                let value = (*limb).into();
+                                b.remove(
+                                    "u32div_remainder_diff",
+                                    RangeMsg { value },
+                                    Deg { v: 4, u: 5 },
+                                );
+                            }
+                        },
+                        Deg { v: 5, u: 6 },
                     );
 
                     // DYNCALL with non-empty overflow: pop `(b1, s15', h5)`. The new overflow

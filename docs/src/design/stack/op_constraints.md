@@ -163,13 +163,20 @@ This group contains $16$ operations which shift the stack to the right (i.e., pu
 | `CLK`     |     $63$     |   `011_1111`    | [System ops](./system_ops.md) |     $7$     |
 
 ### u32 operations
-This group contains $8$ u32 operations. These operations are grouped together because all of them require range checks. The constraints for range checks are of degree $5$, however, since all these operations require them, we can define a flag with common prefix `100` to serve as a selector for the range check constraints. The value of this flag is computed as follows:
+The eight operations with prefix `100` share four [range checks](./u32_ops.md#range-checks).
+The decoder already identifies prefixes `101` and `11` with flags $e_0$ and $e_1$. Subtracting
+these flags from $b_6$ gives a linear selector for the remaining prefix `100`.
 
 $$
-f_{u32rc} = b_6 \cdot (1 - b_5) \cdot (1 - b_4)
+f_{u32rc} = b_6 - e_0 - e_1,\qquad
+f_{ternary} = f_{u32rc} b_3 b_2,\qquad
+f_{arith} = f_{u32rc}(1-b_3) + f_{ternary}
 $$
 
-The degree of this flag is $3$, which is acceptable for a selector for degree $5$ constraints.
+The two degree-3 selectors enable the third operand checks and the four derived low-limb
+checks, respectively. A ternary row with a stack overflow pop has three requests in column 3.
+The gate has degree 5, the three denominators contribute 3 and the auxiliary column contributes 1,
+keeping the maximum degree at 9.
 
 | Operation    | Opcode value | Binary encoding |     Operation group     | Flag degree |
 | ------------ | :----------: | :-------------: | :---------------------: | :---------: |
@@ -269,7 +276,8 @@ In the above, $(1 - b_6) \cdot b_5 \cdot b_4$ evaluates to $1$ for all
 because all these operations have a common prefix `011`. We also add operations outside that group
 which have the same net depth effect and overflow behavior: `PUSH` and `U32SPLIT`. This aggregate
 is a lower-degree expression than the per-position right-shift selectors; `U32SPLIT`, for example,
-overwrites $s_0$ while still increasing stack depth by one.
+overwrites $s_0$ while still increasing stack depth by one. The overflow lookup uses the
+linear prefix selector for `U32SPLIT`, reducing the degree of its right-shift flag to 5.
 
 ### Shift left flag
 
@@ -283,7 +291,8 @@ $$
 f_{add3\_madd} = b_6 \cdot (1 - b_5) \cdot (1 - b_4) \cdot b_3 \cdot b_2 \text{ | degree} = 5
 $$
 
-Using the above variable, we compute the left-shift flag as follows:
+For the overflow lookup the equivalent $f_{ternary}$ selector has degree 3. The stack-depth
+constraints use the following aggregate flag.
 
 $$
 f_{shl} = (1 - b_6) \cdot b_5 \cdot (1 - b_4) + f_{add3\_madd} + f_{split} + f_{repeat} + f_{end} \cdot h_5 + f_{dyn} \text{ | degree} = 5
