@@ -5,7 +5,8 @@ use miden_core::{
     field::{Algebra, PrimeCharacteristicRing},
 };
 use miden_stark::lookup::{
-    Challenges, LookupBatch, LookupBuilder, LookupColumn, LookupGroup, LookupMessage,
+    Challenges, ColumnActivity, LookupBatch, LookupBuilder, LookupColumn, LookupGroup,
+    LookupMessage,
 };
 
 use super::{
@@ -66,6 +67,7 @@ pub(crate) const EIDOS_COMPRESSION_LOOKUP_COLUMN_SHAPE: [usize; NUM_LOGUP_COLS] 
 };
 
 pub(crate) const FOOTER_INPUT_COLUMN: usize = NARROW_AUX_COLS;
+#[cfg(test)]
 pub(crate) const FOOTER_OUTPUT_COLUMN: usize = FOOTER_INPUT_COLUMN + 1;
 
 const _: () = assert!(FOOTER_INPUT_COLUMN == NARROW_BATCH_COLUMNS);
@@ -98,10 +100,11 @@ pub(crate) fn emit_lookup_columns<LB>(
 {
     emit_narrow_lookup_columns(builder, local, next, selectors, MVM_NARROW_LOOKUP_CONFIG);
 
-    builder.next_column(|col| {
+    let input_active = selectors.is_footer_row(FOOTER_ROWS - 1);
+    builder.next_column(ColumnActivity::When(input_active.clone()), |col| {
         col.group("eidos_compression", |group| {
             let mode = LB::Expr::from(local.columns[F_MODE_COL]);
-            let input_multiplicity = -selectors.is_footer_row(FOOTER_ROWS - 1)
+            let input_multiplicity = -input_active
                 * (LB::Expr::from(local.columns[F_COMPRESSION_MULTIPLICITY_COL]) + mode.clone());
             group.insert("compression_or_aead_input", LB::Expr::ONE, input_multiplicity, || {
                 FooterInputMsg {
@@ -118,12 +121,12 @@ pub(crate) fn emit_lookup_columns<LB>(
         });
     });
 
-    builder.next_column(|col| {
+    let output_active = selectors.is_footer() * LB::Expr::from(local.columns[F_MODE_COL]);
+    builder.next_column(ColumnActivity::When(output_active.clone()), |col| {
         col.group("eidos_compression", |group| {
             // Both output relations are active only on AEAD footer rows. The inactive-row
             // constraint pins this column everywhere else, even if a denominator is zero.
-            let mode = LB::Expr::from(local.columns[F_MODE_COL]);
-            let multiplicity = -selectors.is_footer() * mode;
+            let multiplicity = -output_active;
             group.batch("aead_output_pairs", LB::Expr::ONE, |batch| {
                 batch.insert(
                     "aead_low_output_pair",

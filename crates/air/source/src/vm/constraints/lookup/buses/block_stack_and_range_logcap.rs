@@ -42,7 +42,7 @@
 use core::array;
 
 use miden_core::field::PrimeCharacteristicRing;
-use miden_stark::lookup::{LookupBatch, LookupColumn, LookupGroup};
+use miden_stark::lookup::{ColumnActivity, LookupBatch, LookupColumn, LookupGroup};
 
 use super::super::operations::merkle;
 use crate::vm::{
@@ -117,7 +117,7 @@ pub(in crate::vm::constraints::lookup) fn emit_block_stack_and_range_logcap<LB>(
         array::from_fn(|i| user_helpers[HELPER_STATE_PREV_RANGE.start + i]);
     let state_new: [LB::Var; 4] = array::from_fn(|i| stk_next.get(STACK_STATE_NEW_RANGE.start + i));
 
-    builder.next_column(|col| {
+    builder.next_column(ColumnActivity::Always, |col| {
         // ──────────── Main group: all opcode-gated interactions ────────────
         col.group("main_interactions", |g| {
             // ---- Block-stack relation (Continuation / CallerFrame tagged entries) ----

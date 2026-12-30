@@ -9,7 +9,7 @@ use core::array;
 use miden_core::{Felt, field::PrimeCharacteristicRing};
 use miden_stark::{
     air::{AirBuilder, LiftedAirBuilder},
-    lookup::{LookupBatch, LookupBuilder, LookupColumn, LookupGroup},
+    lookup::{ColumnActivity, LookupBatch, LookupBuilder, LookupColumn, LookupGroup},
 };
 
 use crate::precompiles::{
@@ -142,7 +142,7 @@ pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(
     let kept_lo = keep_lo.clone() * sponge[sponge::COL_STATE_OUT_LO]
         + (LB::Expr::ONE - keep_lo) * prefix.clone();
     let kept_hi = full * sponge[sponge::COL_STATE_OUT_HI] + high * prefix;
-    builder.next_column(|column| {
+    builder.next_column(ColumnActivity::When(act.clone() * rate.clone()), |column| {
         column.group("output-bytes", |group| {
             group.batch("bytes", LB::Expr::ONE, |batch| {
                 for byte in &bytes {
@@ -157,6 +157,7 @@ pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(
     });
     frac_col!(
         builder,
+        ColumnActivity::When(act.clone()),
         "output-chunks",
         (
             "chunk-lane",

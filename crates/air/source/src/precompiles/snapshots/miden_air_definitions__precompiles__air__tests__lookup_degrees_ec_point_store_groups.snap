@@ -2,33 +2,33 @@
 source: crates/air/source/src/precompiles/air.rs
 expression: "delegate!(air, lookup_degree_report)"
 ---
-degree  base=2 ext=3 lookup=3
+degree  base=2 ext=3 lookup=3 guard=2
 quotient  chunks=2 max_degree=3
 
-col  role      V  U  degree  spare  fractions
-  0  acc       1  1       2      1          1
-  1  fraction  2  2       3      0          2
-  2  fraction  2  2       3      0          2
-  3  fraction  2  2       3      0          2
+col  role      V  U  lookup  guard  max  lookup_spare  fractions
+  0  acc       1  1       2      2    2             1          1
+  1  fraction  2  2       3      2    3             0          2
+  2  fraction  2  2       3      2    3             0          2
+  3  fraction  2  2       3      -    3             0          2
 
-column 0  V=1 U=1 degree=2 spare=1 fractions=1
+column 0  V=1 U=1 lookup=2 guard=2 max=2 lookup_spare=1 fractions=1
   group ec-points  V=1 U=1 exclusive_max=(3,2)
     batch f  terms=1 flag=0 N=1 D=1 V=1 U=1 spare=1
       * provide-ecpoint  mult=1 fields=[1,1,1,1,1] msg=1
 
-column 1  V=2 U=2 degree=3 spare=0 fractions=2
+column 1  V=2 U=2 lookup=3 guard=2 max=3 lookup_spare=0 fractions=2
   group ec-points  V=2 U=2 exclusive_max=(3,2)
     batch f  terms=2 flag=0 N=2 D=2 V=2 U=2 spare=0
       * consume-ecgroup  mult=1 fields=[1,1,1,1,1,1,1] msg=1
       * consume-ecgroupadd-cert  mult=1 fields=[1,1] msg=1
 
-column 2  V=2 U=2 degree=3 spare=0 fractions=2
+column 2  V=2 U=2 lookup=3 guard=2 max=3 lookup_spare=0 fractions=2
   group ec-points  V=2 U=2 exclusive_max=(3,2)
     batch f  terms=2 flag=0 N=2 D=2 V=2 U=2 spare=0
       * consume-mac-u  mult=1 fields=[0,0,1,1,1,1,1] msg=1
       * consume-mac-w  mult=1 fields=[0,0,1,1,1,1,1] msg=1
 
-column 3  V=2 U=2 degree=3 spare=0 fractions=2
+column 3  V=2 U=2 lookup=3 guard=- max=3 lookup_spare=0 fractions=2
   group ec-points  V=2 U=2 exclusive_max=(3,2)
     batch f  terms=2 flag=0 N=2 D=2 V=2 U=2 spare=0
       * consume-mac-y  mult=1 fields=[0,-,1,1,1,1,1] msg=1

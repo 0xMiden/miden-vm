@@ -23,7 +23,8 @@ use miden_core::{
 use miden_stark::{
     air::{AirBuilder, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
-        ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupGroup,
+        ColumnActivity, ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder,
+        LookupColumn, LookupGroup,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -660,6 +661,7 @@ where
     // The centered Memory64 column combines input-state and round-output reads at degree five.
     frac_col!(
         builder,
+        ColumnActivity::When(p_state_lane.clone()),
         "memory64",
         (
             "new-state",
@@ -692,6 +694,7 @@ where
     // The final padding row consumes the last rate lane and provides its updated value.
     frac_col!(
         builder,
+        ColumnActivity::When(act.clone()),
         "memory64",
         (
             "rc",
@@ -725,7 +728,7 @@ where
     // Inactive rows are already past absorption and have no pad-block flag.
     let xor_mult = p_rate_block.clone() * is_absorb + p_pad_0x80.clone() * pad_block.clone();
     for begin in [0, 4] {
-        builder.next_column(|column| {
+        builder.next_column(ColumnActivity::When(xor_mult.clone()), |column| {
             column.group("byte-pair-lut", |group| {
                 group.batch("bytes", LB::Expr::ONE, |batch| {
                     for (i, &byte) in chunk_bytes.iter().enumerate().skip(begin).take(4) {
@@ -749,6 +752,7 @@ where
     // The request and chunk read share a lookup column. Their bus IDs distinguish them.
     frac_col!(
         builder,
+        ColumnActivity::When(act.clone()),
         "ks-and-chunk",
         (
             "ks-request",

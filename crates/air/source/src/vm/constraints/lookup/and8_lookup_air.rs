@@ -5,7 +5,9 @@ use core::borrow::Borrow;
 use miden_core::field::PrimeCharacteristicRing;
 use miden_stark::{
     air::WindowAccess,
-    lookup::{LookupBatch, LookupBuilder, LookupColumn, LookupGroup, LookupMessage},
+    lookup::{
+        ColumnActivity, LookupBatch, LookupBuilder, LookupColumn, LookupGroup, LookupMessage,
+    },
 };
 
 use super::messages::{BytePairLookupMsg, EidosRotationMsg, RangeMsg};
@@ -32,7 +34,7 @@ fn emit_byte_table_single<LB, M>(
     LB: And8LookupBuilder,
     M: LookupMessage<LB::Expr, LB::ExprEF>,
 {
-    builder.next_column(|col| {
+    builder.next_column(ColumnActivity::Always, |col| {
         col.group("byte_pair_table", |g| {
             g.batch("byte_pair_table", LB::Expr::ONE, |batch| {
                 batch.insert(row_name, multiplicity, msg());
@@ -55,7 +57,7 @@ fn emit_byte_table_pair<LB, M0, M1>(
     M0: LookupMessage<LB::Expr, LB::ExprEF>,
     M1: LookupMessage<LB::Expr, LB::ExprEF>,
 {
-    builder.next_column(|col| {
+    builder.next_column(ColumnActivity::Always, |col| {
         col.group(group_name, |g| {
             g.batch(group_name, LB::Expr::ONE, |batch| {
                 batch.insert(row0_name, multiplicity0, msg0());

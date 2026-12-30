@@ -26,7 +26,8 @@ use miden_core::{
 use miden_stark::{
     air::{AirBuilder, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
-        ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupGroup,
+        ColumnActivity, ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder,
+        LookupColumn, LookupGroup,
     },
 };
 use p3_field::Algebra;
@@ -167,7 +168,7 @@ where
     // Pads zero the mult cell, so the provide needs no act gate.
     let neg_mult: LB::Expr = LB::Expr::ZERO - local[COL_MULT].into();
 
-    builder.next_column(|col| {
+    builder.next_column(ColumnActivity::Always, |col| {
         col.group("ec-groups", |g| {
             g.batch("ec-groups-fractions", LB::Expr::ONE, |b| {
                 b.insert(

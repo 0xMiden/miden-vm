@@ -81,7 +81,8 @@ same block's first row.
   successor at every cycle start. The remaining successor read is the missing
   rotation result in the last narrow lookup pair. Both slots of that pair have
   zero multiplicity on the final footer, so the lookup equation reduces to
-  `d0 * d1 * aux[15] = 0`. A separate last-row constraint sets `aux[15] = 0`.
+  `d0 * d1 * aux[15] = 0`. The lookup builder uses the pair's fused-row
+  selector to set `aux[15] = 0` on every footer.
   The lookup equation and the cyclic sum therefore survive a change of
   successor even if either denominator vanishes before or after the change.
 

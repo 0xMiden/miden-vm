@@ -33,7 +33,8 @@ use miden_precompiles::Keccak256Precompile;
 use miden_stark::{
     air::{AirBuilder, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
-        ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupGroup,
+        ColumnActivity, ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder,
+        LookupColumn, LookupGroup,
     },
 };
 
@@ -410,6 +411,7 @@ where
         // col 0: KeccakSponge request alone — the centered running-sum column.
         frac_col!(
             builder,
+            ColumnActivity::When(pos_act.clone()),
             "handshake-and-chunks-digest",
             (
                 "ks-request",
@@ -428,6 +430,7 @@ where
         // col 1 (paired, lqd-1): Binding truth provide + ChunkChain consume.
         frac_col!(
             builder,
+            ColumnActivity::When(pos_act.clone()),
             "handshake-and-chunks-digest",
             ("binding-truth", neg_out_mult, BindingMsg::truth(h_keccak.clone())),
             (
@@ -442,6 +445,7 @@ where
         // col 2: the chunks-chain digest and its initial CV.
         frac_col!(
             builder,
+            ColumnActivity::When(pos_act.clone()),
             "handshake-and-chunks-digest",
             (
                 "eidos-out-h-input-chunks",
@@ -467,6 +471,7 @@ where
             |j: u8| -> LB::Expr { digest_addr_base.clone() + LB::Expr::from(Felt::from(j)) };
         frac_col!(
             builder,
+            ColumnActivity::When(pos_act.clone()),
             "memory64-d-limbs",
             (
                 "d-lane-0",
@@ -489,6 +494,7 @@ where
         );
         frac_col!(
             builder,
+            ColumnActivity::When(pos_act.clone()),
             "memory64-d-limbs",
             (
                 "d-lane-2",
@@ -513,6 +519,7 @@ where
         // ---- col 5/6: digest-chunks block, initial CV, and output -----------------------------
         frac_col!(
             builder,
+            ColumnActivity::When(pos_act.clone()),
             "digest-chunks-eidos",
             (
                 "eidos-block",
@@ -534,6 +541,7 @@ where
         let remainder: LB::Expr = local[COL_LAST_CHUNK_REM].into();
         frac_col!(
             builder,
+            ColumnActivity::When(pos_act.clone()),
             "digest-chunks-eidos",
             (
                 "eidos-out",
@@ -558,6 +566,7 @@ where
         // ---- col 7/8: Keccak-node block, initial CV, and output -------------------------------
         frac_col!(
             builder,
+            ColumnActivity::When(pos_act.clone()),
             "keccak-eidos",
             (
                 "eidos-block",
@@ -584,6 +593,7 @@ where
         );
         frac_col!(
             builder,
+            ColumnActivity::When(pos_act.clone()),
             "keccak-eidos-and-count",
             (
                 "eidos-out",
@@ -600,6 +610,7 @@ where
         // ---- col 9: last-block remainder and rate gap ----
         frac_col!(
             builder,
+            ColumnActivity::When(pos_act.clone()),
             "sponge-perm-count",
             ("last-block-remainder", pos_act.clone(), last_block_remainder),
             ("last-block-rate-gap", pos_act, last_block_rate_gap),

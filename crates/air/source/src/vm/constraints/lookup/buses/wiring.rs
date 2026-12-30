@@ -50,7 +50,7 @@
 
 use core::{array, borrow::Borrow};
 
-use miden_stark::lookup::{LookupBatch, LookupColumn, LookupGroup};
+use miden_stark::lookup::{ColumnActivity, LookupBatch, LookupColumn, LookupGroup};
 
 use super::super::operations::{aead_stream, merkle};
 use crate::vm::constraints::{
@@ -121,7 +121,7 @@ pub(in crate::vm::constraints::lookup) fn emit_v_wiring<LB>(
     let ctrl_state: [LB::Var; 12] = array::from_fn(|i| ctrl.state[i]);
     let ctrl_row_data: [LB::Var; 4] = ctrl.hash_cv();
 
-    builder.next_column(|col| {
+    builder.next_column(ColumnActivity::Always, |col| {
         col.group("ace_compression_link", |g| {
             // ---- ACE wiring (BusId::AceWiring) ----
             //

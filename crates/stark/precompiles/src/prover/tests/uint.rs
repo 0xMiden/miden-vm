@@ -369,10 +369,14 @@ fn uint_store_mul_registers_match_standalone_with_nonzero_cycle_sums() {
         let main = RowMajorMatrix::new(
             (0..height * STORE_MUL_NUM_MAIN_COLS)
                 .map(|i| {
-                    if nonzero_columns.contains(&(i % STORE_MUL_NUM_MAIN_COLS)) {
-                        Felt::from(rng.random::<u16>())
-                    } else {
+                    let column = i % STORE_MUL_NUM_MAIN_COLS;
+                    if !nonzero_columns.contains(&column) {
                         Felt::ZERO
+                    } else if column == NUM_MAIN_COLS + MUL_COL_ACT {
+                        // Keep the lookup selector Boolean while randomizing the register inputs.
+                        Felt::ONE
+                    } else {
+                        Felt::from(rng.random::<u16>())
                     }
                 })
                 .collect(),

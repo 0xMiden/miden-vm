@@ -9,12 +9,14 @@ use std::{borrow::Borrow, collections::HashMap};
 
 use Value::*;
 use miden_air_definitions::{
-    precompiles::ChipletAir,
+    precompiles::{
+        ChipletAir,
+        uint::{mul, store_mul},
+    },
     vm::{AIRS, ChipletCols, MidenAir},
 };
 use miden_constraint_compiler::ir::{
-    CapturedConstraints, Graph, Leaf, Node, NodeId, OpKind, capture, capture_into,
-    capture_into_with,
+    CapturedConstraints, Graph, Leaf, Node, NodeId, OpKind, capture, capture_into_with,
 };
 use miden_core::{
     Felt,
@@ -125,10 +127,18 @@ fn successor_read(node: Node, reads: &[Option<Leaf>]) -> Option<Leaf> {
     }
 }
 
+fn successor_reads(graph: &Graph) -> Vec<Option<Leaf>> {
+    let mut reads = Vec::with_capacity(graph.len());
+    for (_, node) in graph.iter() {
+        reads.push(successor_read(node, &reads));
+    }
+    reads
+}
+
 fn boundary(
     graph: &Graph,
     assertions: &[NodeId],
-    local: &[bool],
+    reads: &[Option<Leaf>],
     periodic: &[Vec<Felt>],
     first: bool,
     assumptions: &[(Leaf, Value)],
@@ -153,13 +163,13 @@ fn boundary(
     }
     // Never use an assertion that reads the successor as a premise, even indirectly.
     for root in assertions {
-        if local[root.index()] {
+        if reads[root.index()].is_none() {
             values[root.index()].refine(ZERO);
         }
     }
     loop {
         let previous = values.clone();
-        for (id, node) in graph.iter().filter(|(id, _)| local[id.index()]) {
+        for (id, node) in graph.iter().filter(|(id, _)| reads[id.index()].is_none()) {
             let value = evaluate(node, &values);
             values[id.index()].refine(value);
             propagate(node, values[id.index()], &mut values);
@@ -177,16 +187,15 @@ fn unresolved(
     split: &[usize],
 ) -> Vec<(usize, Leaf)> {
     let assertions: Vec<_> = roots.base_roots.iter().chain(&roots.ext_roots).copied().collect();
-    let mut reads = Vec::with_capacity(graph.len());
-    let mut leaves = HashMap::new();
-    for (id, node) in graph.iter() {
-        reads.push(successor_read(node, &reads));
-        if let Node::Leaf(leaf) = node {
-            leaves.insert(leaf, id);
-        }
-    }
-    let local: Vec<_> = reads.iter().map(Option::is_none).collect();
-    let last = boundary(graph, &assertions, &local, periodic, false, &[]);
+    let mut reads = successor_reads(graph);
+    let leaves: HashMap<_, _> = graph
+        .iter()
+        .filter_map(|(id, node)| match node {
+            Node::Leaf(leaf) => Some((leaf, id)),
+            _ => None,
+        })
+        .collect();
+    let last = boundary(graph, &assertions, &reads, periodic, false, &[]);
     let mut cases = Vec::new();
     for mask in 0..1 << split.len() {
         let assumptions: Vec<_> = split
@@ -199,9 +208,9 @@ fn unresolved(
                 )
             })
             .collect();
-        let first = boundary(graph, &assertions, &local, periodic, true, &assumptions);
+        let first = boundary(graph, &assertions, &reads, periodic, true, &assumptions);
         let mut values = last.clone();
-        for (id, node) in graph.iter().filter(|(id, _)| !local[id.index()]) {
+        for (id, node) in graph.iter().filter(|(id, _)| reads[id.index()].is_some()) {
             values[id.index()] = match node {
                 Node::Op { .. } | Node::Leaf(Leaf::ExtBase(_)) => evaluate(node, &values),
                 Node::Leaf(leaf) => {
@@ -317,24 +326,38 @@ fn a_possible_pole_cannot_justify_cancelling_a_denominator() {
 }
 
 #[test]
-fn inactive_pairs_are_pinned_independently_of_their_denominators() {
-    // Match the entire assertion in the shared graph. A factor of the denominator
-    // would leave the cell free when that denominator vanishes.
-    fn assert_pins(air: &impl LiftedAir<Felt, QuadFelt>, columns: &[usize]) {
-        let mut graph = Graph::builder();
-        let full = capture_into(air, &mut graph);
-        let pins = capture_into_with(air, &mut graph, |b| {
-            let aux = b.permutation();
-            for &column in columns {
-                b.when_last_row().assert_zero_ext(aux.current_slice()[column]);
-            }
-        });
-        for (column, pin) in columns.iter().zip(pins.ext_roots) {
-            assert!(full.ext_roots.contains(&pin), "missing last-row pin on aux[{column}]");
+fn inactive_fractions_are_pinned_independently_of_their_denominators() {
+    // Derive zero from local constraints alone. Challenges and denominators stay unknown.
+    fn assert_pins(
+        air: &impl LiftedAir<Felt, QuadFelt>,
+        columns: &[usize],
+        assumptions: &[(Leaf, Value)],
+    ) {
+        let (graph, roots) = capture(air);
+        let last = boundary(
+            &graph,
+            &roots.ext_roots,
+            &successor_reads(&graph),
+            &air.periodic_columns(),
+            false,
+            assumptions,
+        );
+        for &index in columns {
+            let cell = Node::Leaf(Leaf::Aux { offset: 0, index });
+            let (id, _) = graph.iter().find(|(_, node)| *node == cell).unwrap();
+            assert_eq!(last[id.index()], ZERO, "missing last-row pin on aux[{index}]");
         }
     }
-    assert_pins(&MidenAir::EidosCompression, &[15]);
-    assert_pins(&ChipletAir::EidosCompression, &[15]);
-    assert_pins(&ChipletAir::UintStoreMul, &[10]);
-    assert_pins(&ChipletAir::EcGroupAdd, &[3, 5, 6]);
+    assert_pins(&MidenAir::EidosCompression, &[9, 10, 15], &[]);
+    assert_pins(&ChipletAir::EidosCompression, &[9, 10, 15], &[]);
+    assert_pins(&ChipletAir::UintStoreMul, &[3, 4, 5, 6, 7, 8, 9, 10], &[]);
+    assert_pins(&ChipletAir::EcGroupAdd, &[1, 2, 3, 4, 5, 6], &[]);
+
+    // The last row can carry a real multiplication. On MUL padding the schedule still
+    // selects the C-row provide in column 1, but its fraction must vanish even at a pole.
+    let mul_act = Leaf::Main {
+        offset: 0,
+        index: store_mul::MUL_COL_OFFSET + mul::COL_ACT,
+    };
+    assert_pins(&ChipletAir::UintStoreMul, &[1], &[(mul_act, ZERO)]);
 }

@@ -28,7 +28,7 @@
 use core::borrow::Borrow;
 
 use miden_core::field::PrimeCharacteristicRing;
-use miden_stark::lookup::{LookupBatch, LookupColumn, LookupGroup};
+use miden_stark::lookup::{ColumnActivity, LookupBatch, LookupColumn, LookupGroup};
 
 use super::super::operations::{aead_stream, merkle};
 use crate::vm::{
@@ -106,7 +106,7 @@ pub(in crate::vm::constraints::lookup) fn emit_hash_kernel_table<LB>(
     let mem_w0 = mem.word_addr_lo;
     let mem_w1 = mem.word_addr_hi;
 
-    builder.next_column(|col| {
+    builder.next_column(ColumnActivity::Always, |col| {
         col.group("sibling_ace_memory", |g| {
             merkle::emit_siblings::<LB, _>(g, ctx);
 

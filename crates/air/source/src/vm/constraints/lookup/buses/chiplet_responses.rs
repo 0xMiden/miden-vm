@@ -14,7 +14,7 @@
 use core::{array, borrow::Borrow};
 
 use miden_core::field::PrimeCharacteristicRing;
-use miden_stark::lookup::{LookupBatch, LookupColumn, LookupGroup};
+use miden_stark::lookup::{ColumnActivity, LookupBatch, LookupColumn, LookupGroup};
 
 use super::super::operations::{aead_stream, merkle};
 use crate::vm::constraints::{
@@ -98,7 +98,7 @@ pub(in crate::vm::constraints::lookup) fn emit_chiplet_responses<LB>(
         })
     };
 
-    builder.next_column(|col| {
+    builder.next_column(ColumnActivity::Always, |col| {
         col.group("chiplet_responses", |g| {
             // Hash start: full 12-Felt compression state, node_index = 0.
             g.add("hash_start", f_hash_start, || HasherMsg {

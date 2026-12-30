@@ -15,8 +15,8 @@ use miden_precompiles::Sha256Precompile;
 use miden_stark::{
     air::{AirBuilder, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
-        ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupGroup,
-        build_logup_aux_trace,
+        ColumnActivity, ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder,
+        LookupColumn, LookupGroup, build_logup_aux_trace,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -647,7 +647,7 @@ pub fn eval_lookups<LB: LookupBuilder<F = Felt>>(
     let p = array::from_fn(|i| builder.periodic_values()[periodic_col_offset + i].into());
     let act: LB::Expr = local[COL_ACT].into();
     for index in 0..NUM_AUX_COLS {
-        builder.next_column(|column| {
+        builder.next_column(ColumnActivity::Always, |column| {
             column.group("io", |group| {
                 eval_lookup_group(group, index, &local, &next, &p, act.clone(), false)
             })

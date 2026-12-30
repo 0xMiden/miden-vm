@@ -81,10 +81,10 @@ pub const DIGEST_WIDTH: usize = 4;
 /// Compile-time constant binding the Fiat-Shamir transcript to the Miden VM AIR. The generated
 /// `sys::vm` wrapper embeds it, and the pinned VM verifier root covers that module.
 pub const RELATION_DIGEST: RelationDigest = [
-    Felt::new_unchecked(6315130290194457025),
-    Felt::new_unchecked(4653853982623706029),
-    Felt::new_unchecked(4649753396710531668),
-    Felt::new_unchecked(6464888721412515289),
+    Felt::new_unchecked(4926354945578094171),
+    Felt::new_unchecked(4124513455553044566),
+    Felt::new_unchecked(1448392848763330653),
+    Felt::new_unchecked(5246826209019655572),
 ];
 
 /// Eidos digest of the order-invariant recursive-verifier ACE circuit's instruction stream.
@@ -92,10 +92,10 @@ pub const RELATION_DIGEST: RelationDigest = [
 /// One circuit serves every proof order, so this digest names the accepted circuit outright: it
 /// is the advice-map key the stream is served under and the value the MASM loader pins it to.
 pub const ACE_CIRCUIT_DIGEST: [Felt; 4] = [
-    Felt::new_unchecked(6005807305579202321),
-    Felt::new_unchecked(8664070532225266555),
-    Felt::new_unchecked(19858555959223111),
-    Felt::new_unchecked(782867408965348358),
+    Felt::new_unchecked(6071645543019198264),
+    Felt::new_unchecked(3987576760287243717),
+    Felt::new_unchecked(7006841250703368812),
+    Felt::new_unchecked(28452167858449121),
 ];
 
 // Fixed And8 commitments for the three VM proof configurations, each built from the canonical VM

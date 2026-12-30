@@ -30,8 +30,8 @@ use miden_core::{
 use miden_stark::{
     air::{AirBuilder, BaseAir, LiftedAir, LiftedAirBuilder, WindowAccess},
     lookup::{
-        ConstraintLookupBuilder, LookupAir, LookupBuilder, LookupColumn, LookupGroup,
-        LookupMessage, build_logup_aux_trace,
+        ColumnActivity, ConstraintLookupBuilder, LookupAir, LookupBuilder, LookupColumn,
+        LookupGroup, LookupMessage, build_logup_aux_trace,
     },
 };
 
@@ -153,8 +153,7 @@ impl LiftedAir<Felt, QuadFelt> for EidosCompressionAir {
         }
 
         enforce_interface_constraints(builder);
-        enforce_inactive_block_aux(builder);
-        crate::shared::eidos::enforce_aux_constraints(builder, AUX_REGISTER_COL);
+        crate::shared::eidos::enforce_register_constraints(builder, AUX_REGISTER_COL);
 
         let mut lb = ConstraintLookupBuilder::new(builder, self);
         <Self as LookupAir<_>>::eval(self, &mut lb);
@@ -250,17 +249,6 @@ impl LiftedAir<Felt, QuadFelt> for EidosCompressionInterfaceAir {
 
 // PVM INTERFACE
 // ================================================================================================
-
-// The composed AIR's block denominator can vanish even at zero multiplicity. The two selected
-// columns have denominator one outside their active rows and are pinned by their lookup equations.
-fn enforce_inactive_block_aux<AB: LiftedAirBuilder<F = Felt>>(builder: &mut AB) {
-    let periodic: Vec<AB::Expr> = builder.periodic_values().iter().map(|&v| v.into()).collect();
-    let selectors = EidosCompressionSelectors::new(&periodic, 0);
-    let inactive = AB::Expr::ONE - selectors.is_footer_row(3);
-    let aux = builder.permutation();
-    let value: AB::ExprEF = aux.current_slice()[INTERFACE_AUX_BEGIN].into();
-    builder.assert_zero_ext(value * inactive);
-}
 
 fn enforce_interface_constraints<AB: LiftedAirBuilder<F = Felt>>(builder: &mut AB) {
     let local: [AB::Var; NUM_MAIN_COLS] = current_main(builder.main(), 0);
@@ -359,7 +347,7 @@ where
         let initial_cv =
             array::from_fn(|idx| pack_pair(raw_cv[2 * idx].clone(), raw_cv[2 * idx + 1].clone()));
 
-        builder.next_column(|col| {
+        builder.next_column(ColumnActivity::When(footer3.clone()), |col| {
             col.group("block", |group| {
                 group.insert("block", LB::Expr::ONE, -footer3.clone() * in_mult.clone(), || {
                     EidosBlockMsg {
@@ -371,7 +359,7 @@ where
         });
         // The two boundaries use distinct footer rows, so the selected denominator is linear
         // in each payload. Their gated degree-two multiplicities keep this column at degree 3.
-        builder.next_column(|col| {
+        builder.next_column(ColumnActivity::Always, |col| {
             col.group("boundaries", |group| {
                 group.insert(
                     "initial-cv",
@@ -397,7 +385,7 @@ where
         // Each active link has unit weight, independent of caller multiplicities. Its key binds
         // the physical successor, chain head and CV. Consumption and provision use distinct
         // footer rows, allowing one selected denominator at degree three.
-        builder.next_column(|col| {
+        builder.next_column(ColumnActivity::Always, |col| {
             col.group("continuation", |group| {
                 group.insert("consume-cv", selectors.is_footer_row(2), -is_continuation, || {
                     ContinuationCvMsg {
@@ -615,30 +603,45 @@ mod tests {
 
     #[test]
     fn inactive_interface_columns_are_pinned_even_with_zero_denominators() {
-        // At alpha = beta = 0 all message denominators vanish. Both selected columns still have
-        // denominator one outside their two active rows; only the block column needs a pin.
-        let mut builder = builder(1, PVM_AUX_COLS);
-        builder.aux.values[..PVM_AUX_COLS].fill(QuadFelt::ONE);
-        let air = EidosCompressionInterfaceAir;
-        let mut lookup_builder = ConstraintLookupBuilder::new(&mut builder, &air);
-        LookupAir::eval(&air, &mut lookup_builder);
-        lookup_builder.finish();
-        assert_eq!(
-            builder.extension_evaluations,
-            [QuadFelt::ZERO, QuadFelt::ZERO, QuadFelt::ONE, QuadFelt::ONE]
-        );
+        // In the standalone interface, column zero contributes the difference between
+        // successive accumulator values (with the other fractions and mean set to zero).
+        // At a pole an inactive row must carry a nonzero running sum unchanged.
+        for next in [QuadFelt::ONE, QuadFelt::ZERO] {
+            let mut builder = builder(1, PVM_AUX_COLS);
+            builder.aux.values[0] = QuadFelt::ONE;
+            builder.aux.values[PVM_AUX_COLS] = next;
+            let air = EidosCompressionInterfaceAir;
+            let mut lookup = ConstraintLookupBuilder::new(&mut builder, &air);
+            LookupAir::eval(&air, &mut lookup);
+            lookup.finish();
+            assert_eq!(
+                builder.extension_evaluations,
+                [
+                    QuadFelt::ZERO,
+                    QuadFelt::ZERO,
+                    next - QuadFelt::ONE,
+                    QuadFelt::ZERO,
+                    QuadFelt::ZERO
+                ]
+            );
+        }
 
-        builder.extension_evaluations.clear();
-        builder.aux = RowMajorMatrix::new(vec![QuadFelt::ZERO; 2 * NUM_AUX_COLS], NUM_AUX_COLS);
-        builder.aux.values[INTERFACE_AUX_BEGIN] = QuadFelt::ONE;
-        builder.aux.values[INTERFACE_AUX_BEGIN + 2] = QuadFelt::ONE;
-        <EidosCompressionAir as LiftedAir<Felt, QuadFelt>>::eval(
-            &EidosCompressionAir,
-            &mut builder,
-            &(),
-        );
-        assert_eq!(builder.extension_evaluations[0], QuadFelt::ONE);
-        assert_eq!(builder.extension_evaluations.last(), Some(&QuadFelt::ONE));
+        // In the composed AIR these are ordinary fractions. The two selected columns
+        // already have denominator one outside their active rows.
+        for column in INTERFACE_AUX_BEGIN..INTERFACE_AUX_BEGIN + PVM_AUX_COLS {
+            let mut builder = builder(1, NUM_AUX_COLS);
+            builder.aux.values[column] = QuadFelt::ONE;
+            builder.aux.values[NUM_AUX_COLS] = QuadFelt::ONE;
+            let air = EidosCompressionAir;
+            let mut lookup = ConstraintLookupBuilder::new(&mut builder, &air);
+            LookupAir::eval(&air, &mut lookup);
+            lookup.finish();
+            assert_eq!(
+                builder.extension_evaluations.iter().filter(|&&v| v != QuadFelt::ZERO).count(),
+                1,
+                "column {column}"
+            );
+        }
     }
 
     #[test]

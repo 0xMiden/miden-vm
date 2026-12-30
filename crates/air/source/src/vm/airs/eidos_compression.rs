@@ -13,10 +13,7 @@ use super::{MidenAir, MidenAirBuilder};
 use crate::vm::{
     constraints::eidos_compression::{
         EidosCompressionCols, NUM_COLS as NUM_EIDOS_COMPRESSION_COLS,
-        constraints::{
-            enforce_footer_rows, enforce_fused_rows, enforce_inactive_footer_input_aux,
-            enforce_inactive_footer_output_aux,
-        },
+        constraints::{enforce_footer_rows, enforce_fused_rows},
         layout::{AUX_COLS, AUX_REGISTER_COL},
         lookup::{
             EIDOS_COMPRESSION_LOOKUP_COLUMN_SHAPE, EidosCompressionLookupBuilder,
@@ -74,9 +71,7 @@ impl EidosCompressionAir {
 
             enforce_fused_rows(builder, local, next, &selectors);
             enforce_footer_rows(builder, local, next, &selectors);
-            enforce_inactive_footer_input_aux(builder, &selectors);
-            enforce_inactive_footer_output_aux(builder, local, &selectors);
-            crate::shared::eidos::enforce_aux_constraints(builder, AUX_REGISTER_COL);
+            crate::shared::eidos::enforce_register_constraints(builder, AUX_REGISTER_COL);
         }
         let mut lb = ConstraintLookupBuilder::new(builder, &MidenAir::EidosCompression);
         self.lookup_eval(&mut lb);

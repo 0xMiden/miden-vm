@@ -1,13 +1,9 @@
 //! Miden VM controller and AEAD constraints around the shared Eidos compression core.
 
 use miden_core::{Felt, field::PrimeCharacteristicRing};
-use miden_stark::air::{AirBuilder, LiftedAirBuilder, WindowAccess};
+use miden_stark::air::{AirBuilder, LiftedAirBuilder};
 
-use super::{
-    layout::*,
-    lookup::{FOOTER_INPUT_COLUMN, FOOTER_OUTPUT_COLUMN},
-    selectors::EidosCompressionSelectors,
-};
+use super::{layout::*, selectors::EidosCompressionSelectors};
 #[cfg(any(test, feature = "testing"))]
 use crate::shared::eidos::constraints::enforce_core_footer_rows;
 pub(crate) use crate::shared::eidos::constraints::enforce_fused_rows;
@@ -88,38 +84,6 @@ pub(crate) fn enforce_common_footer_rows<AB>(
     enforce_core_footer_rows(builder, local, next, selectors, |builder, footer, packed_output| {
         enforce_mvm_footer_output(builder, local, selectors, footer, packed_output);
     });
-}
-
-/// Pins the external-input fraction column outside the final footer.
-///
-/// Its numerator is zero on these rows, but its denominator is still challenge-dependent. Without
-/// this constraint, a zero denominator would leave the auxiliary cell unconstrained and allow it
-/// to alter the cyclic accumulator.
-pub(crate) fn enforce_inactive_footer_input_aux<AB>(
-    builder: &mut AB,
-    selectors: &EidosCompressionSelectors<AB::Expr>,
-) where
-    AB: LiftedAirBuilder<F = Felt>,
-{
-    let inactive = AB::Expr::ONE - selectors.is_footer_row(FOOTER_ROWS - 1);
-    let footer_input_aux: AB::ExprEF =
-        builder.permutation().current_slice()[FOOTER_INPUT_COLUMN].into();
-    builder.assert_zero_ext(footer_input_aux * inactive);
-}
-
-/// Pins the paired AEAD-output fraction column whenever its two relations are inactive.
-pub(crate) fn enforce_inactive_footer_output_aux<AB>(
-    builder: &mut AB,
-    local: &[AB::Var],
-    selectors: &EidosCompressionSelectors<AB::Expr>,
-) where
-    AB: LiftedAirBuilder<F = Felt>,
-{
-    let active = selectors.is_footer() * AB::Expr::from(local[F_MODE_COL]);
-    let inactive = AB::Expr::ONE - active;
-    let footer_output_aux: AB::ExprEF =
-        builder.permutation().current_slice()[FOOTER_OUTPUT_COLUMN].into();
-    builder.assert_zero_ext(footer_output_aux * inactive);
 }
 
 fn enforce_mvm_footer_output<AB>(

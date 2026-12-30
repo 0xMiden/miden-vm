@@ -3,7 +3,7 @@
 use core::borrow::Borrow;
 
 use miden_core::{Felt, field::PrimeCharacteristicRing};
-use miden_stark::lookup::{LookupBuilder, LookupColumn, LookupGroup};
+use miden_stark::lookup::{ColumnActivity, LookupBuilder, LookupColumn, LookupGroup};
 
 use super::{
     algebra::{missing_rotation_result, xor_from_and},
@@ -97,10 +97,18 @@ pub fn emit_narrow_lookup_columns<LB>(
     LB: LookupBuilder<F = Felt>,
 {
     for aux_col in 0..NARROW_BATCH_COLUMNS {
-        builder.next_column(|col| {
+        let slot0 = 2 * aux_col;
+        let slot1 = slot0 + 1;
+        // Both slots are used on fused rows. Either slot can keep the pair live on footers.
+        let activity = if NARROW_SLOTS[slot0].footer_bus.is_none()
+            && NARROW_SLOTS[slot1].footer_bus.is_none()
+        {
+            ColumnActivity::When(is_fused::<LB>(selectors))
+        } else {
+            ColumnActivity::Always
+        };
+        builder.next_column(activity, |col| {
             col.group("eidos_compression", |group| {
-                let slot0 = 2 * aux_col;
-                let slot1 = slot0 + 1;
                 let slot0_multiplicity = narrow_slot_multiplicity::<LB>(slot0, selectors, config);
                 let slot1_multiplicity = narrow_slot_multiplicity::<LB>(slot1, selectors, config);
                 let slot0_encoding =

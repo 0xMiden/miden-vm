@@ -241,7 +241,8 @@ fn typed_relation_column_preserves_each_selected_message() {
         payload[COL_RHS_BEGIN + i] = Felt::from((30 + i) as u8);
     }
 
-    let assert_selected = |row: Vec<Felt>, denominator: QuadFelt, context: &str| {
+    let assert_selected = |mut row: Vec<Felt>, denominator: QuadFelt, context: &str| {
+        row[COL_ACT] = Felt::ONE;
         assert_same_rational_fold(
             typed_relation_fold(row, &challenges),
             (QuadFelt::ONE, denominator),

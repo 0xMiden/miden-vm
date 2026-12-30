@@ -94,8 +94,8 @@ use miden_core::{
 use miden_stark::{
     air::{BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
-        Challenges, ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
-        LookupGroup, LookupMessage,
+        Challenges, ColumnActivity, ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder,
+        LookupColumn, LookupGroup, LookupMessage,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -476,7 +476,9 @@ fn consume_column<LB>(
 ) where
     LB: LookupBuilder<F = Felt>,
 {
-    builder.next_column(|col| {
+    // The operands in a column occupy disjoint row roles and have Boolean gates.
+    let active = consumes.iter().fold(LB::Expr::ZERO, |sum, (gate, ..)| sum + gate.clone());
+    builder.next_column(ColumnActivity::When(active), |col| {
         col.group("uintadd", |g| {
             g.batch("frac", LB::Expr::ONE, |b| {
                 for (mult, ptr, msg_limbs) in consumes {
@@ -549,7 +551,7 @@ where
 
         consume_column(builder, &bound_ptr, vec![a_full]);
         consume_column(builder, &bound_ptr, vec![b_full, c_full]);
-        builder.next_column(|col| {
+        builder.next_column(ColumnActivity::When(cp_sel.clone()), |col| {
             col.group("uintadd-pp", |g| {
                 g.batch("pp", LB::Expr::ONE, |b| {
                     let (mult, ptr, msg_limbs) = p_full;

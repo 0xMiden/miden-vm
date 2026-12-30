@@ -19,7 +19,7 @@ use {
 const NUM_INPUTS_CIRCUIT = 2350
 
 # Number of evaluation gates in the constraint evaluation circuit
-const NUM_EVAL_GATES_CIRCUIT = 13780
+const NUM_EVAL_GATES_CIRCUIT = 14012
 
 # Log2 of the longest periodic-column cycle.
 const MAX_CYCLE_LEN_LOG = 7
@@ -28,11 +28,11 @@ const MAX_CYCLE_LEN_LOG = 7
 const NUM_AIRS = 12
 
 # Number of 8-felt blocks in the authenticated ACE circuit stream.
-const ACE_STREAM_BLOCKS = 1894
+const ACE_STREAM_BLOCKS = 1923
 
 # Precomputed generic Felt-sequence chaining word for the fixed-length stream.
 const ACE_STREAM_INIT_CV_0 = 13503953893947607553
-const ACE_STREAM_INIT_CV_1 = 11912009168875174704
+const ACE_STREAM_INIT_CV_1 = 11912009168875174936
 const ACE_STREAM_INIT_CV_2 = 11170449401267093504
 const ACE_STREAM_INIT_CV_3 = 6620516959492505600
 
@@ -46,10 +46,10 @@ const QUOTIENT_FIRST_WEIGHT = 2704820172613542122
 
 # Eidos digest of the ACE circuit stream this relation accepts. One circuit serves
 # every proof order, so it is the advice-map key and the value the loader pins.
-const ACE_CIRCUIT_DIGEST_0 = 1942056550911044001
-const ACE_CIRCUIT_DIGEST_1 = 659874000019077183
-const ACE_CIRCUIT_DIGEST_2 = 8178256162202969444
-const ACE_CIRCUIT_DIGEST_3 = 6697076176557494426
+const ACE_CIRCUIT_DIGEST_0 = 563156151725650019
+const ACE_CIRCUIT_DIGEST_1 = 3958707030097349887
+const ACE_CIRCUIT_DIGEST_2 = 4142965201069765552
+const ACE_CIRCUIT_DIGEST_3 = 3204154879099734001
 
 # ERRORS
 # =================================================================================================

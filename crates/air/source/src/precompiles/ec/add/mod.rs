@@ -103,8 +103,8 @@ use miden_core::{
 use miden_stark::{
     air::{BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
-        Challenges, ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
-        LookupGroup, LookupMessage,
+        Challenges, ColumnActivity, ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder,
+        LookupColumn, LookupGroup, LookupMessage,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -413,9 +413,6 @@ impl LiftedAir<Felt, QuadFelt> for EcGroupAddAir {
             builder.assert_zero(not_term.clone() * (there - here));
         }
 
-        // On TERM rows the operand pair and both result pairs are inactive.
-        crate::shared::pin_inactive_last_row(builder, [3, 5, 6]);
-
         // Phase 2: LogUp.
         let mut lb = ConstraintLookupBuilder::new(builder, self);
         <Self as LookupAir<_>>::eval(self, &mut lb);
@@ -475,6 +472,7 @@ where
         let at_slope: LB::Expr = sel[PCOL_SLOPE].clone();
         let at_tail: LB::Expr = sel[PCOL_TAIL].clone();
         let at_res: LB::Expr = sel[PCOL_RES].clone();
+        let slope_or_res = at_slope.clone() + at_res.clone();
 
         // Row-0 (slope) window: the slope transients (local) + the tail
         // transients (next). e / x₃ / y₃ all sit on the tail row, so both
@@ -512,7 +510,7 @@ where
         // Each group selects at most one affine denominator, so its closing constraint has
         // degree three. Row roles are fixed one-hots. The Boolean case flags and their sum
         // equation make generic, double, and cancel disjoint, including the two-PAI case.
-        builder.next_column(|column| {
+        builder.next_column(ColumnActivity::Always, |column| {
             column.group("ec-add-rows", |group| {
                 group.insert("provide-ecgroupadd", at_res.clone(), neg_mult, || EcGroupAddMsg {
                     group_ptr: group_local.clone(),
@@ -536,7 +534,7 @@ where
                 });
             });
         });
-        builder.next_column(|column| {
+        builder.next_column(ColumnActivity::When(slope_or_res.clone()), |column| {
             column.group("ec-add-cases", |group| {
                 group.insert("consume-d-sub", generic.clone(), at_slope.clone(), || UintAddMsg {
                     bound_ptr: bound.clone(),
@@ -566,7 +564,7 @@ where
                 });
             });
         });
-        builder.next_column(|column| {
+        builder.next_column(ColumnActivity::When(slope_or_res.clone()), |column| {
             column.group("ec-add-cases", |group| {
                 group.insert("consume-chord", generic.clone(), at_slope.clone(), || UintMulMsg {
                     kappa_a: one.clone(),
@@ -603,6 +601,7 @@ where
         // Authenticate both operands, including their point-at-infinity flags.
         frac_col!(
             builder,
+            ColumnActivity::When(at_res.clone()),
             "ec-add-bindings",
             (
                 "consume-ecpoint-p",
@@ -630,6 +629,7 @@ where
         // Bind curve parameters and the generic x-coordinate sum.
         frac_col!(
             builder,
+            ColumnActivity::When(slope_or_res.clone()),
             "ec-add-bindings",
             (
                 "consume-ecgroup",
@@ -659,6 +659,7 @@ where
         // Authenticate the generic x result and the shared y result.
         frac_col!(
             builder,
+            ColumnActivity::When(at_slope.clone()),
             "ec-add-tail",
             (
                 "consume-x3-macsub-gen",
@@ -692,6 +693,7 @@ where
         // Authenticate the doubled x result and provide any fresh membership certificate.
         frac_col!(
             builder,
+            ColumnActivity::When(slope_or_res),
             "ec-add-tail",
             (
                 "consume-x3-macsub-dbl",
@@ -716,6 +718,7 @@ where
         // Check both ordering limbs on result and term rows to ground certificate induction.
         frac_col!(
             builder,
+            ColumnActivity::When(gate.clone()),
             "ec-add-mint",
             ("range16-order-lo", gate.clone(), Range16Msg { w: rp_lo }),
             ("range16-order-hi", gate, Range16Msg { w: rp_hi }),

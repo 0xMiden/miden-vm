@@ -21,6 +21,11 @@
 //!   - The committed value is `sigma_prime = sigma / n`. Summing the cyclic recurrence over all `n`
 //!     rows binds `n · sigma_prime` to the trace's global LogUp sum `sigma`.
 //!
+//! For [`ColumnActivity::When`], an independent equation forces the row contribution to
+//! zero outside the selected rows. The cross-multiplied equation alone can become `0 = 0`
+//! at a denominator pole. Column zero contributes the implied fraction from the recurrence,
+//! so an inactive row can still carry a nonzero running sum.
+//!
 //! ## Algebra location
 //!
 //! Per Amendment B the per-interaction encoding lives inside each
@@ -59,7 +64,8 @@ use core::marker::PhantomData;
 use miden_crypto::field::PrimeCharacteristicRing;
 
 use super::{
-    Challenges, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupGroup, LookupMessage,
+    Challenges, ColumnActivity, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupGroup,
+    LookupMessage,
 };
 use crate::air::{ExtensionBuilder, LiftedAirBuilder, WindowAccess};
 
@@ -150,7 +156,11 @@ where
         self.ab.periodic_values()
     }
 
-    fn next_column<'a, R>(&'a mut self, f: impl FnOnce(&mut Self::Column<'a>) -> R) -> R {
+    fn next_column<'a, R>(
+        &'a mut self,
+        activity: ColumnActivity<Self::Expr>,
+        f: impl FnOnce(&mut Self::Column<'a>) -> R,
+    ) -> R {
         // Open the column with an empty `(V, U) = (0, 1)` accumulator.
         // The column only holds a shared borrow of the challenges and
         // the two running-pair slots — the `&mut AB` stays on the
@@ -174,7 +184,7 @@ where
         );
         self.column_idx += 1;
 
-        if col_idx == 0 {
+        let fraction: AB::ExprEF = if col_idx == 0 {
             let (acc, acc_next, sigma_prime) = {
                 let mp = self.ab.permutation();
                 let acc: AB::ExprEF = mp.current_slice()[0].into();
@@ -204,15 +214,14 @@ where
             // The recurrence is deliberately unfiltered: the permutation window wraps from the
             // last row to the first, and summing all rows yields `n * sigma_prime = sigma`.
             self.ab.when_first_row().assert_zero_ext(acc);
-            self.ab.assert_zero_ext(u * (acc_next - all_curr_sum + sigma_prime) - v);
+            acc_next - all_curr_sum + sigma_prime
         } else {
-            // Fraction columns are bound on every row because the cyclic accumulator consumes the
-            // last row's contribution as well.
-            let acc_curr: AB::ExprEF = {
-                let mp = self.ab.permutation();
-                mp.current_slice()[col_idx].into()
-            };
-            self.ab.assert_zero_ext(u * acc_curr - v);
+            self.ab.permutation().current_slice()[col_idx].into()
+        };
+
+        self.ab.assert_zero_ext(u * fraction.clone() - v);
+        if let ColumnActivity::When(active) = activity {
+            self.ab.assert_zero_ext(fraction * (AB::Expr::ONE - active));
         }
 
         result
