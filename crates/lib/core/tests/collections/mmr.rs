@@ -672,10 +672,12 @@ fn test_mmr_add_single() {
 #[rstest]
 #[case::merge_all(0xffff, 16)]
 #[case::grow_padding(0x1fffe, 18)]
+#[case::shrink_padding(0x1ffff, 18)]
 fn test_mmr_add_preserves_word_after_peaks(#[case] count: usize, #[case] capacity: usize) {
-    // Both forests have sixteen peaks. The second append needs eighteen padded slots.
     let forest = Forest::new(count).unwrap();
-    let peaks = MmrPeaks::new(forest, (1..=16).map(init_merkle_leaf).collect()).unwrap();
+    let peak_count = u64::from(count.count_ones());
+    let peaks = MmrPeaks::new(forest, (1..=peak_count).map(init_merkle_leaf).collect()).unwrap();
+    let leaf = peak_count + 1;
     let hash = peaks.hash_peaks();
     let mut data = vec![Felt::new_unchecked(count as u64), ZERO, ZERO, ZERO];
     data.extend(peaks.flatten_and_pad_peaks());
@@ -689,14 +691,14 @@ fn test_mmr_add_preserves_word_after_peaks(#[case] count: usize, #[case] capacit
         begin
             exec.mmr::unpack
             push.4.3.2.1 mem_storew_le.{sentinel} dropw
-            push.1000.0.0.0.17 exec.mmr::add
+            push.1000.0.0.0.{leaf} exec.mmr::add
             push.1000 exec.mmr::pack
             swapw dropw
         end
     "
     );
     let mut mmr = PartialMmr::from_peaks(peaks);
-    mmr.add(init_merkle_leaf(17), false).unwrap();
+    mmr.add(init_merkle_leaf(leaf), false).unwrap();
     let expected = mmr.peaks();
     let mut memory = vec![expected.num_leaves() as u64, 0, 0, 0];
     memory.extend(felt_slice_to_ints(&expected.flatten_and_pad_peaks()));
@@ -1031,15 +1033,27 @@ fn test_mmr_add_cycle_baselines() {
     // One nop and five drops independently isolate the same four instrumentation cycles.
     assert_eq!(clock_delta(0, "exec.empty"), 5);
     assert_eq!(clock_delta(0, "exec.consume"), 9);
-    for (count, expected) in [
-        (0, 154),
-        (1, 202),
-        (3, 251),
-        (7, 301),
-        (15, 351),
-        (31, 401),
-        (2_147_483_647, 1701),
+    // Original clocks were measured at 202e3a44061b with the same probe.
+    for (count, expected, original) in [
+        (0, 134, 153),
+        (1, 175, 196),
+        (3, 217, 240),
+        (7, 260, 285),
+        (15, 303, 330),
+        (31, 346, 375),
+        (2_147_483_647, 1464, 1545),
+        (2, 133, 152),
+        (4, 133, 152),
+        (6, 133, 152),
+        (10, 133, 152),
+        (42, 133, 152),
+        (4_294_967_294, 133, 152),
     ] {
-        assert_eq!(clock_delta(count, "exec.mmr::add") - 4, expected, "leaf count {count}");
+        let actual = clock_delta(count, "exec.mmr::add") - 4;
+        assert_eq!(actual, expected, "leaf count {count}");
+        assert!(
+            actual <= original,
+            "leaf count {count} took {actual} cycles, exceeding original {original}",
+        );
     }
 }
