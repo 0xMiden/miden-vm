@@ -442,11 +442,8 @@ pub fn u32cto(block_builder: &mut BasicBlockBuilder) {
     verify_cto(block_builder);
 }
 
-/// Specifically handles these specific inputs per the spec.
-/// - Wrapping: does not check if the inputs are u32 values; overflow or underflow bits are
-///   discarded.
-/// - Overflowing: does not check if the inputs are u32 values; overflow or underflow bits are
-///   pushed onto the stack.
+/// The VM checks that both operands fit in a u32 in either mode. `Wrapping` keeps only
+/// the low 32 bits of the result. `Overflowing` preserves both outputs in VM stack order.
 fn handle_arithmetic_operation(
     block_builder: &mut BasicBlockBuilder,
     op: Operation,
