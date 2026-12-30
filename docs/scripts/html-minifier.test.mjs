@@ -78,32 +78,31 @@ test("html-webpack-plugin minifies a production compilation", { timeout: 30_000 
   const webpack = require("webpack");
   const HtmlWebpackPlugin = require("html-webpack-plugin");
   const directory = await mkdtemp(join(tmpdir(), "miden-docs-minifier-"));
-  const entry = join(directory, "entry.js");
-  await writeFile(entry, "console.log('docs');\n");
-  const compiler = webpack({
-    mode: "production",
-    entry,
-    output: { path: join(directory, "build"), filename: "docs.js" },
-    plugins: [new HtmlWebpackPlugin({
-      templateContent: "<html><body><div><!-- comment -->Hello   world</div></body></html>",
-      inject: false,
-      minify: true,
-    })],
-  });
   try {
-    await new Promise((resolve, reject) => compiler.run((error, stats) => {
-      if (error) reject(error);
-      else if (stats.hasErrors()) reject(new Error(stats.toString({ all: false, errors: true })));
-      else resolve();
-    }));
-    const html = await readFile(join(directory, "build", "index.html"), "utf8");
-    assert.ok(html.includes("<div>Hello world</div>"));
-    assert.ok(!html.includes("<!--"));
-  } finally {
+    const entry = join(directory, "entry.js");
+    await writeFile(entry, "console.log('docs');\n");
+    const compiler = webpack({
+      mode: "production",
+      entry,
+      output: { path: join(directory, "build"), filename: "docs.js" },
+      plugins: [new HtmlWebpackPlugin({
+        templateContent: "<html><body><div><!-- comment -->Hello   world</div></body></html>",
+        inject: false,
+        minify: true,
+      })],
+    });
     try {
-      await new Promise((resolve, reject) => compiler.close((error) => error ? reject(error) : resolve()));
+      await new Promise((resolve, reject) => compiler.run((error, stats) => {
+        if (error) reject(error);
+        else if (stats.hasErrors()) reject(new Error(stats.toString({ all: false, errors: true })));
+        else resolve();
+      }));
+      const html = await readFile(join(directory, "build", "index.html"), "utf8");
+      assert.equal(html, "<body><div>Hello world</div></body></html>");
     } finally {
-      await rm(directory, { recursive: true, force: true });
+      await new Promise((resolve, reject) => compiler.close((error) => error ? reject(error) : resolve()));
     }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
   }
 });
