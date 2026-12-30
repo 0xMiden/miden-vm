@@ -28,6 +28,7 @@
 
 #### Fixes
 
+- Fixed `mmr::add` clearing memory past the peak buffer and accepting leaf counts outside the supported `u32` range ([#4406](https://github.com/0xMiden/miden-vm/pull/4406)).
 - Fixed `Debug` output for deferred witnesses and nodes to show chunk counts without exposing data such as private hash inputs. Serialized witnesses still contain the data ([#4349](https://github.com/0xMiden/miden-vm/pull/4349)).
 - Updated the documentation preview to use `parse5` 8.1.1 to address [GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84).
 - Fixed debugger `Event` ordering to compare by event ID, the same key `Eq` and `Hash` use. A named event and its unknown form no longer sort on opposite sides of a third event ([#4342](https://github.com/0xMiden/miden-vm/pull/4342)).
