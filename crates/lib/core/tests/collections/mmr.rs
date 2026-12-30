@@ -1,17 +1,18 @@
-use miden_core::WORD_SIZE;
+use miden_core::{WORD_SIZE, field::PrimeField64};
 use miden_crypto::{
     hash::eidos::{BLOCK_LEN, domains::MMR_PEAKS},
-    merkle::mmr::PartialMmr,
+    merkle::mmr::{Forest, MmrPeaks, PartialMmr},
 };
-use miden_processor::advice::AdviceStack;
+use miden_processor::{ProcessorError, advice::AdviceStack, operation::OperationError};
 use miden_utils_testing::{
     EMPTY_WORD, Felt, ONE, TRUNCATE_STACK_PROC, Word, ZERO,
     crypto::{
         Eidos, MerkleError, MerkleStore, MerkleTree, Mmr, NodeIndex, init_merkle_leaf,
         init_merkle_leaves,
     },
-    felt_slice_to_ints,
+    expect_exec_error_matches, felt_slice_to_ints,
 };
+use rstest::rstest;
 
 // TESTS
 // ================================================================================================
@@ -36,6 +37,20 @@ fn test_num_leaves_to_num_peaks() {
     build_test!(hash_size, &[0b1111_1111_1111_1111]).expect_stack(&[16]);
     build_test!(hash_size, &[0b1111_1111_1111_1111_0000]).expect_stack(&[16]);
     build_test!(hash_size, &[0b0001_1111_1111_1111_1111]).expect_stack(&[17]);
+
+    // Compare the packaged call with the same clock probe without it.
+    let measure = |operation: &str| {
+        let source = format!(
+            "use miden::core::collections::mmr
+             {TRUNCATE_STACK_PROC}
+             begin
+               clk push.7 {operation} drop clk swap sub
+               exec.truncate_stack
+             end"
+        );
+        build_test!(&source).get_last_stack_state()[0].as_canonical_u64()
+    };
+    assert_eq!(measure("exec.mmr::num_leaves_to_num_peaks") - measure(""), 46);
 }
 
 #[test]
@@ -654,6 +669,113 @@ fn test_mmr_add_single() {
     build_test!(&source).expect_stack_and_memory(&[], mmr_ptr, expect_data);
 }
 
+#[rstest]
+#[case::merge_all(0xffff, 16)]
+#[case::grow_padding(0x1fffe, 18)]
+#[case::shrink_padding(0x1ffff, 18)]
+#[case::shrink_partial(0x3fffb, 18)]
+fn test_mmr_add_preserves_word_after_peaks(#[case] count: usize, #[case] capacity: usize) {
+    let forest = Forest::new(count).unwrap();
+    let peak_count = u64::from(count.count_ones());
+    let peaks = MmrPeaks::new(forest, (1..=peak_count).map(init_merkle_leaf).collect()).unwrap();
+    let leaf = peak_count + 1;
+    let hash = peaks.hash_peaks();
+    let mut data = vec![Felt::new_unchecked(count as u64), ZERO, ZERO, ZERO];
+    data.extend(peaks.flatten_and_pad_peaks());
+    let mut stack = word_to_ints(&hash);
+    stack.push(1000);
+    let sentinel = 1004 + capacity * 4;
+
+    let source = format!(
+        "
+        use miden::core::collections::mmr
+        begin
+            exec.mmr::unpack
+            push.4.3.2.1 mem_storew_le.{sentinel} dropw
+            push.1000.0.0.0.{leaf} exec.mmr::add
+            push.1000 exec.mmr::pack
+            swapw dropw
+        end
+    "
+    );
+    let mut mmr = PartialMmr::from_peaks(peaks);
+    mmr.add(init_merkle_leaf(leaf), false).unwrap();
+    let expected = mmr.peaks();
+    let mut memory = vec![expected.num_leaves() as u64, 0, 0, 0];
+    memory.extend(felt_slice_to_ints(&expected.flatten_and_pad_peaks()));
+    assert!(memory.len() <= 4 + capacity * 4);
+    memory.resize(4 + capacity * 4, 0);
+    memory.extend([1, 2, 3, 4]);
+
+    let test = build_test!(&source, &stack, &[], MerkleStore::new(), [(hash, data)]);
+    test.expect_stack_and_memory(&word_to_ints(&expected.hash_peaks()), 1000, &memory);
+}
+
+const ADD_TO_MMR_WITH_COUNT: &str = "
+    use miden::core::collections::mmr
+    begin
+        mem_store.1000
+        push.1000 padw exec.mmr::add
+    end
+";
+
+#[rstest]
+#[case::full(u32::MAX as u64)]
+#[case::invalid_header(Felt::ORDER_U64 - 1)]
+fn test_mmr_add_rejects_invalid_leaf_count(#[case] count: u64) {
+    let test = build_debug_test!(ADD_TO_MMR_WITH_COUNT, &[count]);
+    let expected_code = miden_core::mast::error_code_from_msg("MMR leaf count overflow");
+    let invalid_count =
+        Felt::new_unchecked(if count == u32::MAX as u64 { count + 1 } else { count });
+    expect_exec_error_matches!(
+        test,
+        ProcessorError::Operation(OperationError::U32AssertionFailed {
+            err_code, invalid_values, ..
+        }) if err_code == expected_code && invalid_values.as_slice() == [invalid_count]
+    );
+
+    // Without source metadata, retain rejection and the offending value across execution modes.
+    let test = build_test!(ADD_TO_MMR_WITH_COUNT, &[count]);
+    match test.execute().expect_err("invalid leaf count must fail").into_kind() {
+        ProcessorError::Operation(OperationError::NotU32Values { values }) => {
+            assert_eq!(values, [invalid_count]);
+        },
+        ProcessorError::Operation(OperationError::U32AssertionFailed {
+            err_code,
+            err_msg,
+            invalid_values,
+        }) => {
+            assert_eq!(err_code, expected_code);
+            assert!(err_msg.is_none());
+            assert_eq!(invalid_values, [invalid_count]);
+        },
+        error => panic!("unexpected invalid-count error: {error:?}"),
+    }
+}
+
+#[test]
+fn test_mmr_add_accepts_last_leaf() {
+    let mut source = String::from("use miden::core::collections::mmr begin mem_store.1000");
+    let mut memory = vec![u32::MAX as u64, 0, 0, 0];
+    for peak in 0..31 {
+        let value = 100 + peak * 4;
+        let address = 1004 + peak * 4;
+        source.push_str(&format!(
+            " push.{}.{}.{}.{} mem_storew_le.{address} dropw",
+            value + 3,
+            value + 2,
+            value + 1,
+            value,
+        ));
+        memory.extend(value..value + 4);
+    }
+    source.push_str(" push.8.7.6.5 mem_storew_le.1132 dropw push.1000.4.3.2.1 exec.mmr::add end");
+    let test = build_test!(&source, &[u32::MAX as u64 - 1]);
+    // Preserve each existing peak, append the 32nd at 1128, and retain the sentinel.
+    memory.extend([1, 2, 3, 4, 5, 6, 7, 8]);
+    test.expect_stack_and_memory(&[], 1000, &memory);
+}
+
 #[test]
 fn test_mmr_two() {
     let mmr_ptr = 1000;
@@ -892,4 +1014,47 @@ fn mmr_commitment_from_elements(num_leaves: u64, padded_peak_elements: &[Felt]) 
     }
 
     cv
+}
+
+#[test]
+fn test_mmr_add_cycle_baselines() {
+    let clock_delta = |count: u64, routine: &str| {
+        let source = format!(
+            "use miden::core::collections::mmr
+             {TRUNCATE_STACK_PROC}
+             proc consume dropw drop end
+             proc empty nop end
+             begin push.{count} mem_store.1000
+                clk mem_store.512 {routine} clk mem_load.512 sub exec.truncate_stack end"
+        );
+        let test = build_test!(&source, &[1, 2, 3, 4, 1000]);
+        test.get_last_stack_state()[0].as_canonical_u64()
+    };
+    // Setup precedes the first clk; stack cleanup follows the second clk.
+    // One nop and five drops independently isolate the same four instrumentation cycles.
+    assert_eq!(clock_delta(0, "exec.empty"), 5);
+    assert_eq!(clock_delta(0, "exec.consume"), 9);
+    // Original clocks were measured at 202e3a44061b with the same probe.
+    for (count, expected, original) in [
+        (0, 134, 153),
+        (1, 175, 196),
+        (3, 217, 240),
+        (7, 260, 285),
+        (15, 303, 330),
+        (31, 346, 375),
+        (2_147_483_647, 1464, 1545),
+        (2, 133, 152),
+        (4, 133, 152),
+        (6, 133, 152),
+        (10, 133, 152),
+        (42, 133, 152),
+        (4_294_967_294, 133, 152),
+    ] {
+        let actual = clock_delta(count, "exec.mmr::add") - 4;
+        assert_eq!(actual, expected, "leaf count {count}");
+        assert!(
+            actual <= original,
+            "leaf count {count} took {actual} cycles, exceeding original {original}",
+        );
+    }
 }

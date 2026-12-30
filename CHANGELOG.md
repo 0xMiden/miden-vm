@@ -31,6 +31,7 @@
 
 #### Fixes
 
+- [BREAKING] Fixed `mmr::add` clearing memory past the peak buffer. Appends now require `0 <= num_leaves < u32::MAX` ([#4406](https://github.com/0xMiden/miden-vm/pull/4406)).
 - Fixed `Debug` output for deferred witnesses and nodes to show chunk counts without exposing data such as private hash inputs. Serialized witnesses still contain the data ([#4349](https://github.com/0xMiden/miden-vm/pull/4349)).
 - Fixed trace construction from witnesses recorded by stepping through DYN or DYNCALL when the callee is loaded from the host ([#4392](https://github.com/0xMiden/miden-vm/pull/4392)).
 - Updated the documentation preview to use `parse5` 8.1.1 to address [GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84).

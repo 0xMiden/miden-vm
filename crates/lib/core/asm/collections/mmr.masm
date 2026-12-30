@@ -1,6 +1,5 @@
 use miden::core::mem
 use miden::core::crypto::hashes::eidos
-use miden::core::math::u64
 
 #! Element address of an MMR header, followed by its variable-length peak array.
 pub type MmrPtr = ptr<felt>
@@ -124,9 +123,9 @@ end
 #!
 #! Input: [num_leaves, ...]
 #! Output: [num_peaks, ...]
-#! Cycles: 32
+#! Cycles: 46
 pub proc num_leaves_to_num_peaks(num_leaves: u32) -> u8
-  # count number of peaks (32 cycles)
+  # count number of peaks (36 instruction cycles, before control flow and batch padding)
   u32popcnt
   # => [count, ...]
 end
@@ -265,30 +264,39 @@ end
 #! This will update the MMR peaks in the VM's memory and the advice provider
 #! with any merged nodes.
 #!
+#! The header is [num_leaves, 0, 0, 0], followed by the peak words.
+#! Reserve one header word and room for the larger of the current and new peak arrays.
+#! Pad each peak array to at least 16 words and an even length.
+#! All unused peak slots must be zero. Reserving 32 peak words covers the full u32 leaf range.
+#!
+#! Fails if the current or incremented leaf count does not fit in a u32.
+#!
+#! The body uses 112 + 38 * peak_merges instruction cycles, excluding control flow and batch padding.
+#!
 #! Input: [EL, mmr_ptr, ...]
 #! Output: [...]
-#! Cycles: 145 + 39 * peak_merges
+#! Cycles: 134 when empty, 133 in tested nonempty no-merge cases, and 1464 with 31 merges.
 pub proc add(element: word, mmr_ptr: MmrPtr)
   # get num_leaves (2 cycles)
   dup.4 mem_load
   # => [num_leaves, EL, mmr_ptr]
 
-  # update the num_leaves (5 cycles)
-  dup add.1 dup.6 mem_store
+  # check both counts before updating the header (6 cycles)
+  dup add.1 u32assert2.err="MMR leaf count overflow" dup.6 mem_store
   # => [num_leaves, EL, mmr_ptr]
 
   dup exec.num_leaves_to_num_peaks
-  # [num_peaks, num_leaves, EL, mmr_ptr] (68 cycles)
+  # [num_peaks, num_leaves, EL, mmr_ptr] (37 cycles)
 
   # compute peaks_end (6 cycles)
   mul.4 movup.6 add add.4
   # [mmr_end, num_leaves, EL]
 
-  # find how many MMR peaks will be merged (42 cycles)
-  swap u32split exec.u64::cto
+  # find how many MMR peaks will be merged (38 cycles)
+  swap u32cto
   # => [num_merges, mmr_end, EL]
 
-  # optimization: negate num_merges to use add.1 instead of sub.1 (1 cycles)
+  # optimization: negate num_merges to use add.1 instead of sub.1 (1 cycle)
   neg
   # => [-num_merges, mmr_end, EL]
 
@@ -304,35 +312,35 @@ pub proc add(element: word, mmr_ptr: MmrPtr)
   dup.8 neq.0
   # LOOP: [b, PAD, EL, -num_merges, mmr_end]
 
-  while.true # (39 cycles)
-    # load peak (4 cycles)
-    dup.9 sub.4 mem_loadw_le
-    # => [PEAK, EL, -num_merges, mmr_end]
-
-    # merge the nodes (17 cycles)
-    mtree_merge
-    # => [EL', -num_merges, mmr_end]
-
-    # erase existing peak (6 cycles)
-    padw dup.9 mem_storew_le
-    # => [PAD, EL', -num_merges, mmr_end]
-
-    # update control (7 cycles)
+  while.true # (38 instruction cycles per merge, before control flow and batch padding)
+    # update control and point at the consumed peak (7 cycles)
     swapw.2 add.1 swap sub.4 swap swapw.2
+    # => [PAD, EL, -num_merges+1, mmr_end-4]
+
+    # load peak (2 cycles)
+    dup.9 mem_loadw_le
+    # => [PEAK, EL, -num_merges+1, mmr_end-4]
+
+    # merge the nodes (18 cycles)
+    mtree_merge
+    # => [EL', -num_merges+1, mmr_end-4]
+
+    # erase the peak we just loaded (6 cycles)
+    padw dup.9 mem_storew_le
     # => [PAD, EL', -num_merges+1, mmr_end-4]
 
     # check loop condition (5 cycles)
     dup.8 neq.0
-    # LOOP: [b, PAD, EL', -num_merges+1, mmr_end-1]
+    # LOOP: [b, PAD, EL', -num_merges+1, mmr_end-4]
   end
 
   # drop padding (4 cycles)
   dropw
-  # =>: [EL, -num_merges+1, mmr_end-4]
+  # => [EL, 0, mmr_end]
 
   # save the new peak (2 cycles)
   movup.5 mem_storew_le
-  # =>: [EL, -num_merges+1]
+  # =>: [EL, 0]
 
   # clean stack (5 cycles)
   dropw drop

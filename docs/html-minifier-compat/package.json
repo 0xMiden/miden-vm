@@ -1,0 +1,8 @@
+{
+  "name": "@miden/docs-html-minifier-compat",
+  "private": true,
+  "main": "index.cjs",
+  "dependencies": {
+    "html-minifier": "5.8.1"
+  }
+}
