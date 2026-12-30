@@ -37,6 +37,20 @@ fn test_num_leaves_to_num_peaks() {
     build_test!(hash_size, &[0b1111_1111_1111_1111]).expect_stack(&[16]);
     build_test!(hash_size, &[0b1111_1111_1111_1111_0000]).expect_stack(&[16]);
     build_test!(hash_size, &[0b0001_1111_1111_1111_1111]).expect_stack(&[17]);
+
+    // Compare the packaged call with the same clock probe without it.
+    let measure = |operation: &str| {
+        let source = format!(
+            "use miden::core::collections::mmr
+             {TRUNCATE_STACK_PROC}
+             begin
+               clk push.7 {operation} drop clk swap sub
+               exec.truncate_stack
+             end"
+        );
+        build_test!(&source).get_last_stack_state()[0].as_canonical_u64()
+    };
+    assert_eq!(measure("exec.mmr::num_leaves_to_num_peaks") - measure(""), 46);
 }
 
 #[test]
