@@ -673,6 +673,7 @@ fn test_mmr_add_single() {
 #[case::merge_all(0xffff, 16)]
 #[case::grow_padding(0x1fffe, 18)]
 #[case::shrink_padding(0x1ffff, 18)]
+#[case::shrink_partial(0x3fffb, 18)]
 fn test_mmr_add_preserves_word_after_peaks(#[case] count: usize, #[case] capacity: usize) {
     let forest = Forest::new(count).unwrap();
     let peak_count = u64::from(count.count_ones());

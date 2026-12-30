@@ -275,7 +275,7 @@ end
 #!
 #! Input: [EL, mmr_ptr, ...]
 #! Output: [...]
-#! Cycles: 134 with no merges and 1464 with 31 merges, measured in the clock fixture.
+#! Cycles: 134 when empty, 133 in tested nonempty no-merge cases, and 1464 with 31 merges.
 pub proc add(element: word, mmr_ptr: MmrPtr)
   # get num_leaves (2 cycles)
   dup.4 mem_load
