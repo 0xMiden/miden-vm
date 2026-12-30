@@ -21,7 +21,8 @@ and `D` is its deferred root. Each occupies one word.
 Both verifiers consume Eidos proof data from the advice stack. The VM verifier accepts
 blinded proofs only when `D = TRUE_DIGEST`. The PVM verifier accepts ordinary proofs only.
 Both accept log blowups `b` from 3 through 6 (blowup factors 8 through 64). The maximum
-trace height is `2^(32 - b)` rows, with a further limit of `2^28` rows for blinded VM proofs.
+trace height is `2^(32 - b)` rows for ordinary proofs and `2^(31 - b)` rows for blinded VM
+proofs, which reserve one extra domain bit for quotient evaluation.
 
 `D = TRUE_DIGEST` (`[0, 0, 0, 0]`) means the execution left no deferred work,
 so no PVM proof is needed.

@@ -105,6 +105,15 @@ fn load_proof_parameters_accepts_query_count_and_difficulty_boundaries() {
 }
 
 #[test]
+fn load_proof_parameters_rejects_a_fold_slot_in_an_empty_schedule() {
+    // Tag 1 encodes an explicit schedule with no entries.
+    let stark_params = 3 | (27 << 8) | (1 << 56);
+    build_test!(LOAD_PROOF_PARAMETERS, &[], &[stark_params, 0]).execute().unwrap();
+    let test = build_test!(LOAD_PROOF_PARAMETERS, &[], &[stark_params, 1]);
+    expect_assert_error_code_from_msg!(test, "unused FRI fold slots must be zero");
+}
+
+#[test]
 fn load_proof_parameters_rejects_noncanonical_or_unsupported_parameters() {
     let base = 3 | (27 << 8);
     let above = POW_BITS_MAX + 1;

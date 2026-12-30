@@ -1007,10 +1007,8 @@ fn vm_reaches_100_conjectured_bits_with_logup_grinding() {
 #[test]
 fn vm_checks_each_grinding_witness_before_its_challenge() {
     let preset = generate_recursive_verifier_data(EXAMPLE_FIB_SMALL, fib_stack_inputs(), None);
-    let sites: Vec<_> = vm_grinding_sites(&preset, &config::grinding())
-        .into_iter()
-        .filter(|site| !site.fold)
-        .collect();
+    let sites = vm_grinding_sites(&preset, &config::grinding());
+    assert!(sites.iter().any(|site| site.fold && site.difficulty == 4));
     assert_eq!(
         sites.iter().filter(|site| site.difficulty == 0).count(),
         3,

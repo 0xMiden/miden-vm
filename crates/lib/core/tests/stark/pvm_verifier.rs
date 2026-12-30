@@ -401,10 +401,8 @@ fn pvm_checks_each_grinding_witness_before_its_challenge() {
     let proof = prove_keccak_claim(&[0x61; 32]);
     let preset = PvmRecursiveVerifierInputs::for_request(pvm_verify_proof_root(), &proof)
         .expect("host adapter must parse the proof");
-    let sites: Vec<_> = pvm_grinding_sites(&preset, &precompile_grinding())
-        .into_iter()
-        .filter(|site| !site.fold)
-        .collect();
+    let sites = pvm_grinding_sites(&preset, &precompile_grinding());
+    assert!(sites.iter().any(|site| site.fold && site.difficulty == 4));
     assert_eq!(
         sites.iter().filter(|site| site.difficulty == 0).count(),
         3,
