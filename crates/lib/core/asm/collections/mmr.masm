@@ -124,9 +124,9 @@ end
 #!
 #! Input: [num_leaves, ...]
 #! Output: [num_peaks, ...]
-#! Cycles: 36 (instructions only).
+#! Cycles: 46
 pub proc num_leaves_to_num_peaks(num_leaves: u32) -> u8
-  # count number of peaks (36 cycles)
+  # count number of peaks (36 instruction cycles, before control flow and batch padding)
   u32popcnt
   # => [count, ...]
 end
@@ -266,12 +266,11 @@ end
 #! with any merged nodes.
 #! Fails if the current or incremented leaf count does not fit in a u32.
 #!
-#! Inline counts and the formula below omit control flow and batch padding.
-#! VM clock probes measured 154 cycles with no merges and 1701 with 31 merges.
+#! The body uses 118 + 42 * peak_merges instruction cycles, excluding control flow and batch padding.
 #!
 #! Input: [EL, mmr_ptr, ...]
 #! Output: [...]
-#! Cycles: 118 + 42 * peak_merges (instructions only).
+#! Cycles: 154 with no merges and 1701 with 31 merges, measured in the clock fixture.
 pub proc add(element: word, mmr_ptr: MmrPtr)
   # get num_leaves (2 cycles)
   dup.4 mem_load
