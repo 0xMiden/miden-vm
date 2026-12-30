@@ -213,6 +213,31 @@ async fn cli_binaries_choose_their_reader_policy() {
 }
 
 #[tokio::test]
+async fn service_proves_repeated_reads_of_runtime_library_advice() {
+    use std::sync::Arc;
+
+    use miden_core::{Felt, ONE, program::StackInputs};
+    use miden_utils_testing::runtime_advice::{LOAD, assemble, load_table};
+
+    let (package, library) = assemble(Arc::default());
+    let mut host = DefaultHost::default().with_library(library.mast_forest()).unwrap();
+    host.register_handler(LOAD, Arc::new(load_table)).unwrap();
+    let recorded = Processor::new(&package.unwrap_program())
+        .with_stack_inputs(StackInputs::new(&[ONE]).unwrap())
+        .record_witness()
+        .run_sync(&mut host)
+        .unwrap();
+    assert_eq!(recorded.claim.stack_outputs().get_element(0), Some(Felt::from_u32(42)));
+
+    let mut process = Process::start(UNTRUSTED, &[]).await;
+    let bytes = process.prove(recorded.witness.to_bytes()).await.unwrap();
+    process.stop().await;
+    let proof = ExecutionProof::read_from_bytes(&bytes).unwrap();
+    let outcome = miden_verifier::Verifier::new().verify(&recorded.claim, &proof).unwrap();
+    assert!(outcome.is_complete());
+}
+
+#[tokio::test]
 async fn cli_deferred_mode_retains_precompile_work_for_batch_proving() {
     let execution = witness(Some(1));
     let claim = execution.claim();

@@ -70,3 +70,62 @@ fn trace_callbacks_do_not_add_advice_events() {
     assert_eq!(log.len(), 1, "only the regular event belongs in the advice replay log");
     assert!(log[0].is_empty());
 }
+
+#[test]
+fn replay_restores_library_advice_without_a_live_handler() {
+    use miden_core::{Felt, ONE, Word, advice::AdviceMap, program::StackInputs};
+    use miden_processor::advice::AdviceMutation;
+    use miden_utils_testing::runtime_advice::{LOAD, assemble, load_table};
+
+    use crate::exec::{ExecutionConfig, Executor, MastForestRecorder, ReplaySnapshot};
+
+    let manager = Arc::new(DefaultSourceManager::default());
+    let (package, library) = assemble(manager.clone());
+    let mut host = DefaultHost::default().with_library(library.mast_forest()).unwrap();
+    host.register_handler(LOAD, Arc::new(load_table)).unwrap();
+    let events = EventMutationRecorder::new();
+    let forests = MastForestRecorder::new();
+    let mut recording = RecordingHost::new(&mut host, Some(events.clone()), Some(forests.clone()));
+    let stack_inputs = StackInputs::new(&[ONE]).unwrap();
+    let output = poll_immediately(
+        Processor::new(&package.unwrap_program())
+            .with_stack_inputs(stack_inputs)
+            .execute()
+            .run(&mut recording),
+    )
+    .unwrap();
+    assert_eq!(output.stack.get_element(0), Some(Felt::from_u32(42)));
+
+    let snapshot = ReplaySnapshot {
+        package,
+        stack_inputs,
+        advice_inputs: Default::default(),
+        options: Default::default(),
+        mast_forests: forests.snapshot(),
+        event_log: events.take(),
+    };
+    let restored = ReplaySnapshot::read_from_bytes(&snapshot.to_bytes().unwrap()).unwrap();
+    assert_eq!(restored.mast_forests.len(), 1);
+    assert_eq!(
+        restored.mast_forests[0].mast_forest().commitment(),
+        library.mast_forest_commitment()
+    );
+    let table = AdviceMap::from_iter([(Word::empty(), vec![Felt::from_u32(21)])]);
+    assert_eq!(restored.event_log, [vec![AdviceMutation::extend_map(table)], vec![]]);
+
+    let executor = Executor::from_config(ExecutionConfig {
+        inputs: restored.stack_inputs,
+        advice_inputs: restored.advice_inputs,
+        options: restored.options,
+    });
+    let mut replay = executor.into_debug_with_replay(
+        restored.package,
+        manager,
+        restored.mast_forests,
+        restored.event_log.into(),
+    );
+    while !replay.stopped {
+        replay.step().unwrap();
+    }
+    assert_eq!(replay.into_execution_trace().into_outputs(), output.stack);
+}
