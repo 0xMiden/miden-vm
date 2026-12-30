@@ -138,7 +138,7 @@ miden-prover-service = { version = "1.0.0-rc.1", default-features = false }
 
 The generated `protocol::prover_service_client::ProverServiceClient` works with
 either service type. The service accepts protocol version 1 with `ExecutionWitness`
-wire version 2 and returns `ExecutionProof` format 2. These version numbers are
+wire version 3 and returns `ExecutionProof` format 2. These version numbers are
 independent. The server owns the accepted input policy and proving configuration.
 Each RPC accepts exactly one gRPC request message. Extra messages and trailing
 data are rejected before proving. The aggregate upload is bounded by its message

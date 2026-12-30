@@ -43,6 +43,24 @@ fn assert_constraints_reject(
     assert!(evaluations.iter().any(|value| *value != QuadFelt::ZERO), "{message}");
 }
 
+#[test]
+fn u32split_enforces_canonical_outputs_at_the_modulus() {
+    // The field modulus is 2^32 * u32::MAX + 1. Both encodings use valid 16-bit limbs.
+    let mut local = generate_test_row(opcodes::U32SPLIT as usize);
+    let mut next = generate_test_row(0);
+    local.stack.top[0] = Felt::NEG_ONE;
+    local.decoder.hasher_state[4..6].fill(Felt::from_u16(u16::MAX));
+    next.stack.top[1] = Felt::from_u32(u32::MAX);
+    let flags = OpFlags::new(&local.decoder, &local.stack, &next.decoder);
+    assert_constraints_accept(&local, &next, &flags, "p - 1 is canonical");
+
+    // Increment the low word and its helper together so the split still reconstructs the input.
+    local.stack.top[0] = Felt::ZERO;
+    local.decoder.hasher_state[2] = Felt::ONE;
+    next.stack.top[0] = Felt::ONE;
+    assert_constraints_reject(&local, &next, &flags, "p is a noncanonical encoding of zero");
+}
+
 // Input and output bounds are enforced by lookups. See processor/src/trace/tests/range.rs.
 #[test]
 fn stack_arith_rejects_noncanonical_sums_and_products() {

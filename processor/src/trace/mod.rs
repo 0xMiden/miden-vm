@@ -141,7 +141,7 @@ const EXECUTION_WITNESS_BYTE_READ_BUDGET_MULTIPLIER: usize = 4;
 ///
 /// The version is written as the first byte of every serialized witness. Deserialization only
 /// accepts this exact value; older formats are intentionally unsupported.
-const EXECUTION_WITNESS_WIRE_VERSION: u8 = 2;
+const EXECUTION_WITNESS_WIRE_VERSION: u8 = 3;
 
 impl Serializable for ExecutionWitness {
     fn write_into<W: ByteWriter>(&self, target: &mut W) {
@@ -364,16 +364,19 @@ mod wire_tests {
 
     #[test]
     fn witness_wire_rejects_unsupported_version() {
-        let mut bytes = deferred_witness_bytes();
-        assert!(ExecutionWitness::read_from_bytes(&bytes).is_ok());
-        assert_eq!(bytes[0], 2, "Eidos witnesses must use wire version 2");
-
-        // Rejected versions are checked before decoding replay or witness payloads.
-        for version in [0, 1, super::EXECUTION_WITNESS_WIRE_VERSION + 1] {
-            bytes[0] = version;
-            let err = ExecutionWitness::read_from_bytes(&bytes)
-                .expect_err("unsupported witness format must be rejected");
-            assert!(format!("{err:?}").contains("unsupported execution witness wire version"));
+        let bytes = deferred_witness_bytes();
+        assert_eq!(bytes[0], 3);
+        for read in [ExecutionWitness::read_from_bytes, ExecutionWitness::read_from_bytes_trusted] {
+            read(&bytes).expect("current execution witness must decode");
+            // A version byte alone must suffice to reject the witness before reading the replay.
+            for version in [0, 1, 2, 4] {
+                let err = read(&[version]).expect_err("unsupported witness version");
+                assert!(matches!(
+                    err,
+                    super::DeserializationError::InvalidValue(msg)
+                        if msg.starts_with("unsupported execution witness wire version")
+                ));
+            }
         }
     }
 
