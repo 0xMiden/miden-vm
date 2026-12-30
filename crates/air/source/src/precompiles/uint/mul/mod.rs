@@ -93,8 +93,8 @@ use miden_core::{
 use miden_stark::{
     air::{BaseAir, ExtensionBuilder, LiftedAir, LiftedAirBuilder},
     lookup::{
-        Challenges, ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder,
-        LookupColumn, LookupGroup, LookupMessage,
+        Challenges, ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
+        LookupGroup, LookupMessage,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -602,12 +602,6 @@ where
         let kappa_c_local: LB::Expr = local[TERM_CELL_KAPPA_C].into();
         let neg_mult: LB::Expr = LB::Expr::ZERO - local[TERM_CELL_MULT].into();
 
-        let provide_deg = Deg { v: 2, u: 1 };
-        let consume_deg = Deg { v: 2, u: 1 };
-        let rc_deg = Deg { v: 2, u: 1 };
-        // Flattened columns hold ≤ 2 degree-2 fractions → constraint degree ≤ 3.
-        let pair_deg = Deg { v: 3, u: 2 };
-
         // The two 8×16 halves of a/b/bound's 16-limb value on this row —
         // reused across whichever of the three raw-limb rows is active.
         let raw_lo: [LB::Expr; 8] = array::from_fn(|i| local[i].into());
@@ -615,43 +609,27 @@ where
         let val_lo: [LB::Expr; 4] = array::from_fn(|k| local[k].into());
         let val_hi: [LB::Expr; 4] = array::from_fn(|k| local[4 + k].into());
 
-        // Flattened LogUp (lqd 1): every fraction is an act-gated degree-2
-        // multiplicity, paired ≤ 2 per column (col 0 a single fraction).
-
         // col 0 (running sum): the UintMul provide.
-        builder.next_column(
-            |col| {
-                col.group(
-                    "uintmul",
-                    |g| {
-                        g.batch(
-                            "f",
-                            LB::Expr::ONE,
-                            |b| {
-                                b.insert(
-                                    "provide-uintmul",
-                                    neg_mult.clone() * sel[ROW_C].clone(),
-                                    UintMulMsg {
-                                        kappa_a: kappa_a.clone(),
-                                        kappa_c: kappa_c_local.clone(),
-                                        a_ptr: a_ptr.clone(),
-                                        b_ptr: b_ptr.clone(),
-                                        c_ptr: c_ptr_local.clone(),
-                                        r_ptr: r_ptr.clone(),
-                                        bound_ptr: bound_ptr.clone(),
-                                        is_sub: local[TERM_CELL_IS_SUB].into(),
-                                    },
-                                    provide_deg,
-                                );
-                            },
-                            provide_deg,
-                        );
-                    },
-                    provide_deg,
-                );
-            },
-            provide_deg,
-        );
+        builder.next_column(|col| {
+            col.group("uintmul", |g| {
+                g.batch("f", LB::Expr::ONE, |b| {
+                    b.insert(
+                        "provide-uintmul",
+                        neg_mult.clone() * sel[ROW_C].clone(),
+                        UintMulMsg {
+                            kappa_a: kappa_a.clone(),
+                            kappa_c: kappa_c_local.clone(),
+                            a_ptr: a_ptr.clone(),
+                            b_ptr: b_ptr.clone(),
+                            c_ptr: c_ptr_local.clone(),
+                            r_ptr: r_ptr.clone(),
+                            bound_ptr: bound_ptr.clone(),
+                            is_sub: local[TERM_CELL_IS_SUB].into(),
+                        },
+                    );
+                });
+            });
+        });
 
         // cols 1..: the three merged raw 16×16 consumes (a, b, modulus),
         // two per col — each operand's full 16 limbs already live
@@ -683,36 +661,19 @@ where
             )
             .collect::<Vec<_>>()
         {
-            builder.next_column(
-                |col| {
-                    col.group(
-                        "uintlimbs",
-                        |g| {
-                            g.batch(
-                                "f",
-                                LB::Expr::ONE,
-                                |b| {
-                                    for (mult, ptr, limbs) in group {
-                                        b.insert(
-                                            "consume-uintlimbs",
-                                            mult,
-                                            UintLimbsMsg {
-                                                ptr,
-                                                bound_ptr: bound_ptr.clone(),
-                                                limbs,
-                                            },
-                                            consume_deg,
-                                        );
-                                    }
-                                },
-                                pair_deg,
+            builder.next_column(|col| {
+                col.group("uintlimbs", |g| {
+                    g.batch("f", LB::Expr::ONE, |b| {
+                        for (mult, ptr, limbs) in group {
+                            b.insert(
+                                "consume-uintlimbs",
+                                mult,
+                                UintLimbsMsg { ptr, bound_ptr: bound_ptr.clone(), limbs },
                             );
-                        },
-                        pair_deg,
-                    );
-                },
-                pair_deg,
-            );
+                        }
+                    });
+                });
+            });
         }
 
         // Range16 gates by cell position: a raw-limb gate (only `q`'s
@@ -750,65 +711,34 @@ where
             .map(<[(<LB as LookupBuilder>::Expr, usize)]>::to_vec)
             .collect::<Vec<_>>()
         {
-            builder.next_column(
-                |col| {
-                    col.group(
-                        "range16-cells",
-                        |g| {
-                            g.batch(
-                                "f",
-                                LB::Expr::ONE,
-                                |b| {
-                                    for (mult, cell) in group {
-                                        b.insert(
-                                            "range16-cell",
-                                            mult,
-                                            Range16Msg { w: local[cell].into() },
-                                            rc_deg,
-                                        );
-                                    }
-                                },
-                                pair_deg,
-                            );
-                        },
-                        pair_deg,
-                    );
-                },
-                pair_deg,
-            );
+            builder.next_column(|col| {
+                col.group("range16-cells", |g| {
+                    g.batch("f", LB::Expr::ONE, |b| {
+                        for (mult, cell) in group {
+                            b.insert("range16-cell", mult, Range16Msg { w: local[cell].into() });
+                        }
+                    });
+                });
+            });
         }
 
         // col: the two κ Range16s (both on the `c` row).
-        builder.next_column(
-            |col| {
-                col.group(
-                    "range16-kappa",
-                    |g| {
-                        g.batch(
-                            "f",
-                            LB::Expr::ONE,
-                            |b| {
-                                b.insert(
-                                    "range16-kappa-a",
-                                    sel[ROW_C].clone() * act.clone(),
-                                    Range16Msg { w: kappa_a.clone() },
-                                    rc_deg,
-                                );
-                                b.insert(
-                                    "range16-kappa-c",
-                                    sel[ROW_C].clone() * act.clone(),
-                                    Range16Msg { w: kappa_c_local.clone() },
-                                    rc_deg,
-                                );
-                            },
-                            pair_deg,
-                        );
-                    },
-                    pair_deg,
-                );
-            },
-            pair_deg,
-        );
+        builder.next_column(|col| {
+            col.group("range16-kappa", |g| {
+                g.batch("f", LB::Expr::ONE, |b| {
+                    b.insert(
+                        "range16-kappa-a",
+                        sel[ROW_C].clone() * act.clone(),
+                        Range16Msg { w: kappa_a.clone() },
+                    );
+                    b.insert(
+                        "range16-kappa-c",
+                        sel[ROW_C].clone() * act.clone(),
+                        Range16Msg { w: kappa_c_local.clone() },
+                    );
+                });
+            });
+        });
         // col: the merged 8×32-bit UintVal consumes (r, then c). Each complete message occupies
         // one row, so both fit in a single column.
         let val_full: [LB::Expr; 8] = array::from_fn(|i| {
@@ -819,35 +749,22 @@ where
             }
         });
         let val_consumes: [(usize, LB::Expr); 2] = [(ROW_R, r_ptr.clone()), (ROW_C, c_ptr_local)];
-        builder.next_column(
-            |col| {
-                col.group(
-                    "uintval",
-                    |g| {
-                        g.batch(
-                            "f",
-                            LB::Expr::ONE,
-                            |b| {
-                                for (row, ptr) in val_consumes {
-                                    b.insert(
-                                        "consume-uintval",
-                                        sel[row].clone() * act.clone(),
-                                        UintValMsg {
-                                            ptr,
-                                            bound_ptr: bound_ptr.clone(),
-                                            limbs: val_full.clone(),
-                                        },
-                                        consume_deg,
-                                    );
-                                }
+        builder.next_column(|col| {
+            col.group("uintval", |g| {
+                g.batch("f", LB::Expr::ONE, |b| {
+                    for (row, ptr) in val_consumes {
+                        b.insert(
+                            "consume-uintval",
+                            sel[row].clone() * act.clone(),
+                            UintValMsg {
+                                ptr,
+                                bound_ptr: bound_ptr.clone(),
+                                limbs: val_full.clone(),
                             },
-                            pair_deg,
                         );
-                    },
-                    pair_deg,
-                );
-            },
-            pair_deg,
-        );
+                    }
+                });
+            });
+        });
     }
 }

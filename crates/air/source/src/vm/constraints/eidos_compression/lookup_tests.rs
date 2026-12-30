@@ -255,7 +255,7 @@ fn lookup_air_emits_expected_aead_fraction_counts() {
 
 #[test]
 #[cfg(feature = "std")]
-fn lookup_degree_annotations_match_air_expressions() {
+fn standalone_eidos_compression_lookup_validates() {
     let layout = ValidateLayout {
         preprocessed_width: 0,
         trace_width: NUM_COLS,

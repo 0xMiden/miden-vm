@@ -30,7 +30,7 @@ use miden_core::{
 use miden_stark::{
     air::{AirBuilder, BaseAir, LiftedAir, LiftedAirBuilder, WindowAccess},
     lookup::{
-        ConstraintLookupBuilder, Deg, LookupAir, LookupBuilder, LookupColumn, LookupGroup,
+        ConstraintLookupBuilder, LookupAir, LookupBuilder, LookupColumn, LookupGroup,
         LookupMessage, build_logup_aux_trace,
     },
 };
@@ -359,100 +359,60 @@ where
         let initial_cv =
             array::from_fn(|idx| pack_pair(raw_cv[2 * idx].clone(), raw_cv[2 * idx + 1].clone()));
 
-        let single_deg = Deg { v: 2, u: 1 };
-        let boundary_deg = Deg { v: 3, u: 2 };
-        let link_deg = Deg { v: 2, u: 2 };
-        builder.next_column(
-            |col| {
-                col.group(
-                    "block",
-                    |group| {
-                        group.insert(
-                            "block",
-                            LB::Expr::ONE,
-                            -footer3.clone() * in_mult.clone(),
-                            || EidosBlockMsg {
-                                compression_id: compression_id.clone(),
-                                block,
-                            },
-                            single_deg,
-                        );
-                    },
-                    single_deg,
-                )
-            },
-            single_deg,
-        );
+        builder.next_column(|col| {
+            col.group("block", |group| {
+                group.insert("block", LB::Expr::ONE, -footer3.clone() * in_mult.clone(), || {
+                    EidosBlockMsg {
+                        compression_id: compression_id.clone(),
+                        block,
+                    }
+                });
+            })
+        });
         // The two boundaries use distinct footer rows, so the selected denominator is linear
         // in each payload. Their gated degree-two multiplicities keep this column at degree 3.
-        builder.next_column(
-            |col| {
-                col.group(
-                    "boundaries",
-                    |group| {
-                        group.insert(
-                            "initial-cv",
-                            selectors.is_footer_row(2),
-                            -initial_mult * (LB::Expr::ONE - is_continuation.clone()),
-                            || EidosInitMsg {
-                                compression_id: compression_id.clone(),
-                                initial_cv: initial_cv.clone(),
-                            },
-                            boundary_deg,
-                        );
-                        group.insert(
-                            "chain-output",
-                            footer3.clone(),
-                            -out_mult * (LB::Expr::ONE - has_successor.clone()),
-                            || EidosOutMsg {
-                                chain_head_id: chain_head_id.clone(),
-                                compression_id: compression_id.clone(),
-                                digest: digest.clone(),
-                            },
-                            boundary_deg,
-                        );
+        builder.next_column(|col| {
+            col.group("boundaries", |group| {
+                group.insert(
+                    "initial-cv",
+                    selectors.is_footer_row(2),
+                    -initial_mult * (LB::Expr::ONE - is_continuation.clone()),
+                    || EidosInitMsg {
+                        compression_id: compression_id.clone(),
+                        initial_cv: initial_cv.clone(),
                     },
-                    boundary_deg,
-                )
-            },
-            boundary_deg,
-        );
+                );
+                group.insert(
+                    "chain-output",
+                    footer3.clone(),
+                    -out_mult * (LB::Expr::ONE - has_successor.clone()),
+                    || EidosOutMsg {
+                        chain_head_id: chain_head_id.clone(),
+                        compression_id: compression_id.clone(),
+                        digest: digest.clone(),
+                    },
+                );
+            })
+        });
         // Each active link has unit weight, independent of caller multiplicities. Its key binds
         // the physical successor, chain head and CV. Consumption and provision use distinct
         // footer rows, allowing one selected denominator at degree three.
-        builder.next_column(
-            |col| {
-                col.group(
-                    "continuation",
-                    |group| {
-                        group.insert(
-                            "consume-cv",
-                            selectors.is_footer_row(2),
-                            -is_continuation,
-                            || ContinuationCvMsg {
-                                compression_cycle_id: compression_id.clone(),
-                                chain_head_id: next[COL_CHAIN_HEAD_ID].into(),
-                                cv: initial_cv,
-                            },
-                            link_deg,
-                        );
-                        group.insert(
-                            "provide-digest",
-                            footer3,
-                            has_successor,
-                            || ContinuationCvMsg {
-                                compression_cycle_id: compression_id + LB::Expr::ONE,
-                                chain_head_id,
-                                cv: digest,
-                            },
-                            link_deg,
-                        );
-                    },
-                    link_deg,
-                )
-            },
-            link_deg,
-        );
+        builder.next_column(|col| {
+            col.group("continuation", |group| {
+                group.insert("consume-cv", selectors.is_footer_row(2), -is_continuation, || {
+                    ContinuationCvMsg {
+                        compression_cycle_id: compression_id.clone(),
+                        chain_head_id: next[COL_CHAIN_HEAD_ID].into(),
+                        cv: initial_cv,
+                    }
+                });
+                group.insert("provide-digest", footer3, has_successor, || ContinuationCvMsg {
+                    compression_cycle_id: compression_id + LB::Expr::ONE,
+                    chain_head_id,
+                    cv: digest,
+                });
+            })
+        });
     }
 }
 

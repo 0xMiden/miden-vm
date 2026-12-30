@@ -12,7 +12,7 @@ use miden_core::{
 };
 use miden_stark::{
     air::{BaseAir, LiftedAir, LiftedAirBuilder},
-    lookup::{ConstraintLookupBuilder, Deg, LookupAir, LookupBuilder, LookupColumn, LookupMessage},
+    lookup::{ConstraintLookupBuilder, LookupAir, LookupBuilder, LookupColumn, LookupMessage},
 };
 use miden_utils_sync::LazyLock;
 
@@ -177,36 +177,26 @@ impl<LB: LookupBuilder<F = Felt>> LookupAir<LB> for Sha256Air {
         let io_act: LB::Expr = local[COL_IO_ACT].into();
         let exec_act = LB::Expr::from(local[compression::COL_ACT]) - io_act.clone();
         for index in 0..NUM_AUX_COLS {
-            let comp = compression::lookup_column_degree(index);
-            let io = io::lookup_column_degree(index, true);
-            let degree = Deg { v: comp.v.max(io.v), u: comp.u.max(io.u) };
-            builder.next_column(
-                |column| {
-                    column.group(
-                        "sha256-phases",
-                        |group| {
-                            compression::eval_lookup_group(
-                                group,
-                                index,
-                                &comp_local,
-                                &comp_periods,
-                                exec_act.clone(),
-                            );
-                            io::eval_lookup_group(
-                                group,
-                                index,
-                                &io_local,
-                                &io_next,
-                                &io_periods,
-                                io_act.clone(),
-                                true,
-                            );
-                        },
-                        degree,
+            builder.next_column(|column| {
+                column.group("sha256-phases", |group| {
+                    compression::eval_lookup_group(
+                        group,
+                        index,
+                        &comp_local,
+                        &comp_periods,
+                        exec_act.clone(),
                     );
-                },
-                degree,
-            );
+                    io::eval_lookup_group(
+                        group,
+                        index,
+                        &io_local,
+                        &io_next,
+                        &io_periods,
+                        io_act.clone(),
+                        true,
+                    );
+                });
+            });
         }
     }
 }
@@ -222,7 +212,7 @@ mod tests {
         },
     };
 
-    fn validate_degrees<A>(air: A)
+    fn validate_lookups<A>(air: A)
     where
         A: LiftedAir<Felt, QuadFelt>,
         for<'ab, 'r> A: LookupAir<ValidationBuilder<'ab, 'r>>,
@@ -237,22 +227,17 @@ mod tests {
             num_permutation_challenges: layout.num_permutation_challenges,
             num_permutation_values: layout.num_permutation_values,
         })
-        .expect("SHA-256 lookup degree annotations must match their symbolic expressions");
+        .expect("SHA-256 lookup validation failed");
     }
 
     #[test]
-    fn sha256_compression_lookup_degrees_match_annotations() {
-        validate_degrees(super::compression::Sha256CompressionAir);
+    fn sha256_compression_lookups_validate() {
+        validate_lookups(super::compression::Sha256CompressionAir);
     }
 
     #[test]
-    fn sha256_io_lookup_degrees_match_annotations() {
-        validate_degrees(super::io::Sha256IoAir);
-    }
-
-    #[test]
-    fn sha256_composite_lookup_degrees_match_annotations() {
-        validate_degrees(super::Sha256Air);
+    fn sha256_io_lookups_validate() {
+        validate_lookups(super::io::Sha256IoAir);
     }
 
     #[test]

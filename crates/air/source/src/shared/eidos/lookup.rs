@@ -3,7 +3,7 @@
 use core::borrow::Borrow;
 
 use miden_core::{Felt, field::PrimeCharacteristicRing};
-use miden_stark::lookup::{Deg, LookupBuilder, LookupColumn, LookupGroup};
+use miden_stark::lookup::{LookupBuilder, LookupColumn, LookupGroup};
 
 use super::{
     algebra::{missing_rotation_result, xor_from_and},
@@ -97,40 +97,28 @@ pub fn emit_narrow_lookup_columns<LB>(
     LB: LookupBuilder<F = Felt>,
 {
     for aux_col in 0..NARROW_BATCH_COLUMNS {
-        let column_deg = Deg { v: 2, u: 2 };
-        builder.next_column(
-            |col| {
-                col.group(
-                    "eidos_compression",
-                    |group| {
-                        let slot0 = 2 * aux_col;
-                        let slot1 = slot0 + 1;
-                        let slot0_multiplicity =
-                            narrow_slot_multiplicity::<LB>(slot0, selectors, config);
-                        let slot1_multiplicity =
-                            narrow_slot_multiplicity::<LB>(slot1, selectors, config);
-                        let slot0_encoding = narrow_slot_encoding::<LB, _>(
-                            &*group, local, next, selectors, slot0, config,
-                        );
-                        let slot1_encoding = narrow_slot_encoding::<LB, _>(
-                            &*group, local, next, selectors, slot1, config,
-                        );
+        builder.next_column(|col| {
+            col.group("eidos_compression", |group| {
+                let slot0 = 2 * aux_col;
+                let slot1 = slot0 + 1;
+                let slot0_multiplicity = narrow_slot_multiplicity::<LB>(slot0, selectors, config);
+                let slot1_multiplicity = narrow_slot_multiplicity::<LB>(slot1, selectors, config);
+                let slot0_encoding =
+                    narrow_slot_encoding::<LB, _>(&*group, local, next, selectors, slot0, config);
+                let slot1_encoding =
+                    narrow_slot_encoding::<LB, _>(&*group, local, next, selectors, slot1, config);
 
-                        group.selected_batch2_encoded(
-                            config.pair_name,
-                            "slot0",
-                            slot0_multiplicity,
-                            || slot0_encoding,
-                            "slot1",
-                            slot1_multiplicity,
-                            || slot1_encoding,
-                        );
-                    },
-                    column_deg,
+                group.selected_batch2_encoded(
+                    config.pair_name,
+                    "slot0",
+                    slot0_multiplicity,
+                    || slot0_encoding,
+                    "slot1",
+                    slot1_multiplicity,
+                    || slot1_encoding,
                 );
-            },
-            column_deg,
-        );
+            });
+        });
     }
 }
 

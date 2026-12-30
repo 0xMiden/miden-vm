@@ -6,7 +6,7 @@ use miden_core::{Felt, program::domain::Fips202PrecompileDomain};
 use miden_crypto::hash::eidos::EidosDomain;
 use miden_stark::{
     air::LiftedAirBuilder,
-    lookup::{Deg, LookupBatch, LookupBuilder, LookupColumn, LookupGroup},
+    lookup::{LookupBatch, LookupBuilder, LookupColumn, LookupGroup},
 };
 use p3_field::PrimeCharacteristicRing;
 
@@ -95,13 +95,10 @@ pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(builder: &mut LB) {
     let input_len = s(sponge::COL_BYTES_LEFT);
     let output_len = s(sponge::COL_OUTPUT_LEN);
     let digest = array::from_fn(|i| n(COL_DIGEST + i));
-    let degree = Deg { v: 3, u: 1 };
-    let triple = Deg { v: 5, u: 3 };
 
     frac_col!(
         builder,
         "fips202-request",
-        triple,
         (
             "sponge",
             -act.clone(),
@@ -113,8 +110,7 @@ pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(builder: &mut LB) {
                 output_chunk_ptr: s(sponge::COL_OUTPUT_PTR),
                 output_len: output_len.clone(),
                 output_end: s(sponge::COL_OUTPUT_END),
-            },
-            degree
+            }
         ),
         (
             "chunks",
@@ -122,8 +118,7 @@ pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(builder: &mut LB) {
             ChunkChainMsg {
                 chunk_seq_id_head: chunk,
                 absorption_id_head: head.clone(),
-            },
-            degree
+            }
         ),
         (
             "frame",
@@ -136,8 +131,7 @@ pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(builder: &mut LB) {
                     input_len,
                     output_len,
                 ]),
-            },
-            degree
+            }
         ),
     );
     let rem = |column| {
@@ -150,7 +144,6 @@ pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(builder: &mut LB) {
     frac_col!(
         builder,
         "fips202-result",
-        triple,
         (
             "output",
             act.clone(),
@@ -158,18 +151,16 @@ pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(builder: &mut LB) {
                 chain_head_id: head.clone(),
                 compression_id: head + input.clone() + output.clone() - one.clone(),
                 digest: digest.clone(),
-            },
-            degree
+            }
         ),
-        ("truth", -n(COL_MULT), BindingMsg::truth(digest), Deg { v: 1, u: 1 }),
-        ("output-count", act.clone(), Range16Msg { w: output - one.clone() }, degree),
+        ("truth", -n(COL_MULT), BindingMsg::truth(digest)),
+        ("output-count", act.clone(), Range16Msg { w: output - one.clone() }),
     );
     frac_col!(
         builder,
         "fips202-chunk-counts",
-        triple,
-        ("input-count", act.clone(), Range16Msg { w: input - one }, degree),
-        ("input-remainder", act.clone(), rem(COL_INPUT_REM), degree),
-        ("output-remainder", act, rem(COL_OUTPUT_REM), degree),
+        ("input-count", act.clone(), Range16Msg { w: input - one }),
+        ("input-remainder", act.clone(), rem(COL_INPUT_REM)),
+        ("output-remainder", act, rem(COL_OUTPUT_REM)),
     );
 }

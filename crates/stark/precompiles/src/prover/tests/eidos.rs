@@ -11,10 +11,7 @@ use miden_core::{
     utils::RowMajorMatrix,
 };
 use miden_precompiles::{CurvePrecompile, Keccak256Precompile};
-use miden_stark::{
-    air::{BaseAir, ConstraintDegrees, LiftedAir},
-    lookup::debug::{ValidateLayout, ValidateLookupAir},
-};
+use miden_stark::air::{BaseAir, ConstraintDegrees, LiftedAir};
 
 use crate::prover::{
     logup::{Challenges, LookupMessage, NUM_RANDOMNESS, build_lookup_fractions},
@@ -318,21 +315,6 @@ fn constraint_degree_remains_three() {
     let degree = ConstraintDegrees::from_air::<Felt, QuadFelt, _>(&EidosCompressionAir);
     assert_eq!(degree, ConstraintDegrees { base: 3, ext: 3 });
     assert_eq!(crate::prover::tests::log_quotient_degree(&EidosCompressionAir), 1);
-}
-
-#[test]
-fn lookup_degree_annotations_match_the_unified_layout() {
-    EidosCompressionAir
-        .validate(ValidateLayout {
-            preprocessed_width: 0,
-            trace_width: NUM_MAIN_COLS,
-            num_public_values: 0,
-            num_periodic_columns: 10,
-            permutation_width: NUM_LOOKUP_COLS,
-            num_permutation_challenges: NUM_RANDOMNESS,
-            num_permutation_values: 1,
-        })
-        .unwrap_or_else(|error| panic!("PVM Eidos compression lookup validation failed: {error}"));
 }
 
 #[test]

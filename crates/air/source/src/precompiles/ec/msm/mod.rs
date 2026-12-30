@@ -38,8 +38,8 @@ use miden_core::{
 use miden_stark::{
     air::{AirBuilder, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
-        Challenges, ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder,
-        LookupColumn, LookupGroup, LookupMessage,
+        Challenges, ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
+        LookupGroup, LookupMessage,
     },
 };
 
@@ -662,17 +662,11 @@ where
         let range_b_gate = bnd_b.clone() + minted.clone();
         let bnd_intro_zero = is_intro_zero.clone() * is_boundary.clone();
 
-        let one_deg = Deg { v: 1, u: 1 };
-        let two_deg = Deg { v: 2, u: 1 };
-        let linear_pair_deg = Deg { v: 2, u: 2 };
-        let pair_deg = Deg { v: 3, u: 2 };
-
         // col 0: MsmTerm provide and the literal scalar of the disjoint intro/intro_zero
         // families. Both messages stay affine, including the selected low scalar limb.
         frac_col!(
             builder,
             "ec-msm-provide",
-            linear_pair_deg,
             (
                 "provide-msmterm",
                 neg_mult.clone(),
@@ -681,8 +675,7 @@ where
                     idx: idx.clone(),
                     base_ptr: base.clone(),
                     scalar_ptr: scalar.clone(),
-                },
-                one_deg
+                }
             ),
             (
                 "consume-intro-scalar",
@@ -700,8 +693,7 @@ where
                         LB::Expr::ZERO,
                         LB::Expr::ZERO,
                     ],
-                },
-                one_deg
+                }
             ),
         );
         // col 1 (paired, lqd-1): the expression head — consumed by
@@ -711,7 +703,6 @@ where
         frac_col!(
             builder,
             "ec-msm-provide",
-            pair_deg,
             (
                 "provide-msmexpr",
                 (neg_mult.clone() + neg_is_claimed.clone()) * is_boundary.clone(),
@@ -720,8 +711,7 @@ where
                     group_ptr: group_ptr.clone(),
                     val_ptr: val.clone(),
                     k: idx.clone() + LB::Expr::ONE,
-                },
-                two_deg
+                }
             ),
             (
                 "provide-msmclaimterm",
@@ -731,8 +721,7 @@ where
                     base_ptr: base.clone(),
                     scalar_ptr: scalar.clone(),
                     scalar_bound_ptr: sbound_ptr.clone(),
-                },
-                one_deg
+                }
             ),
         );
         // col 2 (paired, lqd-1): neg and intro_endo share their mint flag and
@@ -741,15 +730,13 @@ where
         frac_col!(
             builder,
             "ec-msm-provide",
-            pair_deg,
             (
                 "provide-oncurvecert-neg-or-endo",
                 LB::Expr::ZERO - minted * is_boundary.clone(),
                 EcOnCurveCertMsg {
                     group_ptr: group_ptr.clone(),
                     r_ptr: val.clone()
-                },
-                two_deg
+                }
             ),
             (
                 "consume-ecpoint-intro-zero-val",
@@ -760,8 +747,7 @@ where
                     x_ptr: LB::Expr::ZERO,
                     y_ptr: LB::Expr::ZERO,
                     is_pai: LB::Expr::ONE,
-                },
-                two_deg
+                }
             ),
         );
         // col 3 (paired, lqd-1): the combine/neg term walk's operand-A
@@ -769,7 +755,6 @@ where
         frac_col!(
             builder,
             "ec-msm-walk",
-            pair_deg,
             (
                 "consume-term-a",
                 adv_i.clone(),
@@ -778,8 +763,7 @@ where
                     idx: i_cur.clone(),
                     base_ptr: base.clone(),
                     scalar_ptr: s_a.clone(),
-                },
-                one_deg
+                }
             ),
             (
                 "consume-uintmul-endo",
@@ -793,8 +777,7 @@ where
                     r_ptr: endo_val_x.clone(),
                     bound_ptr: bound_ptr.clone(),
                     is_sub: LB::Expr::ZERO,
-                },
-                two_deg
+                }
             ),
         );
         // col 4 (paired, lqd-1): the combine term walk's operand-B consume,
@@ -803,7 +786,6 @@ where
         frac_col!(
             builder,
             "ec-msm-walk",
-            linear_pair_deg,
             (
                 "consume-term-b",
                 adv_j.clone(),
@@ -812,8 +794,7 @@ where
                     idx: j_cur.clone(),
                     base_ptr: base.clone(),
                     scalar_ptr: s_b.clone(),
-                },
-                one_deg
+                }
             ),
             (
                 "consume-uintadd",
@@ -824,8 +805,7 @@ where
                     b_ptr: s_b.clone(),
                     c_ptr: scalar.clone(),
                     nz: LB::Expr::ZERO,
-                },
-                one_deg
+                }
             ),
         );
         // col 5 (paired, lqd-1): neg's scalar negation (`out_scalar = −s_a`,
@@ -838,7 +818,6 @@ where
         frac_col!(
             builder,
             "ec-msm-walk",
-            pair_deg,
             (
                 "consume-uintadd-neg",
                 is_neg.clone(),
@@ -848,8 +827,7 @@ where
                     b_ptr: scalar.clone(),
                     c_ptr: LB::Expr::ZERO,
                     nz: LB::Expr::ZERO,
-                },
-                one_deg
+                }
             ),
             (
                 "consume-uintadd-neg-y",
@@ -860,8 +838,7 @@ where
                     b_ptr: neg_yr.clone(),
                     c_ptr: LB::Expr::ZERO,
                     nz: LB::Expr::ZERO,
-                },
-                two_deg
+                }
             ),
         );
         // col 6 (paired, lqd-1): the boundary expr-level operand head(s) —
@@ -870,7 +847,6 @@ where
         frac_col!(
             builder,
             "ec-msm-heads",
-            pair_deg,
             (
                 "consume-head-a",
                 bnd_a.clone(),
@@ -879,8 +855,7 @@ where
                     group_ptr: group_ptr.clone(),
                     val_ptr: val_a.clone(),
                     k: i_cur.clone() + adv_i.clone(),
-                },
-                two_deg
+                }
             ),
             (
                 "consume-head-b",
@@ -890,8 +865,7 @@ where
                     group_ptr: group_ptr.clone(),
                     val_ptr: val_b.clone(),
                     k: j_cur.clone() + adv_j.clone(),
-                },
-                two_deg
+                }
             ),
         );
         // col 7 (paired, lqd-1): the value `EcGroupAdd` (combine's
@@ -903,7 +877,6 @@ where
         frac_col!(
             builder,
             "ec-msm-heads",
-            pair_deg,
             (
                 "consume-ecgroupadd",
                 bnd_b.clone(),
@@ -912,8 +885,7 @@ where
                     p_ptr: val_a.clone(),
                     q_ptr: val_b.clone(),
                     r_ptr: val.clone(),
-                },
-                two_deg
+                }
             ),
             (
                 "consume-ecpoint-val-a",
@@ -924,8 +896,7 @@ where
                     x_ptr: neg_x.clone(),
                     y_ptr: neg_ya.clone(),
                     is_pai: LB::Expr::ZERO,
-                },
-                two_deg
+                }
             ),
         );
         // col 8: negation reads its result's coordinates; every expression boundary
@@ -933,7 +904,6 @@ where
         frac_col!(
             builder,
             "ec-msm-heads",
-            pair_deg,
             (
                 "consume-ecpoint-neg",
                 bnd_neg.clone(),
@@ -943,8 +913,7 @@ where
                     x_ptr: neg_x.clone(),
                     y_ptr: neg_yr.clone(),
                     is_pai: LB::Expr::ZERO,
-                },
-                two_deg
+                }
             ),
             (
                 "consume-ecgroup",
@@ -957,8 +926,7 @@ where
                     scalar_bound_ptr: sbound_ptr.clone(),
                     beta_ptr: beta_ptr.clone(),
                     lambda_ptr: lambda_ptr.clone(),
-                },
-                two_deg
+                }
             ),
         );
 
@@ -968,16 +936,14 @@ where
         frac_col!(
             builder,
             "ec-msm-order",
-            pair_deg,
-            ("range-a-lo", bnd_a.clone(), Range16Msg { w: a_lo }, two_deg),
-            ("range-a-hi", bnd_a, Range16Msg { w: a_hi }, two_deg),
+            ("range-a-lo", bnd_a.clone(), Range16Msg { w: a_lo }),
+            ("range-a-hi", bnd_a, Range16Msg { w: a_hi }),
         );
         frac_col!(
             builder,
             "ec-msm-order",
-            pair_deg,
-            ("range-b-lo", range_b_gate.clone(), Range16Msg { w: b_lo }, two_deg),
-            ("range-b-hi", range_b_gate, Range16Msg { w: b_hi }, two_deg),
+            ("range-b-lo", range_b_gate.clone(), Range16Msg { w: b_lo }),
+            ("range-b-hi", range_b_gate, Range16Msg { w: b_hi }),
         );
 
         // col 11: every introduction authenticates its base point's group. Endomorphism
@@ -986,7 +952,6 @@ where
         frac_col!(
             builder,
             "ec-msm-endo",
-            pair_deg,
             (
                 "consume-ecpoint-intro-base",
                 bnd_intro + bnd_endo.clone() + bnd_intro_zero,
@@ -996,8 +961,7 @@ where
                     x_ptr: endo_base_x.clone(),
                     y_ptr: endo_y.clone(),
                     is_pai: local[COL_INTRO_IS_PAI].into(),
-                },
-                two_deg
+                }
             ),
             (
                 "consume-ecpoint-endo-val",
@@ -1008,8 +972,7 @@ where
                     x_ptr: endo_val_x.clone(),
                     y_ptr: endo_y.clone(),
                     is_pai: LB::Expr::ZERO,
-                },
-                two_deg
+                }
             ),
         );
     }

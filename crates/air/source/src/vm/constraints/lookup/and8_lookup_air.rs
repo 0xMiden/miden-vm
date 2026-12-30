@@ -5,7 +5,7 @@ use core::borrow::Borrow;
 use miden_core::field::PrimeCharacteristicRing;
 use miden_stark::{
     air::WindowAccess,
-    lookup::{Deg, LookupBatch, LookupBuilder, LookupColumn, LookupGroup, LookupMessage},
+    lookup::{LookupBatch, LookupBuilder, LookupColumn, LookupGroup, LookupMessage},
 };
 
 use super::messages::{BytePairLookupMsg, EidosRotationMsg, RangeMsg};
@@ -23,9 +23,6 @@ pub(crate) trait And8LookupBuilder: LookupBuilder<F = Felt> {}
 /// Per-column fraction stride for the byte-pair table AIR.
 pub(crate) const AND8_LOOKUP_COLUMN_SHAPE: [usize; 4] = [1, 2, 2, 2];
 
-const BYTE_TABLE_DEG: Deg = Deg { v: 1, u: 1 };
-const BYTE_TABLE_PAIR_DEG: Deg = Deg { v: 2, u: 2 };
-
 fn emit_byte_table_single<LB, M>(
     builder: &mut LB,
     row_name: &'static str,
@@ -35,25 +32,13 @@ fn emit_byte_table_single<LB, M>(
     LB: And8LookupBuilder,
     M: LookupMessage<LB::Expr, LB::ExprEF>,
 {
-    builder.next_column(
-        |col| {
-            col.group(
-                "byte_pair_table",
-                |g| {
-                    g.batch(
-                        "byte_pair_table",
-                        LB::Expr::ONE,
-                        |batch| {
-                            batch.insert(row_name, multiplicity, msg(), BYTE_TABLE_DEG);
-                        },
-                        BYTE_TABLE_DEG,
-                    );
-                },
-                BYTE_TABLE_DEG,
-            );
-        },
-        BYTE_TABLE_DEG,
-    );
+    builder.next_column(|col| {
+        col.group("byte_pair_table", |g| {
+            g.batch("byte_pair_table", LB::Expr::ONE, |batch| {
+                batch.insert(row_name, multiplicity, msg());
+            });
+        });
+    });
 }
 
 fn emit_byte_table_pair<LB, M0, M1>(
@@ -70,26 +55,14 @@ fn emit_byte_table_pair<LB, M0, M1>(
     M0: LookupMessage<LB::Expr, LB::ExprEF>,
     M1: LookupMessage<LB::Expr, LB::ExprEF>,
 {
-    builder.next_column(
-        |col| {
-            col.group(
-                group_name,
-                |g| {
-                    g.batch(
-                        group_name,
-                        LB::Expr::ONE,
-                        |batch| {
-                            batch.insert(row0_name, multiplicity0, msg0(), BYTE_TABLE_DEG);
-                            batch.insert(row1_name, multiplicity1, msg1(), BYTE_TABLE_DEG);
-                        },
-                        BYTE_TABLE_PAIR_DEG,
-                    );
-                },
-                BYTE_TABLE_PAIR_DEG,
-            );
-        },
-        BYTE_TABLE_PAIR_DEG,
-    );
+    builder.next_column(|col| {
+        col.group(group_name, |g| {
+            g.batch(group_name, LB::Expr::ONE, |batch| {
+                batch.insert(row0_name, multiplicity0, msg0());
+                batch.insert(row1_name, multiplicity1, msg1());
+            });
+        });
+    });
 }
 
 /// Emit the table side of the byte-pair lookup.

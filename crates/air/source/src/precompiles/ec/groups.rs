@@ -26,8 +26,7 @@ use miden_core::{
 use miden_stark::{
     air::{AirBuilder, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
-        ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
-        LookupGroup,
+        ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupGroup,
     },
 };
 use p3_field::Algebra;
@@ -168,39 +167,23 @@ where
     // Pads zero the mult cell, so the provide needs no act gate.
     let neg_mult: LB::Expr = LB::Expr::ZERO - local[COL_MULT].into();
 
-    let provide_deg = Deg { v: 1, u: 1 };
-    let col_deg = Deg { v: 1, u: 1 };
-
-    builder.next_column(
-        |col| {
-            col.group(
-                "ec-groups",
-                |g| {
-                    g.batch(
-                        "ec-groups-fractions",
-                        LB::Expr::ONE,
-                        |b| {
-                            b.insert(
-                                "provide-ecgroup",
-                                neg_mult,
-                                EcGroupMsg {
-                                    group_ptr: local[COL_PTR].into(),
-                                    a_ptr: local[COL_A_PTR].into(),
-                                    b_ptr: local[COL_B_PTR].into(),
-                                    bound_ptr: local[COL_BOUND_PTR].into(),
-                                    scalar_bound_ptr: local[COL_SBOUND_PTR].into(),
-                                    beta_ptr: local[COL_BETA_PTR].into(),
-                                    lambda_ptr: local[COL_LAMBDA_PTR].into(),
-                                },
-                                provide_deg,
-                            );
-                        },
-                        col_deg,
-                    );
-                },
-                col_deg,
-            );
-        },
-        col_deg,
-    );
+    builder.next_column(|col| {
+        col.group("ec-groups", |g| {
+            g.batch("ec-groups-fractions", LB::Expr::ONE, |b| {
+                b.insert(
+                    "provide-ecgroup",
+                    neg_mult,
+                    EcGroupMsg {
+                        group_ptr: local[COL_PTR].into(),
+                        a_ptr: local[COL_A_PTR].into(),
+                        b_ptr: local[COL_B_PTR].into(),
+                        bound_ptr: local[COL_BOUND_PTR].into(),
+                        scalar_bound_ptr: local[COL_SBOUND_PTR].into(),
+                        beta_ptr: local[COL_BETA_PTR].into(),
+                        lambda_ptr: local[COL_LAMBDA_PTR].into(),
+                    },
+                );
+            });
+        });
+    });
 }

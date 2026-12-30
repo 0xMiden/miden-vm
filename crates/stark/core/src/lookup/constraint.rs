@@ -59,8 +59,7 @@ use core::marker::PhantomData;
 use miden_crypto::field::PrimeCharacteristicRing;
 
 use super::{
-    Challenges, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupGroup,
-    LookupMessage,
+    Challenges, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupGroup, LookupMessage,
 };
 use crate::air::{ExtensionBuilder, LiftedAirBuilder, WindowAccess};
 
@@ -151,11 +150,7 @@ where
         self.ab.periodic_values()
     }
 
-    fn next_column<'a, R>(
-        &'a mut self,
-        f: impl FnOnce(&mut Self::Column<'a>) -> R,
-        _deg: Deg,
-    ) -> R {
+    fn next_column<'a, R>(&'a mut self, f: impl FnOnce(&mut Self::Column<'a>) -> R) -> R {
         // Open the column with an empty `(V, U) = (0, 1)` accumulator.
         // The column only holds a shared borrow of the challenges and
         // the two running-pair slots — the `&mut AB` stays on the
@@ -270,12 +265,7 @@ where
         Self: 'g,
         AB: 'g;
 
-    fn group<'g>(
-        &'g mut self,
-        _name: &'static str,
-        f: impl FnOnce(&mut Self::Group<'g>),
-        _deg: Deg,
-    ) {
+    fn group<'g>(&'g mut self, _name: &'static str, f: impl FnOnce(&mut Self::Group<'g>)) {
         let mut group = ConstraintGroup {
             challenges: self.challenges,
             u: AB::ExprEF::ONE,
@@ -292,7 +282,6 @@ where
         _name: &'static str,
         _canonical: impl FnOnce(&mut Self::Group<'g>),
         encoded: impl FnOnce(&mut Self::Group<'g>),
-        _deg: Deg,
     ) {
         // Constraint path: only the `encoded` closure runs; the
         // `canonical` closure is dropped unused. This matches the plan's
@@ -349,7 +338,7 @@ where
         Self: 'b,
         AB: 'b;
 
-    fn add<M>(&mut self, _name: &'static str, flag: Self::Expr, msg: impl FnOnce() -> M, _deg: Deg)
+    fn add<M>(&mut self, _name: &'static str, flag: Self::Expr, msg: impl FnOnce() -> M)
     where
         M: LookupMessage<Self::Expr, Self::ExprEF>,
     {
@@ -361,13 +350,8 @@ where
         self.v += flag;
     }
 
-    fn remove<M>(
-        &mut self,
-        _name: &'static str,
-        flag: Self::Expr,
-        msg: impl FnOnce() -> M,
-        _deg: Deg,
-    ) where
+    fn remove<M>(&mut self, _name: &'static str, flag: Self::Expr, msg: impl FnOnce() -> M)
+    where
         M: LookupMessage<Self::Expr, Self::ExprEF>,
     {
         // `remove` = multiplicity −1. `V_g += flag · (−1) = −flag`.
@@ -382,7 +366,6 @@ where
         flag: Self::Expr,
         multiplicity: Self::Expr,
         msg: impl FnOnce() -> M,
-        _deg: Deg,
     ) where
         M: LookupMessage<Self::Expr, Self::ExprEF>,
     {
@@ -397,7 +380,6 @@ where
         _name: &'static str,
         flag: Self::Expr,
         build: impl FnOnce(&mut Self::Batch<'b>),
-        _deg: Deg,
     ) {
         // Batch algebra: start with `(N, D) = (0, 1)`, run `build`,
         // then fold the final `(N, D)` into `(V_g, U_g)` via
@@ -428,7 +410,6 @@ where
         flag: Self::Expr,
         multiplicity: Self::Expr,
         encoded: impl FnOnce() -> Self::ExprEF,
-        _deg: Deg,
     ) {
         // Same `(V_g, U_g)` update as `insert`, but the denominator
         // comes straight from the user's pre-computed closure instead
@@ -470,7 +451,7 @@ where
     type Expr = AB::Expr;
     type ExprEF = AB::ExprEF;
 
-    fn add<M>(&mut self, _name: &'static str, msg: M, _deg: Deg)
+    fn add<M>(&mut self, _name: &'static str, msg: M)
     where
         M: LookupMessage<Self::Expr, Self::ExprEF>,
     {
@@ -481,7 +462,7 @@ where
         self.d = self.d.clone() * v;
     }
 
-    fn remove<M>(&mut self, _name: &'static str, msg: M, _deg: Deg)
+    fn remove<M>(&mut self, _name: &'static str, msg: M)
     where
         M: LookupMessage<Self::Expr, Self::ExprEF>,
     {
@@ -492,7 +473,7 @@ where
         self.d = self.d.clone() * v;
     }
 
-    fn insert<M>(&mut self, _name: &'static str, multiplicity: Self::Expr, msg: M, _deg: Deg)
+    fn insert<M>(&mut self, _name: &'static str, multiplicity: Self::Expr, msg: M)
     where
         M: LookupMessage<Self::Expr, Self::ExprEF>,
     {
@@ -508,7 +489,6 @@ where
         _name: &'static str,
         multiplicity: Self::Expr,
         encoded: impl FnOnce() -> Self::ExprEF,
-        _deg: Deg,
     ) {
         // Same as `insert`, but the denominator is a user-supplied
         // pre-encoded `ExprEF` instead of a `LookupMessage::encode`

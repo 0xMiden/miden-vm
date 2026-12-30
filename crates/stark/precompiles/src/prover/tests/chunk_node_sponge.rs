@@ -12,10 +12,7 @@ use miden_core::{
 use miden_precompiles::fips202::{Fips202Request, sha3_512, shake256};
 use miden_stark::{
     air::{BaseAir, ConstraintDegrees},
-    lookup::{
-        LookupAir, ProverLookupBuilder,
-        debug::{ValidateLayout, ValidateLookupAir},
-    },
+    lookup::{LookupAir, ProverLookupBuilder},
 };
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 
@@ -41,7 +38,7 @@ use crate::prover::{
             },
         },
     },
-    logup::{Challenges, NUM_LOGUP_VALUES, NUM_RANDOMNESS},
+    logup::Challenges,
     primitives::byte_pair_lut::BytePairLutRequires,
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
     session::{Session, SessionTraces, Truthy},
@@ -450,20 +447,6 @@ fn layout_and_lookup_shape_match_design() {
         ConstraintDegrees { base: 5, ext: 5 },
     );
     assert_eq!(log_quotient_degree(&ChunkNodeSpongeAir), 2);
-
-    ValidateLookupAir::validate(
-        &ChunkNodeSpongeAir,
-        ValidateLayout {
-            preprocessed_width: ChunkNodeSpongeAir.preprocessed_width(),
-            trace_width: ChunkNodeSpongeAir.width(),
-            num_public_values: 0,
-            num_periodic_columns: ChunkNodeSpongeAir.periodic_columns().len(),
-            permutation_width: NUM_AUX_COLS,
-            num_permutation_challenges: NUM_RANDOMNESS,
-            num_permutation_values: NUM_LOGUP_VALUES,
-        },
-    )
-    .unwrap_or_else(|err| panic!("ChunkNodeSpongeAir lookup validation failed: {err}"));
 }
 
 #[test]

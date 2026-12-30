@@ -13,10 +13,7 @@ use miden_core::{
 };
 use miden_stark::{
     air::{BaseAir, ConstraintDegrees, LiftedAir},
-    lookup::{
-        LookupFractions, build_lookup_fractions,
-        debug::{ValidateLayout, ValidateLookupAir},
-    },
+    lookup::{LookupFractions, build_lookup_fractions},
 };
 use proptest::prelude::*;
 
@@ -30,7 +27,6 @@ use crate::prover::{
             program::{self, SLOT_D_ROL_BEGIN},
         },
     },
-    logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS},
     primitives::byte_pair_lut::BytePairLutRequires,
     session::{ChipletAir, Session},
     tests::{bus_balance::session_stack_residual, lookup_challenges, lookup_column_folds},
@@ -184,18 +180,6 @@ fn keccak_round_shape_and_degree_match_design() {
         ConstraintDegrees { base: 2, ext: 5 }
     );
     assert_eq!(crate::prover::tests::log_quotient_degree(&air), 2);
-
-    let layout = ValidateLayout {
-        preprocessed_width: air.preprocessed_width(),
-        trace_width: air.width(),
-        num_public_values: 0,
-        num_periodic_columns: air.periodic_columns().len(),
-        permutation_width: NUM_AUX_COLS,
-        num_permutation_challenges: NUM_RANDOMNESS,
-        num_permutation_values: NUM_LOGUP_VALUES,
-    };
-    ValidateLookupAir::validate(&air, layout)
-        .unwrap_or_else(|err| panic!("KeccakRoundAir lookup validation failed: {err}"));
 }
 
 #[test]

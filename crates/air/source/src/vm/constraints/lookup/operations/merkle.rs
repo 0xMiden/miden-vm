@@ -8,7 +8,7 @@
 use core::array;
 
 use miden_core::{chiplets::eidos_compression, field::PrimeCharacteristicRing};
-use miden_stark::lookup::{Deg, LookupBatch, LookupGroup};
+use miden_stark::lookup::{LookupBatch, LookupGroup};
 
 use crate::vm::{
     constraints::{
@@ -43,92 +43,66 @@ pub(in crate::vm::constraints::lookup) fn emit_core_requests<LB, G>(
     // --- MPVERIFY ---
     {
         let cycle_len = cycle_len.clone();
-        g.batch(
-            "mpverify",
-            op_flags.mpverify(),
-            move |b| {
-                let helper0: LB::Expr = helper0.into();
-                let mp_index = stk.get(5).into();
-                let mp_depth: LB::Expr = stk.get(4).into();
-                let stk_word_0 = array::from_fn(|i| stk.get(i).into());
-                let old_root = array::from_fn(|i| stk.get(6 + i).into());
-                b.remove(
-                    "mpverify_init",
-                    HasherMsg::merkle_verify_init(
-                        helper0.clone(),
-                        mp_index,
-                        merkle_direction_bit.into(),
-                        stk_word_0,
-                    ),
-                    Deg { v: 5, u: 6 },
-                );
-                let return_addr = helper0 + mp_depth * cycle_len - LB::Expr::ONE;
-                b.remove(
-                    "mpverify_return",
-                    HasherMsg::return_hash(return_addr, old_root),
-                    Deg { v: 5, u: 6 },
-                );
-                b.remove(
-                    "mpverify_merkle_y3",
-                    RangeMsg { value: merkle_y3.into() },
-                    Deg { v: 5, u: 6 },
-                );
-            },
-            Deg { v: 7, u: 8 }, // (V, U) = (2 + 5, 3 + 5)
-        );
+        g.batch("mpverify", op_flags.mpverify(), move |b| {
+            let helper0: LB::Expr = helper0.into();
+            let mp_index = stk.get(5).into();
+            let mp_depth: LB::Expr = stk.get(4).into();
+            let stk_word_0 = array::from_fn(|i| stk.get(i).into());
+            let old_root = array::from_fn(|i| stk.get(6 + i).into());
+            b.remove(
+                "mpverify_init",
+                HasherMsg::merkle_verify_init(
+                    helper0.clone(),
+                    mp_index,
+                    merkle_direction_bit.into(),
+                    stk_word_0,
+                ),
+            );
+            let return_addr = helper0 + mp_depth * cycle_len - LB::Expr::ONE;
+            b.remove("mpverify_return", HasherMsg::return_hash(return_addr, old_root));
+            b.remove("mpverify_merkle_y3", RangeMsg { value: merkle_y3.into() });
+        });
     }
 
     // --- MRUPDATE ---
     {
-        g.batch(
-            "mrupdate",
-            op_flags.mrupdate(),
-            move |b| {
-                let helper0: LB::Expr = helper0.into();
-                let mr_index: LB::Expr = stk.get(5).into();
-                let mr_depth: LB::Expr = stk.get(4).into();
-                let stk_word_0 = array::from_fn(|i| stk.get(i).into());
-                let stk_next_word_0 = array::from_fn(|i| stk_next.get(i).into());
-                let old_root = array::from_fn(|i| stk.get(6 + i).into());
-                let new_node = array::from_fn(|i| stk.get(10 + i).into());
-                b.remove(
-                    "mrupdate_old_init",
-                    HasherMsg::merkle_old_init(
-                        helper0.clone(),
-                        mr_index.clone(),
-                        merkle_direction_bit.into(),
-                        stk_word_0,
-                    ),
-                    Deg { v: 4, u: 5 },
-                );
-                let old_return_addr =
-                    helper0.clone() + mr_depth.clone() * cycle_len.clone() - LB::Expr::ONE;
-                b.remove(
-                    "mrupdate_old_return",
-                    HasherMsg::return_hash(old_return_addr, old_root),
-                    Deg { v: 4, u: 5 },
-                );
-                let new_init_addr = helper0.clone() + mr_depth.clone() * cycle_len.clone();
-                b.remove(
-                    "mrupdate_new_init",
-                    HasherMsg::merkle_new_init(
-                        new_init_addr,
-                        mr_index,
-                        merkle_direction_bit.into(),
-                        new_node,
-                    ),
-                    Deg { v: 4, u: 5 },
-                );
-                let new_return_addr =
-                    helper0 + mr_depth * (cycle_len.clone() + cycle_len) - LB::Expr::ONE;
-                b.remove(
-                    "mrupdate_new_return",
-                    HasherMsg::return_hash(new_return_addr, stk_next_word_0),
-                    Deg { v: 4, u: 5 },
-                );
-            },
-            Deg { v: 7, u: 8 }, // (V, U) = (3 + 4, 4 + 4)
-        );
+        g.batch("mrupdate", op_flags.mrupdate(), move |b| {
+            let helper0: LB::Expr = helper0.into();
+            let mr_index: LB::Expr = stk.get(5).into();
+            let mr_depth: LB::Expr = stk.get(4).into();
+            let stk_word_0 = array::from_fn(|i| stk.get(i).into());
+            let stk_next_word_0 = array::from_fn(|i| stk_next.get(i).into());
+            let old_root = array::from_fn(|i| stk.get(6 + i).into());
+            let new_node = array::from_fn(|i| stk.get(10 + i).into());
+            b.remove(
+                "mrupdate_old_init",
+                HasherMsg::merkle_old_init(
+                    helper0.clone(),
+                    mr_index.clone(),
+                    merkle_direction_bit.into(),
+                    stk_word_0,
+                ),
+            );
+            let old_return_addr =
+                helper0.clone() + mr_depth.clone() * cycle_len.clone() - LB::Expr::ONE;
+            b.remove("mrupdate_old_return", HasherMsg::return_hash(old_return_addr, old_root));
+            let new_init_addr = helper0.clone() + mr_depth.clone() * cycle_len.clone();
+            b.remove(
+                "mrupdate_new_init",
+                HasherMsg::merkle_new_init(
+                    new_init_addr,
+                    mr_index,
+                    merkle_direction_bit.into(),
+                    new_node,
+                ),
+            );
+            let new_return_addr =
+                helper0 + mr_depth * (cycle_len.clone() + cycle_len) - LB::Expr::ONE;
+            b.remove(
+                "mrupdate_new_return",
+                HasherMsg::return_hash(new_return_addr, stk_next_word_0),
+            );
+        });
     }
 }
 
@@ -154,45 +128,29 @@ pub(in crate::vm::constraints::lookup) fn emit_core_range_checks<LB, G>(
     // top-limb checks while keeping the column at transition degree 9. The lower
     // three witness limbs live in the row-disjoint stack-overflow column;
     // MPVERIFY's direct y3 check shares its chiplet-request batch.
-    g.batch(
-        "mpverify_merkle_range_check",
-        f_mpverify,
-        move |b| {
-            let depth: LB::Expr = merkle_depth.into();
-            let scaled_depth =
-                (depth.clone() - LB::Expr::ONE) * LB::Expr::from_u16(MERKLE_DEPTH_RANGE_SCALE);
-            b.remove("mpverify_depth", RangeMsg { value: depth }, Deg { v: 5, u: 6 });
-            b.remove("mpverify_depth_scaled", RangeMsg { value: scaled_depth }, Deg { v: 5, u: 6 });
-            b.remove(
-                "mpverify_merkle_y3_doubled",
-                RangeMsg { value: LB::Expr::from_u16(2) * merkle_y3 },
-                Deg { v: 5, u: 6 },
-            );
-        },
-        Deg { v: 7, u: 8 }, // (V, U) = (2 + 5, 3 + 5)
-    );
-    g.batch(
-        "mrupdate_merkle_range_check",
-        f_mrupdate,
-        move |b| {
-            let depth: LB::Expr = merkle_depth.into();
-            let scaled_depth =
-                (depth.clone() - LB::Expr::ONE) * LB::Expr::from_u16(MERKLE_DEPTH_RANGE_SCALE);
-            b.remove("mrupdate_depth", RangeMsg { value: depth }, Deg { v: 4, u: 5 });
-            b.remove("mrupdate_depth_scaled", RangeMsg { value: scaled_depth }, Deg { v: 4, u: 5 });
-            b.remove(
-                "mrupdate_merkle_y3",
-                RangeMsg { value: merkle_y3.into() },
-                Deg { v: 4, u: 5 },
-            );
-            b.remove(
-                "mrupdate_merkle_y3_doubled",
-                RangeMsg { value: LB::Expr::from_u16(2) * merkle_y3 },
-                Deg { v: 4, u: 5 },
-            );
-        },
-        Deg { v: 7, u: 8 }, // (V, U) = (3 + 4, 4 + 4)
-    );
+    g.batch("mpverify_merkle_range_check", f_mpverify, move |b| {
+        let depth: LB::Expr = merkle_depth.into();
+        let scaled_depth =
+            (depth.clone() - LB::Expr::ONE) * LB::Expr::from_u16(MERKLE_DEPTH_RANGE_SCALE);
+        b.remove("mpverify_depth", RangeMsg { value: depth });
+        b.remove("mpverify_depth_scaled", RangeMsg { value: scaled_depth });
+        b.remove(
+            "mpverify_merkle_y3_doubled",
+            RangeMsg { value: LB::Expr::from_u16(2) * merkle_y3 },
+        );
+    });
+    g.batch("mrupdate_merkle_range_check", f_mrupdate, move |b| {
+        let depth: LB::Expr = merkle_depth.into();
+        let scaled_depth =
+            (depth.clone() - LB::Expr::ONE) * LB::Expr::from_u16(MERKLE_DEPTH_RANGE_SCALE);
+        b.remove("mrupdate_depth", RangeMsg { value: depth });
+        b.remove("mrupdate_depth_scaled", RangeMsg { value: scaled_depth });
+        b.remove("mrupdate_merkle_y3", RangeMsg { value: merkle_y3.into() });
+        b.remove(
+            "mrupdate_merkle_y3_doubled",
+            RangeMsg { value: LB::Expr::from_u16(2) * merkle_y3 },
+        );
+    });
 }
 
 pub(in crate::vm::constraints::lookup) fn emit_core_index_limbs<LB, G>(
@@ -207,34 +165,16 @@ pub(in crate::vm::constraints::lookup) fn emit_core_index_limbs<LB, G>(
     // MPVERIFY and MRUPDATE preserve stack depth, so these branches cannot
     // overlap any overflow-table interaction in their column. The top witness limb and its
     // doubled bound are placed in other existing columns to preserve degree 9.
-    g.batch(
-        "mpverify_merkle_y_low",
-        op_flags.mpverify(),
-        |b| {
-            for helper in &helpers[2..5] {
-                b.remove(
-                    "mpverify_merkle_y_limb",
-                    RangeMsg { value: (*helper).into() },
-                    Deg { v: 5, u: 6 },
-                );
-            }
-        },
-        Deg { v: 7, u: 8 }, // (V, U) = (2 + 5, 3 + 5)
-    );
-    g.batch(
-        "mrupdate_merkle_y_low",
-        op_flags.mrupdate(),
-        |b| {
-            for helper in &helpers[2..5] {
-                b.remove(
-                    "mrupdate_merkle_y_limb",
-                    RangeMsg { value: (*helper).into() },
-                    Deg { v: 4, u: 5 },
-                );
-            }
-        },
-        Deg { v: 6, u: 7 }, // (V, U) = (2 + 4, 3 + 4)
-    );
+    g.batch("mpverify_merkle_y_low", op_flags.mpverify(), |b| {
+        for helper in &helpers[2..5] {
+            b.remove("mpverify_merkle_y_limb", RangeMsg { value: (*helper).into() });
+        }
+    });
+    g.batch("mrupdate_merkle_y_low", op_flags.mrupdate(), |b| {
+        for helper in &helpers[2..5] {
+            b.remove("mrupdate_merkle_y_limb", RangeMsg { value: (*helper).into() });
+        }
+    });
 }
 
 pub(in crate::vm::constraints::lookup) fn emit_chiplet_inits<LB, G>(
@@ -267,27 +207,22 @@ pub(in crate::vm::constraints::lookup) fn emit_chiplet_inits<LB, G>(
         ("mr_update_old_input", f_mv, BusId::HasherMerkleOldInit),
         ("mr_update_new_input", f_mu, BusId::HasherMerkleNewInit),
     ] {
-        g.add(
-            name,
-            flag,
-            || {
-                let addr = row_addr.clone();
-                let node_index: LB::Expr = ctrl.merkle_node_index().into();
-                let bit: LB::Expr = node_index.clone()
-                    - Into::<LB::Expr>::into(ctrl.merkle_node_index_next()).double();
-                let one_minus_bit = bit.not();
-                let word: [LB::Expr; 4] = array::from_fn(|i| {
-                    one_minus_bit.clone() * block_lo[i].into() + bit.clone() * block_hi[i].into()
-                });
-                HasherMsg {
-                    kind,
-                    addr,
-                    node_index,
-                    payload: HasherPayload::MerkleWord { direction_bit: bit, word },
-                }
-            },
-            Deg { v: 5, u: 7 },
-        );
+        g.add(name, flag, || {
+            let addr = row_addr.clone();
+            let node_index: LB::Expr = ctrl.merkle_node_index().into();
+            let bit: LB::Expr =
+                node_index.clone() - Into::<LB::Expr>::into(ctrl.merkle_node_index_next()).double();
+            let one_minus_bit = bit.not();
+            let word: [LB::Expr; 4] = array::from_fn(|i| {
+                one_minus_bit.clone() * block_lo[i].into() + bit.clone() * block_hi[i].into()
+            });
+            HasherMsg {
+                kind,
+                addr,
+                node_index,
+                payload: HasherPayload::MerkleWord { direction_bit: bit, word },
+            }
+        });
     }
 }
 
@@ -342,9 +277,9 @@ pub(in crate::vm::constraints::lookup) fn emit_siblings<LB, G>(
             }
         };
         if is_add {
-            g.add(op_name, gate, build, Deg { v: 5, u: 6 });
+            g.add(op_name, gate, build);
         } else {
-            g.remove(op_name, gate, build, Deg { v: 5, u: 6 });
+            g.remove(op_name, gate, build);
         }
     }
 }
@@ -365,17 +300,12 @@ pub(in crate::vm::constraints::lookup) fn emit_compression<LB, G>(
     let ctrl_state: [LB::Var; 12] = array::from_fn(|i| ctrl.state[i]);
     let merkle_cv = eidos_compression::merkle_node_chaining_word();
     // Merkle compression: +1 / encode(block, fixed_cv, cv_out).
-    g.add(
-        "merkle_compression",
-        f_merkle_compression,
-        move || {
-            let block = array::from_fn(|i| ctrl_state[i].into());
-            let cv_in = array::from_fn(|i| LB::Expr::from(merkle_cv[i]));
-            let cv_out = array::from_fn(|i| ctrl_state[8 + i].into());
-            HasherCompressionLinkMsg { block, cv_in, cv_out }
-        },
-        Deg { v: 5, u: 6 },
-    );
+    g.add("merkle_compression", f_merkle_compression, move || {
+        let block = array::from_fn(|i| ctrl_state[i].into());
+        let cv_in = array::from_fn(|i| LB::Expr::from(merkle_cv[i]));
+        let cv_out = array::from_fn(|i| ctrl_state[8 + i].into());
+        HasherCompressionLinkMsg { block, cv_in, cv_out }
+    });
 }
 
 pub(in crate::vm::constraints::lookup) fn emit_return<LB, G>(g: &mut G, ctx: &ChipletBusContext<LB>)
@@ -392,10 +322,7 @@ where
     let merkle_return = merkle_or_padding * ctrl_s0 * op_final;
     let addr: LB::Expr = ctrl.addr.into();
     let merkle_digest = ctrl.merkle_digest();
-    g.add(
-        "merkle_return",
-        merkle_return,
-        || HasherMsg::return_hash(addr.clone(), merkle_digest.map(LB::Expr::from)),
-        Deg { v: 3, u: 4 },
-    );
+    g.add("merkle_return", merkle_return, || {
+        HasherMsg::return_hash(addr.clone(), merkle_digest.map(LB::Expr::from))
+    });
 }

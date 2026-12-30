@@ -11,9 +11,8 @@
 //! selector, folded into a single `ace_flag`-gated batch with `sblock`-muxed multiplicities:
 //! `wire_0` fires with the same multiplicity `m_0` on both READ and EVAL rows, so it
 //! factors out; `wire_1` and `wire_2` get `sblock`-parameterized multiplicities that recover
-//! the original rational at every row. This drops the outer selector from degree 5
-//! (`is_read`/`is_eval`) to degree 4 (`ace_flag`), bringing the batch's contribution to
-//! `(deg(U_g), deg(V_g)) = (7, 8)`.
+//! the original rational at every row. This removes the block selector from the outer
+//! gate, lowering its degree by one.
 //!
 //! Algebraic equivalence:
 //!
@@ -45,16 +44,13 @@
 //! The Eidos compression AIR emits the matching receive on the final footer row of the
 //! standalone block.
 //!
-//! The compression-link gate has degree `(5, 6)`, below the ACE batch's `(8, 7)`.
-//! Merging into the same group therefore leaves the column's transition at `(8, 7)`.
-//!
 //! AEAD stream output and request interactions are defined in
 //! [`super::super::operations::aead_stream`]. Merkle compression interactions are defined in
 //! [`super::super::operations::merkle`].
 
 use core::{array, borrow::Borrow};
 
-use miden_stark::lookup::{Deg, LookupBatch, LookupColumn, LookupGroup};
+use miden_stark::lookup::{LookupBatch, LookupColumn, LookupGroup};
 
 use super::super::operations::{aead_stream, merkle};
 use crate::vm::constraints::{
@@ -125,80 +121,60 @@ pub(in crate::vm::constraints::lookup) fn emit_v_wiring<LB>(
     let ctrl_state: [LB::Var; 12] = array::from_fn(|i| ctrl.state[i]);
     let ctrl_row_data: [LB::Var; 4] = ctrl.hash_cv();
 
-    builder.next_column(
-        |col| {
-            // ACE, controller, and AEAD stream rows are mutually exclusive. A single group
-            // takes the maximum branch degree rather than multiplying sibling `(V_g, U_g)`
-            // pairs, keeping the transition inside the degree-9 budget.
-            col.group(
-                "ace_compression_link",
-                |g| {
-                    // ---- ACE wiring (BusId::AceWiring) ----
-                    //
-                    // Single `ace_flag`-gated batch with `sblock`-muxed multiplicities for wire_1
-                    // and wire_2. `wire_0`'s `m_0` is invariant across the READ/EVAL split, so it
-                    // lives in the batch as a plain trace-column multiplicity.
-                    g.batch(
-                        "ace_wiring",
-                        ace_flag,
-                        move |b| {
-                            let m_0: LB::Expr = m_0.into();
-                            let m_1: LB::Expr = m_1.into();
-                            let wire_1_mult = sblock.not() * m_1 - sblock.clone();
-                            let wire_2_mult = -sblock;
+    builder.next_column(|col| {
+        col.group("ace_compression_link", |g| {
+            // ---- ACE wiring (BusId::AceWiring) ----
+            //
+            // Single `ace_flag`-gated batch with `sblock`-muxed multiplicities for wire_1
+            // and wire_2. `wire_0`'s `m_0` is invariant across the READ/EVAL split, so it
+            // lives in the batch as a plain trace-column multiplicity.
+            g.batch("ace_wiring", ace_flag, move |b| {
+                let m_0: LB::Expr = m_0.into();
+                let m_1: LB::Expr = m_1.into();
+                let wire_1_mult = sblock.not() * m_1 - sblock.clone();
+                let wire_2_mult = -sblock;
 
-                            let wire_0 = AceWireMsg {
-                                clk: ace_clk.into(),
-                                ctx: ace_ctx.into(),
-                                id: id_0.into(),
-                                v0: v_0.0.into(),
-                                v1: v_0.1.into(),
-                            };
-                            b.insert("wire_0", m_0, wire_0, Deg { v: 5, u: 5 });
+                let wire_0 = AceWireMsg {
+                    clk: ace_clk.into(),
+                    ctx: ace_ctx.into(),
+                    id: id_0.into(),
+                    v0: v_0.0.into(),
+                    v1: v_0.1.into(),
+                };
+                b.insert("wire_0", m_0, wire_0);
 
-                            let wire_1 = AceWireMsg {
-                                clk: ace_clk.into(),
-                                ctx: ace_ctx.into(),
-                                id: id_1.into(),
-                                v0: v_1.0.into(),
-                                v1: v_1.1.into(),
-                            };
-                            b.insert("wire_1", wire_1_mult, wire_1, Deg { v: 6, u: 5 });
+                let wire_1 = AceWireMsg {
+                    clk: ace_clk.into(),
+                    ctx: ace_ctx.into(),
+                    id: id_1.into(),
+                    v0: v_1.0.into(),
+                    v1: v_1.1.into(),
+                };
+                b.insert("wire_1", wire_1_mult, wire_1);
 
-                            let wire_2 = AceWireMsg {
-                                clk: ace_clk.into(),
-                                ctx: ace_ctx.into(),
-                                id: id_2.into(),
-                                v0: v_2.0.into(),
-                                v1: v_2.1.into(),
-                            };
-                            b.insert("wire_2", wire_2_mult, wire_2, Deg { v: 5, u: 5 });
-                        },
-                        Deg { v: 8, u: 7 }, // (V, U) = (4 + 4, 3 + 4); ace_flag deg 4
-                    );
+                let wire_2 = AceWireMsg {
+                    clk: ace_clk.into(),
+                    ctx: ace_ctx.into(),
+                    id: id_2.into(),
+                    v0: v_2.0.into(),
+                    v1: v_2.1.into(),
+                };
+                b.insert("wire_2", wire_2_mult, wire_2);
+            });
 
-                    // ---- Hasher compression link (BusId::HasherCompressionLink) ----
+            // ---- Hasher compression link (BusId::HasherCompressionLink) ----
 
-                    // Hash compression: +1 / encode(block, cv_in, cv_out).
-                    g.add(
-                        "hash_compression",
-                        f_hash_compression,
-                        move || {
-                            let block = array::from_fn(|i| ctrl_state[i].into());
-                            let cv_in = array::from_fn(|i| ctrl_state[8 + i].into());
-                            let cv_out = array::from_fn(|i| ctrl_row_data[i].into());
-                            HasherCompressionLinkMsg { block, cv_in, cv_out }
-                        },
-                        Deg { v: 5, u: 6 },
-                    );
+            // Hash compression: +1 / encode(block, cv_in, cv_out).
+            g.add("hash_compression", f_hash_compression, move || {
+                let block = array::from_fn(|i| ctrl_state[i].into());
+                let cv_in = array::from_fn(|i| ctrl_state[8 + i].into());
+                let cv_out = array::from_fn(|i| ctrl_row_data[i].into());
+                HasherCompressionLinkMsg { block, cv_in, cv_out }
+            });
 
-                    merkle::emit_compression::<LB, _>(g, ctx);
+            merkle::emit_compression::<LB, _>(g, ctx);
 
-                    aead_stream::emit_wiring::<LB, _>(g, ctx, &aead_phase);
-                },
-                Deg { v: 8, u: 7 },
-            );
-        },
-        Deg { v: 8, u: 7 },
-    );
+            aead_stream::emit_wiring::<LB, _>(g, ctx, &aead_phase);
+        });
+    });
 }

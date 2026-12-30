@@ -12,8 +12,8 @@ use miden_crypto::field::{ExtensionField, Field};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 
 use super::{
-    Challenges, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFractions,
-    LookupGroup, LookupMessage,
+    Challenges, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFractions, LookupGroup,
+    LookupMessage,
 };
 use crate::air::RowWindow;
 
@@ -329,11 +329,7 @@ where
         self.periodic_values
     }
 
-    fn next_column<'c, R>(
-        &'c mut self,
-        f: impl FnOnce(&mut Self::Column<'c>) -> R,
-        _deg: Deg,
-    ) -> R {
+    fn next_column<'c, R>(&'c mut self, f: impl FnOnce(&mut Self::Column<'c>) -> R) -> R {
         let idx = self.column_idx;
         debug_assert!(
             idx < self.num_columns,
@@ -389,12 +385,7 @@ where
     where
         Self: 'g;
 
-    fn group<'g>(
-        &'g mut self,
-        _name: &'static str,
-        f: impl FnOnce(&mut Self::Group<'g>),
-        _deg: Deg,
-    ) {
+    fn group<'g>(&'g mut self, _name: &'static str, f: impl FnOnce(&mut Self::Group<'g>)) {
         let mut group = ProverGroup {
             challenges: self.challenges,
             fractions: &mut *self.fractions,
@@ -407,11 +398,10 @@ where
         name: &'static str,
         canonical: impl FnOnce(&mut Self::Group<'g>),
         _encoded: impl FnOnce(&mut Self::Group<'g>),
-        deg: Deg,
     ) {
         // The prover path runs only the canonical closure. Cached encodings are a
         // constraint-path optimization; concrete rows encode each active message directly.
-        self.group(name, canonical, deg);
+        self.group(name, canonical);
     }
 }
 
@@ -453,14 +443,8 @@ where
     where
         Self: 'b;
 
-    fn insert<M>(
-        &mut self,
-        _name: &'static str,
-        flag: F,
-        multiplicity: F,
-        msg: impl FnOnce() -> M,
-        _deg: Deg,
-    ) where
+    fn insert<M>(&mut self, _name: &'static str, flag: F, multiplicity: F, msg: impl FnOnce() -> M)
+    where
         M: LookupMessage<F, EF>,
     {
         // The prover path short-circuits on `flag == F::ZERO`, while the constraint path
@@ -484,7 +468,6 @@ where
         _name: &'static str,
         flag: F,
         build: impl FnOnce(&mut Self::Batch<'b>),
-        _deg: Deg,
     ) {
         // Same boolean-flag invariant as `insert`; see comment above.
         debug_assert!(
@@ -560,7 +543,7 @@ where
     type Expr = F;
     type ExprEF = EF;
 
-    fn insert<M>(&mut self, _name: &'static str, multiplicity: F, msg: M, _deg: Deg)
+    fn insert<M>(&mut self, _name: &'static str, multiplicity: F, msg: M)
     where
         M: LookupMessage<F, EF>,
     {
@@ -576,7 +559,6 @@ where
         _name: &'static str,
         multiplicity: F,
         encoded: impl FnOnce() -> EF,
-        _deg: Deg,
     ) {
         if !self.active || multiplicity == F::ZERO {
             return;
@@ -603,7 +585,7 @@ mod tests {
     use super::*;
     use crate::{
         air::{RowWindow, WindowAccess},
-        lookup::{Deg, LookupAir, accumulate_slow, message::LookupMessage},
+        lookup::{LookupAir, accumulate_slow, message::LookupMessage},
     };
 
     type QuadFelt = BinomialExtensionField<Felt, 2>;
@@ -644,53 +626,25 @@ mod tests {
             1
         }
         fn eval(&self, builder: &mut LB) {
-            builder.next_column(
-                |col| {
-                    col.group(
-                        "smoke_grp_0",
-                        |g| {
-                            g.add(
-                                "smoke_add",
-                                Felt::ONE,
-                                || SmokeMsg { value: Felt::ONE },
-                                Deg { v: 0, u: 0 },
-                            );
-                            g.remove(
-                                "smoke_remove",
-                                Felt::ONE,
-                                || SmokeMsg { value: Felt::new_unchecked(2) },
-                                Deg { v: 0, u: 0 },
-                            );
-                        },
-                        Deg { v: 0, u: 0 },
-                    );
-                },
-                Deg { v: 0, u: 0 },
-            );
-            builder.next_column(
-                |col| {
-                    col.group(
-                        "smoke_grp_1",
-                        |g| {
-                            g.batch(
-                                "smoke_batch",
-                                Felt::ONE,
-                                |b| {
-                                    b.insert(
-                                        "smoke_batch_insert",
-                                        Felt::ONE,
-                                        SmokeMsg { value: Felt::new_unchecked(3) },
-                                        Deg { v: 0, u: 0 },
-                                    );
-                                },
-                                Deg { v: 0, u: 0 },
-                            );
-                        },
-                        Deg { v: 0, u: 0 },
-                    );
-                },
-                Deg { v: 0, u: 0 },
-            );
+            builder.next_column(|col| {
+                col.group("smoke_grp_0", |g| {
+                    g.add("smoke_add", Felt::ONE, || SmokeMsg { value: Felt::ONE });
+                    g.remove("smoke_remove", Felt::ONE, || SmokeMsg {
+                        value: Felt::new_unchecked(2),
+                    });
+                });
+            });
+            builder.next_column(|col| {
+                col.group("smoke_grp_1", |g| {
+                    g.batch("smoke_batch", Felt::ONE, |b| {
+                        b.insert(
+                            "smoke_batch_insert",
+                            Felt::ONE,
+                            SmokeMsg { value: Felt::new_unchecked(3) },
+                        );
+                    });
+                });
+            });
         }
     }
 
@@ -807,23 +761,11 @@ mod tests {
         fn eval(&self, builder: &mut LB) {
             let row_tag = builder.main().current_slice()[0];
             let active = builder.main().current_slice()[1];
-            builder.next_column(
-                |col| {
-                    col.group(
-                        "row_tagged",
-                        |group| {
-                            group.add(
-                                "row_tag",
-                                active,
-                                || SmokeMsg { value: row_tag },
-                                Deg { v: 0, u: 0 },
-                            );
-                        },
-                        Deg { v: 0, u: 0 },
-                    );
-                },
-                Deg { v: 0, u: 0 },
-            );
+            builder.next_column(|col| {
+                col.group("row_tagged", |group| {
+                    group.add("row_tag", active, || SmokeMsg { value: row_tag });
+                });
+            });
         }
     }
 
@@ -851,18 +793,11 @@ mod tests {
             let value = main.current_slice()[0]
                 + main.next_slice()[0].double()
                 + builder.periodic_values()[0];
-            builder.next_column(
-                |col| {
-                    col.group(
-                        "window",
-                        |group| {
-                            group.add("row", Felt::ONE, || SmokeMsg { value }, Deg { v: 0, u: 0 });
-                        },
-                        Deg { v: 0, u: 0 },
-                    );
-                },
-                Deg { v: 0, u: 0 },
-            );
+            builder.next_column(|col| {
+                col.group("window", |group| {
+                    group.add("row", Felt::ONE, || SmokeMsg { value });
+                });
+            });
         }
     }
 

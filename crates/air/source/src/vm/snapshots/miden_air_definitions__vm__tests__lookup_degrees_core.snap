@@ -1,0 +1,125 @@
+---
+source: crates/air/source/src/vm/tests.rs
+expression: air.lookup_degree_report()
+---
+degree  base=9 ext=9 lookup=9
+quotient  chunks=8 max_degree=9
+
+col  role      V  U  degree  spare  fractions
+  0  acc       8  8       9      0          4
+  1  fraction  7  8       9      0          7
+  2  fraction  7  8       9      0          4
+  3  fraction  7  8       9      0          3
+
+column 0  V=8 U=8 degree=9 spare=0 fractions=4
+  group main_interactions  V=8 U=8 exclusive_max=(9,8)
+    + join_split_span_dyn  mult=0 fields=[1,1] msg=1 flag=5 V=5 U=6
+    + loop  mult=0 fields=[1,1,0] msg=1 flag=5 V=5 U=6
+    + dyncall  mult=0 fields=[1,1,-,1,1,1,1,1,1,1,0] msg=1 flag=5 V=5 U=6
+    + call_syscall  mult=0 fields=[1,1,-,1,1,1,1,1,1,1,0] msg=1 flag=4 V=4 U=5
+    - end_continuation  mult=0 fields=[1,1,1] msg=1 flag=5 V=5 U=6
+    - end_caller_frame  mult=0 fields=[1,1,-,1,1,1,1,1,1,1,0] msg=1 flag=5 V=5 U=6
+    batch respan  terms=2 flag=4 N=1 D=2 V=5 U=6 spare=2
+      + respan_add  mult=0 fields=[1,1] msg=1
+      - respan_remove  mult=0 fields=[1,1] msg=1
+    batch u32_range_check  terms=4 flag=3 N=3 D=4 V=6 U=7 spare=1
+      - u32rc_remove  mult=0 fields=[1] msg=1 x4
+    batch mpverify_merkle_range_check  terms=3 flag=5 N=2 D=3 V=7 U=8 spare=0
+      - mpverify_depth  mult=0 fields=[1] msg=1
+      - mpverify_depth_scaled  mult=0 fields=[1] msg=1
+      - mpverify_merkle_y3_doubled  mult=0 fields=[1] msg=1
+    batch mrupdate_merkle_range_check  terms=4 flag=4 N=3 D=4 V=7 U=8 spare=0
+      - mrupdate_depth  mult=0 fields=[1] msg=1
+      - mrupdate_depth_scaled  mult=0 fields=[1] msg=1
+      - mrupdate_merkle_y3  mult=0 fields=[1] msg=1
+      - mrupdate_merkle_y3_doubled  mult=0 fields=[1] msg=1
+    batch log_deferred_state  terms=2 flag=5 N=1 D=2 V=6 U=7 spare=1
+      - logpre_state_remove  mult=0 fields=[1,1,1,1] msg=1
+      + logpre_state_add  mult=0 fields=[1,1,1,1] msg=1
+    batch clear_deferred_state  terms=2 flag=7 N=1 D=1 V=8 U=8 spare=0
+      - clear_deferred_state_remove  mult=0 fields=[1,1,1,1] msg=1
+      + clear_deferred_state_add  mult=0 fields=[] msg=0
+
+column 1  V=7 U=8 degree=9 spare=0 fractions=7
+  group merged_interactions  V=7 U=8 exclusive_max=(9,8)
+    batch join  terms=2 flag=5 N=1 D=2 V=6 U=7 spare=1
+      + join_first_child  mult=0 fields=[1,1,1,1,1,0] msg=1
+      + join_second_child  mult=0 fields=[1,1,1,1,1] msg=1
+    + split  mult=0 fields=[2,2,2,2,1] msg=2 flag=5 V=5 U=7
+    * loop_body  mult=1 fields=[1,1,1,1,1,-,0] msg=1 flag=5 V=6 U=6
+    + dyn_dyncall_call_syscall  mult=0 fields=[1,1,1,1,1] msg=1 flag=5 V=5 U=6
+    - end  mult=0 fields=[1,1,1,1,1,4,1] msg=4 flag=4 V=4 U=8
+    batch g8_batch  terms=7 flag=1 N=6 D=7 V=7 U=8 spare=0
+      + g8_group  mult=0 fields=[1,1,1] msg=1 x7
+    batch g4_batch  terms=3 flag=2 N=2 D=3 V=4 U=5 spare=3
+      + g4_group  mult=0 fields=[1,1,1] msg=1 x3
+    + g2  mult=0 fields=[1,1,1] msg=1 flag=2 V=2 U=3
+    - op_group_removal  mult=0 fields=[1,1,6] msg=6 flag=2 V=2 U=8
+
+column 2  V=7 U=8 degree=9 spare=0 fractions=4
+  group decoder_requests  V=7 U=8 exclusive_max=(9,8)
+    - join  mult=0 fields=[1,-,1,1,1,1,1,1,1,1,0,0,0,0] msg=1 flag=5 V=5 U=6
+    - split  mult=0 fields=[1,-,1,1,1,1,1,1,1,1,0,0,0,0] msg=1 flag=5 V=5 U=6
+    - loop  mult=0 fields=[1,-,1,1,1,1,1,1,1,1,0,0,0,0] msg=1 flag=5 V=5 U=6
+    - span  mult=0 fields=[1,-,1,1,1,1,1,1,1,1,0,1,0,0] msg=1 flag=5 V=5 U=6
+    batch call  terms=2 flag=4 N=1 D=2 V=5 U=6 spare=2
+      - call_ctrl_block  mult=0 fields=[1,-,1,1,1,1,1,1,1,1,0,0,0,0] msg=1
+      - call_fmp_write  mult=0 fields=[1,0,1,0] msg=1
+    batch syscall  terms=2 flag=4 N=1 D=2 V=5 U=6 spare=2
+      - syscall_ctrl_block  mult=0 fields=[1,-,1,1,1,1,1,1,1,1,0,0,0,0] msg=1
+      - syscall_kernel_rom  mult=0 fields=[1,1,1,1] msg=1
+    - respan  mult=0 fields=[1,-,1,1,1,1,1,1,1,1] msg=1 flag=4 V=4 U=5
+    - end  mult=0 fields=[1,-,1,1,1,1] msg=1 flag=4 V=4 U=5
+    batch dyn  terms=2 flag=5 N=1 D=2 V=6 U=7 spare=1
+      - dyn_ctrl_block  mult=0 fields=[1,-,-,-,-,-,-,-,-,-,0,0,0,0] msg=1
+      - dyn_mem_read  mult=0 fields=[1,1,1,1,1,1,1] msg=1
+    batch dyncall  terms=3 flag=5 N=2 D=3 V=7 U=8 spare=0
+      - dyncall_ctrl_block  mult=0 fields=[1,-,-,-,-,-,-,-,-,-,0,0,0,0] msg=1
+      - dyncall_mem_read  mult=0 fields=[1,1,1,1,1,1,1] msg=1
+      - dyncall_fmp_write  mult=0 fields=[1,0,1,0] msg=1
+    batch compress  terms=2 flag=5 N=1 D=2 V=6 U=7 spare=1
+      - compress_init  mult=0 fields=[1,-,1,1,1,1,1,1,1,1,1,1,1,1] msg=1
+      - compress_return  mult=0 fields=[1,-,1,1,1,1] msg=1
+    batch mpverify  terms=3 flag=5 N=2 D=3 V=7 U=8 spare=0
+      - mpverify_init  mult=0 fields=[1,1,1,1,1,1,1] msg=1
+      - mpverify_return  mult=0 fields=[1,-,1,1,1,1] msg=1
+      - mpverify_merkle_y3  mult=0 fields=[1] msg=1
+    batch mrupdate  terms=4 flag=4 N=3 D=4 V=7 U=8 spare=0
+      - mrupdate_old_init  mult=0 fields=[1,1,1,1,1,1,1] msg=1
+      - mrupdate_old_return  mult=0 fields=[1,-,1,1,1,1] msg=1
+      - mrupdate_new_init  mult=0 fields=[1,1,1,1,1,1,1] msg=1
+      - mrupdate_new_return  mult=0 fields=[1,-,1,1,1,1] msg=1
+    - mload  mult=0 fields=[1,1,1,1] msg=1 flag=7 V=7 U=8
+    - mstore  mult=0 fields=[1,1,1,1] msg=1 flag=7 V=7 U=8
+    - mloadw  mult=0 fields=[1,1,1,1,1,1,1] msg=1 flag=7 V=7 U=8
+    - mstorew  mult=0 fields=[1,1,1,1,1,1,1] msg=1 flag=7 V=7 U=8
+    batch mstream  terms=2 flag=5 N=1 D=2 V=6 U=7 spare=1
+      - mstream_word0  mult=0 fields=[1,1,1,1,1,1,1] msg=1
+      - mstream_word1  mult=0 fields=[1,1,1,1,1,1,1] msg=1
+    batch pipe  terms=2 flag=5 N=1 D=2 V=6 U=7 spare=1
+      - pipe_word0  mult=0 fields=[1,1,1,1,1,1,1] msg=1
+      - pipe_word1  mult=0 fields=[1,1,1,1,1,1,1] msg=1
+    batch aead_stream  terms=3 flag=4 N=2 D=3 V=6 U=7 spare=1
+      + aead_eidos_input  mult=0 fields=[1,-,-,-,-,-,-,-,1,1,1,1,1] msg=1
+      * aead_stream_low  mult=0 fields=[1,1,1,1] msg=1
+      * aead_stream_high  mult=0 fields=[1,1,1,1,0] msg=1
+    - horner  mult=0 fields=[1,1,1,1,1] msg=1 flag=5 V=5 U=6
+    batch u32div_remainder_diff_range  terms=2 flag=6 N=1 D=2 V=7 U=8 spare=0
+      - u32div_remainder_diff_lo  mult=0 fields=[1] msg=1
+      - u32div_remainder_diff_hi  mult=0 fields=[1] msg=1
+    - u32and  mult=0 fields=[-,1,1,1] msg=1 flag=7 V=7 U=8
+    - u32xor  mult=0 fields=[0,1,1,1] msg=1 flag=7 V=7 U=8
+    - evalcircuit  mult=0 fields=[1,1,1,1,1] msg=1 flag=5 V=5 U=6
+    batch logdeferred  terms=2 flag=5 N=1 D=2 V=6 U=7 spare=1
+      - logdeferred_init  mult=0 fields=[1,-,1,1,1,1,1,1,1,1,0,0,0,0] msg=1
+      - logdeferred_return  mult=0 fields=[1,-,1,1,1,1] msg=1
+
+column 3  V=7 U=8 degree=9 spare=0 fractions=3
+  group overflow_interactions  V=7 U=8 exclusive_max=(9,8)
+    + right_shift  mult=0 fields=[1,1,1] msg=1 flag=6 V=6 U=7
+    - left_shift  mult=0 fields=[1,1,1] msg=1 flag=7 V=7 U=8
+    - dyncall  mult=0 fields=[1,1,1] msg=1 flag=7 V=7 U=8
+    batch mpverify_merkle_y_low  terms=3 flag=5 N=2 D=3 V=7 U=8 spare=0
+      - mpverify_merkle_y_limb  mult=0 fields=[1] msg=1 x3
+    batch mrupdate_merkle_y_low  terms=3 flag=4 N=2 D=3 V=6 U=7 spare=1
+      - mrupdate_merkle_y_limb  mult=0 fields=[1] msg=1 x3

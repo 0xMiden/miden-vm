@@ -23,8 +23,7 @@ use miden_core::{
 use miden_stark::{
     air::{AirBuilder, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
-        ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
-        LookupGroup,
+        ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupGroup,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -662,20 +661,10 @@ where
     let mult_final_bit_provide: LB::Expr =
         LB::Expr::ZERO - LB::Expr::from(Felt::from(2u8)) * act.clone() * pad_block.clone();
 
-    let new_state_deg = Deg { v: 2, u: 1 };
-    let selected_interaction_deg = Deg { v: 3, u: 1 };
-    let squeeze_interaction_deg = Deg { v: 3, u: 1 };
-    let chunk_interaction_deg = Deg { v: 4, u: 1 };
-    // Direct product batching preserves each original fraction. Group and column hints encode the
-    // per-entry multiplicity and denominator degrees listed below.
-    let triple_deg = Deg { v: 5, u: 3 };
-    let mixed_deg = Deg { v: 5, u: 2 };
-
     // The centered Memory64 column combines input-state and round-output reads at degree five.
     frac_col!(
         builder,
         "memory64",
-        triple_deg,
         (
             "new-state",
             p_state_lane.clone() * mult_new_state.clone(),
@@ -683,8 +672,7 @@ where
                 addr: addr_state_lane_new.clone(),
                 lo: state_new_lo.clone(),
                 hi: state_new_hi.clone(),
-            },
-            new_state_deg
+            }
         ),
         (
             "prev-perm",
@@ -693,8 +681,7 @@ where
                 addr: addr_state_lane_prev.clone(),
                 lo: state_prev_lo.clone(),
                 hi: state_prev_hi.clone(),
-            },
-            selected_interaction_deg
+            }
         ),
         (
             "squeeze",
@@ -703,15 +690,13 @@ where
                 addr: addr_squeeze,
                 lo: state_out_lo,
                 hi: state_out_hi,
-            },
-            squeeze_interaction_deg
+            }
         ),
     );
     // The final padding row consumes the last rate lane and provides its updated value.
     frac_col!(
         builder,
         "memory64",
-        triple_deg,
         (
             "rc",
             p_state_lane.clone() * mult_rc.clone(),
@@ -719,8 +704,7 @@ where
                 addr: addr_rc.clone(),
                 lo: rc_lo.clone(),
                 hi: rc_hi.clone()
-            },
-            selected_interaction_deg
+            }
         ),
         (
             "final-bit-consume",
@@ -729,8 +713,7 @@ where
                 addr: addr_final_bit.clone(),
                 lo: state_prev_lo.clone(),
                 hi: state_prev_hi.clone(),
-            },
-            selected_interaction_deg
+            }
         ),
         (
             "final-bit-provide",
@@ -739,56 +722,38 @@ where
                 addr: addr_final_bit.clone(),
                 lo: state_new_lo.clone(),
                 hi: state_new_hi.clone(),
-            },
-            selected_interaction_deg
+            }
         ),
     );
 
     // Inactive rows are already past absorption and have no pad-block flag.
     let xor_mult = p_rate_block.clone() * is_absorb + p_pad_0x80.clone() * pad_block.clone();
     for begin in [0, 4] {
-        let degree = Deg { v: 5, u: 4 };
-        builder.next_column(
-            |column| {
-                column.group(
-                    "byte-pair-lut",
-                    |group| {
-                        group.batch(
-                            "bytes",
-                            LB::Expr::ONE,
-                            |batch| {
-                                for (i, &byte) in chunk_bytes.iter().enumerate().skip(begin).take(4)
-                                {
-                                    let operand = LB::Expr::from(byte)
-                                        + p_pad_0x80.clone()
-                                            * LB::Expr::from(Felt::from(PAD_CONST_BYTES[i]));
-                                    batch.insert(
-                                        "xor-state",
-                                        xor_mult.clone(),
-                                        BytePairLutMsg::from_xor(
-                                            state_prev_bytes[i].into(),
-                                            operand,
-                                            state_new_bytes[i].into(),
-                                        ),
-                                        Deg { v: 2, u: 1 },
-                                    );
-                                }
-                            },
-                            degree,
+        builder.next_column(|column| {
+            column.group("byte-pair-lut", |group| {
+                group.batch("bytes", LB::Expr::ONE, |batch| {
+                    for (i, &byte) in chunk_bytes.iter().enumerate().skip(begin).take(4) {
+                        let operand = LB::Expr::from(byte)
+                            + p_pad_0x80.clone() * LB::Expr::from(Felt::from(PAD_CONST_BYTES[i]));
+                        batch.insert(
+                            "xor-state",
+                            xor_mult.clone(),
+                            BytePairLutMsg::from_xor(
+                                state_prev_bytes[i].into(),
+                                operand,
+                                state_new_bytes[i].into(),
+                            ),
                         );
-                    },
-                    degree,
-                );
-            },
-            degree,
-        );
+                    }
+                });
+            });
+        });
     }
 
     // The request and chunk read share a lookup column. Their bus IDs distinguish them.
     frac_col!(
         builder,
         "ks-and-chunk",
-        mixed_deg,
         (
             "ks-request",
             act.clone() * is_first_row_of_invocation.clone(),
@@ -800,8 +765,7 @@ where
                 output_chunk_ptr: local[COL_OUTPUT_PTR].into(),
                 output_len: local[COL_OUTPUT_LEN].into(),
                 output_end: local[COL_OUTPUT_END].into(),
-            },
-            selected_interaction_deg
+            }
         ),
         (
             "chunk-consume",
@@ -812,8 +776,7 @@ where
                 addr: addr_chunk.clone(),
                 lo: chunk_lo.clone(),
                 hi: chunk_hi.clone()
-            },
-            chunk_interaction_deg
+            }
         ),
     );
 }

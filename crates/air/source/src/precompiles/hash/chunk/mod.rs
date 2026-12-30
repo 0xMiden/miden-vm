@@ -23,8 +23,7 @@ use miden_core::{
 use miden_stark::{
     air::{AirBuilder, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
-        ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
-        LookupGroup,
+        ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupGroup,
     },
 };
 use p3_field::Algebra;
@@ -235,15 +234,10 @@ where
         let pos_act: LB::Expr = act.clone();
         let pos_act_head: LB::Expr = act * is_head;
 
-        let interaction_deg = Deg { v: 1, u: 1 };
-        let provides_deg = Deg { v: 1, u: 2 };
-        let pair_deg = Deg { v: 3, u: 2 };
-
         // col 0: lane0 alone — the centered running-sum column.
         frac_col!(
             builder,
             "memory64",
-            provides_deg,
             (
                 "lane0",
                 neg_act.clone(),
@@ -251,15 +245,13 @@ where
                     addr: addr0,
                     lo: f[0].clone(),
                     hi: f[1].clone()
-                },
-                interaction_deg
+                }
             ),
         );
         // col 1 (paired, lqd-1): lane1 + lane2 (Memory64).
         frac_col!(
             builder,
             "memory64",
-            pair_deg,
             (
                 "lane1",
                 neg_act.clone(),
@@ -267,8 +259,7 @@ where
                     addr: addr1,
                     lo: f[2].clone(),
                     hi: f[3].clone()
-                },
-                interaction_deg
+                }
             ),
             (
                 "lane2",
@@ -277,15 +268,13 @@ where
                     addr: addr2,
                     lo: f[4].clone(),
                     hi: f[5].clone()
-                },
-                interaction_deg
+                }
             ),
         );
         // col 2 (paired, lqd-1): lane3 (Memory64) + the Eidos message block.
         frac_col!(
             builder,
             "chunk-flatten",
-            pair_deg,
             (
                 "lane3",
                 neg_act,
@@ -293,8 +282,7 @@ where
                     addr: addr3,
                     lo: f[6].clone(),
                     hi: f[7].clone()
-                },
-                interaction_deg
+                }
             ),
             (
                 "eidos-block",
@@ -302,8 +290,7 @@ where
                 EidosBlockMsg {
                     compression_id: absorption_id.clone(),
                     block: f
-                },
-                interaction_deg
+                }
             ),
         );
 
@@ -315,15 +302,13 @@ where
         frac_col!(
             builder,
             "chunk-chain",
-            provides_deg,
             (
                 "emit",
                 neg_act_head,
                 ChunkChainMsg {
                     chunk_seq_id_head: local[COL_CHUNK_SEQ_ID].into(),
                     absorption_id_head: absorption_id,
-                },
-                interaction_deg
+                }
             ),
         );
     }

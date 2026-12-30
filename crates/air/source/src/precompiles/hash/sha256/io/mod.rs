@@ -15,8 +15,8 @@ use miden_precompiles::Sha256Precompile;
 use miden_stark::{
     air::{AirBuilder, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
-        ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
-        LookupGroup, build_logup_aux_trace,
+        ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupGroup,
+        build_logup_aux_trace,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -348,26 +348,6 @@ enum Batch {
     Continue,
 }
 
-impl Batch {
-    fn degree(self) -> Deg {
-        match self {
-            Self::Word => Deg { v: 0, u: 1 },
-            Self::StateHi
-            | Self::StateLo
-            | Self::Init
-            | Self::Out
-            | Self::NodeIn
-            | Self::DigestBytes(_)
-            | Self::DigestWords => Deg { v: 2, u: 2 },
-            Self::NodeOut => Deg { v: 3, u: 2 },
-            Self::RawBytes(_) | Self::Left => Deg { v: 1, u: 2 },
-            Self::RawBlock | Self::Length | Self::DigestBlock | Self::Resume | Self::Continue => {
-                Deg { v: 1, u: 1 }
-            },
-        }
-    }
-}
-
 fn phase_batches(phase: usize, index: usize) -> &'static [Batch] {
     use Batch::*;
     match (phase, index) {
@@ -391,30 +371,6 @@ fn phase_batches(phase: usize, index: usize) -> &'static [Batch] {
         (8, 0) => &[Continue],
         _ => &[],
     }
-}
-
-fn selected_batches(phase: usize, index: usize, continuation: bool) -> impl Iterator<Item = Batch> {
-    phase_batches(phase, index)
-        .iter()
-        .copied()
-        .filter(move |b| continuation || !matches!(b, Batch::Resume | Batch::Continue))
-}
-
-fn phase_degree(phase: usize, index: usize, continuation: bool) -> Option<Deg> {
-    selected_batches(phase, index, continuation)
-        .map(Batch::degree)
-        .reduce(|a, b| Deg {
-            v: (a.v + b.u).max(b.v + a.u),
-            u: a.u + b.u,
-        })
-        .map(|d| Deg { v: d.v + 2, u: d.u + 2 })
-}
-
-pub(super) fn lookup_column_degree(index: usize, continuation: bool) -> Deg {
-    (0..9)
-        .filter_map(|phase| phase_degree(phase, index, continuation))
-        .reduce(|a, b| Deg { v: a.v.max(b.v), u: a.u.max(b.u) })
-        .unwrap()
 }
 
 /// Add IO batches under disjoint fixed row masks. Continuation endpoints replace adjacent-row
@@ -445,19 +401,19 @@ pub(super) fn eval_lookup_group<G, V>(
         p[P_LAST].clone(),
     ];
     for (phase, mask) in masks.into_iter().enumerate() {
-        let Some(degree) = phase_degree(phase, index, continuation) else {
+        let mut kinds = phase_batches(phase, index)
+            .iter()
+            .copied()
+            .filter(|kind| continuation || !matches!(kind, Batch::Resume | Batch::Continue))
+            .peekable();
+        if kinds.peek().is_none() {
             continue;
-        };
-        group.batch(
-            "io-phase",
-            act.clone() * mask,
-            |batch| {
-                for kind in selected_batches(phase, index, continuation) {
-                    eval_batch(batch, kind, local, next, p);
-                }
-            },
-            degree,
-        );
+        }
+        group.batch("io-phase", act.clone() * mask, |batch| {
+            for kind in kinds {
+                eval_batch(batch, kind, local, next, p);
+            }
+        });
     }
 }
 fn eval_batch<B, V>(
@@ -475,8 +431,6 @@ fn eval_batch<B, V>(
     let final_block = e(COL_FINAL_BLOCK);
     let word = |bid, addr, value| Sha256WordMsg { block_id: bid, addr, value };
     let one = B::Expr::ONE;
-    let d0 = Deg { v: 0, u: 1 };
-    let d1 = Deg { v: 1, u: 1 };
     match kind {
         Batch::Word => batch.insert(
             "input",
@@ -486,7 +440,6 @@ fn eval_batch<B, V>(
                 B::Expr::from_u32(INPUT_ADDR_BASE) + p[program::P_IDX].clone(),
                 e(COL_WORD),
             ),
-            d0,
         ),
         Batch::StateHi | Batch::StateLo => {
             let (off, col) = if matches!(kind, Batch::StateHi) {
@@ -503,7 +456,6 @@ fn eval_batch<B, V>(
                     B::Expr::from_u32(INPUT_ADDR_BASE + 16) + addr.clone(),
                     e(col),
                 ),
-                d0,
             );
             batch.insert(
                 "previous",
@@ -513,7 +465,6 @@ fn eval_batch<B, V>(
                     B::Expr::from_u32(OUTPUT_SLOTS[0]) + addr,
                     e(col),
                 ),
-                d1,
             );
         },
         Batch::Init => {
@@ -526,7 +477,6 @@ fn eval_batch<B, V>(
                         (e(COL_INPUT_EIDOS) - e(COL_INPUT_HEAD) + one) * Felt::from_u8(8),
                     ),
                 },
-                d1,
             );
             batch.insert(
                 "digest-init",
@@ -535,7 +485,6 @@ fn eval_batch<B, V>(
                     compression_id: e(COL_DIGEST_EIDOS),
                     initial_cv: chunks_initial_cv(B::Expr::from_u8(8)),
                 },
-                d1,
             );
         },
         Batch::Out => {
@@ -547,7 +496,6 @@ fn eval_batch<B, V>(
                     compression_id: e(COL_INPUT_EIDOS),
                     digest: array::from_fn(|i| e(COL_H_INPUT + i)),
                 },
-                d1,
             );
             batch.insert(
                 "digest-out",
@@ -557,7 +505,6 @@ fn eval_batch<B, V>(
                     compression_id: e(COL_DIGEST_EIDOS),
                     digest: array::from_fn(|i| e(COL_H_DIGEST + i)),
                 },
-                d1,
             );
         },
         Batch::NodeIn => {
@@ -576,7 +523,6 @@ fn eval_batch<B, V>(
                     compression_id: e(COL_NODE_EIDOS),
                     initial_cv: initial_cv_from_frame(frame),
                 },
-                d1,
             );
             batch.insert(
                 "node-block",
@@ -585,7 +531,6 @@ fn eval_batch<B, V>(
                     compression_id: e(COL_NODE_EIDOS),
                     block: array::from_fn(|i| e(COL_H_INPUT + i)),
                 },
-                d1,
             );
         },
         Batch::NodeOut => {
@@ -598,14 +543,8 @@ fn eval_batch<B, V>(
                     compression_id: e(COL_NODE_EIDOS),
                     digest: digest.clone(),
                 },
-                d1,
             );
-            batch.insert(
-                "truth",
-                -final_block * e(COL_OUT_MULT),
-                BindingMsg::truth(digest),
-                Deg { v: 2, u: 1 },
-            );
+            batch.insert("truth", -final_block * e(COL_OUT_MULT), BindingMsg::truth(digest));
         },
         Batch::RawBytes(offset) => {
             for i in offset..offset + 2 {
@@ -617,7 +556,6 @@ fn eval_batch<B, V>(
                         e(COL_RAW_BEGIN + i),
                         e(COL_RAW_BEGIN + i),
                     ),
-                    d0,
                 );
             }
         },
@@ -632,13 +570,12 @@ fn eval_batch<B, V>(
                         e(COL_DIGEST_BEGIN + 2 * i + 1),
                         e(column),
                     ),
-                    d1,
                 );
             }
         },
         Batch::Left => {
-            batch.insert("left-low", one.clone(), Range16Msg { w: e(COL_LEFT_LO16) }, d0);
-            batch.insert("left-high", one, Range16Msg { w: e(COL_LEFT_HI16) }, d0);
+            batch.insert("left-low", one.clone(), Range16Msg { w: e(COL_LEFT_LO16) });
+            batch.insert("left-high", one, Range16Msg { w: e(COL_LEFT_HI16) });
         },
         Batch::RawBlock => batch.insert(
             "raw-block",
@@ -653,24 +590,16 @@ fn eval_batch<B, V>(
                     }
                 }),
             },
-            d1,
         ),
         Batch::DigestWords => {
             let bytes: [V; 8] = array::from_fn(|i| local[COL_DIGEST_BEGIN + i]);
             let [lo, hi] = halves_be(&bytes);
             let addr = B::Expr::from_u32(OUTPUT_SLOTS[0])
                 + p[program::P_DIGEST_IDX].clone() * Felt::from_u8(2);
-            batch.insert(
-                "digest-hi",
-                final_block.clone(),
-                word(e(COL_BLOCK_ID), addr.clone(), hi),
-                d1,
-            );
-            batch.insert("digest-lo", final_block, word(e(COL_BLOCK_ID), addr + one, lo), d1);
+            batch.insert("digest-hi", final_block.clone(), word(e(COL_BLOCK_ID), addr.clone(), hi));
+            batch.insert("digest-lo", final_block, word(e(COL_BLOCK_ID), addr + one, lo));
         },
-        Batch::Length => {
-            batch.insert("length-high", final_block, Range16Msg { w: e(COL_WORD) }, d1)
-        },
+        Batch::Length => batch.insert("length-high", final_block, Range16Msg { w: e(COL_WORD) }),
         Batch::DigestBlock => batch.insert(
             "digest-block",
             final_block,
@@ -678,7 +607,6 @@ fn eval_batch<B, V>(
                 compression_id: e(COL_DIGEST_EIDOS),
                 block: digest_block(local, next),
             },
-            d1,
         ),
         Batch::Resume | Batch::Continue => {
             // Resume compares the preceding block's tail ID, before this block's first active
@@ -704,7 +632,6 @@ fn eval_batch<B, V>(
                     before: e(COL_BEFORE),
                     input_head: e(COL_INPUT_HEAD),
                 },
-                d1,
             );
         },
     }
@@ -720,17 +647,11 @@ pub fn eval_lookups<LB: LookupBuilder<F = Felt>>(
     let p = array::from_fn(|i| builder.periodic_values()[periodic_col_offset + i].into());
     let act: LB::Expr = local[COL_ACT].into();
     for index in 0..NUM_AUX_COLS {
-        let degree = lookup_column_degree(index, false);
-        builder.next_column(
-            |column| {
-                column.group(
-                    "io",
-                    |group| eval_lookup_group(group, index, &local, &next, &p, act.clone(), false),
-                    degree,
-                )
-            },
-            degree,
-        );
+        builder.next_column(|column| {
+            column.group("io", |group| {
+                eval_lookup_group(group, index, &local, &next, &p, act.clone(), false)
+            })
+        });
     }
 }
 impl<LB: LookupBuilder<F = Felt>> LookupAir<LB> for Sha256IoAir {
