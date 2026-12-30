@@ -778,6 +778,19 @@ fn non_empty_leaves_stops_at_maximum_index_depth() -> Result<(), MerkleError> {
 }
 
 #[test]
+fn non_empty_leaves_caps_empty_root_filtering() -> Result<(), MerkleError> {
+    let mut store = MerkleStore::new();
+    let leaf = *EmptySubtreeRoots::entry(65, 0);
+    let index = NodeIndex::make(64, u64::MAX);
+    let root = store.set_node(*EmptySubtreeRoots::entry(64, 0), index, leaf)?.root;
+
+    for depth in [64, 65, u8::MAX] {
+        assert!(store.non_empty_leaves(root, depth).eq([(index, leaf)]));
+    }
+    Ok(())
+}
+
+#[test]
 fn get_leaf_depth_depth_0_reports_bare_leaf_roots_as_not_in_store() {
     // The store tracks only internal nodes, so the depth-zero empty root (a bare leaf) is
     // reported as not in the store; this early return happens before any path computation.
@@ -1037,6 +1050,21 @@ fn subset_copies_shared_children_and_ignores_missing_roots() -> Result<(), Merkl
 
     assert_eq!(store.subset([tree.root(), a].iter()), expected);
     assert_eq!(store.subset([a, tree.root()].iter()), expected);
+    Ok(())
+}
+
+#[test]
+fn subset_copies_descendants_of_an_overwritten_empty_root() -> Result<(), MerkleError> {
+    let empty_root = *EmptySubtreeRoots::entry(1, 0);
+    let mut expected = MerkleStore::new();
+    let child = expected.merge_roots(VALUES4[0], VALUES4[1])?;
+    expected.extend([InnerNodeInfo { value: empty_root, left: child, right: child }]);
+    let mut source = expected.clone();
+    source.merge_roots(VALUES4[2], VALUES4[3])?;
+
+    let subset = source.subset([empty_root, empty_root].iter());
+    assert_eq!(subset, expected);
+    assert_eq!(subset.get_node(empty_root, NodeIndex::make(2, 0))?, VALUES4[0]);
     Ok(())
 }
 
