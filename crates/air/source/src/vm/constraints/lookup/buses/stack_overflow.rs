@@ -11,7 +11,7 @@
 //!   `(b1, s15', hasher_state[5])` because the caller's post-pop overflow pointer is staged in h5
 //!   while `b1'` is reset.
 
-use miden_stark::lookup::{LookupColumn, LookupGroup};
+use miden_stark::lookup::{ColumnActivity, LookupColumn, LookupGroup};
 use p3_field::Dup;
 
 use super::super::operations::merkle;
@@ -50,7 +50,7 @@ pub(in crate::vm::constraints::lookup) fn emit_stack_overflow<LB>(
     let f_left_shift_overflow = op_flags.left_shift() * f_overflow.dup();
     let f_dyncall_overflow = op_flags.dyncall() * f_overflow;
 
-    builder.next_column(|col| {
+    builder.next_column(ColumnActivity::Always, |col| {
         col.group("overflow_interactions", |g| {
             // Right shift: add `(clk, s15, b1)` to the overflow table.
             g.add("right_shift", op_flags.right_shift(), || StackOverflowMsg {

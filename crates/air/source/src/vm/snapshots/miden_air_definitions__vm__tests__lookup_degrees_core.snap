@@ -2,16 +2,16 @@
 source: crates/air/source/src/vm/tests.rs
 expression: air.lookup_degree_report()
 ---
-degree  base=9 ext=9 lookup=9
+degree  base=9 ext=9 lookup=9 guard=-
 quotient  chunks=8 max_degree=9
 
-col  role      V  U  degree  spare  fractions
-  0  acc       8  8       9      0          4
-  1  fraction  7  8       9      0          7
-  2  fraction  7  8       9      0          4
-  3  fraction  7  8       9      0          3
+col  role      V  U  lookup  guard  max  lookup_spare  fractions
+  0  acc       8  8       9      -    9             0          4
+  1  fraction  7  8       9      -    9             0          7
+  2  fraction  7  8       9      -    9             0          4
+  3  fraction  7  8       9      -    9             0          3
 
-column 0  V=8 U=8 degree=9 spare=0 fractions=4
+column 0  V=8 U=8 lookup=9 guard=- max=9 lookup_spare=0 fractions=4
   group main_interactions  V=8 U=8 exclusive_max=(9,8)
     + join_split_span_dyn  mult=0 fields=[1,1] msg=1 flag=5 V=5 U=6
     + loop  mult=0 fields=[1,1,0] msg=1 flag=5 V=5 U=6
@@ -40,7 +40,7 @@ column 0  V=8 U=8 degree=9 spare=0 fractions=4
       - clear_deferred_state_remove  mult=0 fields=[1,1,1,1] msg=1
       + clear_deferred_state_add  mult=0 fields=[] msg=0
 
-column 1  V=7 U=8 degree=9 spare=0 fractions=7
+column 1  V=7 U=8 lookup=9 guard=- max=9 lookup_spare=0 fractions=7
   group merged_interactions  V=7 U=8 exclusive_max=(9,8)
     batch join  terms=2 flag=5 N=1 D=2 V=6 U=7 spare=1
       + join_first_child  mult=0 fields=[1,1,1,1,1,0] msg=1
@@ -56,7 +56,7 @@ column 1  V=7 U=8 degree=9 spare=0 fractions=7
     + g2  mult=0 fields=[1,1,1] msg=1 flag=2 V=2 U=3
     - op_group_removal  mult=0 fields=[1,1,6] msg=6 flag=2 V=2 U=8
 
-column 2  V=7 U=8 degree=9 spare=0 fractions=4
+column 2  V=7 U=8 lookup=9 guard=- max=9 lookup_spare=0 fractions=4
   group decoder_requests  V=7 U=8 exclusive_max=(9,8)
     - join  mult=0 fields=[1,-,1,1,1,1,1,1,1,1,0,0,0,0] msg=1 flag=5 V=5 U=6
     - split  mult=0 fields=[1,-,1,1,1,1,1,1,1,1,0,0,0,0] msg=1 flag=5 V=5 U=6
@@ -114,7 +114,7 @@ column 2  V=7 U=8 degree=9 spare=0 fractions=4
       - logdeferred_init  mult=0 fields=[1,-,1,1,1,1,1,1,1,1,0,0,0,0] msg=1
       - logdeferred_return  mult=0 fields=[1,-,1,1,1,1] msg=1
 
-column 3  V=7 U=8 degree=9 spare=0 fractions=3
+column 3  V=7 U=8 lookup=9 guard=- max=9 lookup_spare=0 fractions=3
   group overflow_interactions  V=7 U=8 exclusive_max=(9,8)
     + right_shift  mult=0 fields=[1,1,1] msg=1 flag=6 V=6 U=7
     - left_shift  mult=0 fields=[1,1,1] msg=1 flag=7 V=7 U=8

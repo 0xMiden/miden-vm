@@ -15,6 +15,7 @@
 
 #### Changes
 
+- [BREAKING] `LookupBuilder::next_column` now takes `ColumnActivity` as its first argument. Use `When(selector)` to force the column's contribution to zero on inactive rows, or `Always` when no separate activity constraint is needed.
 - [BREAKING] Removed `Deg` from the `miden-stark` lookup builder API. Omit the degree argument when defining lookup columns, groups, batches and entries. The MVM and PVM tests now derive degree snapshots from the lookup expressions.
 - [BREAKING] Added native grinding before LogUp, constraint composition, and OOD sampling, plus per-fold FRI grinding. The MVM and PVM verifier roots changed ([#4278](https://github.com/0xMiden/miden-vm/pull/4278)).
 - [BREAKING] Pass a `GrindingSchedule` when constructing STARK configs or deriving proof security parameters. Custom configs implement `StarkConfig::grinding()`. Replace `observe_protocol_params` with `protocol_challenger(&config)` to initialize Miden transcripts. Miden's `security::ProtocolParams` now holds `log_final_degree`, moved from `ProofSecurityParameters`, adds `composition_pow_bits`, and replaces `folding_pow_bits` with `folding_grinding` ([#4278](https://github.com/0xMiden/miden-vm/pull/4278)).
@@ -30,6 +31,7 @@
 #### Fixes
 
 - Fixed `Debug` output for deferred witnesses and nodes to show chunk counts without exposing data such as private hash inputs. Serialized witnesses still contain the data ([#4349](https://github.com/0xMiden/miden-vm/pull/4349)).
+- [BREAKING] Fixed last-row constraints in the VM and PVM so lifted traces can be split into independent blocks even when a lookup denominator vanishes. Both verifier roots changed.
 - Updated the documentation preview to use `parse5` 8.1.1 to address [GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84).
 - Fixed debugger `Event` ordering to compare by event ID, the same key `Eq` and `Hash` use. A named event and its unknown form no longer sort on opposite sides of a third event ([#4342](https://github.com/0xMiden/miden-vm/pull/4342)).
 - [BREAKING] At some trace heights, the last full FRI fold enforced a weaker degree bound than the trace required. Proving, verification, and proof parsing now reject those heights with `FoldingExceedsDegree`, replacing the constructor's `FinalDegreeUnreachable` check. Both deployed presets satisfy `PcsParams::supports_every_trace_height` ([#4278](https://github.com/0xMiden/miden-vm/pull/4278)).

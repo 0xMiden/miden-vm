@@ -2,24 +2,24 @@
 source: crates/air/source/src/precompiles/air.rs
 expression: "delegate!(air, lookup_degree_report)"
 ---
-degree  base=5 ext=5 lookup=5
+degree  base=5 ext=5 lookup=5 guard=4
 quotient  chunks=4 max_degree=5
 
-col  role      V  U  degree  spare  fractions
-  0  acc       4  4       5      0          3
-  1  fraction  5  4       5      0          3
-  2  fraction  5  3       5      0          3
-  3  fraction  5  3       5      0          3
-  4  fraction  5  4       5      0          4
-  5  fraction  5  4       5      0          4
-  6  fraction  5  2       5      0          2
-  7  fraction  5  4       5      0          4
-  8  fraction  4  4       5      0          1
-  9  fraction  5  3       5      0          3
- 10  fraction  5  3       5      0          3
- 11  fraction  5  3       5      0          3
+col  role      V  U  lookup  guard  max  lookup_spare  fractions
+  0  acc       4  4       5      -    5             0          3
+  1  fraction  5  4       5      -    5             0          3
+  2  fraction  5  3       5      2    5             0          3
+  3  fraction  5  3       5      2    5             0          3
+  4  fraction  5  4       5      3    5             0          4
+  5  fraction  5  4       5      3    5             0          4
+  6  fraction  5  2       5      2    5             0          2
+  7  fraction  5  4       5      3    5             0          4
+  8  fraction  4  4       5      2    5             0          1
+  9  fraction  5  3       5      4    5             0          3
+ 10  fraction  5  3       5      4    5             0          3
+ 11  fraction  5  3       5      4    5             0          3
 
-column 0  V=4 U=4 degree=5 spare=0 fractions=3
+column 0  V=4 U=4 lookup=5 guard=- max=5 lookup_spare=0 fractions=3
   group chunk-and-node  V=4 U=4 exclusive_max=(5,4)
     batch chunk  terms=3 flag=1 N=3 D=3 V=4 U=4 spare=0
       * chunk-lane  mult=1 fields=[1,1,1] msg=1 x3
@@ -48,7 +48,7 @@ column 0  V=4 U=4 degree=5 spare=0 fractions=3
       * node-out  mult=1 fields=[1,1,1,1,1,1] msg=1
       * binding-truth  mult=1 fields=[1,1,1,1] msg=1
 
-column 1  V=5 U=4 degree=5 spare=0 fractions=3
+column 1  V=5 U=4 lookup=5 guard=- max=5 lookup_spare=0 fractions=3
   group chunk-and-node  V=5 U=4 exclusive_max=(5,4)
     batch chunk  terms=3 flag=1 N=4 D=3 V=5 U=4 spare=0
       * chunk-lane  mult=1 fields=[1,1,1] msg=1
@@ -59,61 +59,61 @@ column 1  V=5 U=4 degree=5 spare=0 fractions=3
       * chunk-block  mult=1 fields=[1,1,1,1,1,1,1,1,1] msg=1
       * chunk-chain  mult=2 fields=[1,1] msg=1
 
-column 2  V=5 U=3 degree=5 spare=0 fractions=3
+column 2  V=5 U=3 lookup=5 guard=2 max=5 lookup_spare=0 fractions=3
   group memory64  V=5 U=3 exclusive_max=(5,4)
     batch f  terms=3 flag=0 N=5 D=3 V=5 U=3 spare=0
       * new-state  mult=2 fields=[1,1,1] msg=1
       * prev-perm  mult=3 fields=[1,1,1] msg=1
       * squeeze  mult=3 fields=[1,1,1] msg=1
 
-column 3  V=5 U=3 degree=5 spare=0 fractions=3
+column 3  V=5 U=3 lookup=5 guard=2 max=5 lookup_spare=0 fractions=3
   group memory64  V=5 U=3 exclusive_max=(5,4)
     batch f  terms=3 flag=0 N=5 D=3 V=5 U=3 spare=0
       * rc  mult=3 fields=[1,1,1] msg=1
       * final-bit-consume  mult=3 fields=[1,1,1] msg=1
       * final-bit-provide  mult=3 fields=[1,1,1] msg=1
 
-column 4  V=5 U=4 degree=5 spare=0 fractions=4
+column 4  V=5 U=4 lookup=5 guard=3 max=5 lookup_spare=0 fractions=4
   group byte-pair-lut  V=5 U=4 exclusive_max=(5,4)
     batch bytes  terms=4 flag=0 N=5 D=4 V=5 U=4 spare=0
       * xor-state  mult=2 fields=[1,1,1] msg=1 x4
 
-column 5  V=5 U=4 degree=5 spare=0 fractions=4
+column 5  V=5 U=4 lookup=5 guard=3 max=5 lookup_spare=0 fractions=4
   group byte-pair-lut  V=5 U=4 exclusive_max=(5,4)
     batch bytes  terms=4 flag=0 N=5 D=4 V=5 U=4 spare=0
       * xor-state  mult=2 fields=[1,1,1] msg=1 x4
 
-column 6  V=5 U=2 degree=5 spare=0 fractions=2
+column 6  V=5 U=2 lookup=5 guard=2 max=5 lookup_spare=0 fractions=2
   group ks-and-chunk  V=5 U=2 exclusive_max=(5,4)
     batch f  terms=2 flag=0 N=5 D=2 V=5 U=2 spare=0
       * ks-request  mult=3 fields=[1,1,1,1,1,1,1] msg=1
       * chunk-consume  mult=4 fields=[1,1,1] msg=1
 
-column 7  V=5 U=4 degree=5 spare=0 fractions=4
+column 7  V=5 U=4 lookup=5 guard=3 max=5 lookup_spare=0 fractions=4
   group output-bytes  V=5 U=4 exclusive_max=(5,4)
     batch bytes  terms=4 flag=0 N=5 D=4 V=5 U=4 spare=0
       * byte  mult=2 fields=[1,-,1] msg=1 x4
 
-column 8  V=4 U=4 degree=5 spare=0 fractions=1
+column 8  V=4 U=4 lookup=5 guard=2 max=5 lookup_spare=0 fractions=1
   group output-chunks  V=4 U=4 exclusive_max=(5,4)
     batch f  terms=1 flag=0 N=4 D=4 V=4 U=4 spare=0
       * chunk-lane  mult=4 fields=[1,4,4] msg=4
 
-column 9  V=5 U=3 degree=5 spare=0 fractions=3
+column 9  V=5 U=3 lookup=5 guard=4 max=5 lookup_spare=0 fractions=3
   group fips202-request  V=5 U=3 exclusive_max=(5,4)
     batch f  terms=3 flag=0 N=5 D=3 V=5 U=3 spare=0
       * sponge  mult=3 fields=[1,1,1,1,1,1,1] msg=1
       * chunks  mult=3 fields=[1,1] msg=1
       * frame  mult=3 fields=[1,0,1,1,1] msg=1
 
-column 10  V=5 U=3 degree=5 spare=0 fractions=3
+column 10  V=5 U=3 lookup=5 guard=4 max=5 lookup_spare=0 fractions=3
   group fips202-result  V=5 U=3 exclusive_max=(5,4)
     batch f  terms=3 flag=0 N=5 D=3 V=5 U=3 spare=0
       * output  mult=3 fields=[1,1,1,1,1,1] msg=1
       * truth  mult=1 fields=[1,1,1,1] msg=1
       * output-count  mult=3 fields=[1] msg=1
 
-column 11  V=5 U=3 degree=5 spare=0 fractions=3
+column 11  V=5 U=3 lookup=5 guard=4 max=5 lookup_spare=0 fractions=3
   group fips202-chunk-counts  V=5 U=3 exclusive_max=(5,4)
     batch f  terms=3 flag=0 N=5 D=3 V=5 U=3 spare=0
       * input-count  mult=3 fields=[1] msg=1

@@ -2,59 +2,59 @@
 source: crates/air/source/src/precompiles/air.rs
 expression: "delegate!(air, lookup_degree_report)"
 ---
-degree  base=2 ext=5 lookup=5
+degree  base=2 ext=5 lookup=5 guard=3
 quotient  chunks=4 max_degree=5
 
-col  role      V  U  degree  spare  fractions
-  0  acc       5  4       5      0          3
-  1  fraction  5  4       5      0          4
-  2  fraction  5  4       5      0          4
-  3  fraction  4  4       5      0          2
-  4  fraction  5  4       5      0          3
-  5  fraction  5  4       5      0          4
-  6  fraction  5  4       5      0          4
-  7  fraction  4  4       5      0          2
+col  role      V  U  lookup  guard  max  lookup_spare  fractions
+  0  acc       5  4       5      2    5             0          3
+  1  fraction  5  4       5      3    5             0          4
+  2  fraction  5  4       5      3    5             0          4
+  3  fraction  4  4       5      3    5             0          2
+  4  fraction  5  4       5      2    5             0          3
+  5  fraction  5  4       5      3    5             0          4
+  6  fraction  5  4       5      3    5             0          4
+  7  fraction  4  4       5      3    5             0          2
 
-column 0  V=5 U=4 degree=5 spare=0 fractions=3
+column 0  V=5 U=4 lookup=5 guard=2 max=5 lookup_spare=0 fractions=3
   group memory64  V=5 U=4 exclusive_max=(5,4)
     batch f  terms=3 flag=0 N=5 D=4 V=5 U=4 spare=0
       * dst  mult=2 fields=[1,2,2] msg=2
       * src_a  mult=2 fields=[1,1,1] msg=1
       * src_b  mult=2 fields=[1,1,1] msg=1
 
-column 1  V=5 U=4 degree=5 spare=0 fractions=4
+column 1  V=5 U=4 lookup=5 guard=3 max=5 lookup_spare=0 fractions=4
   group byte-pair-lut  V=5 U=4 exclusive_max=(5,4)
     batch f  terms=4 flag=0 N=5 D=4 V=5 U=4 spare=0
       * byte-req  mult=2 fields=[1,1,1] msg=1 x4
 
-column 2  V=5 U=4 degree=5 spare=0 fractions=4
+column 2  V=5 U=4 lookup=5 guard=3 max=5 lookup_spare=0 fractions=4
   group byte-pair-lut  V=5 U=4 exclusive_max=(5,4)
     batch f  terms=4 flag=0 N=5 D=4 V=5 U=4 spare=0
       * byte-req  mult=2 fields=[1,1,1] msg=1 x4
 
-column 3  V=4 U=4 degree=5 spare=0 fractions=2
+column 3  V=4 U=4 lookup=5 guard=3 max=5 lookup_spare=0 fractions=2
   group byte-pair-lut  V=4 U=4 exclusive_max=(5,4)
     batch rotation-masks  terms=2 flag=0 N=4 D=4 V=4 U=4 spare=0
       * masked-byte  mult=2 fields=[2,1,1] msg=2 x2
 
-column 4  V=5 U=4 degree=5 spare=0 fractions=3
+column 4  V=5 U=4 lookup=5 guard=2 max=5 lookup_spare=0 fractions=3
   group memory64  V=5 U=4 exclusive_max=(5,4)
     batch f  terms=3 flag=0 N=5 D=4 V=5 U=4 spare=0
       * dst  mult=2 fields=[1,2,2] msg=2
       * src_a  mult=2 fields=[1,1,1] msg=1
       * src_b  mult=2 fields=[1,1,1] msg=1
 
-column 5  V=5 U=4 degree=5 spare=0 fractions=4
+column 5  V=5 U=4 lookup=5 guard=3 max=5 lookup_spare=0 fractions=4
   group byte-pair-lut  V=5 U=4 exclusive_max=(5,4)
     batch f  terms=4 flag=0 N=5 D=4 V=5 U=4 spare=0
       * byte-req  mult=2 fields=[1,1,1] msg=1 x4
 
-column 6  V=5 U=4 degree=5 spare=0 fractions=4
+column 6  V=5 U=4 lookup=5 guard=3 max=5 lookup_spare=0 fractions=4
   group byte-pair-lut  V=5 U=4 exclusive_max=(5,4)
     batch f  terms=4 flag=0 N=5 D=4 V=5 U=4 spare=0
       * byte-req  mult=2 fields=[1,1,1] msg=1 x4
 
-column 7  V=4 U=4 degree=5 spare=0 fractions=2
+column 7  V=4 U=4 lookup=5 guard=3 max=5 lookup_spare=0 fractions=2
   group byte-pair-lut  V=4 U=4 exclusive_max=(5,4)
     batch rotation-masks  terms=2 flag=0 N=4 D=4 V=4 U=4 spare=0
       * masked-byte  mult=2 fields=[2,1,1] msg=2 x2

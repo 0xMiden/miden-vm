@@ -38,8 +38,8 @@ use miden_core::{
 use miden_stark::{
     air::{AirBuilder, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
-        Challenges, ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
-        LookupGroup, LookupMessage,
+        Challenges, ColumnActivity, ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder,
+        LookupColumn, LookupGroup, LookupMessage,
     },
 };
 
@@ -654,7 +654,7 @@ where
         let bnd_a = (is_combine.clone() + is_neg.clone()) * is_boundary.clone();
         let bnd_b = is_combine * is_boundary.clone();
         let bnd_neg = is_neg.clone() * is_boundary.clone();
-        let bnd_group = act * is_boundary.clone();
+        let bnd_group = act.clone() * is_boundary.clone();
         let bnd_intro = is_intro.clone() * is_boundary.clone();
         let bnd_endo = is_intro_endo * is_boundary.clone();
         // The b-side limbs are range-checked on combine boundaries and on
@@ -666,6 +666,7 @@ where
         // families. Both messages stay affine, including the selected low scalar limb.
         frac_col!(
             builder,
+            ColumnActivity::When(act.clone()),
             "ec-msm-provide",
             (
                 "provide-msmterm",
@@ -702,6 +703,7 @@ where
         // positionless claim term (one per term row of a claimed expression).
         frac_col!(
             builder,
+            ColumnActivity::When(act.clone()),
             "ec-msm-provide",
             (
                 "provide-msmexpr",
@@ -729,6 +731,7 @@ where
         // intro_zero's point-at-infinity value relation.
         frac_col!(
             builder,
+            ColumnActivity::When(is_boundary.clone()),
             "ec-msm-provide",
             (
                 "provide-oncurvecert-neg-or-endo",
@@ -754,6 +757,7 @@ where
         // consume, paired with intro_endo's x_φ = β·x_P certificate.
         frac_col!(
             builder,
+            ColumnActivity::When(act),
             "ec-msm-walk",
             (
                 "consume-term-a",
@@ -785,6 +789,7 @@ where
         // sbound)`.
         frac_col!(
             builder,
+            ColumnActivity::When(adv_j.clone()),
             "ec-msm-walk",
             (
                 "consume-term-b",
@@ -817,6 +822,7 @@ where
         // any group law.
         frac_col!(
             builder,
+            ColumnActivity::When(is_neg.clone()),
             "ec-msm-walk",
             (
                 "consume-uintadd-neg",
@@ -846,6 +852,7 @@ where
         // once.
         frac_col!(
             builder,
+            ColumnActivity::When(bnd_a.clone()),
             "ec-msm-heads",
             (
                 "consume-head-a",
@@ -876,6 +883,7 @@ where
         // No group law for neg — `val = −val_a`.
         frac_col!(
             builder,
+            ColumnActivity::When(bnd_a.clone()),
             "ec-msm-heads",
             (
                 "consume-ecgroupadd",
@@ -903,6 +911,7 @@ where
         // authenticates its group parameters and scalar bound through `EcGroup`.
         frac_col!(
             builder,
+            ColumnActivity::When(bnd_group.clone()),
             "ec-msm-heads",
             (
                 "consume-ecpoint-neg",
@@ -935,12 +944,14 @@ where
         // expr`, and on minting rows `val > val_a` / `val > base`.
         frac_col!(
             builder,
+            ColumnActivity::When(bnd_a.clone()),
             "ec-msm-order",
             ("range-a-lo", bnd_a.clone(), Range16Msg { w: a_lo }),
             ("range-a-hi", bnd_a, Range16Msg { w: a_hi }),
         );
         frac_col!(
             builder,
+            ColumnActivity::When(range_b_gate.clone()),
             "ec-msm-order",
             ("range-b-lo", range_b_gate.clone(), Range16Msg { w: b_lo }),
             ("range-b-hi", range_b_gate, Range16Msg { w: b_hi }),
@@ -949,12 +960,14 @@ where
         // col 11: every introduction authenticates its base point's group. Endomorphism
         // introductions also read the image, sharing y with the base. Plain introductions
         // may use an identity base; the other two families require a finite base.
+        let intro = bnd_intro + bnd_endo.clone() + bnd_intro_zero;
         frac_col!(
             builder,
+            ColumnActivity::When(intro.clone()),
             "ec-msm-endo",
             (
                 "consume-ecpoint-intro-base",
-                bnd_intro + bnd_endo.clone() + bnd_intro_zero,
+                intro,
                 EcPointMsg {
                     point_ptr: base.clone(),
                     group_ptr: group_ptr.clone(),

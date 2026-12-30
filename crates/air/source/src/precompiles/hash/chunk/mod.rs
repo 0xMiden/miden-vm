@@ -23,7 +23,8 @@ use miden_core::{
 use miden_stark::{
     air::{AirBuilder, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
-        ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupGroup,
+        ColumnActivity, ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder,
+        LookupColumn, LookupGroup,
     },
 };
 use p3_field::Algebra;
@@ -237,6 +238,7 @@ where
         // col 0: lane0 alone — the centered running-sum column.
         frac_col!(
             builder,
+            ColumnActivity::When(pos_act.clone()),
             "memory64",
             (
                 "lane0",
@@ -251,6 +253,7 @@ where
         // col 1 (paired, lqd-1): lane1 + lane2 (Memory64).
         frac_col!(
             builder,
+            ColumnActivity::When(pos_act.clone()),
             "memory64",
             (
                 "lane1",
@@ -274,6 +277,7 @@ where
         // col 2 (paired, lqd-1): lane3 (Memory64) + the Eidos message block.
         frac_col!(
             builder,
+            ColumnActivity::When(pos_act.clone()),
             "chunk-flatten",
             (
                 "lane3",
@@ -298,9 +302,10 @@ where
         // to pair). mult = `−act · is_head` (deg 2); message ties this
         // chain's chunk-side index to its Eidos absorption-chain head.
         // Consumed by hasher-orchestration chiplets (Keccak node, …).
-        let neg_act_head: LB::Expr = LB::Expr::ZERO - pos_act_head;
+        let neg_act_head: LB::Expr = LB::Expr::ZERO - pos_act_head.clone();
         frac_col!(
             builder,
+            ColumnActivity::When(pos_act_head),
             "chunk-chain",
             (
                 "emit",

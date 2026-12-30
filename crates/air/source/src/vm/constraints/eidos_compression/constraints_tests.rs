@@ -10,10 +10,7 @@ use miden_stark::{
 };
 
 use super::{
-    constraints::{
-        enforce_footer_rows, enforce_fused_rows, enforce_inactive_footer_input_aux,
-        enforce_inactive_footer_output_aux,
-    },
+    constraints::{enforce_footer_rows, enforce_fused_rows},
     layout::*,
     lookup::{FOOTER_INPUT_COLUMN, FOOTER_OUTPUT_COLUMN},
     model::initial_working_state,
@@ -127,81 +124,44 @@ fn shared_transitions_equal_the_independent_word_equations_on_every_row() {
 }
 
 #[test]
-fn footer_input_aux_is_pinned_outside_footer_three() {
-    let row = [Felt::ZERO; NUM_COLS];
-
-    for row_idx in 0..BLOCK_PERIOD {
-        let mut builder =
-            ConstraintEvalBuilder::new(&row, &row, periodic_row(row_idx), row_idx, BLOCK_PERIOD);
-        builder.aux.values[FOOTER_INPUT_COLUMN] = QuadFelt::ONE;
-        let selectors = EidosCompressionSelectors::<Felt>::new(builder.periodic_values(), 0);
-
-        enforce_inactive_footer_input_aux(&mut builder, &selectors);
-
-        assert_eq!(builder.extension_evaluations.len(), 1);
-        let expected = if row_idx == BLOCK_PERIOD - 1 {
-            QuadFelt::ZERO
-        } else {
-            QuadFelt::ONE
-        };
-        assert_eq!(builder.extension_evaluations[0], expected, "row {row_idx}");
-    }
-}
-
-#[test]
-fn footer_output_aux_is_pinned_outside_aead_footers() {
+fn inactive_lookup_columns_are_pinned_at_denominator_poles() {
+    // With zero challenges and zero payloads the lookup equations alone allow a nonzero
+    // fraction. Balance its contribution in the next accumulator to isolate each guard.
     for mode in [Felt::ZERO, Felt::ONE] {
+        let mut row = [Felt::ZERO; NUM_COLS];
+        row[F_MODE_COL] = mode;
+        // Cancel the input multiplicity so an active singleton at a pole has zero numerator.
+        row[F_COMPRESSION_MULTIPLICITY_COL] = -mode;
         for row_idx in 0..BLOCK_PERIOD {
-            let mut row = [Felt::ZERO; NUM_COLS];
-            row[F_MODE_COL] = mode;
-            let mut builder = ConstraintEvalBuilder::new(
-                &row,
-                &row,
-                periodic_row(row_idx),
-                row_idx,
-                BLOCK_PERIOD,
-            );
-            builder.aux.values[FOOTER_OUTPUT_COLUMN] = QuadFelt::ONE;
-            let selectors = EidosCompressionSelectors::<Felt>::new(builder.periodic_values(), 0);
-
-            enforce_inactive_footer_output_aux(&mut builder, &row, &selectors);
-
-            assert_eq!(builder.extension_evaluations.len(), 1);
-            let is_active = mode == Felt::ONE && row_idx >= FOOTER_START;
-            let expected = QuadFelt::from_bool(!is_active);
-            assert_eq!(builder.extension_evaluations[0], expected, "mode {mode}, row {row_idx}");
+            let footer = row_idx >= FOOTER_START;
+            for (column, active) in [
+                (9, !footer),
+                (10, !footer),
+                (15, !footer),
+                (FOOTER_INPUT_COLUMN, row_idx == BLOCK_PERIOD - 1),
+                (FOOTER_OUTPUT_COLUMN, footer && mode == Felt::ONE),
+            ] {
+                let mut builder = ConstraintEvalBuilder::new(
+                    &row,
+                    &row,
+                    periodic_row(row_idx),
+                    row_idx,
+                    BLOCK_PERIOD,
+                );
+                builder.aux.values[column] = QuadFelt::ONE;
+                builder.aux.values[AUX_COLS] = QuadFelt::ONE;
+                let air = MidenAir::EidosCompression;
+                let mut lookup = ConstraintLookupBuilder::new(&mut builder, &air);
+                LookupAir::eval(&air, &mut lookup);
+                lookup.finish();
+                assert_eq!(
+                    builder.extension_evaluations.iter().all(|v| *v == QuadFelt::ZERO),
+                    active,
+                    "column {column}, row {row_idx}, mode {mode}",
+                );
+            }
         }
     }
-}
-
-#[test]
-fn inactive_footer_aux_pins_close_zero_denominator_rows() {
-    // With alpha = beta = 0 and an all-zero fused row, both footer-column denominators are zero.
-    // Their zero multiplicities therefore make the generic cross-multiplied constraints vacuous.
-    // The handwritten inactive-row pins must still reject nonzero auxiliary cells.
-    let row = [Felt::ZERO; NUM_COLS];
-    let mut builder = ConstraintEvalBuilder::new(&row, &row, periodic_row(1), 1, BLOCK_PERIOD);
-    builder.aux.values[FOOTER_INPUT_COLUMN] = QuadFelt::ONE;
-    builder.aux.values[FOOTER_OUTPUT_COLUMN] = QuadFelt::ONE;
-
-    let air = MidenAir::EidosCompression;
-    let mut lookup_builder = ConstraintLookupBuilder::new(&mut builder, &air);
-    LookupAir::eval(&air, &mut lookup_builder);
-    lookup_builder.finish();
-
-    // Column zero emits its anchor and recurrence; every later column emits one constraint.
-    assert_eq!(builder.extension_evaluations.len(), NUM_LOGUP_COLS + 1);
-    assert_eq!(builder.extension_evaluations[FOOTER_INPUT_COLUMN + 1], QuadFelt::ZERO);
-    assert_eq!(builder.extension_evaluations[FOOTER_OUTPUT_COLUMN + 1], QuadFelt::ZERO);
-
-    let selectors = EidosCompressionSelectors::<Felt>::new(builder.periodic_values(), 0);
-    enforce_inactive_footer_input_aux(&mut builder, &selectors);
-    enforce_inactive_footer_output_aux(&mut builder, &row, &selectors);
-
-    assert_eq!(
-        &builder.extension_evaluations[NUM_LOGUP_COLS + 1..],
-        &[QuadFelt::ONE, QuadFelt::ONE]
-    );
 }
 
 impl ConstraintEvalBuilder {

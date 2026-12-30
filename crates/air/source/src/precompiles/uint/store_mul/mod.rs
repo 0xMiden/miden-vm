@@ -29,7 +29,8 @@ use miden_core::{
 use miden_stark::{
     air::{AirBuilder, BaseAir, ExtensionBuilder, LiftedAir, LiftedAirBuilder},
     lookup::{
-        ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupGroup,
+        ColumnActivity, ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder,
+        LookupColumn, LookupGroup,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -531,7 +532,7 @@ where
 
         // Supports are {0,4}, {2,6}, and {7}. A selected group adds its gated denominator
         // without multiplying the alternatives; its closing constraint has degree three.
-        builder.next_column(|col| {
+        builder.next_column(ColumnActivity::Always, |col| {
             col.group("store-and-kappa", |g| {
                 g.insert("provide", v_lo_sel.clone(), neg_val_mult, || UintValMsg {
                     ptr: store_ptr.clone(),
@@ -545,9 +546,10 @@ where
             })
         });
 
-        // Every row selects exactly one alternative: A, B, bound, cell 0, result, or provide.
+        // The schedule selects an alternative even on padding. Every weight then vanishes,
+        // including the C-row provide whose count is constrained to zero when MUL is inactive.
         // Cell 0 is checked on Q (row 3) and the gamma-only rows 5 and 6.
-        builder.next_column(|col| {
+        builder.next_column(ColumnActivity::When(mul_act.clone()), |col| {
             col.group("mul-row-relation", |g| {
                 for (row, ptr) in
                     [(ROW_A, a_ptr.clone()), (ROW_B, b_ptr.clone()), (ROW_P, mul_bound_ptr.clone())]
@@ -583,6 +585,7 @@ where
 
         frac_col!(
             builder,
+            ColumnActivity::When(bound_sel.clone()),
             "uintval",
             (
                 "consume",
@@ -609,6 +612,7 @@ where
             };
             frac_col!(
                 builder,
+                ColumnActivity::When(gate.clone()),
                 "store-range16",
                 ("range16-limb", gate.clone(), Range16Msg { w: local_s[cells[0]].into() }),
                 ("range16-limb", gate, Range16Msg { w: local_s[cells[1]].into() }),
@@ -616,6 +620,7 @@ where
         }
         frac_col!(
             builder,
+            ColumnActivity::When(comp_sel.clone() + v_lo_sel.clone()),
             "store-tail",
             ("range16-limb", comp_sel, Range16Msg { w: local_s[15].into() }),
             (
@@ -632,6 +637,7 @@ where
         for first in (1..MUL_NUM_CELLS).step_by(2) {
             frac_col!(
                 builder,
+                ColumnActivity::When(mul_act.clone()),
                 "mul-range16",
                 (
                     "range16-cell",
@@ -645,17 +651,15 @@ where
                 ),
             );
         }
+        let mul_term = sel[ROW_C].clone() * mul_act;
         frac_col!(
             builder,
+            ColumnActivity::When(mul_term.clone()),
             "mul-term",
-            (
-                "range16-kappa-c",
-                sel[ROW_C].clone() * mul_act.clone(),
-                Range16Msg { w: kappa_c_local }
-            ),
+            ("range16-kappa-c", mul_term.clone(), Range16Msg { w: kappa_c_local }),
             (
                 "consume-uintval",
-                sel[ROW_C].clone() * mul_act,
+                mul_term,
                 UintValMsg {
                     ptr: c_ptr_local,
                     bound_ptr: mul_bound_ptr,

@@ -25,8 +25,8 @@ use miden_core::{
 use miden_stark::{
     air::{AirBuilder, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
-        ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupGroup,
-        build_logup_aux_trace,
+        ColumnActivity, ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder,
+        LookupColumn, LookupGroup, build_logup_aux_trace,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -349,7 +349,7 @@ where
             // Periodic rotation selectors also fire in the inactive tail. Activity gating lets
             // those zero-filled rows omit the masked-byte witnesses.
             let rol_act = act.clone() * is_rol.clone();
-            let dst_mult_act = act * dst_mult.clone();
+            let dst_mult_act = act.clone() * dst_mult.clone();
 
             // The destination denominator has degree two; each source denominator is affine.
             // Packing all three gives denominator degree four and closing-constraint degree five.
@@ -367,6 +367,7 @@ where
             let [b_lo, b_hi] = halves_le(&b_bytes, 256);
             frac_col!(
                 builder,
+                ColumnActivity::When(act),
                 "memory64",
                 ("dst", neg_dst_mult, Memory64Msg { addr: ip.clone(), lo: c_lo, hi: c_hi }),
                 (
@@ -398,6 +399,7 @@ where
                 let i3 = i0 + 3;
                 frac_col!(
                     builder,
+                    ColumnActivity::When(is_active.clone()),
                     "byte-pair-lut",
                     (
                         "byte-req",
@@ -439,7 +441,7 @@ where
             }
             // Pair the two degree-two split-byte messages; their closing constraint has degree
             // five.
-            builder.next_column(|column| {
+            builder.next_column(ColumnActivity::When(rol_act.clone()), |column| {
                 column.group("byte-pair-lut", |group| {
                     group.batch("rotation-masks", LB::Expr::ONE, |batch| {
                         for half in 0..2 {

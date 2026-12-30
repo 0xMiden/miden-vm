@@ -10,7 +10,7 @@
 use core::array;
 
 use miden_core::field::PrimeCharacteristicRing;
-use miden_stark::lookup::{LookupBatch, LookupColumn, LookupGroup};
+use miden_stark::lookup::{ColumnActivity, LookupBatch, LookupColumn, LookupGroup};
 
 use crate::vm::constraints::{
     decoder::batch::OpBatchSelectors,
@@ -69,7 +69,7 @@ pub(in crate::vm::constraints::lookup) fn emit_block_hash_and_op_group<LB>(
     let gc_next: LB::Expr = dec_next.group_count.into();
     let f_rem = in_span * (gc.clone() - gc_next);
 
-    builder.next_column(|col| {
+    builder.next_column(ColumnActivity::Always, |col| {
         col.group("merged_interactions", |g| {
             // =================== BLOCK HASH TABLE ===================
 

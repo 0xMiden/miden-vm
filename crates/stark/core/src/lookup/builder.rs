@@ -30,6 +30,22 @@ use crate::air::WindowAccess;
 // LOOKUP BUILDER
 // ================================================================================================
 
+/// Rows on which a lookup column may contribute to the cyclic sum.
+///
+/// This describes the entire column, including all groups and all slots in a batch. It is
+/// independent of the signed multiplicities and never gates the lookup equation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColumnActivity<E> {
+    /// The column has no separate activity restriction. Use this when every row can
+    /// contribute or group flags already set the inactive denominator to one.
+    Always,
+    /// A Boolean selector guaranteed by the AIR. When it is zero every multiplicity in
+    /// the column must vanish. The builder also forces the column's contribution to zero
+    /// in that case, even at denominator poles. The additional constraint has degree
+    /// one plus the degree of the selector.
+    When(E),
+}
+
 /// The trace-reading handle handed to a [`super::LookupAir`] implementation.
 ///
 /// `LookupBuilder` exposes trace access and per-column scoping. It hides constraint emission,
@@ -112,6 +128,11 @@ pub trait LookupBuilder: Sized {
 
     /// Open a fresh permutation column and evaluate `f` inside it.
     ///
+    /// `activity` covers all interactions emitted by `f`. The lookup equation always
+    /// applies, including when its denominator is zero. [`ColumnActivity::When`] adds
+    /// a separate constraint on the contribution. In column zero this is the fraction
+    /// implied by the cyclic recurrence, so the running sum can carry across inactive rows.
+    ///
     /// The implementation is responsible for:
     ///
     /// 1. Wiring the column handle to the adapter's internal state (current `acc` / `acc_next` for
@@ -124,7 +145,11 @@ pub trait LookupBuilder: Sized {
     ///    accumulator.
     ///
     /// The closure's return value `R` is forwarded unchanged.
-    fn next_column<'a, R>(&'a mut self, f: impl FnOnce(&mut Self::Column<'a>) -> R) -> R;
+    fn next_column<'a, R>(
+        &'a mut self,
+        activity: ColumnActivity<Self::Expr>,
+        f: impl FnOnce(&mut Self::Column<'a>) -> R,
+    ) -> R;
 }
 
 // LOOKUP COLUMN

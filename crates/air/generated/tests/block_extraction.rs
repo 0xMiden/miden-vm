@@ -1,180 +1,363 @@
-//! Terminal row dependencies for the repeated VM AIR relation.
+//! Extracting a block from a lifted trace changes its last row's successor. Check that every
+//! authored VM and precompile assertion has the same value for any admissible first row.
+//!
+//! Derive facts from local assertions separately at each boundary. Substitute the first-row
+//! facts into the last row's successor reads, then check which reads can still reach an
+//! assertion. This is conservative. An unrecognized cancellation fails the test.
 
-use core::mem::offset_of;
+use std::{borrow::Borrow, collections::HashMap};
 
-use miden_air::vm::{BaseAir, MidenAir};
-use miden_air_definitions::vm::{ControllerCols, CoreCols, DecoderCols};
-use miden_constraint_compiler::ir::{Leaf, Node, OpKind, capture};
+use Value::*;
+use miden_air_definitions::{
+    precompiles::{
+        ChipletAir,
+        uint::{mul, store_mul},
+    },
+    vm::{AIRS, ChipletCols, MidenAir},
+};
+use miden_constraint_compiler::ir::{
+    CapturedConstraints, Graph, Leaf, Node, NodeId, OpKind, capture, capture_into_with,
+};
 use miden_core::{
     Felt,
-    field::{BasedVectorSpace, PrimeCharacteristicRing, QuadFelt},
-    operations::opcodes::HALT,
+    field::{PrimeCharacteristicRing, QuadFelt},
+};
+use miden_stark::air::{
+    AirBuilder, BaseAir, ExtensionBuilder, LiftedAir, PermutationAirBuilder, WindowAccess,
 };
 
-#[derive(Clone, Copy)]
-struct Dependence {
-    constant: Option<QuadFelt>,
-    reads_successor: bool,
+/// Only exact constants can be substituted across blocks. Knowing a value is nonzero
+/// lets us cancel it in a product, including an unnormalized boundary selector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Value {
+    Unknown,
+    Nonzero,
+    Known(Felt),
 }
 
-impl Dependence {
-    fn constant(value: impl Into<QuadFelt>) -> Self {
-        Self {
-            constant: Some(value.into()),
-            reads_successor: false,
+const ZERO: Value = Known(Felt::ZERO);
+
+impl Value {
+    fn nonzero(self) -> bool {
+        self != Unknown && self != ZERO
+    }
+
+    fn refine(&mut self, value: Value) {
+        match (*self, value) {
+            (_, Unknown) => (),
+            (Unknown, v) => *self = v,
+            (Nonzero, v) if v.nonzero() => *self = v,
+            (v, Nonzero) if v.nonzero() => (),
+            (a, b) => assert_eq!(a, b, "inconsistent boundary facts"),
         }
+    }
+
+    fn plus(self, rhs: Self) -> Self {
+        match (self, rhs) {
+            (Known(a), Known(b)) => Known(a + b),
+            (a, b) if a == ZERO => b,
+            (a, b) if b == ZERO => a,
+            _ => Unknown,
+        }
+    }
+
+    fn neg(self) -> Self {
+        match self {
+            Known(x) => Known(-x),
+            other => other,
+        }
+    }
+}
+
+fn evaluate(node: Node, values: &[Value]) -> Value {
+    match node {
+        Node::Leaf(Leaf::ExtBase(x)) => values[x.index()],
+        Node::Leaf(_) => Unknown,
+        Node::Op { x, y: None, .. } => values[x.index()].neg(),
+        Node::Op { op, x, y: Some(y), .. } => match (op, values[x.index()], values[y.index()]) {
+            (OpKind::Mul, a, b) if a == ZERO || b == ZERO => ZERO,
+            (OpKind::Mul, Known(a), Known(b)) => Known(a * b),
+            (OpKind::Mul, a, b) if a.nonzero() && b.nonzero() => Nonzero,
+            (OpKind::Add, a, b) => a.plus(b),
+            (OpKind::Sub, a, b) => a.plus(b.neg()),
+            _ => Unknown,
+        },
+    }
+}
+
+// Propagate equalities in both directions. For example, the final HALT flag is a
+// product equal to one. Each factor is nonzero, so each Boolean factor must be one.
+fn propagate(node: Node, result: Value, values: &mut [Value]) {
+    match node {
+        Node::Leaf(Leaf::ExtBase(x)) => values[x.index()].refine(result),
+        Node::Leaf(_) => (),
+        Node::Op { x, y: None, .. } => values[x.index()].refine(result.neg()),
+        Node::Op { op, x, y: Some(y), .. } => {
+            let (a, b) = (values[x.index()], values[y.index()]);
+            let (left, right) = match (op, result) {
+                (OpKind::Mul, r) if r == ZERO && a.nonzero() => (Unknown, ZERO),
+                (OpKind::Mul, r) if r == ZERO && b.nonzero() => (ZERO, Unknown),
+                (OpKind::Mul, r) if r.nonzero() => (Nonzero, Nonzero),
+                (OpKind::Sub, r) => (r.plus(b), a.plus(r.neg())),
+                (OpKind::Add, r) => (r.plus(b.neg()), r.plus(a.neg())),
+                _ => return,
+            };
+            values[x.index()].refine(left);
+            values[y.index()].refine(right);
+        },
+    }
+}
+
+// Map a successor cell to the corresponding first-row cell.
+fn current(leaf: Leaf) -> Option<Leaf> {
+    match leaf {
+        Leaf::Main { offset: 1, index } => Some(Leaf::Main { offset: 0, index }),
+        Leaf::Aux { offset: 1, index } => Some(Leaf::Aux { offset: 0, index }),
+        Leaf::Preprocessed { offset: 1, index } => Some(Leaf::Preprocessed { offset: 0, index }),
+        _ => None,
+    }
+}
+
+// Keep one unresolved input per node so failures identify both the assertion and a column.
+fn successor_read(node: Node, reads: &[Option<Leaf>]) -> Option<Leaf> {
+    match node {
+        Node::Leaf(Leaf::ExtBase(x)) => reads[x.index()],
+        Node::Leaf(leaf) => current(leaf).map(|_| leaf),
+        Node::Op { x, y, .. } => reads[x.index()].or_else(|| y.and_then(|id| reads[id.index()])),
+    }
+}
+
+fn successor_reads(graph: &Graph) -> Vec<Option<Leaf>> {
+    let mut reads = Vec::with_capacity(graph.len());
+    for (_, node) in graph.iter() {
+        reads.push(successor_read(node, &reads));
+    }
+    reads
+}
+
+fn boundary(
+    graph: &Graph,
+    assertions: &[NodeId],
+    reads: &[Option<Leaf>],
+    periodic: &[Vec<Felt>],
+    first: bool,
+    assumptions: &[(Leaf, Value)],
+) -> Vec<Value> {
+    let mut values = vec![Unknown; graph.len()];
+    for (id, node) in graph.iter() {
+        let Node::Leaf(leaf) = node else { continue };
+        // Boundary selectors are unnormalized. All trace heights are multiples of
+        // every periodic column's period.
+        values[id.index()] = match leaf {
+            Leaf::IsFirst | Leaf::IsTransition if first => Nonzero,
+            Leaf::IsLast if !first => Nonzero,
+            Leaf::IsFirst | Leaf::IsLast | Leaf::IsTransition => ZERO,
+            Leaf::BaseConst(c) | Leaf::ExtConst([c, 0]) => Known(Felt::from_u64(c)),
+            Leaf::Periodic(i) => Known(if first {
+                periodic[i][0]
+            } else {
+                *periodic[i].last().unwrap()
+            }),
+            _ => assumptions.iter().find(|(key, _)| *key == leaf).map_or(Unknown, |&(_, v)| v),
+        };
+    }
+    // Never use an assertion that reads the successor as a premise, even indirectly.
+    for root in assertions {
+        if reads[root.index()].is_none() {
+            values[root.index()].refine(ZERO);
+        }
+    }
+    loop {
+        let previous = values.clone();
+        for (id, node) in graph.iter().filter(|(id, _)| reads[id.index()].is_none()) {
+            let value = evaluate(node, &values);
+            values[id.index()].refine(value);
+            propagate(node, values[id.index()], &mut values);
+        }
+        if previous == values {
+            return values;
+        }
+    }
+}
+
+fn unresolved(
+    graph: &Graph,
+    roots: &CapturedConstraints,
+    periodic: &[Vec<Felt>],
+    split: &[usize],
+) -> Vec<(usize, Leaf)> {
+    let assertions: Vec<_> = roots.base_roots.iter().chain(&roots.ext_roots).copied().collect();
+    let mut reads = successor_reads(graph);
+    let leaves: HashMap<_, _> = graph
+        .iter()
+        .filter_map(|(id, node)| match node {
+            Node::Leaf(leaf) => Some((leaf, id)),
+            _ => None,
+        })
+        .collect();
+    let last = boundary(graph, &assertions, &reads, periodic, false, &[]);
+    let mut cases = Vec::new();
+    for mask in 0..1 << split.len() {
+        let assumptions: Vec<_> = split
+            .iter()
+            .enumerate()
+            .map(|(bit, &index)| {
+                (
+                    Leaf::Main { offset: 0, index },
+                    if mask & (1 << bit) == 0 { ZERO } else { Nonzero },
+                )
+            })
+            .collect();
+        let first = boundary(graph, &assertions, &reads, periodic, true, &assumptions);
+        let mut values = last.clone();
+        for (id, node) in graph.iter().filter(|(id, _)| reads[id.index()].is_some()) {
+            values[id.index()] = match node {
+                Node::Op { .. } | Node::Leaf(Leaf::ExtBase(_)) => evaluate(node, &values),
+                Node::Leaf(leaf) => {
+                    current(leaf).and_then(|l| leaves.get(&l)).map_or(Unknown, |i| first[i.index()])
+                },
+            };
+        }
+        cases.push(values);
+    }
+    // A case-dependent constant still depends on the successor. Only discard a
+    // subtree if it reduces to the same constant for every possible first row.
+    for (id, node) in graph.iter() {
+        let i = id.index();
+        let fixed =
+            matches!(cases[0][i], Known(_)) && cases.iter().all(|case| case[i] == cases[0][i]);
+        reads[i] = if fixed { None } else { successor_read(node, &reads) };
+    }
+    roots
+        .base_global_indices
+        .iter()
+        .chain(&roots.ext_global_indices)
+        .zip(assertions)
+        .filter_map(|(&i, root)| reads[root.index()].map(|cell| (i, cell)))
+        .collect()
+}
+
+fn check(name: &str, air: &impl LiftedAir<Felt, QuadFelt>, split: &[usize]) {
+    let (graph, roots) = capture(air);
+    let hits = unresolved(&graph, &roots, &air.periodic_columns(), split);
+    assert!(
+        hits.is_empty(),
+        "{name} last-row assertions may depend on the successor (global index, input): {hits:?}"
+    );
+}
+
+#[test]
+fn last_row_is_independent_of_the_successor() {
+    for air in AIRS {
+        if matches!(air, MidenAir::Chiplets) {
+            // Split on zero/nonzero for the two controller flags. In each case the
+            // first row is either non-Merkle or the start of a Merkle operation.
+            let indices = (0..air.width()).collect::<Vec<_>>();
+            let row: &ChipletCols<usize> = indices.as_slice().borrow();
+            let ctrl = row.controller_cols();
+            check("vm/Chiplets", &air, &[ctrl.s1, ctrl.s2]);
+        } else {
+            check(&format!("vm/{air:?}"), &air, &[]);
+        }
+    }
+    for air in ChipletAir::all() {
+        check(&format!("precompile/{air:?}"), &air, &[]);
     }
 }
 
 #[test]
-fn terminal_rows_have_only_the_expected_successor_dependencies() {
-    for air in [
-        MidenAir::CORE,
-        MidenAir::CHIPLETS,
-        MidenAir::EIDOS_COMPRESSION,
-        MidenAir::AND8_LOOKUP,
-    ] {
-        let (graph, constraints) = capture(&air);
-        let period = air.periodic_columns();
-        let decoder = offset_of!(CoreCols<u8>, decoder);
-        let op_bits = decoder + offset_of!(DecoderCols<u8>, op_bits);
-        let extra = decoder + offset_of!(DecoderCols<u8>, extra);
-        // The first controller is a hash start or a Merkle start. For a hash start
-        // the Merkle marker is zero; on a Merkle start the start flag is one.
-        let first_controller_cases: &[bool] = if air == MidenAir::CHIPLETS {
-            &[false, true]
-        } else {
-            &[false]
-        };
-        for &merkle in first_controller_cases {
-            let marker = 1 + offset_of!(ControllerCols<u8>, merkle_or_padding);
-            let merkle_start = 1 + offset_of!(ControllerCols<u8>, row_data) + 2;
-            let mut dependencies: Vec<Dependence> = Vec::with_capacity(graph.len());
+fn selectors_only_protect_the_terms_they_multiply() {
+    let mut graph = Graph::builder();
+    let roots = capture_into_with(&MidenAir::And8Lookup, &mut graph, |b| {
+        let next = b.main().next_slice()[0];
+        b.when_first_row().assert_zero(next);
+        b.when_transition().assert_zero(next);
+        b.when_last_row().assert_zero(next);
+        b.assert_zero(b.is_transition() * next + next);
+        // The last-row selector need not equal one.
+        b.assert_zero((b.is_last_row() - Felt::ONE) * next);
+        let table = b.preprocessed().next_slice()[0];
+        b.assert_zero(table);
+    });
+    let main = Leaf::Main { offset: 1, index: 0 };
+    let table = Leaf::Preprocessed { offset: 1, index: 0 };
+    assert_eq!(
+        unresolved(&graph.freeze(), &roots, &[], &[]),
+        [(2, main), (3, main), (4, main), (5, table)]
+    );
+}
 
-            for (_, node) in graph.iter() {
-                let result = match node {
-                    Node::Leaf(leaf) => {
-                        let constant = match leaf {
-                            Leaf::IsFirst | Leaf::IsTransition => Some(QuadFelt::ZERO),
-                            Leaf::IsLast => Some(QuadFelt::ONE),
-                            Leaf::BaseConst(x) => Some(Felt::from_u64(x).into()),
-                            Leaf::ExtConst(x) => {
-                                Some(QuadFelt::from_basis_coefficients_fn(|i| Felt::from_u64(x[i])))
-                            },
-                            Leaf::Periodic(i) => Some((*period[i].last().unwrap()).into()),
-                            Leaf::Main { offset: 0, index } if air == MidenAir::CORE => {
-                                if (op_bits..op_bits + 7).contains(&index) {
-                                    Some(QuadFelt::from_u8((HALT >> (index - op_bits)) & 1))
-                                } else if [
-                                    extra,
-                                    decoder + offset_of!(DecoderCols<u8>, in_span),
-                                    decoder + offset_of!(DecoderCols<u8>, full_batch),
-                                    decoder + offset_of!(DecoderCols<u8>, batch_size_code),
-                                ]
-                                .contains(&index)
-                                {
-                                    Some(QuadFelt::ZERO)
-                                } else if index == extra + 1 {
-                                    Some(QuadFelt::ONE)
-                                } else {
-                                    None
-                                }
-                            },
-                            Leaf::Main { offset: 0, index }
-                                if air == MidenAir::CHIPLETS && index < 5 =>
-                            {
-                                Some(QuadFelt::ONE)
-                            },
-                            Leaf::Main { offset: 0, index }
-                                if air == MidenAir::CHIPLETS && index == marker =>
-                            {
-                                Some(QuadFelt::ZERO)
-                            },
-                            Leaf::Main { offset: 1, index } if air == MidenAir::CHIPLETS => {
-                                match index {
-                                    0 => Some(QuadFelt::ZERO),
-                                    1 => Some(QuadFelt::ONE),
-                                    i if i == marker => Some(QuadFelt::from_bool(merkle)),
-                                    i if i == merkle_start && merkle => Some(QuadFelt::ONE),
-                                    _ => None,
-                                }
-                            },
-                            // LogUp anchors its accumulator on every block's first row.
-                            Leaf::Aux { offset: 1, index: 0 } => Some(QuadFelt::ZERO),
-                            // The Eidos compression register also resets on every cycle's first
-                            // row.
-                            Leaf::Aux { offset: 1, index: 18 }
-                                if air == MidenAir::EIDOS_COMPRESSION =>
-                            {
-                                Some(QuadFelt::ZERO)
-                            },
-                            _ => None,
-                        };
-                        if let Leaf::ExtBase(id) = leaf {
-                            dependencies[id.index()]
-                        } else if let Some(value) = constant {
-                            Dependence::constant(value)
-                        } else {
-                            Dependence {
-                                constant: None,
-                                reads_successor: matches!(
-                                    leaf,
-                                    Leaf::Aux { offset: 1, .. } | Leaf::Main { offset: 1, .. }
-                                ),
-                            }
-                        }
-                    },
-                    Node::Op { op, x, y, .. } => {
-                        let left = dependencies[x.index()];
-                        let right = y
-                            .map(|y| dependencies[y.index()])
-                            .unwrap_or(Dependence::constant(QuadFelt::ZERO));
-                        if op == OpKind::Mul
-                            && (left.constant == Some(QuadFelt::ZERO)
-                                || right.constant == Some(QuadFelt::ZERO))
-                        {
-                            Dependence::constant(QuadFelt::ZERO)
-                        } else if let (Some(x), Some(y)) = (left.constant, right.constant) {
-                            Dependence::constant(match op {
-                                OpKind::Add => x + y,
-                                OpKind::Sub => x - y,
-                                OpKind::Mul => x * y,
-                                OpKind::Neg => -x,
-                            })
-                        } else {
-                            Dependence {
-                                constant: None,
-                                reads_successor: left.reads_successor || right.reads_successor,
-                            }
-                        }
-                    },
-                };
-                dependencies.push(result);
-            }
+#[test]
+fn a_first_row_bit_can_differ_between_blocks() {
+    let mut graph = Graph::builder();
+    let roots = capture_into_with(&MidenAir::Core, &mut graph, |b| {
+        let bit = b.main().current_slice()[0];
+        let next = b.main().next_slice()[0];
+        b.when_first_row().assert_bool(bit);
+        b.assert_zero(next * (next - Felt::ONE));
+        b.assert_eq(bit, next);
+        let aux = b.permutation().next_slice()[0];
+        b.assert_zero_ext(aux);
+    });
+    // In each case the bit is known, but only the Boolean check has the same
+    // value in both cases. Neither successor equation can justify itself.
+    assert_eq!(
+        unresolved(&graph.freeze(), &roots, &[], &[0]),
+        [(2, Leaf::Main { offset: 1, index: 0 }), (3, Leaf::Aux { offset: 1, index: 0 })]
+    );
+}
 
-            let dependent_base: Vec<_> = constraints
-                .base_roots
-                .iter()
-                .zip(&constraints.base_global_indices)
-                .filter_map(|(root, index)| {
-                    dependencies[root.index()].reads_successor.then_some(*index)
-                })
-                .collect();
-            let dependent_ext: Vec<_> = constraints
-                .ext_roots
-                .iter()
-                .zip(&constraints.ext_global_indices)
-                .filter_map(|(root, index)| {
-                    dependencies[root.index()].reads_successor.then_some(*index)
-                })
-                .collect();
-            assert!(dependent_base.is_empty(), "{}: base {dependent_base:?}", air.name());
-            let expected = if air == MidenAir::EIDOS_COMPRESSION {
-                &[177][..]
-            } else {
-                &[]
-            };
-            assert_eq!(dependent_ext, expected, "{}: extension {dependent_ext:?}", air.name());
+#[test]
+fn a_possible_pole_cannot_justify_cancelling_a_denominator() {
+    let mut graph = Graph::builder();
+    let roots = capture_into_with(&MidenAir::Core, &mut graph, |b| {
+        let aux = b.permutation();
+        let fraction = aux.current_slice()[1];
+        let next = aux.next_slice()[1];
+        let challenge = b.permutation_randomness()[0];
+        // A local equation constrains the fraction only when the challenge is nonzero.
+        b.when_last_row().assert_zero_ext(challenge * fraction);
+        b.assert_zero_ext((challenge + next) * fraction);
+    });
+    assert_eq!(
+        unresolved(&graph.freeze(), &roots, &[], &[]),
+        [(1, Leaf::Aux { offset: 1, index: 1 })]
+    );
+}
+
+#[test]
+fn inactive_fractions_are_pinned_independently_of_their_denominators() {
+    // Derive zero from local constraints alone. Challenges and denominators stay unknown.
+    fn assert_pins(
+        air: &impl LiftedAir<Felt, QuadFelt>,
+        columns: &[usize],
+        assumptions: &[(Leaf, Value)],
+    ) {
+        let (graph, roots) = capture(air);
+        let last = boundary(
+            &graph,
+            &roots.ext_roots,
+            &successor_reads(&graph),
+            &air.periodic_columns(),
+            false,
+            assumptions,
+        );
+        for &index in columns {
+            let cell = Node::Leaf(Leaf::Aux { offset: 0, index });
+            let (id, _) = graph.iter().find(|(_, node)| *node == cell).unwrap();
+            assert_eq!(last[id.index()], ZERO, "missing last-row pin on aux[{index}]");
         }
     }
+    assert_pins(&MidenAir::EidosCompression, &[9, 10, 15], &[]);
+    assert_pins(&ChipletAir::EidosCompression, &[9, 10, 15], &[]);
+    assert_pins(&ChipletAir::UintStoreMul, &[3, 4, 5, 6, 7, 8, 9, 10], &[]);
+    assert_pins(&ChipletAir::EcGroupAdd, &[1, 2, 3, 4, 5, 6], &[]);
+
+    // The last row can carry a real multiplication. On MUL padding the schedule still
+    // selects the C-row provide in column 1, but its fraction must vanish even at a pole.
+    let mul_act = Leaf::Main {
+        offset: 0,
+        index: store_mul::MUL_COL_OFFSET + mul::COL_ACT,
+    };
+    assert_pins(&ChipletAir::UintStoreMul, &[1], &[(mul_act, ZERO)]);
 }

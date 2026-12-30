@@ -12,8 +12,8 @@ use miden_crypto::field::{ExtensionField, Field};
 use p3_matrix::{Matrix, dense::RowMajorMatrix};
 
 use super::{
-    Challenges, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupFractions, LookupGroup,
-    LookupMessage,
+    Challenges, ColumnActivity, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
+    LookupFractions, LookupGroup, LookupMessage,
 };
 use crate::air::RowWindow;
 
@@ -114,9 +114,9 @@ where
 ///
 /// # Panics
 ///
-/// Panics in debug builds if any row pushes more fractions into a column than that
-/// column's declared [`LookupAir::column_shape`] bound. This indicates the emitter's
-/// `MAX_INTERACTIONS_PER_ROW` const is too low and needs to be bumped.
+/// Debug builds check each column against its [`LookupAir::column_shape`] bound.
+/// They also check that a [`ColumnActivity::When`] selector is Boolean and that the
+/// column emits no fractions when its selector is zero.
 pub fn build_lookup_fractions<A, F, EF>(
     air: &A,
     main_trace: &RowMajorMatrix<F>,
@@ -329,7 +329,11 @@ where
         self.periodic_values
     }
 
-    fn next_column<'c, R>(&'c mut self, f: impl FnOnce(&mut Self::Column<'c>) -> R) -> R {
+    fn next_column<'c, R>(
+        &'c mut self,
+        activity: ColumnActivity<Self::Expr>,
+        f: impl FnOnce(&mut Self::Column<'c>) -> R,
+    ) -> R {
         let idx = self.column_idx;
         debug_assert!(
             idx < self.num_columns,
@@ -353,6 +357,12 @@ where
             pushed <= shape_col,
             "column {idx} exceeded its shape bound: pushed {pushed}, shape says {shape_col}",
         );
+        if let ColumnActivity::When(active) = activity {
+            debug_assert!(
+                active == F::ONE || (active == F::ZERO && pushed == 0),
+                "column {idx} requires a Boolean activity selector and no inactive interactions",
+            );
+        }
         counts.push(pushed);
         self.column_idx += 1;
         result
@@ -626,7 +636,7 @@ mod tests {
             1
         }
         fn eval(&self, builder: &mut LB) {
-            builder.next_column(|col| {
+            builder.next_column(ColumnActivity::Always, |col| {
                 col.group("smoke_grp_0", |g| {
                     g.add("smoke_add", Felt::ONE, || SmokeMsg { value: Felt::ONE });
                     g.remove("smoke_remove", Felt::ONE, || SmokeMsg {
@@ -634,7 +644,7 @@ mod tests {
                     });
                 });
             });
-            builder.next_column(|col| {
+            builder.next_column(ColumnActivity::Always, |col| {
                 col.group("smoke_grp_1", |g| {
                     g.batch("smoke_batch", Felt::ONE, |b| {
                         b.insert(
@@ -761,7 +771,7 @@ mod tests {
         fn eval(&self, builder: &mut LB) {
             let row_tag = builder.main().current_slice()[0];
             let active = builder.main().current_slice()[1];
-            builder.next_column(|col| {
+            builder.next_column(ColumnActivity::When(active), |col| {
                 col.group("row_tagged", |group| {
                     group.add("row_tag", active, || SmokeMsg { value: row_tag });
                 });
@@ -769,7 +779,7 @@ mod tests {
         }
     }
 
-    struct WindowAir;
+    struct WindowAir(ColumnActivity<Felt>);
 
     impl LookupAir<ProverLookupBuilder<'_, Felt, QuadFelt>> for WindowAir {
         fn num_columns(&self) -> usize {
@@ -793,12 +803,23 @@ mod tests {
             let value = main.current_slice()[0]
                 + main.next_slice()[0].double()
                 + builder.periodic_values()[0];
-            builder.next_column(|col| {
+            builder.next_column(self.0, |col| {
                 col.group("window", |group| {
                     group.add("row", Felt::ONE, || SmokeMsg { value });
                 });
             });
         }
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "no inactive interactions")]
+    fn inactive_columns_cannot_emit_fractions() {
+        // WindowAir always emits a fraction. An incorrect selector must not suppress it.
+        let air = WindowAir(ColumnActivity::When(Felt::ZERO));
+        let main = RowMajorMatrix::new(vec![Felt::ONE; 2], 1);
+        let challenges = Challenges::new(QuadFelt::from_u32(7), QuadFelt::from_u32(13), 1, 1);
+        build_lookup_fractions(&air, &main, None, &[vec![Felt::ZERO]], &challenges);
     }
 
     #[test]
@@ -814,7 +835,7 @@ mod tests {
         // Start inside the trace and include the last-to-first edge.
         let rows = period / 2 - 1..num_rows;
         let actual = build_lookup_fraction_chunk(
-            &WindowAir,
+            &WindowAir(ColumnActivity::Always),
             &main,
             None,
             &periodic,

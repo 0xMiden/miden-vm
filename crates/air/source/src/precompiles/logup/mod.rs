@@ -31,10 +31,11 @@ use crate::precompiles::relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS};
 /// inside a chiplet's `LookupAir::eval` (where the builder param is `LB` and
 /// the `LookupColumn` / `LookupGroup` / `LookupBatch` traits are in scope).
 ///
-/// Each fraction is a `(name, multiplicity, message)` tuple.
+/// The activity selector must cover every row on which any fraction in the batch
+/// can contribute. Each fraction is a `(name, multiplicity, message)` tuple.
 macro_rules! frac_col {
-    ($builder:expr, $group:expr, $( ($name:expr, $mult:expr, $msg:expr) ),+ $(,)?) => {
-        $builder.next_column(|col| {
+    ($builder:expr, $activity:expr, $group:expr, $( ($name:expr, $mult:expr, $msg:expr) ),+ $(,)?) => {
+        $builder.next_column($activity, |col| {
             col.group($group, |g| {
                 g.batch("f", LB::Expr::ONE, |b| {
                     $( b.insert($name, $mult, $msg); )+
@@ -45,9 +46,10 @@ macro_rules! frac_col {
 }
 pub(crate) use frac_col;
 pub use miden_stark::lookup::{
-    BoundaryBuilder, Challenges, ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder,
-    LookupColumn, LookupFractions, LookupGroup, LookupMessage, ProverLookupBuilder, accumulate,
-    build_logup_aux_trace, build_logup_aux_trace_with_preprocessed, build_lookup_fractions,
+    BoundaryBuilder, Challenges, ColumnActivity, ConstraintLookupBuilder, LookupAir, LookupBatch,
+    LookupBuilder, LookupColumn, LookupFractions, LookupGroup, LookupMessage, ProverLookupBuilder,
+    accumulate, build_logup_aux_trace, build_logup_aux_trace_with_preprocessed,
+    build_lookup_fractions,
 };
 
 // CHALLENGES

@@ -56,8 +56,8 @@ use miden_core::{
 use miden_stark::{
     air::{AirBuilder, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
-        Challenges, ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
-        LookupGroup, LookupMessage,
+        Challenges, ColumnActivity, ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder,
+        LookupColumn, LookupGroup, LookupMessage,
     },
 };
 
@@ -359,6 +359,7 @@ pub(crate) fn eval_point_store_lookups<LB>(
     // col 0: the point binding, alone.
     frac_col!(
         builder,
+        ColumnActivity::When(act.clone()),
         "ec-points",
         (
             "provide-ecpoint",
@@ -379,6 +380,7 @@ pub(crate) fn eval_point_store_lookups<LB>(
     // result's on-curve membership, discharged in place of the trio).
     frac_col!(
         builder,
+        ColumnActivity::When(act.clone()),
         "ec-points",
         (
             "consume-ecgroup",
@@ -406,6 +408,7 @@ pub(crate) fn eval_point_store_lookups<LB>(
     // product batch with the group-table provide in the production composite.
     frac_col!(
         builder,
+        ColumnActivity::When(member_flag.clone()),
         "ec-points",
         (
             "consume-mac-u",
@@ -436,7 +439,7 @@ pub(crate) fn eval_point_store_lookups<LB>(
             }
         ),
     );
-    builder.next_column(|column| {
+    builder.next_column(ColumnActivity::Always, |column| {
         column.group("ec-points", |group| {
             group.batch("f", LB::Expr::ONE, |batch| {
                 batch.insert(

@@ -23,7 +23,8 @@ use miden_core::{
 use miden_stark::{
     air::{AirBuilder, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
-        ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupGroup,
+        ColumnActivity, ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder,
+        LookupColumn, LookupGroup,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -373,8 +374,10 @@ fn eval_main_inner<AB: LiftedAirBuilder<F = Felt>>(
     let rate_lane = p_rate_block.clone() - sha3_capacity.clone();
 
     // Only rate lanes advance the byte counter. A new request supplies its own length.
+    // An active trace can end just before another block starts with an inactive sponge.
+    // Its first row has no invocation marker, so exclude this edge from the counter rule.
     let enters_new_invocation = p_last.clone() * is_first_block_next.clone();
-    builder.assert_zero(
+    builder.when_transition().assert_zero(
         act.clone()
             * (AB::Expr::ONE - enters_new_invocation.clone())
             * (bytes_left_next - bytes_left.clone() + AB::Expr::from_u8(8) * rate_lane.clone()),
@@ -470,19 +473,13 @@ fn eval_main_inner<AB: LiftedAirBuilder<F = Felt>>(
     );
 
     // An invocation can end only at a block selected by the digest/output boundary checks.
-    builder.assert_zero(
-        act.clone()
-            * p_last.clone()
-            * is_first_block_next.clone()
-            * (AB::Expr::ONE - last_block.clone()),
-    );
+    let unfinished = act.clone() * (AB::Expr::ONE - last_block.clone());
+    builder.assert_zero(unfinished.clone() * p_last.clone() * is_first_block_next.clone());
 
     builder
         .when_first_row()
         .assert_zero(act.clone() * (AB::Expr::ONE - is_first_block.clone()));
-    builder
-        .when_last_row()
-        .assert_zero(act.clone() * (AB::Expr::ONE - last_block.clone()));
+    builder.when_last_row().assert_zero(unfinished.clone());
     for col in [COL_IS_FIPS, COL_IS_SHA3_512, COL_IS_OUTPUT, COL_IS_LAST_BLOCK] {
         builder.assert_bool(local[col]);
         builder.assert_zero((AB::Expr::ONE - act.clone()) * local[col]);
@@ -510,8 +507,8 @@ fn eval_main_inner<AB: LiftedAirBuilder<F = Felt>>(
         .assert_zero(fips * next[COL_ACT] * (AB::Expr::ONE - next[COL_IS_FIPS]));
     // After the padded absorption block, every continuation is a squeeze permutation.
     builder.when_transition().assert_zero(
-        act * p_last.clone()
-            * (AB::Expr::ONE - last_block.clone())
+        unfinished
+            * p_last.clone()
             * (AB::Expr::from(next[COL_IS_OUTPUT])
                 - AB::Expr::from(next[COL_IS_FIPS]) * next[COL_IS_PAD_BLOCK]
                 - squeeze
@@ -664,6 +661,7 @@ where
     // The centered Memory64 column combines input-state and round-output reads at degree five.
     frac_col!(
         builder,
+        ColumnActivity::When(p_state_lane.clone()),
         "memory64",
         (
             "new-state",
@@ -696,6 +694,7 @@ where
     // The final padding row consumes the last rate lane and provides its updated value.
     frac_col!(
         builder,
+        ColumnActivity::When(act.clone()),
         "memory64",
         (
             "rc",
@@ -729,7 +728,7 @@ where
     // Inactive rows are already past absorption and have no pad-block flag.
     let xor_mult = p_rate_block.clone() * is_absorb + p_pad_0x80.clone() * pad_block.clone();
     for begin in [0, 4] {
-        builder.next_column(|column| {
+        builder.next_column(ColumnActivity::When(xor_mult.clone()), |column| {
             column.group("byte-pair-lut", |group| {
                 group.batch("bytes", LB::Expr::ONE, |batch| {
                     for (i, &byte) in chunk_bytes.iter().enumerate().skip(begin).take(4) {
@@ -753,6 +752,7 @@ where
     // The request and chunk read share a lookup column. Their bus IDs distinguish them.
     frac_col!(
         builder,
+        ColumnActivity::When(act.clone()),
         "ks-and-chunk",
         (
             "ks-request",

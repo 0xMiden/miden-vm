@@ -23,7 +23,7 @@ use miden_core::{
 use miden_precompiles::Keccak256Precompile;
 use miden_stark::{
     air::{AirBuilder, LiftedAirBuilder},
-    lookup::{LookupBatch, LookupBuilder, LookupColumn, LookupGroup},
+    lookup::{ColumnActivity, LookupBatch, LookupBuilder, LookupColumn, LookupGroup},
 };
 
 use crate::precompiles::{
@@ -236,7 +236,7 @@ pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(builder: &mut LB) {
     let p: [LB::Expr; 10] =
         array::from_fn(|i| builder.periodic_values()[PERIODIC_OFFSET + i].into());
     for index in 0..NUM_AUX_COLS {
-        builder.next_column(|column| {
+        builder.next_column(ColumnActivity::Always, |column| {
             column.group("chunk-and-node", |group| {
                 for (mask, columns) in [
                     (p[P_CHUNK_CAPACITY].clone(), CHUNK_CAPACITY_COLUMNS),

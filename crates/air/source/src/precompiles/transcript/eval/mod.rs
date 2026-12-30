@@ -69,7 +69,8 @@ use miden_precompiles::{CurveId, CurvePrecompile, UintDomain, UintPrecompile};
 use miden_stark::{
     air::{AirBuilder, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
-        ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupGroup,
+        ColumnActivity, ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder,
+        LookupColumn, LookupGroup,
     },
 };
 use p3_field::Algebra;
@@ -770,7 +771,8 @@ where
         let and_provide: LB::Expr =
             neg_out_mult.clone() * (is_and.clone() + is_zero + is_is.clone());
         let uint_gate: LB::Expr = is_uint_leaf.clone();
-        let uint_provide: LB::Expr = neg_out_mult * (is_uint_leaf.clone() + is_value_op);
+        let uint_active = is_uint_leaf.clone() + is_value_op;
+        let uint_provide: LB::Expr = neg_out_mult * uint_active.clone();
 
         // Node-compression frame, every slot degree 1.
         let uint_domain = LB::Expr::from(UintPrecompile::domain().as_felt());
@@ -807,6 +809,7 @@ where
             + is_ec_op.clone() * LB::Expr::from(Felt::from(ValueTag::Group as u8));
         frac_col!(
             builder,
+            ColumnActivity::When(child_gate.clone()),
             "binding-children",
             (
                 "consume-lhs",
@@ -832,6 +835,7 @@ where
         // Terminal Eidos output and True binding share a degree-three product batch.
         frac_col!(
             builder,
+            ColumnActivity::When(LB::Expr::from(local[COL_ACT])),
             "binding-and-eidos-out",
             (
                 "eidos-out",
@@ -850,6 +854,7 @@ where
         // denominator quadratic and the closing constraint cubic.
         frac_col!(
             builder,
+            ColumnActivity::When(node.clone()),
             "unhash-eidos",
             (
                 "eidos-block",
@@ -875,7 +880,7 @@ where
         let uint_sub: LB::Expr = local[COL_IS_UINT_SUB].into();
         let ec_add = is_add - uint_add.clone();
         let ec_sub = is_sub - uint_sub.clone();
-        builder.next_column(|col| {
+        builder.next_column(ColumnActivity::Always, |col| {
             col.group("typed-value-relations", |g| {
                 g.add("consume-uint", uint_gate, || UintValMsg {
                     ptr: ptr.clone(),
@@ -932,6 +937,7 @@ where
         // Uint leaves and value operations provide the same typed binding.
         frac_col!(
             builder,
+            ColumnActivity::When(uint_active),
             "binding-uint",
             (
                 "provide-binding",
@@ -960,16 +966,18 @@ where
         let ec_result: LB::Expr = is_ec_op * (LB::Expr::ONE - is_is);
         let g_out_mult: LB::Expr = local[COL_OUT_MULT].into();
         let g_neg_out_mult: LB::Expr = LB::Expr::ZERO - g_out_mult;
+        let ec_active = is_create.clone() + ec_result + g_is_msm_last;
 
         // col 5: provide the created / result point's `Group` binding
         // (create ∪ add/sub), alone (heavy). Create / pai / result-binding
         // ec ops (not Is, which binds True) provide their result binding.
         frac_col!(
             builder,
+            ColumnActivity::When(ec_active.clone()),
             "binding-group",
             (
                 "provide-group",
-                g_neg_out_mult * (is_create.clone() + ec_result.clone() + g_is_msm_last.clone()),
+                g_neg_out_mult * ec_active,
                 BindingMsg::group(g_h.clone(), ec_value_ptr.clone())
             ),
         );
@@ -994,6 +1002,7 @@ where
         let m_expr: LB::Expr = local[COL_MSM_EXPR].into();
         frac_col!(
             builder,
+            ColumnActivity::When(m_msm.clone()),
             "ec-msm-absorb",
             ("consume-base-group", m_msm.clone(), BindingMsg::group(m_lhs, m_a.clone())),
             (
@@ -1009,6 +1018,7 @@ where
         );
         frac_col!(
             builder,
+            ColumnActivity::When(m_msm.clone()),
             "ec-msm-absorb",
             // Positionless multiset match: the claim's terms, any order — so the
             // absorb (hash) order is the caller's, not the chiplet's `idx`.

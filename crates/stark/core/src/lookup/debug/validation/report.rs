@@ -22,7 +22,12 @@ use crate::{
 /// before applying the shared flag to obtain (V, U). Exclusive branches take componentwise
 /// maxima. Independent groups in a column cross-multiply again.
 ///
-/// Column spare is the degree available to an independent group with unit multiplicities.
+/// `lookup` measures the cross-multiplied equation. `guard` measures the separate activity
+/// equation, or shows a dash if there is none. The larger degree determines the column's
+/// contribution to the AIR degree. With the activity selector fixed, adding interactions
+/// only changes the lookup equation.
+///
+/// `lookup_spare` is the degree available to an independent group with unit multiplicities.
 /// Batch spare counts additional linear denominators with unit multiplicities under the same
 /// flag. Both preserve the current quotient size. A batch's `terms` counts structural entries.
 /// Only active, nonzero entries consume the declared per-row `fractions` bound. Callers must
@@ -53,61 +58,70 @@ where
         let constraints = builder.extension_constraints();
         let (anchor, checks) = constraints.split_first().unwrap();
         assert_eq!(anchor.degree_multiple(), 2, "first-row accumulator anchor");
-        assert_eq!(checks.len(), columns.len());
-        for (i, (check, column)) in checks.iter().zip(&columns).enumerate() {
-            assert_eq!(check.degree_multiple(), column.degree(), "lookup column {i}");
+        let mut checks = checks.iter().map(ExprEF::degree_multiple);
+        for (i, column) in columns.iter().enumerate() {
+            assert_eq!(checks.next(), Some(column.lookup_degree()), "lookup column {i}");
+            if let Some(guard) = column.guard_degree {
+                assert_eq!(checks.next(), Some(guard), "activity guard for column {i}");
+            }
         }
+        assert!(checks.next().is_none(), "unexpected extra lookup constraint");
 
-        let lookup = constraints.iter().map(ExprEF::degree_multiple).max().unwrap();
+        let lookup = columns.iter().map(Column::lookup_degree).max().unwrap();
+        let guard = degree_label(columns.iter().filter_map(|col| col.guard_degree).max());
         let degrees = ConstraintDegrees::from_air(self);
-        assert!(lookup <= degrees.ext);
+        assert!(constraints.iter().all(|c| c.degree_multiple() <= degrees.ext));
         let chunks = 1usize << log_quotient_degree(self);
         let cap = chunks + 1;
         assert!(degrees.max() <= cap);
         let mut out = format!(
-            "degree  base={} ext={} lookup={lookup}\nquotient  chunks={chunks} max_degree={cap}\n\n",
+            "degree  base={} ext={} lookup={lookup} guard={guard}\nquotient  chunks={chunks} max_degree={cap}\n\n",
             degrees.base, degrees.ext,
         );
-        writeln!(out, "col  role      V  U  degree  spare  fractions").unwrap();
+        writeln!(out, "col  role      V  U  lookup  guard  max  lookup_spare  fractions").unwrap();
+        let mut details = String::new();
         for (i, (col, &fractions)) in columns.iter().zip(shape).enumerate() {
             let role = if i == 0 { "acc" } else { "fraction" };
-            let degree = col.degree();
-            let spare = cap - degree;
+            let lookup = col.lookup_degree();
+            let guard = degree_label(col.guard_degree);
+            let max = lookup.max(col.guard_degree.unwrap_or_default());
+            let spare = cap - lookup;
             writeln!(
                 out,
-                "{i:>3}  {role:<8} {:>2} {:>2} {degree:>7} {spare:>6} {fractions:>10}",
+                "{i:>3}  {role:<8} {:>2} {:>2} {lookup:>7} {guard:>6} {max:>4} {spare:>13} {fractions:>10}",
                 col.v, col.u
             )
             .unwrap();
-        }
-        for (i, (col, &fractions)) in columns.iter().zip(shape).enumerate() {
-            let degree = col.degree();
-            let spare = cap - degree;
             writeln!(
-                out,
-                "\ncolumn {i}  V={} U={} degree={degree} spare={spare} fractions={fractions}",
+                details,
+                "\ncolumn {i}  V={} U={} lookup={lookup} guard={guard} max={max} lookup_spare={spare} fractions={fractions}",
                 col.v, col.u
             )
             .unwrap();
             for (j, group) in col.groups.iter().enumerate() {
                 let (max_v, max_u) = col.branch_limits(j, cap);
                 writeln!(
-                    out,
+                    details,
                     "  group {}  V={} U={} exclusive_max=({max_v},{max_u})",
                     group.name, group.v, group.u
                 )
                 .unwrap();
                 for branch in &group.branches {
-                    branch.write(&mut out, width, max_v, max_u);
+                    branch.write(&mut details, width, max_v, max_u);
                 }
             }
         }
+        out.push_str(&details);
         out
     }
 }
 
+fn degree_label(degree: Option<usize>) -> String {
+    degree.map_or_else(|| String::from("-"), |d| format!("{d}"))
+}
+
 impl Column {
-    fn degree(&self) -> usize {
+    fn lookup_degree(&self) -> usize {
         self.v.max(self.u + 1)
     }
 
@@ -245,6 +259,7 @@ mod tests {
         let column = Column {
             v: 8,
             u: 6,
+            guard_degree: None,
             groups: vec![
                 Group { name: "a", v: 2, u: 4, branches: vec![] },
                 Group { name: "b", v: 4, u: 2, branches: vec![] },

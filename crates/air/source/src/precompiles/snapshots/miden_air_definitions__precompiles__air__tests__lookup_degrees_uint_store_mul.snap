@@ -2,39 +2,39 @@
 source: crates/air/source/src/precompiles/air.rs
 expression: "delegate!(air, lookup_degree_report)"
 ---
-degree  base=3 ext=3 lookup=3
+degree  base=3 ext=3 lookup=3 guard=3
 quotient  chunks=2 max_degree=3
 
-col  role      V  U  degree  spare  fractions
-  0  acc       2  2       3      0          1
-  1  fraction  2  2       3      0          1
-  2  fraction  2  2       3      0          2
-  3  fraction  2  2       3      0          2
-  4  fraction  2  2       3      0          2
-  5  fraction  2  2       3      0          2
-  6  fraction  2  2       3      0          2
-  7  fraction  2  2       3      0          2
-  8  fraction  2  2       3      0          2
-  9  fraction  2  2       3      0          2
- 10  fraction  3  2       3      0          2
- 11  fraction  3  2       3      0          2
- 12  fraction  3  2       3      0          2
- 13  fraction  3  2       3      0          2
- 14  fraction  3  2       3      0          2
- 15  fraction  3  2       3      0          2
- 16  fraction  3  2       3      0          2
- 17  fraction  3  2       3      0          2
- 18  fraction  3  2       3      0          2
- 19  fraction  3  2       3      0          2
- 20  fraction  3  2       3      0          2
+col  role      V  U  lookup  guard  max  lookup_spare  fractions
+  0  acc       2  2       3      -    3             0          1
+  1  fraction  2  2       3      2    3             0          1
+  2  fraction  2  2       3      2    3             0          2
+  3  fraction  2  2       3      2    3             0          2
+  4  fraction  2  2       3      2    3             0          2
+  5  fraction  2  2       3      2    3             0          2
+  6  fraction  2  2       3      2    3             0          2
+  7  fraction  2  2       3      2    3             0          2
+  8  fraction  2  2       3      2    3             0          2
+  9  fraction  2  2       3      2    3             0          2
+ 10  fraction  3  2       3      2    3             0          2
+ 11  fraction  3  2       3      2    3             0          2
+ 12  fraction  3  2       3      2    3             0          2
+ 13  fraction  3  2       3      2    3             0          2
+ 14  fraction  3  2       3      2    3             0          2
+ 15  fraction  3  2       3      2    3             0          2
+ 16  fraction  3  2       3      2    3             0          2
+ 17  fraction  3  2       3      2    3             0          2
+ 18  fraction  3  2       3      2    3             0          2
+ 19  fraction  3  2       3      2    3             0          2
+ 20  fraction  3  2       3      3    3             0          2
 
-column 0  V=2 U=2 degree=3 spare=0 fractions=1
+column 0  V=2 U=2 lookup=3 guard=- max=3 lookup_spare=0 fractions=1
   group store-and-kappa  V=2 U=2 exclusive_max=(3,2)
     * provide  mult=1 fields=[1,1,1,1,1,1,1,1,1,1] msg=1 flag=1 V=2 U=2
     + range16-limb  mult=0 fields=[1] msg=1 flag=1 V=1 U=2
     * range16-kappa-a  mult=1 fields=[1] msg=1 flag=1 V=2 U=2
 
-column 1  V=2 U=2 degree=3 spare=0 fractions=1
+column 1  V=2 U=2 lookup=3 guard=2 max=3 lookup_spare=0 fractions=1
   group mul-row-relation  V=2 U=2 exclusive_max=(3,2)
     * consume-uintlimbs  mult=1 fields=[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1] msg=1 flag=1 V=2 U=2
     * consume-uintlimbs  mult=1 fields=[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1] msg=1 flag=1 V=2 U=2
@@ -43,99 +43,99 @@ column 1  V=2 U=2 degree=3 spare=0 fractions=1
     * consume-uintval  mult=1 fields=[1,1,1,1,1,1,1,1,1,1] msg=1 flag=1 V=2 U=2
     * provide-uintmul  mult=1 fields=[1,1,1,1,1,1,1,1] msg=1 flag=1 V=2 U=2
 
-column 2  V=2 U=2 degree=3 spare=0 fractions=2
+column 2  V=2 U=2 lookup=3 guard=2 max=3 lookup_spare=0 fractions=2
   group uintval  V=2 U=2 exclusive_max=(3,2)
     batch f  terms=2 flag=0 N=2 D=2 V=2 U=2 spare=0
       * consume  mult=1 fields=[1,1,1,1,1,1,1,1,1,1] msg=1
       * range16-gap  mult=1 fields=[1] msg=1
 
-column 3  V=2 U=2 degree=3 spare=0 fractions=2
+column 3  V=2 U=2 lookup=3 guard=2 max=3 lookup_spare=0 fractions=2
   group store-range16  V=2 U=2 exclusive_max=(3,2)
     batch f  terms=2 flag=0 N=2 D=2 V=2 U=2 spare=0
       * range16-limb  mult=1 fields=[1] msg=1 x2
 
-column 4  V=2 U=2 degree=3 spare=0 fractions=2
+column 4  V=2 U=2 lookup=3 guard=2 max=3 lookup_spare=0 fractions=2
   group store-range16  V=2 U=2 exclusive_max=(3,2)
     batch f  terms=2 flag=0 N=2 D=2 V=2 U=2 spare=0
       * range16-limb  mult=1 fields=[1] msg=1 x2
 
-column 5  V=2 U=2 degree=3 spare=0 fractions=2
+column 5  V=2 U=2 lookup=3 guard=2 max=3 lookup_spare=0 fractions=2
   group store-range16  V=2 U=2 exclusive_max=(3,2)
     batch f  terms=2 flag=0 N=2 D=2 V=2 U=2 spare=0
       * range16-limb  mult=1 fields=[1] msg=1 x2
 
-column 6  V=2 U=2 degree=3 spare=0 fractions=2
+column 6  V=2 U=2 lookup=3 guard=2 max=3 lookup_spare=0 fractions=2
   group store-range16  V=2 U=2 exclusive_max=(3,2)
     batch f  terms=2 flag=0 N=2 D=2 V=2 U=2 spare=0
       * range16-limb  mult=1 fields=[1] msg=1 x2
 
-column 7  V=2 U=2 degree=3 spare=0 fractions=2
+column 7  V=2 U=2 lookup=3 guard=2 max=3 lookup_spare=0 fractions=2
   group store-range16  V=2 U=2 exclusive_max=(3,2)
     batch f  terms=2 flag=0 N=2 D=2 V=2 U=2 spare=0
       * range16-limb  mult=1 fields=[1] msg=1 x2
 
-column 8  V=2 U=2 degree=3 spare=0 fractions=2
+column 8  V=2 U=2 lookup=3 guard=2 max=3 lookup_spare=0 fractions=2
   group store-range16  V=2 U=2 exclusive_max=(3,2)
     batch f  terms=2 flag=0 N=2 D=2 V=2 U=2 spare=0
       * range16-limb  mult=1 fields=[1] msg=1 x2
 
-column 9  V=2 U=2 degree=3 spare=0 fractions=2
+column 9  V=2 U=2 lookup=3 guard=2 max=3 lookup_spare=0 fractions=2
   group store-range16  V=2 U=2 exclusive_max=(3,2)
     batch f  terms=2 flag=0 N=2 D=2 V=2 U=2 spare=0
       * range16-limb  mult=1 fields=[1] msg=1 x2
 
-column 10  V=3 U=2 degree=3 spare=0 fractions=2
+column 10  V=3 U=2 lookup=3 guard=2 max=3 lookup_spare=0 fractions=2
   group store-tail  V=3 U=2 exclusive_max=(3,2)
     batch f  terms=2 flag=0 N=3 D=2 V=3 U=2 spare=0
       * range16-limb  mult=1 fields=[1] msg=1
       * provide-raw  mult=2 fields=[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1] msg=1
 
-column 11  V=3 U=2 degree=3 spare=0 fractions=2
+column 11  V=3 U=2 lookup=3 guard=2 max=3 lookup_spare=0 fractions=2
   group mul-range16  V=3 U=2 exclusive_max=(3,2)
     batch f  terms=2 flag=0 N=3 D=2 V=3 U=2 spare=0
       * range16-cell  mult=2 fields=[1] msg=1 x2
 
-column 12  V=3 U=2 degree=3 spare=0 fractions=2
+column 12  V=3 U=2 lookup=3 guard=2 max=3 lookup_spare=0 fractions=2
   group mul-range16  V=3 U=2 exclusive_max=(3,2)
     batch f  terms=2 flag=0 N=3 D=2 V=3 U=2 spare=0
       * range16-cell  mult=2 fields=[1] msg=1 x2
 
-column 13  V=3 U=2 degree=3 spare=0 fractions=2
+column 13  V=3 U=2 lookup=3 guard=2 max=3 lookup_spare=0 fractions=2
   group mul-range16  V=3 U=2 exclusive_max=(3,2)
     batch f  terms=2 flag=0 N=3 D=2 V=3 U=2 spare=0
       * range16-cell  mult=2 fields=[1] msg=1 x2
 
-column 14  V=3 U=2 degree=3 spare=0 fractions=2
+column 14  V=3 U=2 lookup=3 guard=2 max=3 lookup_spare=0 fractions=2
   group mul-range16  V=3 U=2 exclusive_max=(3,2)
     batch f  terms=2 flag=0 N=3 D=2 V=3 U=2 spare=0
       * range16-cell  mult=2 fields=[1] msg=1 x2
 
-column 15  V=3 U=2 degree=3 spare=0 fractions=2
+column 15  V=3 U=2 lookup=3 guard=2 max=3 lookup_spare=0 fractions=2
   group mul-range16  V=3 U=2 exclusive_max=(3,2)
     batch f  terms=2 flag=0 N=3 D=2 V=3 U=2 spare=0
       * range16-cell  mult=2 fields=[1] msg=1 x2
 
-column 16  V=3 U=2 degree=3 spare=0 fractions=2
+column 16  V=3 U=2 lookup=3 guard=2 max=3 lookup_spare=0 fractions=2
   group mul-range16  V=3 U=2 exclusive_max=(3,2)
     batch f  terms=2 flag=0 N=3 D=2 V=3 U=2 spare=0
       * range16-cell  mult=2 fields=[1] msg=1 x2
 
-column 17  V=3 U=2 degree=3 spare=0 fractions=2
+column 17  V=3 U=2 lookup=3 guard=2 max=3 lookup_spare=0 fractions=2
   group mul-range16  V=3 U=2 exclusive_max=(3,2)
     batch f  terms=2 flag=0 N=3 D=2 V=3 U=2 spare=0
       * range16-cell  mult=2 fields=[1] msg=1 x2
 
-column 18  V=3 U=2 degree=3 spare=0 fractions=2
+column 18  V=3 U=2 lookup=3 guard=2 max=3 lookup_spare=0 fractions=2
   group mul-range16  V=3 U=2 exclusive_max=(3,2)
     batch f  terms=2 flag=0 N=3 D=2 V=3 U=2 spare=0
       * range16-cell  mult=2 fields=[1] msg=1 x2
 
-column 19  V=3 U=2 degree=3 spare=0 fractions=2
+column 19  V=3 U=2 lookup=3 guard=2 max=3 lookup_spare=0 fractions=2
   group mul-range16  V=3 U=2 exclusive_max=(3,2)
     batch f  terms=2 flag=0 N=3 D=2 V=3 U=2 spare=0
       * range16-cell  mult=2 fields=[1] msg=1 x2
 
-column 20  V=3 U=2 degree=3 spare=0 fractions=2
+column 20  V=3 U=2 lookup=3 guard=3 max=3 lookup_spare=0 fractions=2
   group mul-term  V=3 U=2 exclusive_max=(3,2)
     batch f  terms=2 flag=0 N=3 D=2 V=3 U=2 spare=0
       * range16-kappa-c  mult=2 fields=[1] msg=1

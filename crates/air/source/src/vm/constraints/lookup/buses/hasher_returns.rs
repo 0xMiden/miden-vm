@@ -5,7 +5,7 @@
 //! completed hash digests and raw-compression CV updates so the response column keeps its
 //! single-denominator hasher shape.
 
-use miden_stark::lookup::{LookupColumn, LookupGroup};
+use miden_stark::lookup::{ColumnActivity, LookupColumn, LookupGroup};
 
 use super::super::operations::merkle;
 use crate::vm::constraints::{
@@ -37,7 +37,7 @@ pub(in crate::vm::constraints::lookup) fn emit_hasher_returns<LB>(
     let addr: LB::Expr = ctrl.addr.into();
     let hash_result = ctrl.hash_cv();
 
-    builder.next_column(|col| {
+    builder.next_column(ColumnActivity::Always, |col| {
         col.group("hasher_returns", |g| {
             g.add("hash_return", hash_return, || {
                 HasherMsg::return_hash(addr.clone(), hash_result.map(LB::Expr::from))

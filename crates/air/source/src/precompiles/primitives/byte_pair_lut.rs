@@ -38,8 +38,9 @@ use miden_core::{
 use miden_stark::{
     air::{BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
-        Challenges, ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
-        LookupGroup, LookupMessage, build_logup_aux_trace, build_logup_aux_trace_with_preprocessed,
+        Challenges, ColumnActivity, ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder,
+        LookupColumn, LookupGroup, LookupMessage, build_logup_aux_trace,
+        build_logup_aux_trace_with_preprocessed,
     },
 };
 
@@ -367,6 +368,7 @@ where
 
         frac_col!(
             builder,
+            ColumnActivity::Always,
             "byte-pair-table",
             (
                 "canonical-xor",
@@ -376,6 +378,7 @@ where
         );
         frac_col!(
             builder,
+            ColumnActivity::Always,
             "byte-pair-table",
             (
                 "rot12-pos1",
@@ -400,6 +403,7 @@ where
         );
         frac_col!(
             builder,
+            ColumnActivity::Always,
             "byte-pair-table",
             (
                 "rot7-pos2",
@@ -424,6 +428,7 @@ where
         );
         frac_col!(
             builder,
+            ColumnActivity::Always,
             "byte-pair-table",
             (
                 "rot7-pos3",

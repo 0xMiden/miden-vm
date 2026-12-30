@@ -72,14 +72,14 @@ use miden_core::{
 use miden_stark::{
     air::{AirBuilder, BaseAir, ExtensionBuilder, LiftedAir, LiftedAirBuilder},
     lookup::{
-        Challenges, ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
-        LookupGroup, LookupMessage,
+        Challenges, ColumnActivity, ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder,
+        LookupColumn, LookupGroup, LookupMessage,
     },
 };
 use miden_utils_sync::LazyLock;
 
 use crate::precompiles::{
-    logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS},
+    logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS, frac_col},
     primitives::byte_pair_lut::Range16Msg,
     relations::{BusId, MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
     utils::{current_main, next_main},
@@ -487,7 +487,7 @@ where
 
         // col 0: the merged UintVal provide (running sum, single
         // degree-2 fraction) — fires at `v` lo, reading `v` hi via next.
-        builder.next_column(|col| {
+        builder.next_column(ColumnActivity::When(v_lo_sel.clone()), |col| {
             col.group("uintval", |g| {
                 g.batch("f", LB::Expr::ONE, |b| {
                     b.insert(
@@ -504,7 +504,7 @@ where
         });
         // col 1: the merged UintVal consume + the per-block ptr-gap
         // Range16, both fired from `bound`.
-        builder.next_column(|col| {
+        builder.next_column(ColumnActivity::When(bound_sel.clone()), |col| {
             col.group("uintval", |g| {
                 g.batch("f", LB::Expr::ONE, |b| {
                     b.insert(
@@ -535,26 +535,20 @@ where
                 comp_sel.clone()
             }
         };
-        let cell_specs: Vec<(LB::Expr, usize)> =
-            (0..NUM_CELLS).map(|cell| (cell_gate(cell), cell)).collect();
-        for group in cell_specs
-            .chunks(2)
-            .map(<[(<LB as LookupBuilder>::Expr, usize)]>::to_vec)
-            .collect::<Vec<_>>()
-        {
-            builder.next_column(|col| {
-                col.group("range16", |g| {
-                    g.batch("f", LB::Expr::ONE, |b| {
-                        for (mult, cell) in group {
-                            b.insert("range16-limb", mult, Range16Msg { w: local[cell].into() });
-                        }
-                    });
-                });
-            });
+        // Both cells of each pair have the same row roles.
+        for first in (0..NUM_CELLS).step_by(2) {
+            let active = cell_gate(first);
+            frac_col!(
+                builder,
+                ColumnActivity::When(active.clone()),
+                "range16",
+                ("range16-limb", active.clone(), Range16Msg { w: local[first].into() }),
+                ("range16-limb", active, Range16Msg { w: local[first + 1].into() }),
+            );
         }
         // col: the merged raw UintLimbs provide, single degree-2
         // fraction — fires at `v` lo, reading `v` hi via next.
-        builder.next_column(|col| {
+        builder.next_column(ColumnActivity::When(v_lo_sel.clone()), |col| {
             col.group("uintlimbs", |g| {
                 g.batch("f", LB::Expr::ONE, |b| {
                     b.insert(

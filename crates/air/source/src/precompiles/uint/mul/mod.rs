@@ -93,8 +93,8 @@ use miden_core::{
 use miden_stark::{
     air::{BaseAir, ExtensionBuilder, LiftedAir, LiftedAirBuilder},
     lookup::{
-        Challenges, ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
-        LookupGroup, LookupMessage,
+        Challenges, ColumnActivity, ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder,
+        LookupColumn, LookupGroup, LookupMessage,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -610,7 +610,7 @@ where
         let val_hi: [LB::Expr; 4] = array::from_fn(|k| local[4 + k].into());
 
         // col 0 (running sum): the UintMul provide.
-        builder.next_column(|col| {
+        builder.next_column(ColumnActivity::When(sel[ROW_C].clone()), |col| {
             col.group("uintmul", |g| {
                 g.batch("f", LB::Expr::ONE, |b| {
                     b.insert(
@@ -661,7 +661,7 @@ where
             )
             .collect::<Vec<_>>()
         {
-            builder.next_column(|col| {
+            builder.next_column(ColumnActivity::When(act.clone()), |col| {
                 col.group("uintlimbs", |g| {
                     g.batch("f", LB::Expr::ONE, |b| {
                         for (mult, ptr, limbs) in group {
@@ -711,7 +711,7 @@ where
             .map(<[(<LB as LookupBuilder>::Expr, usize)]>::to_vec)
             .collect::<Vec<_>>()
         {
-            builder.next_column(|col| {
+            builder.next_column(ColumnActivity::When(act.clone()), |col| {
                 col.group("range16-cells", |g| {
                     g.batch("f", LB::Expr::ONE, |b| {
                         for (mult, cell) in group {
@@ -723,7 +723,7 @@ where
         }
 
         // col: the two κ Range16s (both on the `c` row).
-        builder.next_column(|col| {
+        builder.next_column(ColumnActivity::When(sel[ROW_C].clone() * act.clone()), |col| {
             col.group("range16-kappa", |g| {
                 g.batch("f", LB::Expr::ONE, |b| {
                     b.insert(
@@ -749,7 +749,7 @@ where
             }
         });
         let val_consumes: [(usize, LB::Expr); 2] = [(ROW_R, r_ptr.clone()), (ROW_C, c_ptr_local)];
-        builder.next_column(|col| {
+        builder.next_column(ColumnActivity::When(act.clone()), |col| {
             col.group("uintval", |g| {
                 g.batch("f", LB::Expr::ONE, |b| {
                     for (row, ptr) in val_consumes {

@@ -6,7 +6,7 @@ use miden_core::{Felt, program::domain::Fips202PrecompileDomain};
 use miden_crypto::hash::eidos::EidosDomain;
 use miden_stark::{
     air::LiftedAirBuilder,
-    lookup::{LookupBatch, LookupBuilder, LookupColumn, LookupGroup},
+    lookup::{ColumnActivity, LookupBatch, LookupBuilder, LookupColumn, LookupGroup},
 };
 use p3_field::PrimeCharacteristicRing;
 
@@ -98,6 +98,7 @@ pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(builder: &mut LB) {
 
     frac_col!(
         builder,
+        ColumnActivity::When(act.clone()),
         "fips202-request",
         (
             "sponge",
@@ -143,6 +144,7 @@ pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(builder: &mut LB) {
     };
     frac_col!(
         builder,
+        ColumnActivity::When(act.clone()),
         "fips202-result",
         (
             "output",
@@ -158,6 +160,7 @@ pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(builder: &mut LB) {
     );
     frac_col!(
         builder,
+        ColumnActivity::When(act.clone()),
         "fips202-chunk-counts",
         ("input-count", act.clone(), Range16Msg { w: input - one }),
         ("input-remainder", act.clone(), rem(COL_INPUT_REM)),

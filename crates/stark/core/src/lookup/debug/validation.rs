@@ -14,7 +14,8 @@ use miden_crypto::{
 use rand::RngExt;
 
 use super::super::{
-    Challenges, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupGroup, LookupMessage,
+    Challenges, ColumnActivity, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupGroup,
+    LookupMessage,
 };
 use crate::air::{
     AirBuilder, PermutationAirBuilder,
@@ -331,7 +332,11 @@ impl<'ab, 'r> LookupBuilder for ValidationBuilder<'ab, 'r> {
         self.ab.periodic_values()
     }
 
-    fn next_column<'c, R>(&'c mut self, f: impl FnOnce(&mut Self::Column<'c>) -> R) -> R {
+    fn next_column<'c, R>(
+        &'c mut self,
+        activity: ColumnActivity<Self::Expr>,
+        f: impl FnOnce(&mut Self::Column<'c>) -> R,
+    ) -> R {
         let mut col = ValidationColumn {
             challenges: &self.sym_challenges,
             row_valuation: self.row_valuation,
@@ -345,9 +350,16 @@ impl<'ab, 'r> LookupBuilder for ValidationBuilder<'ab, 'r> {
         if self.error.is_none() {
             self.error = col.error;
         }
+        // The guard multiplies the inactive selector by a degree-one fraction, including
+        // the contribution inferred from the accumulator in column zero.
+        let guard_degree = match activity {
+            ColumnActivity::Always => None,
+            ColumnActivity::When(active) => Some(active.degree_multiple() + 1),
+        };
         self.columns.push(Column {
             v: col.v.degree_multiple(),
             u: col.u.degree_multiple(),
+            guard_degree,
             groups: col.groups,
         });
         result
@@ -360,6 +372,7 @@ impl<'ab, 'r> LookupBuilder for ValidationBuilder<'ab, 'r> {
 struct Column {
     v: usize,
     u: usize,
+    guard_degree: Option<usize>,
     groups: Vec<Group>,
 }
 

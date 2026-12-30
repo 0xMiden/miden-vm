@@ -17,7 +17,10 @@ use miden_core::{
 };
 use miden_stark::{
     air::{BaseAir, LiftedAir, LiftedAirBuilder},
-    lookup::{ConstraintLookupBuilder, LookupAir, LookupBuilder, LookupColumn, LookupMessage},
+    lookup::{
+        ColumnActivity, ConstraintLookupBuilder, LookupAir, LookupBuilder, LookupColumn,
+        LookupMessage,
+    },
 };
 use miden_utils_sync::LazyLock;
 
@@ -196,7 +199,7 @@ impl<LB: LookupBuilder<F = Felt>> LookupAir<LB> for Sha512Air {
         // enables neither batch, even though its compression controller continues advancing.
         let exec_act = LB::Expr::from(local[compression::COL_ACT]) - io_act.clone();
         for index in 0..NUM_AUX_COLS {
-            builder.next_column(|column| {
+            builder.next_column(ColumnActivity::Always, |column| {
                 column.group("sha512-phases", |group| {
                     compression::eval_lookup_group(
                         group,
