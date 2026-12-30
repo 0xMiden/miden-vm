@@ -1,13 +1,17 @@
 {
   "name": "@miden/docs-dev",
   "private": true,
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "scripts": {
     "start:dev": "docusaurus start --port 3000 --host 0.0.0.0",
     "build:dev": "docusaurus build",
     "serve:dev": "docusaurus serve build",
     "audit:ci": "node scripts/audit.mjs",
-    "test:audit": "node --test scripts/audit.test.mjs",
-    "test:diagrams": "node --test scripts/diagram-semantics.test.mjs"
+    "test:audit": "node --test scripts/audit.test.mjs scripts/html-minifier.test.mjs",
+    "test:diagrams": "node --test scripts/diagram-semantics.test.mjs",
+    "test:minifier": "node --test scripts/html-minifier.test.mjs"
   },
   "dependencies": {
     "@docusaurus/core": "3.10.2",
@@ -25,7 +29,8 @@
   },
   "devDependencies": {
     "@cmfcmf/docusaurus-search-local": "^2.0.1",
-    "domutils": "file:./domutils-compat"
+    "domutils": "file:./domutils-compat",
+    "html-minifier-terser": "file:./html-minifier-compat"
   },
   "overrides": {
     "@mermaid-js/layout-elk": "$@mermaid-js/layout-elk",
@@ -41,6 +46,7 @@
     "parse5": "^8.1.1",
     "postcss-selector-parser": "^7.1.6",
     "tinypool": "^2.1.2",
-    "websocket-driver": "0.8.3"
+    "websocket-driver": "0.8.3",
+    "html-minifier-terser": "$html-minifier-terser"
   }
 }

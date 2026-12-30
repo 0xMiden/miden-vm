@@ -2,7 +2,7 @@
 
 This Docusaurus package builds the local VM docs preview. The published site
 imports the Markdown from `src/` through the separate `miden-docs` repository.
-Use Node.js 22 to install and build the preview:
+Use Node.js 22.13 or newer to install and build the preview:
 
 ```sh
 cd docs
@@ -22,6 +22,15 @@ reference the SVG files rather than the removed PNG exports.
 The `.npmrc` disables dependency install scripts. The docs build works without
 them. Package code still runs during the build, so dependency review remains
 necessary.
+
+The preview replaces `html-minifier-terser` with `html-minifier` 5.8.1 through
+`html-minifier-compat`. The [maintainer's advisory](https://github.com/advisories/GHSA-fqqw-8w82-9whr)
+lists no patched `html-minifier-terser` release. The adapter loads the patched
+ES module for Docusaurus and `html-webpack-plugin`, which use CommonJS. It maps
+their older option names to the current names. Script and style type removal
+must be enabled together. Remove the adapter when both
+consumers support `html-minifier` directly.
+`npm run test:audit` checks both the audit policy and the minifier integration.
 
 The CI audit temporarily accepts
 [GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249)
