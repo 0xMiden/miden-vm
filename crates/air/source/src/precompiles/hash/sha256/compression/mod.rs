@@ -13,8 +13,8 @@ use miden_core::{
 use miden_stark::{
     air::{AirBuilder, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
-        ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
-        LookupGroup, LookupMessage, build_logup_aux_trace,
+        ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupGroup,
+        LookupMessage, build_logup_aux_trace,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -339,7 +339,7 @@ fn rotated_word<E: Algebra<Felt>, V: Copy + Into<E>>(limbs: &[V; 4], k: E) -> E 
 }
 
 #[derive(Copy, Clone)]
-pub(super) enum LookupKind {
+enum LookupKind {
     Input,
     Destination,
     Sources,
@@ -348,15 +348,6 @@ pub(super) enum LookupKind {
     RangePair(usize),
     MetadataProvider,
     MetadataConsumer,
-}
-
-pub(super) const fn lookup_column_degree(index: usize) -> Deg {
-    match index {
-        0 => Deg { v: 5, u: 4 },
-        1 => Deg { v: 4, u: 4 },
-        2 | 3 => Deg { v: 3, u: 4 },
-        _ => panic!("invalid SHA-256 lookup column"),
-    }
 }
 
 /// Select metadata on a NOP word-round row. The hold equations bind the same metadata
@@ -384,77 +375,46 @@ pub(super) fn eval_lookup_group<G, V>(
     V: Copy + Into<G::Expr>,
 {
     let opcode = |i: usize| -> G::Expr { local[COL_PROG_BEGIN + i].into() };
-    let emit = |group: &mut G, flag: G::Expr, kinds: &[LookupKind], degree| {
-        group.batch(
-            "compression",
-            flag,
-            |batch| {
-                for &kind in kinds {
-                    eval_lookup_batch(batch, kind, local, periodic);
-                }
-            },
-            degree,
-        );
+    let emit = |group: &mut G, flag: G::Expr, kinds: &[LookupKind]| {
+        group.batch("compression", flag, |batch| {
+            for &kind in kinds {
+                eval_lookup_batch(batch, kind, local, periodic);
+            }
+        });
     };
     match index {
-        0 => emit(
-            group,
-            act,
-            &[LookupKind::Destination, LookupKind::MetadataProvider],
-            lookup_column_degree(index),
-        ),
+        0 => emit(group, act, &[LookupKind::Destination, LookupKind::MetadataProvider]),
         1 => {
             let reads = opcode(program::T_IS_XOR)
                 + opcode(program::T_IS_AND)
                 + opcode(program::T_IS_ANDNOT)
                 + opcode(program::T_IS_ADD)
                 + opcode(program::T_IS_ROL);
-            emit(group, act.clone() * reads, &[LookupKind::Sources], Deg { v: 4, u: 4 });
-            emit(
-                group,
-                act.clone() * opcode(program::T_IS_INPUT),
-                &[LookupKind::Input],
-                Deg { v: 2, u: 3 },
-            );
-            emit(
-                group,
-                act * metadata_gate(local, periodic),
-                &[LookupKind::MetadataConsumer],
-                Deg { v: 3, u: 4 },
-            );
+            emit(group, act.clone() * reads, &[LookupKind::Sources]);
+            emit(group, act.clone() * opcode(program::T_IS_INPUT), &[LookupKind::Input]);
+            emit(group, act * metadata_gate(local, periodic), &[LookupKind::MetadataConsumer]);
         },
         2 | 3 => {
             let pair = index - 2;
             let logic = opcode(program::T_IS_XOR)
                 + opcode(program::T_IS_AND)
                 + opcode(program::T_IS_ANDNOT);
-            emit(
-                group,
-                act.clone() * logic,
-                &[LookupKind::LogicPair(pair)],
-                lookup_column_degree(index),
-            );
+            emit(group, act.clone() * logic, &[LookupKind::LogicPair(pair)]);
             if pair == 0 {
                 emit(
                     group,
                     act.clone() * (opcode(program::T_IS_ADD) + opcode(program::T_IS_INPUT)),
                     &[LookupKind::ValuePair],
-                    lookup_column_degree(index),
                 );
             }
-            emit(
-                group,
-                act * opcode(program::T_IS_ROL),
-                &[LookupKind::RangePair(pair)],
-                lookup_column_degree(index),
-            );
+            emit(group, act * opcode(program::T_IS_ROL), &[LookupKind::RangePair(pair)]);
         },
         _ => unreachable!(),
     }
 }
 
 /// Emit one compression lookup batch into an already-opened lookup batch.
-pub(super) fn eval_lookup_batch<B, V>(
+fn eval_lookup_batch<B, V>(
     batch: &mut B,
     kind: LookupKind,
     local: &[V; NUM_MAIN_COLS],
@@ -467,13 +427,6 @@ pub(super) fn eval_lookup_batch<B, V>(
     let v = |index: usize| -> B::Expr { local[index].into() };
     let p = |index: usize| -> B::Expr { periodic[index].clone() };
     let act = B::Expr::ONE;
-    let entry_degree = match kind {
-        LookupKind::Destination => Deg { v: 3, u: 2 },
-        LookupKind::MetadataProvider => Deg { v: 2, u: 1 },
-        LookupKind::Sources => Deg { v: 1, u: 1 },
-        _ => Deg { v: 0, u: 1 },
-    };
-
     match kind {
         LookupKind::Destination => {
             let bid = v(COL_BLOCK_ID);
@@ -523,7 +476,6 @@ pub(super) fn eval_lookup_batch<B, V>(
                 "dst",
                 -act * dst_mult,
                 Sha256WordMsg { block_id: bid, addr: slot, value: out },
-                entry_degree,
             );
         },
         LookupKind::Sources => {
@@ -543,7 +495,6 @@ pub(super) fn eval_lookup_batch<B, V>(
                     addr: v(COL_SRC_A),
                     value: a,
                 },
-                entry_degree,
             );
             batch.insert(
                 "src_b",
@@ -553,19 +504,13 @@ pub(super) fn eval_lookup_batch<B, V>(
                     addr: v(COL_SRC_B),
                     value: b,
                 },
-                entry_degree,
             );
         },
         LookupKind::Input => {
             let bid = v(COL_BLOCK_ID);
             let r: B::Expr = pack_le(&local[COL_R_BEGIN..COL_R_BEGIN + 2], 1 << 16);
             let ext_addr = B::Expr::from(Felt::from(INPUT_ADDR_BASE)) + v(COL_SRC_A);
-            batch.insert(
-                "input",
-                act,
-                Sha256WordMsg { block_id: bid, addr: ext_addr, value: r },
-                entry_degree,
-            );
+            batch.insert("input", act, Sha256WordMsg { block_id: bid, addr: ext_addr, value: r });
         },
         LookupKind::LogicPair(index) => {
             for i in [2 * index, 2 * index + 1] {
@@ -577,7 +522,6 @@ pub(super) fn eval_lookup_batch<B, V>(
                         v(COL_B_BEGIN + i),
                         v(COL_R_BEGIN + i),
                     ),
-                    entry_degree,
                 );
             }
         },
@@ -588,7 +532,7 @@ pub(super) fn eval_lookup_batch<B, V>(
                 _ => unreachable!(),
             };
             for i in [2 * pair, 2 * pair + 1] {
-                batch.insert("limb", B::Expr::ONE, Range16Msg { w: v(begin + i) }, entry_degree);
+                batch.insert("limb", B::Expr::ONE, Range16Msg { w: v(begin + i) });
             }
         },
         LookupKind::MetadataProvider => {
@@ -610,7 +554,6 @@ pub(super) fn eval_lookup_batch<B, V>(
                     e_mult: p(program::COL_META_E_MULT),
                     k: p(program::COL_META_K),
                 },
-                entry_degree,
             );
         },
         LookupKind::MetadataConsumer => {
@@ -627,7 +570,6 @@ pub(super) fn eval_lookup_batch<B, V>(
                     e_mult: v(COL_META_E_MULT),
                     k: v(COL_META_K),
                 },
-                entry_degree,
             );
         },
     }
@@ -642,19 +584,11 @@ pub fn eval_lookups<LB: LookupBuilder<F = Felt>>(
     let periodic = array::from_fn(|i| builder.periodic_values()[periodic_col_offset + i].into());
     let act: LB::Expr = local[COL_ACT].into();
     for index in 0..NUM_AUX_COLS {
-        let degree = lookup_column_degree(index);
-        builder.next_column(
-            |column| {
-                column.group(
-                    "sha256",
-                    |group| {
-                        eval_lookup_group(group, index, &local, &periodic, act.clone());
-                    },
-                    degree,
-                );
-            },
-            degree,
-        );
+        builder.next_column(|column| {
+            column.group("sha256", |group| {
+                eval_lookup_group(group, index, &local, &periodic, act.clone());
+            });
+        });
     }
 }
 

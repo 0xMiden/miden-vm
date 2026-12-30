@@ -3,5 +3,6 @@
 pub mod validation;
 
 pub use validation::{
-    ValidateLayout, ValidateLookupAir, ValidationBuilder, ValidationError, validate,
+    LookupDegreeReport, ValidateLayout, ValidateLookupAir, ValidationBuilder, ValidationError,
+    validate,
 };

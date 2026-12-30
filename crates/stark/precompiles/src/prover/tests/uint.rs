@@ -38,9 +38,8 @@ use crate::prover::{
             NUM_MAIN_COLS as MUL_NUM_MAIN_COLS, UintMulAir, trace::UintMulRequires,
         },
         store_mul::{
-            AUX_WIDTH as STORE_MUL_AUX_WIDTH, NUM_LOGUP_COLS as STORE_MUL_NUM_LOGUP_COLS,
-            NUM_MAIN_COLS as STORE_MUL_NUM_MAIN_COLS, UintStoreMulAir,
-            trace::generate_trace as store_mul_trace,
+            NUM_LOGUP_COLS as STORE_MUL_NUM_LOGUP_COLS, NUM_MAIN_COLS as STORE_MUL_NUM_MAIN_COLS,
+            UintStoreMulAir, trace::generate_trace as store_mul_trace,
         },
         trace::{UintStoreRequires, generate_trace_padded_to},
     },
@@ -355,18 +354,6 @@ fn uint_store_mul_shape_and_degree_match_design() {
         ConstraintDegrees { base: 3, ext: 3 }
     );
     assert_eq!(crate::prover::tests::log_quotient_degree(&air), 1);
-
-    let layout = ValidateLayout {
-        preprocessed_width: air.preprocessed_width(),
-        trace_width: air.width(),
-        num_public_values: 0,
-        num_periodic_columns: air.periodic_columns().len(),
-        permutation_width: STORE_MUL_AUX_WIDTH,
-        num_permutation_challenges: NUM_RANDOMNESS,
-        num_permutation_values: NUM_LOGUP_VALUES,
-    };
-    ValidateLookupAir::validate(&air, layout)
-        .unwrap_or_else(|err| panic!("UintStoreMulAir lookup validation failed: {err}"));
 }
 
 #[test]

@@ -4,19 +4,17 @@
 //! several host two or more linearly-independent buses sharing one running accumulator via
 //! distinct `bus_prefix[bus]` additive bases (see per-bus module docs for the merges).
 //! Each emitter opens one [`miden_stark::lookup::LookupBuilder::next_column`] closure and fixes
-//! group placement, column degree, and per-row fraction capacity. AEAD and Merkle logic lives in
-//! [`super::operations`]; these emitters call it inside the appropriate column groups.
+//! group placement and per-row fraction capacity. These emitters call the AEAD and Merkle
+//! helpers in [`super::operations`] inside the appropriate column groups.
 //!
 //! ## Shared merge rules
 //!
 //! A [`miden_stark::lookup::LookupColumn::group`] assumes its top-level entries are mutually
-//! exclusive, so the column degree is the max over active branches. Simultaneous fractions belong
-//! in a [`miden_stark::lookup::LookupGroup::batch`] with an explicit degree. If two interaction
-//! families are not mutually exclusive, they must be emitted as sibling groups; sibling groups
-//! compose product-wise and increase the column degree accordingly.
-//!
-//! Some columns merge multiple bus families into one group. This is valid only when their
-//! row selectors are mutually exclusive. Each bus still has its own `bus_prefix[bus]`.
+//! exclusive. Its numerator and denominator each take the maximum degree across branches.
+//! Place simultaneous fractions with a shared flag in a
+//! [`miden_stark::lookup::LookupGroup::batch`]. Emit independently active families in sibling
+//! groups. Batches and sibling groups combine fractions by cross-multiplication, so their
+//! denominator degrees add.
 //!
 //! The emitters are routed per-AIR:
 //! - [`super::main_air::MainLookupAir`] for the main-trace columns, driven by

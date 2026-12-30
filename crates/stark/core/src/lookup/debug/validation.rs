@@ -1,22 +1,11 @@
-//! Single AIR self-validation entry point, backed by one unified walker.
+//! Validate a lookup AIR and collect its symbolic degree breakdown in one walk.
 //!
-//! Exposes one free function, [`validate`], and one extension trait,
-//! [`ValidateLookupAir`], so any qualifying [`LookupAir`] can be checked with
-//! `air.validate(layout)`. One short-circuit [`Result<(), ValidationError>`] covers:
-//!
-//! - `column_shape().len()` declared vs observed (the walker counts `next_column` calls).
-//! - Per-group and per-column `Deg { v, u }` declared vs observed (via
-//!   [`SymbolicExpression::degree_multiple`] on the running `(V, U)`).
-//! - Cached-encoding canonical vs encoded `(V, U)` equivalence, checked by evaluating the symbolic
-//!   difference `U_c·V_e − U_e·V_c` at a random row.
-//! - Simple-group scope: no illegal `insert_encoded` outside the `encoded` closure.
-//!
-//! The global max-degree budget is **not** checked here — the STARK prover's
-//! quotient validation already enforces it, and duplicating that check would
-//! blur this module's purpose.
+//! Check the column count, the scope of encoded insertions and the equivalence of cached
+//! encodings at a randomly sampled row. Only the constraint-side encoding contributes to the
+//! degree report. The random values never enter the report.
 
 use alloc::vec::Vec;
-use core::{fmt, marker::PhantomData};
+use core::fmt;
 
 use miden_crypto::{
     Felt,
@@ -25,16 +14,18 @@ use miden_crypto::{
 use rand::RngExt;
 
 use super::super::{
-    Challenges, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupGroup,
-    LookupMessage,
+    Challenges, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupGroup, LookupMessage,
 };
 use crate::air::{
     AirBuilder, PermutationAirBuilder,
     symbolic::{
-        BaseEntry, BaseLeaf, ExtEntry, ExtLeaf, SymbolicAirBuilder, SymbolicExpr,
+        AirLayout, BaseEntry, BaseLeaf, ExtEntry, ExtLeaf, SymbolicAirBuilder, SymbolicExpr,
         SymbolicExpression, SymbolicExpressionExt, SymbolicVariable, SymbolicVariableExt,
     },
 };
+
+mod report;
+pub use report::LookupDegreeReport;
 
 type QuadFelt = BinomialExtensionField<Felt, 2>;
 type Inner = SymbolicAirBuilder<Felt, QuadFelt>;
@@ -51,24 +42,6 @@ pub enum ValidationError {
     /// [`LookupAir::column_shape`] disagreed with the number of `next_column` calls issued by
     /// `eval`.
     NumColumnsMismatch { declared: usize, observed: usize },
-    /// A column's declared `Deg` differs from the observed symbolic degree of
-    /// its accumulated `(V, U)`. Declared degrees are authoritative and must
-    /// match exactly — loose upper bounds are rejected.
-    ColumnDegreeMismatch {
-        column_idx: usize,
-        declared: Deg,
-        observed: Deg,
-    },
-    /// A group's declared `Deg` differs from the observed symbolic degree of
-    /// the group's `(V, U)` fold. Declared degrees are authoritative and must
-    /// match exactly — loose upper bounds are rejected.
-    GroupDegreeMismatch {
-        column_idx: usize,
-        group_idx: usize,
-        name: &'static str,
-        declared: Deg,
-        observed: Deg,
-    },
     /// A cached-encoding group's canonical and encoded closures produced different
     /// `(V, U)` pairs: the symbolic difference `V_c·U_e − V_e·U_c` evaluated to a
     /// non-zero `QuadFelt` at the sampled random row.
@@ -93,22 +66,6 @@ impl fmt::Display for ValidationError {
             Self::NumColumnsMismatch { declared, observed } => {
                 write!(f, "num_columns mismatch: declared {declared}, observed {observed}")
             },
-            Self::ColumnDegreeMismatch { column_idx, declared, observed } => write!(
-                f,
-                "column[{column_idx}] degree mismatch: declared (v={}, u={}), observed (v={}, u={})",
-                declared.v, declared.u, observed.v, observed.u,
-            ),
-            Self::GroupDegreeMismatch {
-                column_idx,
-                group_idx,
-                name,
-                declared,
-                observed,
-            } => write!(
-                f,
-                "column[{column_idx}] group[{group_idx}] {name:?} degree mismatch: declared (v={}, u={}), observed (v={}, u={})",
-                declared.v, declared.u, observed.v, observed.u,
-            ),
             Self::EncodingMismatch { column_idx, group_idx, name, diff } => write!(
                 f,
                 "column[{column_idx}] group[{group_idx}] {name:?} cached-encoding mismatch: V_c·U_e − V_e·U_c = {diff:?}",
@@ -162,14 +119,21 @@ pub fn validate<A>(air: &A, layout: ValidateLayout) -> Result<(), ValidationErro
 where
     for<'ab, 'r> A: LookupAir<ValidationBuilder<'ab, 'r>>,
 {
+    walk(air, layout.to_symbolic()).map(|_| ())
+}
+
+fn walk<A>(air: &A, layout: AirLayout) -> Result<Vec<Column>, ValidationError>
+where
+    for<'ab, 'r> A: LookupAir<ValidationBuilder<'ab, 'r>>,
+{
     let mut rng = rand::rng();
     // Sample a single random row valuation shared by the symbolic and concrete
     // sides. `alpha`/`beta` are instantiated twice: once as symbolic `Challenge`
     // leaves inside `SymbolicAirBuilder::permutation_randomness`, and once as
     // concrete `QuadFelt`s in `row_valuation`. The evaluator below maps
     // `ExtEntry::Challenge { index: 0/1 }` back to these concrete values.
-    let current: Vec<Felt> = (0..layout.trace_width).map(|_| rng.random()).collect();
-    let next: Vec<Felt> = (0..layout.trace_width).map(|_| rng.random()).collect();
+    let current: Vec<Felt> = (0..layout.main_width).map(|_| rng.random()).collect();
+    let next: Vec<Felt> = (0..layout.main_width).map(|_| rng.random()).collect();
     let preprocessed_current: Vec<Felt> =
         (0..layout.preprocessed_width).map(|_| rng.random()).collect();
     let preprocessed_next: Vec<Felt> =
@@ -178,7 +142,7 @@ where
     let alpha = QuadFelt::new(rng.random());
     let beta = QuadFelt::new(rng.random());
 
-    let mut sym = SymbolicAirBuilder::<Felt, QuadFelt>::new(layout.to_symbolic());
+    let mut sym = SymbolicAirBuilder::<Felt, QuadFelt>::new(layout);
     let row_valuation = RowValuation {
         current: &current,
         next: &next,
@@ -190,10 +154,15 @@ where
     };
     let mut builder = ValidationBuilder::new(&mut sym, air, row_valuation);
     air.eval(&mut builder);
-    match builder.take_error() {
-        Some(err) => Err(err),
-        None => Ok(()),
+    if let Some(err) = builder.error {
+        return Err(err);
     }
+    let declared = air.column_shape().len();
+    let observed = builder.columns.len();
+    if observed != declared {
+        return Err(ValidationError::NumColumnsMismatch { declared, observed });
+    }
+    Ok(builder.columns)
 }
 
 // EXTENSION TRAIT
@@ -301,16 +270,12 @@ impl<'r> RowValuation<'r> {
 // BUILDER
 // ================================================================================================
 
-/// Unified walker that cross-checks `(V, U)` degrees, cached-encoding equivalence,
-/// and simple-group scope in a single pass over [`LookupAir::eval`]. The first
-/// error observed is preserved in an internal slot; any later problem is ignored
-/// so [`validate`] can short-circuit cleanly once `eval` returns.
+/// The symbolic walker used by both validation and degree reports.
 pub struct ValidationBuilder<'ab, 'r> {
     ab: &'ab mut Inner,
     sym_challenges: Challenges<ExprEF>,
     row_valuation: RowValuation<'r>,
-    column_idx: usize,
-    declared_columns: usize,
+    columns: Vec<Column>,
     error: Option<ValidationError>,
 }
 
@@ -329,20 +294,9 @@ impl<'ab, 'r> ValidationBuilder<'ab, 'r> {
             ab,
             sym_challenges,
             row_valuation,
-            column_idx: 0,
-            declared_columns: air.column_shape().len(),
+            columns: Vec::new(),
             error: None,
         }
-    }
-
-    fn take_error(mut self) -> Option<ValidationError> {
-        if self.error.is_none() && self.column_idx != self.declared_columns {
-            self.error = Some(ValidationError::NumColumnsMismatch {
-                declared: self.declared_columns,
-                observed: self.column_idx,
-            });
-        }
-        self.error
     }
 }
 
@@ -377,41 +331,25 @@ impl<'ab, 'r> LookupBuilder for ValidationBuilder<'ab, 'r> {
         self.ab.periodic_values()
     }
 
-    fn next_column<'c, R>(&'c mut self, f: impl FnOnce(&mut Self::Column<'c>) -> R, deg: Deg) -> R {
-        let column_idx = self.column_idx;
-        self.column_idx += 1;
-
-        let already_errored = self.error.is_some();
+    fn next_column<'c, R>(&'c mut self, f: impl FnOnce(&mut Self::Column<'c>) -> R) -> R {
         let mut col = ValidationColumn {
             challenges: &self.sym_challenges,
             row_valuation: self.row_valuation,
             u: ExprEF::ONE,
             v: ExprEF::ZERO,
-            column_idx,
-            next_group_idx: 0,
+            column_idx: self.columns.len(),
+            groups: Vec::new(),
             error: None,
-            _phantom: PhantomData,
         };
         let result = f(&mut col);
-
-        if !already_errored {
-            if let Some(err) = col.error.take() {
-                self.error = Some(err);
-            } else {
-                let observed = Deg {
-                    v: col.v.degree_multiple(),
-                    u: col.u.degree_multiple(),
-                };
-                if observed != deg {
-                    self.error = Some(ValidationError::ColumnDegreeMismatch {
-                        column_idx,
-                        declared: deg,
-                        observed,
-                    });
-                }
-            }
+        if self.error.is_none() {
+            self.error = col.error;
         }
-
+        self.columns.push(Column {
+            v: col.v.degree_multiple(),
+            u: col.u.degree_multiple(),
+            groups: col.groups,
+        });
         result
     }
 }
@@ -419,49 +357,62 @@ impl<'ab, 'r> LookupBuilder for ValidationBuilder<'ab, 'r> {
 // COLUMN
 // ================================================================================================
 
+struct Column {
+    v: usize,
+    u: usize,
+    groups: Vec<Group>,
+}
+
+struct Group {
+    name: &'static str,
+    v: usize,
+    u: usize,
+    branches: Vec<Branch>,
+}
+
+struct Branch {
+    flag: usize,
+    v: usize,
+    u: usize,
+    kind: BranchKind,
+}
+
+enum BranchKind {
+    Single(Entry),
+    Batch {
+        name: &'static str,
+        n: usize,
+        d: usize,
+        entries: Vec<Entry>,
+    },
+}
+
+struct Entry {
+    name: &'static str,
+    multiplicity: Expr,
+    message: ExprEF,
+}
+
 pub struct ValidationColumn<'c, 'r> {
     challenges: &'c Challenges<ExprEF>,
     row_valuation: RowValuation<'r>,
     u: ExprEF,
     v: ExprEF,
     column_idx: usize,
-    next_group_idx: usize,
-    /// First group-level error observed while walking this column, drained by
-    /// [`ValidationBuilder::next_column`] after the closure returns.
+    groups: Vec<Group>,
     error: Option<ValidationError>,
-    _phantom: PhantomData<&'c ()>,
 }
 
-impl<'c, 'r> ValidationColumn<'c, 'r> {
-    fn fold_group(&mut self, u_g: ExprEF, v_g: ExprEF) {
-        self.v = self.v.clone() * u_g.clone() + v_g * self.u.clone();
-        self.u = self.u.clone() * u_g;
-    }
-
-    fn check_group_degree(
-        &mut self,
-        name: &'static str,
-        group_idx: usize,
-        declared: Deg,
-        u: &ExprEF,
-        v: &ExprEF,
-    ) {
-        if self.error.is_some() {
-            return;
-        }
-        let observed = Deg {
-            v: v.degree_multiple(),
-            u: u.degree_multiple(),
-        };
-        if observed != declared {
-            self.error = Some(ValidationError::GroupDegreeMismatch {
-                column_idx: self.column_idx,
-                group_idx,
-                name,
-                declared,
-                observed,
-            });
-        }
+impl ValidationColumn<'_, '_> {
+    fn fold_group(&mut self, name: &'static str, group: ValidationGroup<'_>) {
+        self.groups.push(Group {
+            name,
+            v: group.v.degree_multiple(),
+            u: group.u.degree_multiple(),
+            branches: group.branches,
+        });
+        self.v = self.v.clone() * group.u.clone() + group.v * self.u.clone();
+        self.u *= group.u;
     }
 }
 
@@ -476,6 +427,7 @@ fn fresh_group<'g>(
         challenges,
         u: ExprEF::ONE,
         v: ExprEF::ZERO,
+        branches: Vec::new(),
         inside_encoded_closure,
         used_insert_encoded: false,
     }
@@ -490,23 +442,20 @@ impl<'c, 'r> LookupColumn for ValidationColumn<'c, 'r> {
     where
         Self: 'g;
 
-    fn group<'g>(&'g mut self, name: &'static str, f: impl FnOnce(&mut Self::Group<'g>), deg: Deg) {
-        let group_idx = self.next_group_idx;
-        self.next_group_idx += 1;
+    fn group<'g>(&'g mut self, name: &'static str, f: impl FnOnce(&mut Self::Group<'g>)) {
+        let group_idx = self.groups.len();
 
         let mut group = fresh_group(self.challenges, false);
         f(&mut group);
-        let ValidationGroup { u, v, used_insert_encoded, .. } = group;
 
-        if self.error.is_none() && used_insert_encoded {
+        if self.error.is_none() && group.used_insert_encoded {
             self.error = Some(ValidationError::ScopeViolation {
                 column_idx: self.column_idx,
                 group_idx,
                 name,
             });
         }
-        self.check_group_degree(name, group_idx, deg, &u, &v);
-        self.fold_group(u, v);
+        self.fold_group(name, group);
     }
 
     fn group_with_cached_encoding<'g>(
@@ -514,10 +463,8 @@ impl<'c, 'r> LookupColumn for ValidationColumn<'c, 'r> {
         name: &'static str,
         canonical: impl FnOnce(&mut Self::Group<'g>),
         encoded: impl FnOnce(&mut Self::Group<'g>),
-        deg: Deg,
     ) {
-        let group_idx = self.next_group_idx;
-        self.next_group_idx += 1;
+        let group_idx = self.groups.len();
 
         let mut canon = fresh_group(self.challenges, false);
         canonical(&mut canon);
@@ -542,11 +489,8 @@ impl<'c, 'r> LookupColumn for ValidationColumn<'c, 'r> {
             }
         }
 
-        // Degree check and column fold use the `encoded` half, consistent with
-        // the production constraint path which only emits the encoded form.
-        let ValidationGroup { u, v, .. } = enc;
-        self.check_group_degree(name, group_idx, deg, &u, &v);
-        self.fold_group(u, v);
+        // Only the encoded closure runs on the constraint path.
+        self.fold_group(name, enc);
     }
 }
 
@@ -557,6 +501,7 @@ pub struct ValidationGroup<'g> {
     challenges: &'g Challenges<ExprEF>,
     u: ExprEF,
     v: ExprEF,
+    branches: Vec<Branch>,
     /// Set when this group was opened via the `encoded` closure of
     /// `group_with_cached_encoding`; toggles the legal use of `insert_encoded`.
     inside_encoded_closure: bool,
@@ -566,7 +511,32 @@ pub struct ValidationGroup<'g> {
     used_insert_encoded: bool,
 }
 
-impl<'g> LookupGroup for ValidationGroup<'g> {
+impl ValidationGroup<'_> {
+    fn absorb(&mut self, flag: Expr, n: ExprEF, d: ExprEF, kind: BranchKind) {
+        let flag_degree = flag.degree_multiple();
+        let u = (d - ExprEF::ONE) * flag.clone();
+        let v = n * flag;
+        self.branches.push(Branch {
+            flag: flag_degree,
+            v: v.degree_multiple(),
+            u: u.degree_multiple(),
+            kind,
+        });
+        self.u += u;
+        self.v += v;
+    }
+
+    fn single(&mut self, name: &'static str, flag: Expr, multiplicity: Expr, message: ExprEF) {
+        let entry = Entry {
+            name,
+            multiplicity: multiplicity.clone(),
+            message: message.clone(),
+        };
+        self.absorb(flag, multiplicity.into(), message, BranchKind::Single(entry));
+    }
+}
+
+impl LookupGroup for ValidationGroup<'_> {
     type Expr = Expr;
     type ExprEF = ExprEF;
 
@@ -575,59 +545,43 @@ impl<'g> LookupGroup for ValidationGroup<'g> {
     where
         Self: 'b;
 
-    fn add<M>(&mut self, _name: &'static str, flag: Expr, msg: impl FnOnce() -> M, _deg: Deg)
-    where
-        M: LookupMessage<Expr, ExprEF>,
-    {
-        let v_msg = msg().encode(self.challenges);
-        self.u += (v_msg - ExprEF::ONE) * flag.clone();
-        self.v += flag;
-    }
-
-    fn remove<M>(&mut self, _name: &'static str, flag: Expr, msg: impl FnOnce() -> M, _deg: Deg)
-    where
-        M: LookupMessage<Expr, ExprEF>,
-    {
-        let v_msg = msg().encode(self.challenges);
-        self.u += (v_msg - ExprEF::ONE) * flag.clone();
-        self.v -= flag;
-    }
-
     fn insert<M>(
         &mut self,
-        _name: &'static str,
+        name: &'static str,
         flag: Expr,
         multiplicity: Expr,
         msg: impl FnOnce() -> M,
-        _deg: Deg,
     ) where
         M: LookupMessage<Expr, ExprEF>,
     {
-        let v_msg = msg().encode(self.challenges);
-        self.u += (v_msg - ExprEF::ONE) * flag.clone();
-        self.v += flag * multiplicity;
+        self.single(name, flag, multiplicity, msg().encode(self.challenges));
     }
 
     fn batch<'b>(
         &'b mut self,
-        _name: &'static str,
+        name: &'static str,
         flag: Expr,
         build: impl FnOnce(&mut Self::Batch<'b>),
-        _deg: Deg,
     ) {
         let mut batch = ValidationBatch {
             challenges: self.challenges,
             n: ExprEF::ZERO,
             d: ExprEF::ONE,
+            entries: Vec::new(),
         };
         build(&mut batch);
-        let ValidationBatch { n, d, .. } = batch;
-        self.u += (d - ExprEF::ONE) * flag.clone();
-        self.v += n * flag;
+        let ValidationBatch { n, d, entries, .. } = batch;
+        let kind = BranchKind::Batch {
+            name,
+            n: n.degree_multiple(),
+            d: d.degree_multiple(),
+            entries,
+        };
+        self.absorb(flag, n, d, kind);
     }
 
     fn beta_powers(&self) -> &[ExprEF] {
-        &self.challenges.beta_powers[..]
+        &self.challenges.beta_powers
     }
 
     fn bus_prefix(&self, bus_id: usize) -> ExprEF {
@@ -636,18 +590,15 @@ impl<'g> LookupGroup for ValidationGroup<'g> {
 
     fn insert_encoded(
         &mut self,
-        _name: &'static str,
+        name: &'static str,
         flag: Expr,
         multiplicity: Expr,
         encoded: impl FnOnce() -> ExprEF,
-        _deg: Deg,
     ) {
         if !self.inside_encoded_closure {
             self.used_insert_encoded = true;
         }
-        let v_msg = encoded();
-        self.u += (v_msg - ExprEF::ONE) * flag.clone();
-        self.v += flag * multiplicity;
+        self.single(name, flag, multiplicity, encoded());
     }
 }
 
@@ -658,32 +609,34 @@ pub struct ValidationBatch<'b> {
     challenges: &'b Challenges<ExprEF>,
     n: ExprEF,
     d: ExprEF,
+    entries: Vec<Entry>,
 }
 
-impl<'b> LookupBatch for ValidationBatch<'b> {
+impl LookupBatch for ValidationBatch<'_> {
     type Expr = Expr;
     type ExprEF = ExprEF;
 
-    fn insert<M>(&mut self, _name: &'static str, multiplicity: Expr, msg: M, _deg: Deg)
+    fn insert<M>(&mut self, name: &'static str, multiplicity: Expr, msg: M)
     where
         M: LookupMessage<Expr, ExprEF>,
     {
-        let v_msg = msg.encode(self.challenges);
-        let d_prev = self.d.clone();
-        self.n = self.n.clone() * v_msg.clone() + d_prev * multiplicity;
-        self.d = self.d.clone() * v_msg;
+        let message = msg.encode(self.challenges);
+        self.insert_encoded(name, multiplicity, || message);
     }
 
     fn insert_encoded(
         &mut self,
-        _name: &'static str,
+        name: &'static str,
         multiplicity: Expr,
         encoded: impl FnOnce() -> ExprEF,
-        _deg: Deg,
     ) {
-        let v_msg = encoded();
-        let d_prev = self.d.clone();
-        self.n = self.n.clone() * v_msg.clone() + d_prev * multiplicity;
-        self.d = self.d.clone() * v_msg;
+        let message = encoded();
+        self.entries.push(Entry {
+            name,
+            multiplicity: multiplicity.clone(),
+            message: message.clone(),
+        });
+        self.n = self.n.clone() * message.clone() + self.d.clone() * multiplicity;
+        self.d *= message;
     }
 }

@@ -1117,8 +1117,7 @@ where
 // ================================================================================================
 //
 // The `*ResponseMsg` structs below carry `LookupMessage<E, EF>` impls consumed by
-// `lookup/buses/chiplet_responses.rs`. The runtime-muxed encoding (bus prefix muxed
-// by `is_read`/`is_word` flags) keeps the response-column transition at degree 8.
+// `lookup/buses/chiplet_responses.rs`.
 
 impl<E, EF> LookupMessage<E, EF> for MemoryResponseMsg<E>
 where

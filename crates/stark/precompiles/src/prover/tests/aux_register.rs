@@ -16,7 +16,7 @@ use rand::{Rng, RngExt, SeedableRng, rngs::StdRng};
 
 use crate::prover::{
     logup::{
-        ConstraintLookupBuilder, Deg, LookupAir, LookupBuilder, NUM_LOGUP_VALUES, NUM_RANDOMNESS,
+        ConstraintLookupBuilder, LookupAir, LookupBuilder, NUM_LOGUP_VALUES, NUM_RANDOMNESS,
         build_logup_aux_trace,
     },
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
@@ -124,7 +124,7 @@ where
 
     fn eval(&self, builder: &mut LB) {
         // Auxiliary column 1 follows the declared LogUp prefix and is excluded from its sum.
-        builder.next_column(|_col| {}, Deg { v: 1, u: 1 });
+        builder.next_column(|_col| {});
     }
 }
 

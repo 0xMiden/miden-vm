@@ -5,7 +5,7 @@ use miden_core::{
     field::{Algebra, PrimeCharacteristicRing},
 };
 use miden_stark::lookup::{
-    Challenges, Deg, LookupBatch, LookupBuilder, LookupColumn, LookupGroup, LookupMessage,
+    Challenges, LookupBatch, LookupBuilder, LookupColumn, LookupGroup, LookupMessage,
 };
 
 use super::{
@@ -70,9 +70,6 @@ pub(crate) const FOOTER_OUTPUT_COLUMN: usize = FOOTER_INPUT_COLUMN + 1;
 
 const _: () = assert!(FOOTER_INPUT_COLUMN == NARROW_BATCH_COLUMNS);
 
-const FOOTER_INPUT_DEG: Deg = Deg { v: 2, u: 1 };
-const FOOTER_OUTPUT_BATCH2_DEG: Deg = Deg { v: 3, u: 2 };
-
 fn mvm_relation_bus(relation: eidos_lookup::BytePairRelation) -> usize {
     byte_pair_relation_bus(relation) as usize
 }
@@ -101,83 +98,46 @@ pub(crate) fn emit_lookup_columns<LB>(
 {
     emit_narrow_lookup_columns(builder, local, next, selectors, MVM_NARROW_LOOKUP_CONFIG);
 
-    for aux_col in FOOTER_INPUT_COLUMN..EIDOS_COMPRESSION_LOOKUP_COLUMN_SHAPE.len() {
-        let column_deg = match aux_col {
-            FOOTER_INPUT_COLUMN => FOOTER_INPUT_DEG,
-            FOOTER_OUTPUT_COLUMN => FOOTER_OUTPUT_BATCH2_DEG,
-            _ => unreachable!("32-row EidosCompression lookup aux column out of range"),
-        };
-        builder.next_column(
-            |col| {
-                col.group(
-                    "eidos_compression",
-                    |group| match aux_col {
-                        FOOTER_INPUT_COLUMN => {
-                            let mode = LB::Expr::from(local.columns[F_MODE_COL]);
-                            let input_multiplicity = -selectors.is_footer_row(FOOTER_ROWS - 1)
-                                * (LB::Expr::from(local.columns[F_COMPRESSION_MULTIPLICITY_COL])
-                                    + mode.clone());
-                            group.insert(
-                                "compression_or_aead_input",
-                                LB::Expr::ONE,
-                                input_multiplicity,
-                                || FooterInputMsg {
-                                    mode,
-                                    block: footer_block::<LB>(local),
-                                    cv_in: core::array::from_fn(|idx| {
-                                        pack_pair(
-                                            cv_word::<LB>(local, 2 * idx),
-                                            cv_word::<LB>(local, 2 * idx + 1),
-                                        )
-                                    }),
-                                    tail: core::array::from_fn(|idx| {
-                                        LB::Expr::from(
-                                            local.columns[footer_interface_tail_col(idx)],
-                                        )
-                                    }),
-                                },
-                                FOOTER_INPUT_DEG,
-                            );
-                        },
-                        FOOTER_OUTPUT_COLUMN => {
-                            // Both output relations are active only in AEAD mode. Their shared
-                            // degree-two multiplicity gives degree two for U and degree three for
-                            // V; the inactive-row constraint pins this column everywhere else,
-                            // including when a denominator is zero.
-                            let mode = LB::Expr::from(local.columns[F_MODE_COL]);
-                            let multiplicity = -selectors.is_footer() * mode;
-                            group.batch(
-                                "aead_output_pairs",
-                                LB::Expr::ONE,
-                                |batch| {
-                                    batch.insert(
-                                        "aead_low_output_pair",
-                                        multiplicity.clone(),
-                                        aead_output_pair_msg_for_current_footer::<LB>(
-                                            local, selectors, 0,
-                                        ),
-                                        Deg { v: 2, u: 1 },
-                                    );
-                                    batch.insert(
-                                        "aead_high_output_pair",
-                                        multiplicity,
-                                        aead_output_pair_msg_for_current_footer::<LB>(
-                                            local, selectors, 8,
-                                        ),
-                                        Deg { v: 2, u: 1 },
-                                    );
-                                },
-                                FOOTER_OUTPUT_BATCH2_DEG,
-                            );
-                        },
-                        _ => unreachable!("32-row EidosCompression lookup aux column out of range"),
-                    },
-                    column_deg,
+    builder.next_column(|col| {
+        col.group("eidos_compression", |group| {
+            let mode = LB::Expr::from(local.columns[F_MODE_COL]);
+            let input_multiplicity = -selectors.is_footer_row(FOOTER_ROWS - 1)
+                * (LB::Expr::from(local.columns[F_COMPRESSION_MULTIPLICITY_COL]) + mode.clone());
+            group.insert("compression_or_aead_input", LB::Expr::ONE, input_multiplicity, || {
+                FooterInputMsg {
+                    mode,
+                    block: footer_block::<LB>(local),
+                    cv_in: core::array::from_fn(|idx| {
+                        pack_pair(cv_word::<LB>(local, 2 * idx), cv_word::<LB>(local, 2 * idx + 1))
+                    }),
+                    tail: core::array::from_fn(|idx| {
+                        LB::Expr::from(local.columns[footer_interface_tail_col(idx)])
+                    }),
+                }
+            });
+        });
+    });
+
+    builder.next_column(|col| {
+        col.group("eidos_compression", |group| {
+            // Both output relations are active only on AEAD footer rows. The inactive-row
+            // constraint pins this column everywhere else, even if a denominator is zero.
+            let mode = LB::Expr::from(local.columns[F_MODE_COL]);
+            let multiplicity = -selectors.is_footer() * mode;
+            group.batch("aead_output_pairs", LB::Expr::ONE, |batch| {
+                batch.insert(
+                    "aead_low_output_pair",
+                    multiplicity.clone(),
+                    aead_output_pair_msg_for_current_footer::<LB>(local, selectors, 0),
                 );
-            },
-            column_deg,
-        );
-    }
+                batch.insert(
+                    "aead_high_output_pair",
+                    multiplicity,
+                    aead_output_pair_msg_for_current_footer::<LB>(local, selectors, 8),
+                );
+            });
+        });
+    });
 }
 
 fn footer_block<LB>(local: &EidosCompressionCols<LB::Var>) -> [LB::Expr; 8]

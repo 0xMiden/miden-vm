@@ -210,4 +210,15 @@ mod tests {
             );
         }
     }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn lookup_degrees() {
+        use miden_stark::lookup::debug::LookupDegreeReport;
+
+        for air in ChipletAir::all() {
+            let name = format!("lookup_degrees_{}", air.file_token());
+            insta::assert_snapshot!(name, delegate!(air, lookup_degree_report));
+        }
+    }
 }

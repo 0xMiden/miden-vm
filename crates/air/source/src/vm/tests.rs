@@ -268,3 +268,14 @@ fn observe_rejects_short_aux_inputs() {
 
     statement::observe(&mut challenger, &air_inputs, &[]);
 }
+
+#[cfg(feature = "std")]
+#[test]
+fn lookup_degrees() {
+    use miden_stark::lookup::debug::LookupDegreeReport;
+
+    for air in AIRS {
+        let name = format!("lookup_degrees_{}", air.file_token());
+        insta::assert_snapshot!(name, air.lookup_degree_report());
+    }
+}

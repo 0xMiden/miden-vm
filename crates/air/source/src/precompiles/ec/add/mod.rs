@@ -103,8 +103,8 @@ use miden_core::{
 use miden_stark::{
     air::{BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
-        Challenges, ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder,
-        LookupColumn, LookupGroup, LookupMessage,
+        Challenges, ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
+        LookupGroup, LookupMessage,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -501,9 +501,6 @@ where
         let two: LB::Expr = LB::Expr::from(Felt::from(2u32));
         let three: LB::Expr = LB::Expr::from(Felt::from(3u32));
 
-        let f2 = Deg { v: 2, u: 1 };
-        let group_deg = Deg { v: 2, u: 2 };
-        let pair_deg = Deg { v: 3, u: 2 };
         let cert_group: LB::Expr = local[CELL_GROUP].into();
         let cert_r: LB::Expr = local[CELL_R].into();
         let cert_gate = sel[PCOL_RES].clone() * mints.clone();
@@ -512,172 +509,98 @@ where
         // Each group selects at most one affine denominator, so its closing constraint has
         // degree three. Row roles are fixed one-hots. The Boolean case flags and their sum
         // equation make generic, double, and cancel disjoint, including the two-PAI case.
-        builder.next_column(
-            |column| {
-                column.group(
-                    "ec-add-rows",
-                    |group| {
-                        group.insert(
-                            "provide-ecgroupadd",
-                            at_res.clone(),
-                            neg_mult,
-                            || EcGroupAddMsg {
-                                group_ptr: group_local.clone(),
-                                p_ptr: p_ptr.clone(),
-                                q_ptr: q_ptr.clone(),
-                                r_ptr: r_local.clone(),
-                            },
-                            group_deg,
-                        );
-                        group.insert(
-                            "consume-ecpoint-r",
-                            at_tail,
-                            tail.clone(),
-                            || EcPointMsg {
-                                point_ptr: r_next,
-                                group_ptr: group_next,
-                                x_ptr: x3_local,
-                                y_ptr: y3_local,
-                                is_pai: zero.clone(),
-                            },
-                            group_deg,
-                        );
-                        group.insert(
-                            "consume-e-sub",
-                            at_slope.clone(),
-                            tail.clone(),
-                            || UintAddMsg {
-                                bound_ptr: bound.clone(),
-                                a_ptr: x3_next.clone(),
-                                b_ptr: e.clone(),
-                                c_ptr: px.clone(),
-                                nz: zero.clone(),
-                            },
-                            group_deg,
-                        );
-                    },
-                    group_deg,
-                );
-            },
-            group_deg,
-        );
-        builder.next_column(
-            |column| {
-                column.group(
-                    "ec-add-cases",
-                    |group| {
-                        group.insert(
-                            "consume-d-sub",
-                            generic.clone(),
-                            at_slope.clone(),
-                            || UintAddMsg {
-                                bound_ptr: bound.clone(),
-                                a_ptr: px.clone(),
-                                b_ptr: slope_aux.clone(),
-                                c_ptr: qx.clone(),
-                                nz: one.clone(),
-                            },
-                            group_deg,
-                        );
-                        group.insert(
-                            "consume-tangent-s",
-                            dbl.clone(),
-                            at_slope.clone(),
-                            || UintMulMsg {
-                                kappa_a: three,
-                                kappa_c: one.clone(),
-                                a_ptr: px.clone(),
-                                b_ptr: px.clone(),
-                                c_ptr: a_ptr.clone(),
-                                r_ptr: slope_aux.clone(),
-                                bound_ptr: bound.clone(),
-                                is_sub: zero.clone(),
-                            },
-                            group_deg,
-                        );
-                        group.insert(
-                            "consume-ecpoint-r-pai",
-                            cancel.clone(),
-                            at_res.clone(),
-                            || EcPointMsg {
-                                point_ptr: r_local,
-                                group_ptr: group_local.clone(),
-                                x_ptr: zero.clone(),
-                                y_ptr: zero.clone(),
-                                is_pai: one.clone(),
-                            },
-                            group_deg,
-                        );
-                    },
-                    group_deg,
-                );
-            },
-            group_deg,
-        );
-        builder.next_column(
-            |column| {
-                column.group(
-                    "ec-add-cases",
-                    |group| {
-                        group.insert(
-                            "consume-chord",
-                            generic.clone(),
-                            at_slope.clone(),
-                            || UintMulMsg {
-                                kappa_a: one.clone(),
-                                kappa_c: one.clone(),
-                                a_ptr: lambda.clone(),
-                                b_ptr: slope_aux.clone(),
-                                c_ptr: py.clone(),
-                                r_ptr: qy.clone(),
-                                bound_ptr: bound.clone(),
-                                is_sub: zero.clone(),
-                            },
-                            group_deg,
-                        );
-                        // Together with consume-tangent-s, zero y would force 3*x^2 + a = 0.
-                        // An authenticated point with y = 0 cannot satisfy this on a smooth
-                        // curve, so doubling needs no separate nonzero-y witness.
-                        group.insert(
-                            "consume-tangent-2ly",
-                            dbl.clone(),
-                            at_slope.clone(),
-                            || UintMulMsg {
-                                kappa_a: two.clone(),
-                                kappa_c: zero.clone(),
-                                a_ptr: lambda.clone(),
-                                b_ptr: py.clone(),
-                                c_ptr: bound.clone(),
-                                r_ptr: slope_aux.clone(),
-                                bound_ptr: bound.clone(),
-                                is_sub: zero.clone(),
-                            },
-                            group_deg,
-                        );
-                        group.insert(
-                            "consume-cancel-zero",
-                            cancel,
-                            at_res.clone(),
-                            || UintAddMsg {
-                                bound_ptr: bound.clone(),
-                                a_ptr: py.clone(),
-                                b_ptr: qy.clone(),
-                                c_ptr: zero.clone(),
-                                nz: zero.clone(),
-                            },
-                            group_deg,
-                        );
-                    },
-                    group_deg,
-                );
-            },
-            group_deg,
-        );
+        builder.next_column(|column| {
+            column.group("ec-add-rows", |group| {
+                group.insert("provide-ecgroupadd", at_res.clone(), neg_mult, || EcGroupAddMsg {
+                    group_ptr: group_local.clone(),
+                    p_ptr: p_ptr.clone(),
+                    q_ptr: q_ptr.clone(),
+                    r_ptr: r_local.clone(),
+                });
+                group.insert("consume-ecpoint-r", at_tail, tail.clone(), || EcPointMsg {
+                    point_ptr: r_next,
+                    group_ptr: group_next,
+                    x_ptr: x3_local,
+                    y_ptr: y3_local,
+                    is_pai: zero.clone(),
+                });
+                group.insert("consume-e-sub", at_slope.clone(), tail.clone(), || UintAddMsg {
+                    bound_ptr: bound.clone(),
+                    a_ptr: x3_next.clone(),
+                    b_ptr: e.clone(),
+                    c_ptr: px.clone(),
+                    nz: zero.clone(),
+                });
+            });
+        });
+        builder.next_column(|column| {
+            column.group("ec-add-cases", |group| {
+                group.insert("consume-d-sub", generic.clone(), at_slope.clone(), || UintAddMsg {
+                    bound_ptr: bound.clone(),
+                    a_ptr: px.clone(),
+                    b_ptr: slope_aux.clone(),
+                    c_ptr: qx.clone(),
+                    nz: one.clone(),
+                });
+                group.insert("consume-tangent-s", dbl.clone(), at_slope.clone(), || UintMulMsg {
+                    kappa_a: three,
+                    kappa_c: one.clone(),
+                    a_ptr: px.clone(),
+                    b_ptr: px.clone(),
+                    c_ptr: a_ptr.clone(),
+                    r_ptr: slope_aux.clone(),
+                    bound_ptr: bound.clone(),
+                    is_sub: zero.clone(),
+                });
+                group.insert("consume-ecpoint-r-pai", cancel.clone(), at_res.clone(), || {
+                    EcPointMsg {
+                        point_ptr: r_local,
+                        group_ptr: group_local.clone(),
+                        x_ptr: zero.clone(),
+                        y_ptr: zero.clone(),
+                        is_pai: one.clone(),
+                    }
+                });
+            });
+        });
+        builder.next_column(|column| {
+            column.group("ec-add-cases", |group| {
+                group.insert("consume-chord", generic.clone(), at_slope.clone(), || UintMulMsg {
+                    kappa_a: one.clone(),
+                    kappa_c: one.clone(),
+                    a_ptr: lambda.clone(),
+                    b_ptr: slope_aux.clone(),
+                    c_ptr: py.clone(),
+                    r_ptr: qy.clone(),
+                    bound_ptr: bound.clone(),
+                    is_sub: zero.clone(),
+                });
+                // Together with consume-tangent-s, zero y would force 3*x^2 + a = 0.
+                // An authenticated point with y = 0 cannot satisfy this on a smooth
+                // curve, so doubling needs no separate nonzero-y witness.
+                group.insert("consume-tangent-2ly", dbl.clone(), at_slope.clone(), || UintMulMsg {
+                    kappa_a: two.clone(),
+                    kappa_c: zero.clone(),
+                    a_ptr: lambda.clone(),
+                    b_ptr: py.clone(),
+                    c_ptr: bound.clone(),
+                    r_ptr: slope_aux.clone(),
+                    bound_ptr: bound.clone(),
+                    is_sub: zero.clone(),
+                });
+                group.insert("consume-cancel-zero", cancel, at_res.clone(), || UintAddMsg {
+                    bound_ptr: bound.clone(),
+                    a_ptr: py.clone(),
+                    b_ptr: qy.clone(),
+                    c_ptr: zero.clone(),
+                    nz: zero.clone(),
+                });
+            });
+        });
         // Authenticate both operands, including their point-at-infinity flags.
         frac_col!(
             builder,
             "ec-add-bindings",
-            pair_deg,
             (
                 "consume-ecpoint-p",
                 act.clone() * at_res.clone(),
@@ -687,8 +610,7 @@ where
                     x_ptr: px.clone(),
                     y_ptr: py.clone(),
                     is_pai: pai_p,
-                },
-                f2
+                }
             ),
             (
                 "consume-ecpoint-q",
@@ -699,15 +621,13 @@ where
                     x_ptr: qx.clone(),
                     y_ptr: qy.clone(),
                     is_pai: pai_q,
-                },
-                f2
+                }
             ),
         );
         // Bind curve parameters and the generic x-coordinate sum.
         frac_col!(
             builder,
             "ec-add-bindings",
-            pair_deg,
             (
                 "consume-ecgroup",
                 live * at_res.clone(),
@@ -719,8 +639,7 @@ where
                     scalar_bound_ptr: sbound,
                     beta_ptr: beta_ptr.clone(),
                     lambda_ptr: lambda_ptr.clone(),
-                },
-                f2
+                }
             ),
             (
                 "consume-t-add",
@@ -731,15 +650,13 @@ where
                     b_ptr: qx.clone(),
                     c_ptr: t.clone(),
                     nz: zero.clone(),
-                },
-                f2
+                }
             ),
         );
         // Authenticate the generic x result and the shared y result.
         frac_col!(
             builder,
             "ec-add-tail",
-            pair_deg,
             (
                 "consume-x3-macsub-gen",
                 generic.clone() * at_slope.clone(),
@@ -752,8 +669,7 @@ where
                     r_ptr: x3_next.clone(),
                     bound_ptr: bound.clone(),
                     is_sub: one.clone(),
-                },
-                f2
+                }
             ),
             (
                 "consume-y3-macsub",
@@ -767,15 +683,13 @@ where
                     r_ptr: y3_next,
                     bound_ptr: bound.clone(),
                     is_sub: one.clone(),
-                },
-                f2
+                }
             ),
         );
         // Authenticate the doubled x result and provide any fresh membership certificate.
         frac_col!(
             builder,
             "ec-add-tail",
-            pair_deg,
             (
                 "consume-x3-macsub-dbl",
                 dbl * at_slope,
@@ -788,23 +702,20 @@ where
                     r_ptr: x3_next,
                     bound_ptr: bound.clone(),
                     is_sub: one,
-                },
-                f2
+                }
             ),
             (
                 "provide-ecgroupadd-cert",
                 LB::Expr::ZERO - cert_gate,
-                EcOnCurveCertMsg { group_ptr: cert_group, r_ptr: cert_r },
-                f2
+                EcOnCurveCertMsg { group_ptr: cert_group, r_ptr: cert_r }
             ),
         );
         // Check both ordering limbs on result and term rows to ground certificate induction.
         frac_col!(
             builder,
             "ec-add-mint",
-            pair_deg,
-            ("range16-order-lo", gate.clone(), Range16Msg { w: rp_lo }, f2),
-            ("range16-order-hi", gate, Range16Msg { w: rp_hi }, f2),
+            ("range16-order-lo", gate.clone(), Range16Msg { w: rp_lo }),
+            ("range16-order-hi", gate, Range16Msg { w: rp_hi }),
         );
     }
 }

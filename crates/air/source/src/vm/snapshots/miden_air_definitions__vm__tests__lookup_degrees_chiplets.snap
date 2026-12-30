@@ -1,0 +1,85 @@
+---
+source: crates/air/source/src/vm/tests.rs
+expression: air.lookup_degree_report()
+---
+degree  base=9 ext=9 lookup=9
+quotient  chunks=8 max_degree=9
+
+col  role      V  U  degree  spare  fractions
+  0  acc       7  8       9      0          4
+  1  fraction  7  8       9      0          5
+  2  fraction  8  7       8      1          3
+  3  fraction  3  4       5      4          1
+
+column 0  V=7 U=8 degree=9 spare=0 fractions=4
+  group chiplet_responses  V=7 U=8 exclusive_max=(9,8)
+    + hash_start  mult=0 fields=[1,-,1,1,1,1,1,1,1,1,1,1,1,1] msg=1 flag=3 V=3 U=4
+    + hash_continue  mult=0 fields=[1,-,1,1,1,1,1,1,1,1] msg=1 flag=3 V=3 U=4
+    + mp_verify_input  mult=0 fields=[1,1,1,2,2,2,2] msg=2 flag=5 V=5 U=7
+    + mr_update_old_input  mult=0 fields=[1,1,1,2,2,2,2] msg=2 flag=5 V=5 U=7
+    + mr_update_new_input  mult=0 fields=[1,1,1,2,2,2,2] msg=2 flag=5 V=5 U=7
+    + bitwise  mult=0 fields=[1,1,1,2] msg=2 flag=3 V=3 U=5
+    batch aead_stream_row0  terms=4 flag=4 N=3 D=4 V=7 U=8 spare=0
+      - aead_stream_byte  mult=0 fields=[1,1,1] msg=1 x4
+    batch aead_stream_row1  terms=4 flag=4 N=3 D=4 V=7 U=8 spare=0
+      - aead_stream_byte  mult=0 fields=[1,1,1] msg=1 x4
+    batch aead_stream_row2  terms=4 flag=4 N=3 D=4 V=7 U=8 spare=0
+      - aead_stream_byte  mult=0 fields=[1,1,1] msg=1 x4
+    batch aead_stream_row3  terms=4 flag=4 N=3 D=4 V=7 U=8 spare=0
+      - aead_stream_byte  mult=0 fields=[1,1,1] msg=1 x4
+    batch aead_stream_row4  terms=4 flag=4 N=3 D=4 V=7 U=8 spare=0
+      - aead_stream_byte  mult=0 fields=[1,1,1] msg=1 x4
+    batch aead_stream_row5  terms=4 flag=4 N=3 D=4 V=7 U=8 spare=0
+      - aead_stream_byte  mult=0 fields=[1,1,1] msg=1 x4
+    batch aead_stream_row6  terms=4 flag=4 N=3 D=4 V=7 U=8 spare=0
+      - aead_stream_byte  mult=0 fields=[1,1,1] msg=1 x4
+    batch aead_stream_row7  terms=4 flag=4 N=3 D=4 V=7 U=8 spare=0
+      - aead_stream_byte  mult=0 fields=[1,1,1] msg=1 x4
+    + memory  mult=0 fields=[1,1,1,4,2,2,2] prefix=2 msg=4 flag=3 V=3 U=7
+    + ace_init  mult=0 fields=[1,1,1,1,1] msg=1 flag=5 V=5 U=6
+    batch kernel_rom  terms=2 flag=5 N=2 D=2 V=7 U=7 spare=1
+      - kernel_rom_init  mult=0 fields=[1,1,1,1] msg=1
+      * kernel_rom_call  mult=1 fields=[1,1,1,1] msg=1
+
+column 1  V=7 U=8 degree=9 spare=0 fractions=5
+  group sibling_ace_memory  V=7 U=8 exclusive_max=(9,8)
+    + sibling_mv_b0  mult=0 fields=[1,1,1,-,-,-,-,1,1,1,1] msg=1 flag=5 V=5 U=6
+    + sibling_mv_b1  mult=0 fields=[1,1,1,1,1,1,1] msg=1 flag=5 V=5 U=6
+    - sibling_mu_b0  mult=0 fields=[1,1,1,-,-,-,-,1,1,1,1] msg=1 flag=5 V=5 U=6
+    - sibling_mu_b1  mult=0 fields=[1,1,1,1,1,1,1] msg=1 flag=5 V=5 U=6
+    - ace_mem_read_word  mult=0 fields=[1,1,1,1,1,1,1] msg=1 flag=5 V=5 U=6
+    - ace_mem_eval_element  mult=0 fields=[1,1,1,1] msg=1 flag=5 V=5 U=6
+    - aead_stream_read0  mult=0 fields=[1,1,1,1,1,1,1] msg=1 flag=4 V=4 U=5
+    - aead_stream_read1  mult=0 fields=[1,1,1,1,1,1,1] msg=1 flag=4 V=4 U=5
+    - aead_stream_write0  mult=0 fields=[1,1,1,1,1,1,1] msg=1 flag=4 V=4 U=5
+    - aead_stream_write1  mult=0 fields=[1,1,1,1,1,1,1] msg=1 flag=4 V=4 U=5
+    batch bitwise_and8_lookups  terms=4 flag=3 N=3 D=4 V=6 U=7 spare=1
+      - bitwise_and8_byte  mult=0 fields=[1,1,1] msg=1 x4
+    batch memory_range_checks  terms=5 flag=3 N=4 D=5 V=7 U=8 spare=0
+      - mem_d0  mult=0 fields=[1] msg=1
+      - mem_d1  mult=0 fields=[1] msg=1
+      - mem_w0  mult=0 fields=[1] msg=1
+      - mem_w1  mult=0 fields=[1] msg=1
+      - mem_w1_mul4  mult=0 fields=[1] msg=1
+
+column 2  V=8 U=7 degree=8 spare=1 fractions=3
+  group ace_compression_link  V=8 U=7 exclusive_max=(9,8)
+    batch ace_wiring  terms=3 flag=4 N=4 D=3 V=8 U=7 spare=1
+      * wire_0  mult=1 fields=[1,1,1,1,1] msg=1
+      * wire_1  mult=2 fields=[1,1,1,1,1] msg=1
+      * wire_2  mult=1 fields=[1,1,1,1,1] msg=1
+    + hash_compression  mult=0 fields=[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1] msg=1 flag=2 V=2 U=3
+    + merkle_compression  mult=0 fields=[1,1,1,1,1,1,1,1,0,0,0,0,1,1,1,1] msg=1 flag=3 V=3 U=4
+    + aead_stream_pair0  mult=0 fields=[1,1,1,1] msg=1 flag=4 V=4 U=5
+    + aead_stream_pair2  mult=0 fields=[1,1,1,1] msg=1 flag=4 V=4 U=5
+    batch aead_stream_pair1_request  terms=2 flag=4 N=1 D=2 V=5 U=6 spare=2
+      + aead_stream_pair1  mult=0 fields=[1,1,1,1] msg=1
+      + aead_stream_request  mult=0 fields=[1,1,1,1,1] msg=1
+    batch aead_stream_pair3_request  terms=2 flag=4 N=1 D=2 V=5 U=6 spare=2
+      + aead_stream_pair3  mult=0 fields=[1,1,1,1] msg=1
+      + aead_stream_request  mult=0 fields=[1,1,1,1,1] msg=1
+
+column 3  V=3 U=4 degree=5 spare=4 fractions=1
+  group hasher_returns  V=3 U=4 exclusive_max=(9,8)
+    + hash_return  mult=0 fields=[1,-,1,1,1,1] msg=1 flag=3 V=3 U=4
+    + merkle_return  mult=0 fields=[1,-,1,1,1,1] msg=1 flag=3 V=3 U=4

@@ -94,8 +94,8 @@ use miden_core::{
 use miden_stark::{
     air::{BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
-        Challenges, ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder,
-        LookupColumn, LookupGroup, LookupMessage,
+        Challenges, ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
+        LookupGroup, LookupMessage,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -263,16 +263,10 @@ pub const GAMMA_SLOTS: [(usize, usize); NUM_GAMMA] = [
     (ROW_CP, 18),
 ];
 
-// Aux (lqd 1): 3 LogUp fraction columns, ≤ 2 fractions each so every
-// closing constraint is degree ≤ 3. Each operand consumes its whole value
-// in one message from its own row, so the four operand consumes plus the
-// provide fit in three columns: col 0 hosts `a` alone (the running sum —
-// the gate adds +1, so a degree-3 multiplicity there would bust the
-// budget), col 1 the two gated b/c consumes (their witnessed activity
-// gates `on = act·(1−is_zero)`, see [`CELL_B_ON`] / [`CELL_C_ON`], keep
-// `sel·on` at degree 2), col 2 `p`'s consume mixed with the provide. The
-// SZ identity is a block-local main-trace constraint, so the aux trace
-// carries no register.
+// Each column can batch two affine denominators with degree-two multiplicities
+// while keeping the closing constraint at degree three. The running sum takes
+// `a` alone, then the two fraction columns pair `b` with `c` and `p` with the
+// provide. The block-local SZ identity needs no auxiliary register.
 const NUM_LOGUP_COLS: usize = 3;
 const AUX_WIDTH: usize = 3;
 const COLUMN_SHAPE: [usize; NUM_LOGUP_COLS] = [1, 2, 2];
@@ -474,48 +468,31 @@ impl LiftedAir<Felt, QuadFelt> for UintAddAir {
 // LOOKUP AIR
 // ================================================================================================
 
-/// Emit one flattened LogUp column carrying a small batch of UintVal
-/// consumes at their full multiplicities. With ≤ 2 degree-2 consumes per
-/// column, every closing constraint stays at degree ≤ 3 → lqd 1. `col_deg`
-/// is an ignored hint on the constraint path.
+/// Emit a batch of UintVal consumes at their full multiplicities.
 fn consume_column<LB>(
     builder: &mut LB,
     bound_ptr: &LB::Expr,
-    consumes: Vec<(LB::Expr, LB::Expr, [LB::Expr; 8], Deg)>,
-    col_deg: Deg,
+    consumes: Vec<(LB::Expr, LB::Expr, [LB::Expr; 8])>,
 ) where
     LB: LookupBuilder<F = Felt>,
 {
-    builder.next_column(
-        |col| {
-            col.group(
-                "uintadd",
-                |g| {
-                    g.batch(
-                        "frac",
-                        LB::Expr::ONE,
-                        |b| {
-                            for (mult, ptr, msg_limbs, deg) in consumes {
-                                b.insert(
-                                    "consume-uintval",
-                                    mult,
-                                    UintValMsg {
-                                        ptr,
-                                        bound_ptr: bound_ptr.clone(),
-                                        limbs: msg_limbs,
-                                    },
-                                    deg,
-                                );
-                            }
+    builder.next_column(|col| {
+        col.group("uintadd", |g| {
+            g.batch("frac", LB::Expr::ONE, |b| {
+                for (mult, ptr, msg_limbs) in consumes {
+                    b.insert(
+                        "consume-uintval",
+                        mult,
+                        UintValMsg {
+                            ptr,
+                            bound_ptr: bound_ptr.clone(),
+                            limbs: msg_limbs,
                         },
-                        col_deg,
                     );
-                },
-                col_deg,
-            );
-        },
-        col_deg,
-    );
+                }
+            });
+        });
+    });
 }
 
 impl<LB> LookupAir<LB> for UintAddAir
@@ -564,71 +541,40 @@ where
         let b_on: LB::Expr = local[CELL_B_ON].into();
         let c_on: LB::Expr = local[CELL_C_ON].into();
 
-        let consume_deg = Deg { v: 2, u: 1 };
-        let provide_deg = Deg { v: 2, u: 1 };
-        // Flattened columns hold ≤ 2 fractions; the mixed p+provide column
-        // is a 2-denominator batch (degree-3 numerator, degree-2 denominator).
-        let cp_col_deg = Deg { v: 3, u: 2 };
+        // Each operand consumes its whole `UintVal` from its own row in one message.
+        let a_full = (ab_sel.clone() * act.clone(), a_ptr.clone(), lo.clone());
+        let b_full = (ab_sel * b_on, b_ptr.clone(), hi.clone());
+        let c_full = (cp_sel.clone() * c_on, c_ptr.clone(), lo);
+        let p_full = (cp_sel.clone() * act, bound_ptr.clone(), hi);
 
-        // Each operand consumes its whole `UintVal` from its own row in
-        // one message. Every multiplicity is degree 2: a/p carry
-        // `sel·act`, the gated b/c carry `sel·on`. (mult, ptr, limbs, deg).
-        let a_full = (ab_sel.clone() * act.clone(), a_ptr.clone(), lo.clone(), consume_deg);
-        let b_full = (ab_sel * b_on, b_ptr.clone(), hi.clone(), consume_deg);
-        let c_full = (cp_sel.clone() * c_on, c_ptr.clone(), lo, consume_deg);
-        let p_full = (cp_sel.clone() * act, bound_ptr.clone(), hi, consume_deg);
-
-        // Flattened LogUp (lqd 1). Four merged consumes (one per operand)
-        // plus the provide fit in three columns: col 0 hosts `a` alone
-        // (the running sum, the +1 gate forbids a degree-3 fraction
-        // there), col 1 the two gated b/c consumes, col 2 `p`'s consume
-        // mixed with the `UintAdd` provide.
-
-        // col 0: a (running sum, one degree-2 consume).
-        consume_column(builder, &bound_ptr, vec![a_full], consume_deg);
-        // col 1: b + c (two degree-2 gated consumes).
-        consume_column(builder, &bound_ptr, vec![b_full, c_full], consume_deg);
-        // col 2: p's consume + the UintAdd provide (mixed batch, both deg-2).
-        builder.next_column(
-            |col| {
-                col.group(
-                    "uintadd-pp",
-                    |g| {
-                        g.batch(
-                            "pp",
-                            LB::Expr::ONE,
-                            |b| {
-                                let (mult, ptr, msg_limbs, deg) = p_full;
-                                b.insert(
-                                    "consume-uintval",
-                                    mult,
-                                    UintValMsg {
-                                        ptr,
-                                        bound_ptr: bound_ptr.clone(),
-                                        limbs: msg_limbs,
-                                    },
-                                    deg,
-                                );
-                                b.insert(
-                                    "provide-uintadd",
-                                    neg_mult.clone() * cp_sel.clone(),
-                                    UintAddMsg {
-                                        bound_ptr: bound_ptr.clone(),
-                                        a_ptr: a_ptr.clone(),
-                                        b_ptr: b_ptr.clone(),
-                                        c_ptr: c_ptr.clone(),
-                                        nz: nz.clone(),
-                                    },
-                                    provide_deg,
-                                );
-                            },
-                            cp_col_deg,
-                        );
-                    },
-                    cp_col_deg,
-                );
-            },
-            cp_col_deg,
-        );
+        consume_column(builder, &bound_ptr, vec![a_full]);
+        consume_column(builder, &bound_ptr, vec![b_full, c_full]);
+        builder.next_column(|col| {
+            col.group("uintadd-pp", |g| {
+                g.batch("pp", LB::Expr::ONE, |b| {
+                    let (mult, ptr, msg_limbs) = p_full;
+                    b.insert(
+                        "consume-uintval",
+                        mult,
+                        UintValMsg {
+                            ptr,
+                            bound_ptr: bound_ptr.clone(),
+                            limbs: msg_limbs,
+                        },
+                    );
+                    b.insert(
+                        "provide-uintadd",
+                        neg_mult.clone() * cp_sel.clone(),
+                        UintAddMsg {
+                            bound_ptr: bound_ptr.clone(),
+                            a_ptr: a_ptr.clone(),
+                            b_ptr: b_ptr.clone(),
+                            c_ptr: c_ptr.clone(),
+                            nz: nz.clone(),
+                        },
+                    );
+                });
+            });
+        });
     }
 }

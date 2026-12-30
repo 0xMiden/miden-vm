@@ -38,9 +38,8 @@ use miden_core::{
 use miden_stark::{
     air::{BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
-        Challenges, ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder,
-        LookupColumn, LookupGroup, LookupMessage, build_logup_aux_trace,
-        build_logup_aux_trace_with_preprocessed,
+        Challenges, ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
+        LookupGroup, LookupMessage, build_logup_aux_trace, build_logup_aux_trace_with_preprocessed,
     },
 };
 
@@ -366,24 +365,18 @@ where
 
         let relation_values = eidos::provider_values(x.clone(), wrap12, wrap7);
 
-        let interaction_deg = Deg { v: 1, u: 1 };
-        let pair_deg = Deg { v: 2, u: 2 };
-
         frac_col!(
             builder,
             "byte-pair-table",
-            interaction_deg,
             (
                 "canonical-xor",
                 neg_relation[EidosRelation::CanonicalXor.index()].clone(),
-                BytePairLutMsg::from_xor(a_value.clone(), b_value.clone(), x.clone()),
-                interaction_deg
+                BytePairLutMsg::from_xor(a_value.clone(), b_value.clone(), x.clone())
             ),
         );
         frac_col!(
             builder,
             "byte-pair-table",
-            pair_deg,
             (
                 "rot12-pos1",
                 neg_relation[EidosRelation::Rot12Pos1.index()].clone(),
@@ -392,8 +385,7 @@ where
                     a_value.clone(),
                     b_value.clone(),
                     relation_values[EidosRelation::Rot12Pos1.index()].clone(),
-                ),
-                interaction_deg
+                )
             ),
             (
                 "rot7-pos0",
@@ -403,14 +395,12 @@ where
                     a_value.clone(),
                     b_value.clone(),
                     relation_values[EidosRelation::Rot7Pos0.index()].clone(),
-                ),
-                interaction_deg
+                )
             ),
         );
         frac_col!(
             builder,
             "byte-pair-table",
-            pair_deg,
             (
                 "rot7-pos2",
                 neg_relation[EidosRelation::Rot7Pos2.index()].clone(),
@@ -419,8 +409,7 @@ where
                     a_value.clone(),
                     b_value.clone(),
                     relation_values[EidosRelation::Rot7Pos2.index()].clone(),
-                ),
-                interaction_deg
+                )
             ),
             (
                 "rot12-pos3",
@@ -430,14 +419,12 @@ where
                     a_value.clone(),
                     b_value.clone(),
                     relation_values[EidosRelation::Rot12Pos3.index()].clone(),
-                ),
-                interaction_deg
+                )
             ),
         );
         frac_col!(
             builder,
             "byte-pair-table",
-            pair_deg,
             (
                 "rot7-pos3",
                 neg_relation[EidosRelation::Rot7Pos3.index()].clone(),
@@ -446,10 +433,9 @@ where
                     a_value,
                     b_value,
                     relation_values[EidosRelation::Rot7Pos3.index()].clone(),
-                ),
-                interaction_deg
+                )
             ),
-            ("range16", neg_range16, Range16Msg { w }, interaction_deg),
+            ("range16", neg_range16, Range16Msg { w }),
         );
     }
 }

@@ -28,7 +28,7 @@
 use core::borrow::Borrow;
 
 use miden_core::field::PrimeCharacteristicRing;
-use miden_stark::lookup::{Deg, LookupBatch, LookupColumn, LookupGroup};
+use miden_stark::lookup::{LookupBatch, LookupColumn, LookupGroup};
 
 use super::super::operations::{aead_stream, merkle};
 use crate::vm::{
@@ -106,117 +106,71 @@ pub(in crate::vm::constraints::lookup) fn emit_hash_kernel_table<LB>(
     let mem_w0 = mem.word_addr_lo;
     let mem_w1 = mem.word_addr_hi;
 
-    builder.next_column(
-        |col| {
-            col.group(
-                "sibling_ace_memory",
-                |g| {
-                    merkle::emit_siblings::<LB, _>(g, ctx);
+    builder.next_column(|col| {
+        col.group("sibling_ace_memory", |g| {
+            merkle::emit_siblings::<LB, _>(g, ctx);
 
-                    // --- ACE MEMORY READS ---
-                    // Word read on READ rows.
-                    g.remove(
-                        "ace_mem_read_word",
-                        f_ace_read,
-                        move || {
-                            let clk = ace_clk.into();
-                            let ctx = ace_ctx.into();
-                            let addr = ace_ptr.into();
-                            let word = [
-                                ace_v0.0.into(),
-                                ace_v0.1.into(),
-                                ace_v1.0.into(),
-                                ace_v1.1.into(),
-                            ];
-                            MemoryMsg::read_word(ctx, addr, clk, word)
-                        },
-                        Deg { v: 5, u: 6 },
+            // --- ACE MEMORY READS ---
+            // Word read on READ rows.
+            g.remove("ace_mem_read_word", f_ace_read, move || {
+                let clk = ace_clk.into();
+                let ctx = ace_ctx.into();
+                let addr = ace_ptr.into();
+                let word = [ace_v0.0.into(), ace_v0.1.into(), ace_v1.0.into(), ace_v1.1.into()];
+                MemoryMsg::read_word(ctx, addr, clk, word)
+            });
+
+            // Element read on EVAL rows.
+            g.remove("ace_mem_eval_element", f_ace_eval, move || {
+                let clk = ace_clk.into();
+                let ctx = ace_ctx.into();
+                let addr = ace_ptr.into();
+                let id_1: LB::Expr = ace_id_1.into();
+                let id_2: LB::Expr = ace_id_2.into();
+                let eval_op: LB::Expr = ace_eval_op.into();
+                let element = id_1
+                    + id_2 * LB::Expr::from(ACE_INSTRUCTION_ID1_OFFSET)
+                    + (eval_op + LB::Expr::ONE) * LB::Expr::from(ACE_INSTRUCTION_ID2_OFFSET);
+                MemoryMsg::read_element(ctx, addr, clk, element)
+            });
+
+            aead_stream::emit_memory_io::<LB, _>(g, ctx, &aead_phase);
+
+            // --- NORMAL BITWISE AND8 CHECKS (BusId::And8Lookup) ---
+            //
+            // The response column emits `BitwiseMsg`. This column carries the four AND8
+            // removals, reusing row-disjoint capacity instead of widening the chiplet
+            // lookup shape.
+            g.batch("bitwise_and8_lookups", normal_bitwise_gate, |b| {
+                for idx in 0..4 {
+                    b.remove(
+                        "bitwise_and8_byte",
+                        BytePairLookupMsg::from_and(
+                            bitwise.a_bytes[idx].into(),
+                            bitwise.b_bytes[idx].into(),
+                            bitwise.and_bytes[idx].into(),
+                        ),
                     );
+                }
+            });
 
-                    // Element read on EVAL rows.
-                    g.remove(
-                        "ace_mem_eval_element",
-                        f_ace_eval,
-                        move || {
-                            let clk = ace_clk.into();
-                            let ctx = ace_ctx.into();
-                            let addr = ace_ptr.into();
-                            let id_1: LB::Expr = ace_id_1.into();
-                            let id_2: LB::Expr = ace_id_2.into();
-                            let eval_op: LB::Expr = ace_eval_op.into();
-                            let element = id_1
-                                + id_2 * LB::Expr::from(ACE_INSTRUCTION_ID1_OFFSET)
-                                + (eval_op + LB::Expr::ONE)
-                                    * LB::Expr::from(ACE_INSTRUCTION_ID2_OFFSET);
-                            MemoryMsg::read_element(ctx, addr, clk, element)
-                        },
-                        Deg { v: 5, u: 6 },
-                    );
-
-                    aead_stream::emit_memory_io::<LB, _>(g, ctx, &aead_phase);
-
-                    // --- NORMAL BITWISE AND8 CHECKS (BusId::And8Lookup) ---
-                    //
-                    // The response column emits `BitwiseMsg`. This column carries the four AND8
-                    // removals, reusing row-disjoint capacity instead of widening the chiplet
-                    // lookup shape.
-                    g.batch(
-                        "bitwise_and8_lookups",
-                        normal_bitwise_gate,
-                        |b| {
-                            for idx in 0..4 {
-                                b.remove(
-                                    "bitwise_and8_byte",
-                                    BytePairLookupMsg::from_and(
-                                        bitwise.a_bytes[idx].into(),
-                                        bitwise.b_bytes[idx].into(),
-                                        bitwise.and_bytes[idx].into(),
-                                    ),
-                                    Deg { v: 2, u: 3 },
-                                );
-                            }
-                        },
-                        Deg { v: 5, u: 6 },
-                    );
-
-                    // --- MEMORY-SIDE RANGE CHECKS (BusId::RangeCheck) ---
-                    // Five removes per memory-active row:
-                    // - `d0`, `d1` — the two 16-bit delta limbs used by the memory chiplet's
-                    //   sorted-access constraints.
-                    // - `w0`, `w1`, `4·w1` — the word-address decomposition limbs. The `4·w1` check
-                    //   additionally enforces `w1 ∈ [0, 2^14)`, which bounds `word_addr = 4·(w0 +
-                    //   2^16·w1) < 2^32`.
-                    g.batch(
-                        "memory_range_checks",
-                        mem_active,
-                        move |b| {
-                            b.remove(
-                                "mem_d0",
-                                RangeMsg { value: mem_d0.into() },
-                                Deg { v: 3, u: 4 },
-                            );
-                            b.remove(
-                                "mem_d1",
-                                RangeMsg { value: mem_d1.into() },
-                                Deg { v: 3, u: 4 },
-                            );
-                            let w0: LB::Expr = mem_w0.into();
-                            let w1: LB::Expr = mem_w1.into();
-                            let w1_mul4 = w1.clone() * LB::Expr::from_u16(4);
-                            b.remove("mem_w0", RangeMsg { value: w0 }, Deg { v: 3, u: 4 });
-                            b.remove("mem_w1", RangeMsg { value: w1 }, Deg { v: 3, u: 4 });
-                            b.remove(
-                                "mem_w1_mul4",
-                                RangeMsg { value: w1_mul4 },
-                                Deg { v: 3, u: 4 },
-                            );
-                        },
-                        Deg { v: 7, u: 8 }, // (V, U) = (4 + 3, 5 + 3); mem_active flag deg 3
-                    );
-                },
-                Deg { v: 7, u: 8 },
-            );
-        },
-        Deg { v: 7, u: 8 },
-    );
+            // --- MEMORY-SIDE RANGE CHECKS (BusId::RangeCheck) ---
+            // Five removes per memory-active row:
+            // - `d0`, `d1` — the two 16-bit delta limbs used by the memory chiplet's sorted-access
+            //   constraints.
+            // - `w0`, `w1`, `4·w1` — the word-address decomposition limbs. The `4·w1` check
+            //   additionally enforces `w1 ∈ [0, 2^14)`, which bounds `word_addr = 4·(w0 + 2^16·w1)
+            //   < 2^32`.
+            g.batch("memory_range_checks", mem_active, move |b| {
+                b.remove("mem_d0", RangeMsg { value: mem_d0.into() });
+                b.remove("mem_d1", RangeMsg { value: mem_d1.into() });
+                let w0: LB::Expr = mem_w0.into();
+                let w1: LB::Expr = mem_w1.into();
+                let w1_mul4 = w1.clone() * LB::Expr::from_u16(4);
+                b.remove("mem_w0", RangeMsg { value: w0 });
+                b.remove("mem_w1", RangeMsg { value: w1 });
+                b.remove("mem_w1_mul4", RangeMsg { value: w1_mul4 });
+            });
+        });
+    });
 }

@@ -56,8 +56,8 @@ use miden_core::{
 use miden_stark::{
     air::{AirBuilder, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
-        Challenges, ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder,
-        LookupColumn, LookupGroup, LookupMessage,
+        Challenges, ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
+        LookupGroup, LookupMessage,
     },
 };
 
@@ -356,18 +356,10 @@ pub(crate) fn eval_point_store_lookups<LB>(
     let one: LB::Expr = LB::Expr::ONE;
     let zero: LB::Expr = LB::Expr::ZERO;
 
-    let provide_deg = Deg { v: 1, u: 1 };
-    let consume_deg = Deg { v: 1, u: 1 };
-    let member_deg = Deg { v: 1, u: 1 };
-    let cert_deg = Deg { v: 1, u: 1 };
-    let single_deg = Deg { v: 1, u: 2 };
-    let paired_deg = Deg { v: 2, u: 2 };
-
     // col 0: the point binding, alone.
     frac_col!(
         builder,
         "ec-points",
-        single_deg,
         (
             "provide-ecpoint",
             neg_mult,
@@ -377,8 +369,7 @@ pub(crate) fn eval_point_store_lookups<LB>(
                 x_ptr: x_ptr.clone(),
                 y_ptr: y_ptr.clone(),
                 is_pai: is_pai.clone(),
-            },
-            provide_deg
+            }
         ),
     );
     // col 1 (paired, lqd-1): the group binding consume (forcing
@@ -389,7 +380,6 @@ pub(crate) fn eval_point_store_lookups<LB>(
     frac_col!(
         builder,
         "ec-points",
-        paired_deg,
         (
             "consume-ecgroup",
             act,
@@ -401,8 +391,7 @@ pub(crate) fn eval_point_store_lookups<LB>(
                 scalar_bound_ptr: sbound_ptr.clone(),
                 beta_ptr: beta_ptr.clone(),
                 lambda_ptr: lambda_ptr.clone(),
-            },
-            consume_deg
+            }
         ),
         (
             "consume-ecgroupadd-cert",
@@ -410,8 +399,7 @@ pub(crate) fn eval_point_store_lookups<LB>(
             EcOnCurveCertMsg {
                 group_ptr: group_ptr.clone(),
                 r_ptr: ptr.clone()
-            },
-            cert_deg
+            }
         ),
     );
     // Pair the first two linear membership fractions. The final MAC can share a
@@ -419,7 +407,6 @@ pub(crate) fn eval_point_store_lookups<LB>(
     frac_col!(
         builder,
         "ec-points",
-        paired_deg,
         (
             "consume-mac-u",
             member_flag.clone(),
@@ -432,8 +419,7 @@ pub(crate) fn eval_point_store_lookups<LB>(
                 r_ptr: u_ptr.clone(),
                 bound_ptr: bound_ptr.clone(),
                 is_sub: LB::Expr::ZERO,
-            },
-            member_deg
+            }
         ),
         (
             "consume-mac-w",
@@ -447,49 +433,30 @@ pub(crate) fn eval_point_store_lookups<LB>(
                 r_ptr: w_ptr.clone(),
                 bound_ptr: bound_ptr.clone(),
                 is_sub: LB::Expr::ZERO,
-            },
-            member_deg
+            }
         ),
     );
-    let final_deg = if group_provider.is_some() {
-        paired_deg
-    } else {
-        single_deg
-    };
-    builder.next_column(
-        |column| {
-            column.group(
-                "ec-points",
-                |group| {
-                    group.batch(
-                        "f",
-                        LB::Expr::ONE,
-                        |batch| {
-                            batch.insert(
-                                "consume-mac-y",
-                                member_flag,
-                                UintMulMsg {
-                                    kappa_a: one,
-                                    kappa_c: zero,
-                                    a_ptr: y_ptr.clone(),
-                                    b_ptr: y_ptr,
-                                    c_ptr: bound_ptr.clone(),
-                                    r_ptr: w_ptr,
-                                    bound_ptr,
-                                    is_sub: LB::Expr::ZERO,
-                                },
-                                member_deg,
-                            );
-                            if let Some((multiplicity, message)) = group_provider {
-                                batch.insert("provide-ecgroup", multiplicity, message, provide_deg);
-                            }
-                        },
-                        final_deg,
-                    );
-                },
-                final_deg,
-            );
-        },
-        final_deg,
-    );
+    builder.next_column(|column| {
+        column.group("ec-points", |group| {
+            group.batch("f", LB::Expr::ONE, |batch| {
+                batch.insert(
+                    "consume-mac-y",
+                    member_flag,
+                    UintMulMsg {
+                        kappa_a: one,
+                        kappa_c: zero,
+                        a_ptr: y_ptr.clone(),
+                        b_ptr: y_ptr,
+                        c_ptr: bound_ptr.clone(),
+                        r_ptr: w_ptr,
+                        bound_ptr,
+                        is_sub: LB::Expr::ZERO,
+                    },
+                );
+                if let Some((multiplicity, message)) = group_provider {
+                    batch.insert("provide-ecgroup", multiplicity, message);
+                }
+            });
+        });
+    });
 }

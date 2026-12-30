@@ -72,8 +72,8 @@ use miden_core::{
 use miden_stark::{
     air::{AirBuilder, BaseAir, ExtensionBuilder, LiftedAir, LiftedAirBuilder},
     lookup::{
-        Challenges, ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder,
-        LookupColumn, LookupGroup, LookupMessage,
+        Challenges, ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
+        LookupGroup, LookupMessage,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -483,78 +483,47 @@ where
         let raw: [LB::Expr; 16] =
             array::from_fn(|j| if j < 8 { local[j].into() } else { next[j - 8].into() });
 
-        let provide_deg = Deg { v: 2, u: 1 };
-        let consume_deg = Deg { v: 1, u: 1 };
         // Each ordinary column holds at most two linear-multiplicity fractions.
-        let pair_deg = Deg { v: 2, u: 2 };
-        let rc_deg = Deg { v: 1, u: 1 };
 
         // col 0: the merged UintVal provide (running sum, single
         // degree-2 fraction) — fires at `v` lo, reading `v` hi via next.
-        builder.next_column(
-            |col| {
-                col.group(
-                    "uintval",
-                    |g| {
-                        g.batch(
-                            "f",
-                            LB::Expr::ONE,
-                            |b| {
-                                b.insert(
-                                    "provide",
-                                    neg_mult * v_lo_sel.clone(),
-                                    UintValMsg {
-                                        ptr: ptr.clone(),
-                                        bound_ptr: bound_ptr.clone(),
-                                        limbs: recomb,
-                                    },
-                                    provide_deg,
-                                );
-                            },
-                            provide_deg,
-                        );
-                    },
-                    provide_deg,
-                );
-            },
-            provide_deg,
-        );
+        builder.next_column(|col| {
+            col.group("uintval", |g| {
+                g.batch("f", LB::Expr::ONE, |b| {
+                    b.insert(
+                        "provide",
+                        neg_mult * v_lo_sel.clone(),
+                        UintValMsg {
+                            ptr: ptr.clone(),
+                            bound_ptr: bound_ptr.clone(),
+                            limbs: recomb,
+                        },
+                    );
+                });
+            });
+        });
         // col 1: the merged UintVal consume + the per-block ptr-gap
         // Range16, both fired from `bound`.
-        builder.next_column(
-            |col| {
-                col.group(
-                    "uintval",
-                    |g| {
-                        g.batch(
-                            "f",
-                            LB::Expr::ONE,
-                            |b| {
-                                b.insert(
-                                    "consume",
-                                    bound_sel.clone(),
-                                    UintValMsg {
-                                        ptr: bound_ptr.clone(),
-                                        bound_ptr: bound_ptr.clone(),
-                                        limbs: direct,
-                                    },
-                                    consume_deg,
-                                );
-                                b.insert(
-                                    "range16-gap",
-                                    bound_sel.clone(),
-                                    Range16Msg { w: local[TERM_CELL_GAP].into() },
-                                    consume_deg,
-                                );
-                            },
-                            pair_deg,
-                        );
-                    },
-                    pair_deg,
-                );
-            },
-            pair_deg,
-        );
+        builder.next_column(|col| {
+            col.group("uintval", |g| {
+                g.batch("f", LB::Expr::ONE, |b| {
+                    b.insert(
+                        "consume",
+                        bound_sel.clone(),
+                        UintValMsg {
+                            ptr: bound_ptr.clone(),
+                            bound_ptr: bound_ptr.clone(),
+                            limbs: direct,
+                        },
+                    );
+                    b.insert(
+                        "range16-gap",
+                        bound_sel.clone(),
+                        Range16Msg { w: local[TERM_CELL_GAP].into() },
+                    );
+                });
+            });
+        });
         // Range16 gates by cell position: cells 0–7 host every row's own
         // 16-bit content (`v` lo, `v` hi, `comp`'s lo half); cells 8–15
         // only host `comp`'s hi half (`v` hi's cells 8–15 are its hub —
@@ -573,58 +542,28 @@ where
             .map(<[(<LB as LookupBuilder>::Expr, usize)]>::to_vec)
             .collect::<Vec<_>>()
         {
-            builder.next_column(
-                |col| {
-                    col.group(
-                        "range16",
-                        |g| {
-                            g.batch(
-                                "f",
-                                LB::Expr::ONE,
-                                |b| {
-                                    for (mult, cell) in group {
-                                        b.insert(
-                                            "range16-limb",
-                                            mult,
-                                            Range16Msg { w: local[cell].into() },
-                                            rc_deg,
-                                        );
-                                    }
-                                },
-                                pair_deg,
-                            );
-                        },
-                        pair_deg,
-                    );
-                },
-                pair_deg,
-            );
+            builder.next_column(|col| {
+                col.group("range16", |g| {
+                    g.batch("f", LB::Expr::ONE, |b| {
+                        for (mult, cell) in group {
+                            b.insert("range16-limb", mult, Range16Msg { w: local[cell].into() });
+                        }
+                    });
+                });
+            });
         }
         // col: the merged raw UintLimbs provide, single degree-2
         // fraction — fires at `v` lo, reading `v` hi via next.
-        builder.next_column(
-            |col| {
-                col.group(
-                    "uintlimbs",
-                    |g| {
-                        g.batch(
-                            "f",
-                            LB::Expr::ONE,
-                            |b| {
-                                b.insert(
-                                    "provide-raw",
-                                    neg_limbs_mult * v_lo_sel,
-                                    UintLimbsMsg { ptr, bound_ptr, limbs: raw },
-                                    provide_deg,
-                                );
-                            },
-                            provide_deg,
-                        );
-                    },
-                    provide_deg,
-                );
-            },
-            provide_deg,
-        );
+        builder.next_column(|col| {
+            col.group("uintlimbs", |g| {
+                g.batch("f", LB::Expr::ONE, |b| {
+                    b.insert(
+                        "provide-raw",
+                        neg_limbs_mult * v_lo_sel,
+                        UintLimbsMsg { ptr, bound_ptr, limbs: raw },
+                    );
+                });
+            });
+        });
     }
 }

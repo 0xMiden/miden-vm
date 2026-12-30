@@ -25,8 +25,8 @@ use miden_core::{
 use miden_stark::{
     air::{AirBuilder, BaseAir, LiftedAir, LiftedAirBuilder},
     lookup::{
-        ConstraintLookupBuilder, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
-        LookupGroup, build_logup_aux_trace,
+        ConstraintLookupBuilder, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupGroup,
+        build_logup_aux_trace,
     },
 };
 use miden_utils_sync::LazyLock;
@@ -320,10 +320,6 @@ where
         let back_a: LB::Expr = periodic[PCOL_BACK_A].clone();
         let back_b: LB::Expr = periodic[PCOL_BACK_B].clone();
         let dst_mult: LB::Expr = periodic[PCOL_DST_MULT].clone();
-        let linear_interaction_deg = Deg { v: 2, u: 1 };
-        let dst_deg = Deg { v: 2, u: 2 };
-        let memory_deg = Deg { v: 5, u: 4 };
-        let quad_deg = Deg { v: 5, u: 4 };
 
         // Lane-local fractions share one centered accumulator; their union contributes to the
         // same Memory64 and BytePairLut buses.
@@ -372,13 +368,7 @@ where
             frac_col!(
                 builder,
                 "memory64",
-                memory_deg,
-                (
-                    "dst",
-                    neg_dst_mult,
-                    Memory64Msg { addr: ip.clone(), lo: c_lo, hi: c_hi },
-                    dst_deg
-                ),
+                ("dst", neg_dst_mult, Memory64Msg { addr: ip.clone(), lo: c_lo, hi: c_hi }),
                 (
                     "src_a",
                     is_active.clone(),
@@ -386,8 +376,7 @@ where
                         addr: ip.clone() - back_a.clone(),
                         lo: a_lo,
                         hi: a_hi
-                    },
-                    linear_interaction_deg
+                    }
                 ),
                 (
                     "src_b",
@@ -396,8 +385,7 @@ where
                         addr: ip - back_b.clone(),
                         lo: b_lo,
                         hi: b_hi
-                    },
-                    linear_interaction_deg
+                    }
                 ),
             );
             // Band columns 1 and 2: eight BytePairLut byte requires, four per column.
@@ -411,7 +399,6 @@ where
                 frac_col!(
                     builder,
                     "byte-pair-lut",
-                    quad_deg,
                     (
                         "byte-req",
                         is_active.clone(),
@@ -419,8 +406,7 @@ where
                             a_bytes[i0].into(),
                             b_bytes[i0].into(),
                             x_bytes[i0].into(),
-                        ),
-                        linear_interaction_deg
+                        )
                     ),
                     (
                         "byte-req",
@@ -429,8 +415,7 @@ where
                             a_bytes[i1].into(),
                             b_bytes[i1].into(),
                             x_bytes[i1].into(),
-                        ),
-                        linear_interaction_deg
+                        )
                     ),
                     (
                         "byte-req",
@@ -439,8 +424,7 @@ where
                             a_bytes[i2].into(),
                             b_bytes[i2].into(),
                             x_bytes[i2].into(),
-                        ),
-                        linear_interaction_deg
+                        )
                     ),
                     (
                         "byte-req",
@@ -449,50 +433,35 @@ where
                             a_bytes[i3].into(),
                             b_bytes[i3].into(),
                             x_bytes[i3].into(),
-                        ),
-                        linear_interaction_deg
+                        )
                     ),
                 );
             }
             // Pair the two degree-two split-byte messages; their closing constraint has degree
             // five.
-            let degree = Deg { v: 4, u: 4 };
-            builder.next_column(
-                |column| {
-                    column.group(
-                        "byte-pair-lut",
-                        |group| {
-                            group.batch(
-                                "rotation-masks",
-                                LB::Expr::ONE,
-                                |batch| {
-                                    for half in 0..2 {
-                                        let byte = (0..4)
-                                            .map(|i| {
-                                                periodic[program::COL_ROT_BYTE_BEGIN + i].clone()
-                                                    * LB::Expr::from(x_bytes[4 * half + i])
-                                            })
-                                            .sum::<LB::Expr>();
-                                        batch.insert(
-                                            "masked-byte",
-                                            rol_act.clone(),
-                                            BytePairLutMsg::from_xor(
-                                                byte,
-                                                periodic[program::COL_ROT_MASK].clone(),
-                                                mask_xors[half].into(),
-                                            ),
-                                            Deg { v: 2, u: 2 },
-                                        );
-                                    }
-                                },
-                                degree,
+            builder.next_column(|column| {
+                column.group("byte-pair-lut", |group| {
+                    group.batch("rotation-masks", LB::Expr::ONE, |batch| {
+                        for half in 0..2 {
+                            let byte = (0..4)
+                                .map(|i| {
+                                    periodic[program::COL_ROT_BYTE_BEGIN + i].clone()
+                                        * LB::Expr::from(x_bytes[4 * half + i])
+                                })
+                                .sum::<LB::Expr>();
+                            batch.insert(
+                                "masked-byte",
+                                rol_act.clone(),
+                                BytePairLutMsg::from_xor(
+                                    byte,
+                                    periodic[program::COL_ROT_MASK].clone(),
+                                    mask_xors[half].into(),
+                                ),
                             );
-                        },
-                        degree,
-                    );
-                },
-                degree,
-            );
+                        }
+                    });
+                });
+            });
         }
     }
 }

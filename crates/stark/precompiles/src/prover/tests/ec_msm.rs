@@ -21,10 +21,7 @@ use miden_core::{
 use miden_precompiles::{CurveId, CurvePoint, phi_generator};
 use miden_stark::{
     air::{BaseAir, ConstraintDegrees, LiftedAir},
-    lookup::{
-        LookupAir, ProverLookupBuilder,
-        debug::{ValidateLayout, ValidateLookupAir},
-    },
+    lookup::{LookupAir, ProverLookupBuilder},
 };
 
 use crate::prover::{
@@ -34,7 +31,6 @@ use crate::prover::{
         COL_LAMBDA_PTR, COL_NEG_MINTED, COL_SCALAR, COL_VAL, COL_VAL_A, EcMsmAir,
         NUM_MAIN_COLS as MSM_COLS,
     },
-    logup::{NUM_LOGUP_VALUES, NUM_RANDOMNESS},
     math::{U256, from_hex, from_limbs32, to_limbs32},
     session::{
         EcNode, Session,
@@ -113,20 +109,6 @@ fn shape_and_degree_match_design() {
         ConstraintDegrees { base: 3, ext: 3 }
     );
     assert_eq!(crate::prover::tests::log_quotient_degree(&air), 1);
-
-    ValidateLookupAir::validate(
-        &air,
-        ValidateLayout {
-            preprocessed_width: air.preprocessed_width(),
-            trace_width: air.width(),
-            num_public_values: 0,
-            num_periodic_columns: air.periodic_columns().len(),
-            permutation_width: air.aux_width(),
-            num_permutation_challenges: NUM_RANDOMNESS,
-            num_permutation_values: NUM_LOGUP_VALUES,
-        },
-    )
-    .unwrap_or_else(|err| panic!("EcMsmAir lookup validation failed: {err}"));
 }
 
 #[test]

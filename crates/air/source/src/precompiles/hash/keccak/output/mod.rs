@@ -9,7 +9,7 @@ use core::array;
 use miden_core::{Felt, field::PrimeCharacteristicRing};
 use miden_stark::{
     air::{AirBuilder, LiftedAirBuilder},
-    lookup::{Deg, LookupBatch, LookupBuilder, LookupColumn, LookupGroup},
+    lookup::{LookupBatch, LookupBuilder, LookupColumn, LookupGroup},
 };
 
 use crate::precompiles::{
@@ -142,42 +142,22 @@ pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(
     let kept_lo = keep_lo.clone() * sponge[sponge::COL_STATE_OUT_LO]
         + (LB::Expr::ONE - keep_lo) * prefix.clone();
     let kept_hi = full * sponge[sponge::COL_STATE_OUT_HI] + high * prefix;
-    let linear = Deg { v: 2, u: 1 };
-    let degree = Deg { v: 5, u: 4 };
-    builder.next_column(
-        |column| {
-            column.group(
-                "output-bytes",
-                |group| {
-                    group.batch(
-                        "bytes",
-                        LB::Expr::ONE,
-                        |batch| {
-                            for byte in &bytes {
-                                batch.insert(
-                                    "byte",
-                                    act.clone() * rate.clone(),
-                                    BytePairLutMsg::from_xor(
-                                        byte.clone(),
-                                        LB::Expr::ZERO,
-                                        byte.clone(),
-                                    ),
-                                    linear,
-                                );
-                            }
-                        },
-                        degree,
+    builder.next_column(|column| {
+        column.group("output-bytes", |group| {
+            group.batch("bytes", LB::Expr::ONE, |batch| {
+                for byte in &bytes {
+                    batch.insert(
+                        "byte",
+                        act.clone() * rate.clone(),
+                        BytePairLutMsg::from_xor(byte.clone(), LB::Expr::ZERO, byte.clone()),
                     );
-                },
-                degree,
-            );
-        },
-        degree,
-    );
+                }
+            });
+        });
+    });
     frac_col!(
         builder,
         "output-chunks",
-        Deg { v: 4, u: 4 },
         (
             "chunk-lane",
             act * (rate + extra * inv_last) * local[COL_CHUNK_AVAIL],
@@ -186,8 +166,7 @@ pub(crate) fn eval_lookups<LB: LookupBuilder<F = Felt>>(
                     + local[COL_CHUNK_PTR],
                 lo: kept_lo,
                 hi: kept_hi,
-            },
-            Deg { v: 4, u: 4 }
+            }
         ),
     );
 }

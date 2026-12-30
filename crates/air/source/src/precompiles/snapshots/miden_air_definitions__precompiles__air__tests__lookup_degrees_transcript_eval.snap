@@ -1,0 +1,66 @@
+---
+source: crates/air/source/src/precompiles/air.rs
+expression: "delegate!(air, lookup_degree_report)"
+---
+degree  base=3 ext=3 lookup=3
+quotient  chunks=2 max_degree=3
+
+col  role      V  U  degree  spare  fractions
+  0  acc       2  2       3      0          2
+  1  fraction  3  2       3      0          2
+  2  fraction  2  2       3      0          2
+  3  fraction  1  2       3      0          1
+  4  fraction  3  1       3      0          1
+  5  fraction  3  1       3      0          1
+  6  fraction  2  2       3      0          2
+  7  fraction  2  2       3      0          2
+
+column 0  V=2 U=2 degree=3 spare=0 fractions=2
+  group binding-children  V=2 U=2 exclusive_max=(3,2)
+    batch f  terms=2 flag=0 N=2 D=2 V=2 U=2 spare=0
+      * consume-lhs  mult=1 fields=[1,1,1,1,1,1,1] msg=1
+      * consume-rhs  mult=1 fields=[1,1,1,1,1,1,1] msg=1
+
+column 1  V=3 U=2 degree=3 spare=0 fractions=2
+  group binding-and-eidos-out  V=3 U=2 exclusive_max=(3,2)
+    batch f  terms=2 flag=0 N=3 D=2 V=3 U=2 spare=0
+      * eidos-out  mult=1 fields=[1,1,1,1,1,1] msg=1
+      * provide-h  mult=2 fields=[1,1,1,1] msg=1
+
+column 2  V=2 U=2 degree=3 spare=0 fractions=2
+  group unhash-eidos  V=2 U=2 exclusive_max=(3,2)
+    batch f  terms=2 flag=0 N=2 D=2 V=2 U=2 spare=0
+      * eidos-block  mult=1 fields=[1,1,1,1,1,1,1,1,1] msg=1
+      * eidos-init  mult=1 fields=[1,1,1,1,0] msg=1
+
+column 3  V=1 U=2 degree=3 spare=0 fractions=1
+  group typed-value-relations  V=1 U=2 exclusive_max=(3,2)
+    + consume-uint  mult=0 fields=[1,1,1,1,1,1,1,1,1,1] msg=1 flag=1 V=1 U=2
+    + consume-uintmul  mult=0 fields=[0,-,1,1,1,1,1] msg=1 flag=1 V=1 U=2
+    + consume-ecpoint  mult=0 fields=[1,1,1,1,1] msg=1 flag=1 V=1 U=2
+    + consume-uintadd  mult=0 fields=[1,1,1,1] msg=1 flag=1 V=1 U=2
+    + consume-uintadd  mult=0 fields=[1,1,1,1] msg=1 flag=1 V=1 U=2
+    + consume-ecgroupadd  mult=0 fields=[1,1,1,1] msg=1 flag=1 V=1 U=2
+    + consume-ecgroupadd  mult=0 fields=[1,1,1,1] msg=1 flag=1 V=1 U=2
+
+column 4  V=3 U=1 degree=3 spare=0 fractions=1
+  group binding-uint  V=3 U=1 exclusive_max=(3,2)
+    batch f  terms=1 flag=0 N=3 D=1 V=3 U=1 spare=0
+      * provide-binding  mult=3 fields=[1,1,1,1,0,1,1] msg=1
+
+column 5  V=3 U=1 degree=3 spare=0 fractions=1
+  group binding-group  V=3 U=1 exclusive_max=(3,2)
+    batch f  terms=1 flag=0 N=3 D=1 V=3 U=1 spare=0
+      * provide-group  mult=3 fields=[1,1,1,1,0,1] msg=1
+
+column 6  V=2 U=2 degree=3 spare=0 fractions=2
+  group ec-msm-absorb  V=2 U=2 exclusive_max=(3,2)
+    batch f  terms=2 flag=0 N=2 D=2 V=2 U=2 spare=0
+      * consume-base-group  mult=1 fields=[1,1,1,1,0,1] msg=1
+      * consume-scalar-uint  mult=1 fields=[1,1,1,1,0,1,1] msg=1
+
+column 7  V=2 U=2 degree=3 spare=0 fractions=2
+  group ec-msm-absorb  V=2 U=2 exclusive_max=(3,2)
+    batch f  terms=2 flag=0 N=2 D=2 V=2 U=2 spare=0
+      * consume-msmclaimterm  mult=1 fields=[1,1,1,1] msg=1
+      * consume-msmexpr  mult=1 fields=[1,1,1,1] msg=1

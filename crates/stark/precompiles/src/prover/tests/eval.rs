@@ -13,16 +13,13 @@ use miden_core::{
 };
 use miden_stark::{
     air::{BaseAir, ConstraintDegrees, LiftedAir},
-    lookup::{
-        LookupAir, LookupMessage, ProverLookupBuilder,
-        debug::{ValidateLayout, ValidateLookupAir},
-    },
+    lookup::{LookupAir, LookupMessage, ProverLookupBuilder},
 };
 use rand::{Rng, RngExt, SeedableRng, rngs::StdRng};
 
 use crate::prover::{
     ec::{EcPointMsg, add::EcGroupAddMsg},
-    logup::{Challenges, NUM_LOGUP_VALUES, NUM_PUBLIC_VALUES, NUM_RANDOMNESS},
+    logup::{Challenges, NUM_PUBLIC_VALUES},
     relations::{MAX_MESSAGE_WIDTH, NUM_BUS_IDS},
     session::Session,
     tests::{
@@ -222,20 +219,6 @@ fn shape_and_degree_match_design() {
         ConstraintDegrees { base: 3, ext: 3 }
     );
     assert_eq!(crate::prover::tests::log_quotient_degree(&air), 1);
-
-    ValidateLookupAir::validate(
-        &air,
-        ValidateLayout {
-            preprocessed_width: air.preprocessed_width(),
-            trace_width: air.width(),
-            num_public_values: NUM_PUBLIC_VALUES,
-            num_periodic_columns: air.periodic_columns().len(),
-            permutation_width: air.aux_width(),
-            num_permutation_challenges: NUM_RANDOMNESS,
-            num_permutation_values: NUM_LOGUP_VALUES,
-        },
-    )
-    .unwrap_or_else(|err| panic!("TranscriptEvalAir lookup validation failed: {err}"));
 }
 
 fn typed_relation_fold(row: Vec<Felt>, challenges: &Challenges<QuadFelt>) -> (QuadFelt, QuadFelt) {

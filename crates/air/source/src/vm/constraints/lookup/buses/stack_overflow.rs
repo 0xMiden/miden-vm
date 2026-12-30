@@ -11,7 +11,7 @@
 //!   `(b1, s15', hasher_state[5])` because the caller's post-pop overflow pointer is staged in h5
 //!   while `b1'` is reset.
 
-use miden_stark::lookup::{Deg, LookupColumn, LookupGroup};
+use miden_stark::lookup::{LookupColumn, LookupGroup};
 use p3_field::Dup;
 
 use super::super::operations::merkle;
@@ -50,54 +50,32 @@ pub(in crate::vm::constraints::lookup) fn emit_stack_overflow<LB>(
     let f_left_shift_overflow = op_flags.left_shift() * f_overflow.dup();
     let f_dyncall_overflow = op_flags.dyncall() * f_overflow;
 
-    builder.next_column(
-        |col| {
-            col.group(
-                "overflow_interactions",
-                |g| {
-                    // Right shift: add `(clk, s15, b1)` to the overflow table.
-                    g.add(
-                        "right_shift",
-                        op_flags.right_shift(),
-                        || StackOverflowMsg {
-                            clk: clk.into(),
-                            val: s15.into(),
-                            prev: b1.into(),
-                        },
-                        Deg { v: 6, u: 7 },
-                    );
+    builder.next_column(|col| {
+        col.group("overflow_interactions", |g| {
+            // Right shift: add `(clk, s15, b1)` to the overflow table.
+            g.add("right_shift", op_flags.right_shift(), || StackOverflowMsg {
+                clk: clk.into(),
+                val: s15.into(),
+                prev: b1.into(),
+            });
 
-                    // Left shift with non-empty overflow: remove `(b1, s15', b1')`.
-                    g.remove(
-                        "left_shift",
-                        f_left_shift_overflow,
-                        || StackOverflowMsg {
-                            clk: b1.into(),
-                            val: s15_next.into(),
-                            prev: b1_next.into(),
-                        },
-                        Deg { v: 7, u: 8 },
-                    );
+            // Left shift with non-empty overflow: remove `(b1, s15', b1')`.
+            g.remove("left_shift", f_left_shift_overflow, || StackOverflowMsg {
+                clk: b1.into(),
+                val: s15_next.into(),
+                prev: b1_next.into(),
+            });
 
-                    // DYNCALL with non-empty overflow: pop `(b1, s15', h5)`. The new overflow
-                    // pointer lives in `hasher_state[5]` after a DYNCALL, since
-                    // `b1'` is reset by the call.
-                    g.remove(
-                        "dyncall",
-                        f_dyncall_overflow,
-                        || StackOverflowMsg {
-                            clk: b1.into(),
-                            val: s15_next.into(),
-                            prev: h5.into(),
-                        },
-                        Deg { v: 7, u: 8 },
-                    );
+            // DYNCALL with non-empty overflow: pop `(b1, s15', h5)`. The new overflow
+            // pointer lives in `hasher_state[5]` after a DYNCALL, since
+            // `b1'` is reset by the call.
+            g.remove("dyncall", f_dyncall_overflow, || StackOverflowMsg {
+                clk: b1.into(),
+                val: s15_next.into(),
+                prev: h5.into(),
+            });
 
-                    merkle::emit_core_index_limbs::<LB, _>(g, ctx);
-                },
-                Deg { v: 7, u: 8 },
-            );
-        },
-        Deg { v: 7, u: 8 },
-    );
+            merkle::emit_core_index_limbs::<LB, _>(g, ctx);
+        });
+    });
 }
