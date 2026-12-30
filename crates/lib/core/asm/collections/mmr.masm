@@ -264,6 +264,12 @@ end
 #!
 #! This will update the MMR peaks in the VM's memory and the advice provider
 #! with any merged nodes.
+#!
+#! The header is [num_leaves, 0, 0, 0], followed by the peak words.
+#! Reserve one header word and room for the larger of the current and new peak arrays.
+#! Pad each peak array to at least 16 words and an even length.
+#! All unused peak slots must be zero. Reserving 32 peak words covers the full u32 leaf range.
+#!
 #! Fails if the current or incremented leaf count does not fit in a u32.
 #!
 #! The body uses 118 + 42 * peak_merges instruction cycles, excluding control flow and batch padding.

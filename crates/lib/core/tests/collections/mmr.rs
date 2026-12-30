@@ -669,35 +669,42 @@ fn test_mmr_add_single() {
     build_test!(&source).expect_stack_and_memory(&[], mmr_ptr, expect_data);
 }
 
-#[test]
-fn test_mmr_add_preserves_word_after_peaks() {
-    // Sixteen peaks fill the minimum allocation. All merge on the next append.
-    let forest = Forest::new(0xffff).unwrap();
+#[rstest]
+#[case::merge_all(0xffff, 16)]
+#[case::grow_padding(0x1fffe, 18)]
+fn test_mmr_add_preserves_word_after_peaks(#[case] count: usize, #[case] capacity: usize) {
+    // Both forests have sixteen peaks. The second append needs eighteen padded slots.
+    let forest = Forest::new(count).unwrap();
     let peaks = MmrPeaks::new(forest, (1..=16).map(init_merkle_leaf).collect()).unwrap();
     let hash = peaks.hash_peaks();
-    let mut data = vec![Felt::new_unchecked(0xffff), ZERO, ZERO, ZERO];
+    let mut data = vec![Felt::new_unchecked(count as u64), ZERO, ZERO, ZERO];
     data.extend(peaks.flatten_and_pad_peaks());
     let mut stack = word_to_ints(&hash);
     stack.push(1000);
+    let sentinel = 1004 + capacity * 4;
 
-    let source = "
+    let source = format!(
+        "
         use miden::core::collections::mmr
         begin
             exec.mmr::unpack
-            push.4.3.2.1 mem_storew_le.1068 dropw
+            push.4.3.2.1 mem_storew_le.{sentinel} dropw
             push.1000.0.0.0.17 exec.mmr::add
             push.1000 exec.mmr::pack
             swapw dropw
         end
-    ";
+    "
+    );
     let mut mmr = PartialMmr::from_peaks(peaks);
     mmr.add(init_merkle_leaf(17), false).unwrap();
     let expected = mmr.peaks();
     let mut memory = vec![expected.num_leaves() as u64, 0, 0, 0];
     memory.extend(felt_slice_to_ints(&expected.flatten_and_pad_peaks()));
+    assert!(memory.len() <= 4 + capacity * 4);
+    memory.resize(4 + capacity * 4, 0);
     memory.extend([1, 2, 3, 4]);
 
-    let test = build_test!(source, &stack, &[], MerkleStore::new(), [(hash, data)]);
+    let test = build_test!(&source, &stack, &[], MerkleStore::new(), [(hash, data)]);
     test.expect_stack_and_memory(&word_to_ints(&expected.hash_peaks()), 1000, &memory);
 }
 
