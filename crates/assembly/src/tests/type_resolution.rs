@@ -625,7 +625,7 @@ proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(64))]
 
     #[test]
-    fn proptest_mixed_type_expansion_depth(
+    fn mixed_type_expansion_depth_proptest(
         (layers, depth, enum_leaf, wrappers) in (4usize..9, proptest::prop_oneof![32usize..65, 248usize..264], proptest::bool::ANY)
             .prop_flat_map(|(layers, depth, enum_leaf)| {
                 use proptest::strategy::Just;
@@ -660,7 +660,48 @@ proptest::proptest! {
         let module = context.parse_module(source_file!(&context, source)).unwrap();
         let result = resolve_uncached_type(&context, module, [], &format!("T{}", layers - 1));
         if depth <= 256 {
-            proptest::prop_assert!(result.is_ok(), "depth {depth}: {result:?}");
+            let ty = result.unwrap_or_else(|error| panic!("depth {depth}: {error:?}"));
+            let mut element = ty;
+            for index in (0..layers).rev() {
+                for wrapper in wrappers.iter().skip(index).step_by(layers).rev() {
+                    element = match (wrapper, &element) {
+                        (0, crate::ast::types::Type::Array(array)) => {
+                            proptest::prop_assert_eq!(array.len(), 1);
+                            array.element_type().clone()
+                        },
+                        (1, crate::ast::types::Type::Ptr(pointer)) => {
+                            proptest::prop_assert_eq!(
+                                pointer.addrspace(),
+                                crate::ast::types::AddressSpace::Element
+                            );
+                            pointer.pointee().clone()
+                        },
+                        (2, crate::ast::types::Type::Struct(record)) => {
+                            let body = record.get();
+                            let fields = body.fields();
+                            proptest::prop_assert_eq!(fields.len(), 1);
+                            fields[0].ty.clone()
+                        },
+                        _ => {
+                            proptest::prop_assert!(false, "wrapper {wrapper} was not preserved");
+                            unreachable!();
+                        },
+                    };
+                }
+            }
+            if enum_leaf {
+                let crate::ast::types::Type::Enum(choice) = &element else {
+                    proptest::prop_assert!(false, "enum leaf was not preserved");
+                    unreachable!();
+                };
+                let body = choice.get();
+                proptest::prop_assert_eq!(body.discriminant(), &crate::ast::types::Type::U8);
+                proptest::prop_assert_eq!(body.variants().len(), 1);
+                proptest::prop_assert_eq!(body.variants()[0].discriminant_value, Some(0));
+                proptest::prop_assert!(body.variants()[0].value.is_none());
+            } else {
+                proptest::prop_assert_eq!(element, crate::ast::types::Type::Felt);
+            }
         } else {
             let Err(error) = result else {
                 proptest::prop_assert!(false, "expansion at depth {depth} must fail");

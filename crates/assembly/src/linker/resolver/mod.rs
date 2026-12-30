@@ -464,6 +464,14 @@ impl<'a, 'b: 'a> Resolver<'a, 'b> {
     ) -> Result<types::TypeTemplate, LinkerError> {
         match self.resolver.linker()[gid].item() {
             SymbolItem::Type(ast::TypeDecl::Enum(ty)) => {
+                if depth > ast::MAX_TYPE_EXPR_NESTING {
+                    return Err(SymbolResolutionError::type_expression_depth_exceeded(
+                        context,
+                        ast::MAX_TYPE_EXPR_NESTING,
+                        self.resolver.source_manager_arc().as_ref(),
+                    )
+                    .into());
+                }
                 let mut variants = Vec::with_capacity(ty.variants().len());
                 for variant in ty.variants() {
                     let discriminant_value = match self.resolver.linker().const_eval(
