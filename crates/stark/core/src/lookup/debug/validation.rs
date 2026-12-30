@@ -96,8 +96,8 @@ pub struct ValidateLayout {
 }
 
 impl ValidateLayout {
-    fn to_symbolic(self) -> crate::air::symbolic::AirLayout {
-        crate::air::symbolic::AirLayout {
+    fn to_symbolic(self) -> AirLayout {
+        AirLayout {
             preprocessed_width: self.preprocessed_width,
             main_width: self.trace_width,
             num_public_values: self.num_public_values,
