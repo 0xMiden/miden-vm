@@ -169,10 +169,8 @@ impl Executor {
     /// this the cheap way to step a program to its end while observing every cycle. The profiler
     /// configuration is not used; observe the cycles through the stepper's callback instead.
     ///
-    /// Fails as `Stepper::for_package` does: the package's advice map conflicts with the
-    /// advice inputs or, added to them, exceeds the options' advice budget, or its debug info
-    /// cannot be used with its program. Panics, as [`Executor::into_debug`] does, when `package`
-    /// is not a program, the advice inputs do not fit the options' advice budget, or an event
+    /// Returns an error if the initial advice exceeds the budget or if `Stepper::for_package`
+    /// cannot build the initial context. Panics when `package` is not a program or an event
     /// handler cannot be registered.
     pub fn into_stepper(
         mut self,
@@ -195,14 +193,12 @@ impl Executor {
     /// which outlives the conversion. Called once the host is built, since it consumes the
     /// executor.
     ///
-    /// Fails as [`Stepper::for_package`] does. Panics when the advice inputs do not fit the
-    /// options' advice budget, as every conversion of the executor does.
+    /// Propagates errors from the initial advice inputs and [`Stepper::for_package`].
     fn stepper(self, package: Arc<Package>) -> Result<(Stepper, ProfilerConfig), ExecutionError> {
         let Self {
             stack, advice, options, profiler_config, ..
         } = self;
-        let processor = FastProcessor::new_with_options(stack, advice, options)
-            .expect("advice inputs should fit the options' advice budget");
+        let processor = FastProcessor::new_with_options(stack, advice, options)?;
         Ok((Stepper::for_package(processor, package)?, profiler_config))
     }
 

@@ -1220,12 +1220,6 @@ fn eidos_hash_elements_advice_map_loop_matches_masm_compress_loop() {
 
     let elements = (1..=16).map(Felt::new_unchecked).collect::<Vec<_>>();
     let expected_word = Eidos::hash_elements(&elements);
-    let map_values = elements
-        .iter()
-        .map(Felt::as_canonical_u64)
-        .map(|value| value.to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
     let init_cv = Eidos::init_chaining_word(
         miden_crypto::hash::eidos::domains::GENERIC_FELT_SEQUENCE,
         elements.len() as u32,
@@ -1233,12 +1227,8 @@ fn eidos_hash_elements_advice_map_loop_matches_masm_compress_loop() {
 
     let source = format!(
         "
-        adv_map HASH_OUTPUT([{key0}, {key1}, {key2}, {key3}]) = [
-            {map_values}
-        ]
-
         begin
-            push.HASH_OUTPUT
+            {key}
             adv.push_mapval
             push.{STREAM_PTR}
             {init_cv}
@@ -1252,13 +1242,11 @@ fn eidos_hash_elements_advice_map_loop_matches_masm_compress_loop() {
             assert_eqw
         end
         ",
-        key0 = expected_word[0].as_canonical_u64(),
-        key1 = expected_word[1].as_canonical_u64(),
-        key2 = expected_word[2].as_canonical_u64(),
-        key3 = expected_word[3].as_canonical_u64(),
+        key = masm_push_word(&expected_word),
         init_cv = masm_push_word(&init_cv),
     );
 
-    let test = build_test!(source.as_str(), &[]);
+    let mut test = build_test!(source.as_str(), &[]);
+    test.advice_inputs = test.advice_inputs.with_map([(expected_word, elements)]);
     test.execute().expect("execution failed");
 }

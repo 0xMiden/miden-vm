@@ -1,9 +1,9 @@
-use alloc::{boxed::Box, string::ToString, sync::Arc, vec::Vec};
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
 
 use miden_assembly::{
     Assembler, Path, PathBuf,
     ast::{Module, ModuleKind},
-    testing::{Pattern, TestContext, regex, source_file},
+    testing::{Pattern, regex},
 };
 use miden_core::{
     ONE, Word, ZERO,
@@ -136,71 +136,15 @@ impl SyncHost for MalformedMastForestHost {
     }
 }
 
-// AdviceMap inlined in the script
+// Runtime advice map
 // ------------------------------------------------------------------------------------------------
 
 #[test]
-fn test_advice_map_inline() {
-    let source = "\
-adv_map A = [0x01]
-
-begin
-  push.A
-  adv.push_mapval
-  dropw
-  adv_push
-  push.1
-  assert_eq
-end";
-
-    let build_test = build_test!(source);
-    build_test.execute().unwrap();
-}
-
-// AdviceMapKeyAlreadyPresent
-// ------------------------------------------------------------------------------------------------
-
-/// In this test, we load 2 libraries which have a MAST forest with an advice map that contains
-/// different values at the same key (which triggers the `AdviceMapKeyAlreadyPresent` error).
-#[test]
-#[ignore = "program must now call same node from both libraries (Issue #1949)"]
-fn test_diagnostic_advice_map_key_already_present() {
-    let test_context = TestContext::new();
-
-    let (lib_1, lib_2) = {
-        let dummy_library_source =
-            source_file!(&test_context, "namespace foo::bar\n\npub proc foo add end");
-        let module = test_context.parse_module(dummy_library_source).unwrap();
-        let mut lib_2 = test_context
-            .assemble_library("lib2", None, module, None::<Box<Module>>)
-            .unwrap();
-        lib_2.extend_advice_map(AdviceMap::from_iter([(Word::default(), vec![ZERO])]));
-        let mut lib_1 = lib_2.clone();
-        lib_1.name = "lib1".into();
-        lib_1.extend_advice_map(AdviceMap::from_iter([(Word::default(), vec![ONE])]));
-
-        (lib_1, lib_2)
-    };
-
-    let mut host = DefaultHost::default();
-    host.load_library(lib_1.mast_forest()).unwrap();
-    host.load_library(lib_2.mast_forest()).unwrap();
-
-    let mut mast_forest = MastForest::new();
-    let basic_block_id = BasicBlockNodeBuilder::new(vec![Operation::Noop])
-        .add_to_forest(&mut mast_forest)
-        .unwrap();
-    mast_forest.make_root(basic_block_id);
-
-    let program = Program::new(mast_forest.into(), basic_block_id);
-
-    let err = Processor::new(&program).execute().run_sync(&mut host).unwrap_err();
-
-    assert_diagnostic_lines!(
-        err,
-        "advice provider error at clock cycle",
-        "error: value for key 0x0000000000000000000000000000000000000000000000000000000000000000 already present in the advice map: previous values were '[0]', attempted replacement values were '[1]'"
-    );
+fn test_advice_map_input() {
+    let source = "begin padw adv.push_mapval dropw adv_push assert end";
+    let mut test = build_test!(source);
+    test.advice_inputs = test.advice_inputs.with_map([(Word::empty(), vec![ONE])]);
+    test.execute().unwrap();
 }
 
 // AdviceMapKeyNotFound
