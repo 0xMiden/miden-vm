@@ -1,6 +1,8 @@
 // TYPE RESOLUTION
 // ================================================================================================
 
+use proptest::strategy::Strategy;
+
 use super::*;
 
 #[test]
@@ -588,6 +590,85 @@ fn enum_payload_retains_expression_depth() -> TestResult {
         }
     }
     Ok(())
+}
+
+#[test]
+fn payload_free_enum_retains_expression_depth() -> TestResult {
+    for (outer_depth, should_resolve) in [(254, true), (255, false)] {
+        let context = TestContext::new();
+        let module = context.parse_module(source_file!(
+            &context,
+            format!(
+                "namespace lib::empty_payload\npub type Outer = {}Inner{}\npub type Inner = Choice\npub enum Choice : u8 {{ VALUE = 0 }}\n",
+                "[".repeat(outer_depth),
+                "; 1]".repeat(outer_depth),
+            )
+        ))?;
+        let result = resolve_uncached_type(&context, module, [], "Outer");
+        if should_resolve {
+            let ty = result?;
+            assert_matches!(
+                singleton_array_element(&ty, outer_depth),
+                crate::ast::types::Type::Enum(_)
+            );
+        } else {
+            let Err(error) = result else {
+                panic!("entering the enum body must retain depth 257");
+            };
+            assert_type_expression_depth_exceeded(error);
+        }
+    }
+    Ok(())
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(64))]
+
+    #[test]
+    fn proptest_mixed_type_expansion_depth(
+        (layers, depth, enum_leaf, wrappers) in (4usize..9, proptest::prop_oneof![32usize..65, 248usize..264], proptest::bool::ANY)
+            .prop_flat_map(|(layers, depth, enum_leaf)| {
+                use proptest::strategy::Just;
+                // Each alias boundary costs one level; an enum leaf adds one more.
+                let count = depth - (layers - 1) - usize::from(enum_leaf);
+                (Just(layers), Just(depth), Just(enum_leaf), proptest::collection::vec(0u8..3, count))
+            })
+    ) {
+        let mut source = String::from("namespace lib::generated_depth\n");
+        if enum_leaf {
+            source.push_str("pub enum Leaf : u8 { VALUE = 0 }\n");
+        }
+        for index in 0..layers {
+            let mut ty = if index > 0 {
+                format!("T{}", index - 1)
+            } else if enum_leaf {
+                String::from("Leaf")
+            } else {
+                String::from("felt")
+            };
+            for wrapper in wrappers.iter().skip(index).step_by(layers) {
+                ty = match wrapper {
+                    0 => format!("[{ty}; 1]"),
+                    1 => format!("ptr<{ty}>"),
+                    2 => format!("struct {{ value: {ty} }}"),
+                    _ => unreachable!(),
+                };
+            }
+            writeln!(source, "pub type T{index} = {ty}").unwrap();
+        }
+        let context = TestContext::new();
+        let module = context.parse_module(source_file!(&context, source)).unwrap();
+        let result = resolve_uncached_type(&context, module, [], &format!("T{}", layers - 1));
+        if depth <= 256 {
+            proptest::prop_assert!(result.is_ok(), "depth {depth}: {result:?}");
+        } else {
+            let Err(error) = result else {
+                proptest::prop_assert!(false, "expansion at depth {depth} must fail");
+                unreachable!();
+            };
+            assert_type_expression_depth_exceeded(error);
+        }
+    }
 }
 
 fn assert_type_expression_depth_exceeded(error: crate::linker::LinkerError) {
