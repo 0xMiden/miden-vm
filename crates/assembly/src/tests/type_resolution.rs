@@ -621,6 +621,90 @@ fn payload_free_enum_retains_expression_depth() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn cached_enum_can_be_reused_at_expression_depth_257() -> TestResult {
+    let context = TestContext::new();
+    let module = context.parse_module(source_file!(
+        &context,
+        format!(
+            "namespace lib::cached_enum\npub enum Choice : u8 {{ VALUE = 0 }}\npub proc check(first: Choice, second: {}Choice{}) nop end\n",
+            "[".repeat(256),
+            "; 1]".repeat(256),
+        )
+    ))?;
+    let package = context.assemble_library("lib", None, module, [])?;
+    let signature = package
+        .manifest
+        .exports()
+        .find_map(|export| match export {
+            PackageExport::Procedure(proc) if proc.path.to_string().ends_with("check") => {
+                proc.signature.as_ref()
+            },
+            _ => None,
+        })
+        .expect("check must retain its signature");
+    assert_eq!(signature.params().len(), 2);
+    assert_eq!(singleton_array_element(&signature.params()[1], 256), &signature.params()[0]);
+    let crate::ast::types::Type::Enum(choice) = &signature.params()[0] else {
+        panic!("the cached leaf must remain an enum");
+    };
+    let body = choice.get();
+    assert_eq!(body.discriminant(), &crate::ast::types::Type::U8);
+    assert_eq!(body.variants().len(), 1);
+    assert_eq!(body.variants()[0].discriminant_value, Some(0));
+    assert!(body.variants()[0].value.is_none());
+    Ok(())
+}
+
+#[test]
+fn recursive_enum_back_reference_can_enter_at_expression_depth_257() -> TestResult {
+    use crate::ast::{TypeDecl, types::Type};
+
+    let context = TestContext::new();
+    let mut module = context.parse_module(source_file!(
+        &context,
+        format!(
+            "namespace lib::enum_back_reference\npub enum Choice : u8 {{ VALUE = 0 }}\npub type Outer = {}Choice{}\npub type Payload = ptr<Outer>\n",
+            "[".repeat(254),
+            "; 1]".repeat(254),
+        )
+    ))?;
+    let payload = module
+        .types()
+        .find_map(|ty| match ty {
+            TypeDecl::Alias(alias) if alias.name.as_str() == "Payload" => Some(alias.ty.clone()),
+            _ => None,
+        })
+        .expect("Payload must be declared");
+    let TypeDecl::Enum(choice) = module
+        .types_mut()
+        .find(|ty| ty.name().as_str() == "Choice")
+        .expect("Choice must be declared")
+    else {
+        panic!("Choice must be an enum");
+    };
+    choice.variants_mut()[0].value_ty = Some(payload);
+
+    // The pointer, alias reference, arrays and final reference enter Choice at 1 + 1 + 254 + 1.
+    let ty = resolve_uncached_type(&context, module, [], "Choice")?;
+    let Type::Enum(choice) = &ty else {
+        panic!("Choice must remain an enum");
+    };
+    assert!(choice.is_recursive());
+    let body = choice.get();
+    assert_eq!(body.discriminant(), &Type::U8);
+    assert_eq!(body.variants().len(), 1);
+    assert_eq!(body.variants()[0].discriminant_value, Some(0));
+    let Type::Ptr(pointer) =
+        body.variants()[0].value.as_ref().expect("VALUE must keep its payload")
+    else {
+        panic!("the recursive reference must remain behind a pointer");
+    };
+    assert_eq!(pointer.addrspace(), crate::ast::types::AddressSpace::Element);
+    assert_eq!(singleton_array_element(pointer.pointee(), 254), &ty);
+    Ok(())
+}
+
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(64))]
 
