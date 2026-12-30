@@ -119,12 +119,20 @@ fn async_execution_futures_preserve_mode_outputs_and_send_bounds() {
 fn empty_advice_size() -> usize {
     let options = ExecutionOptions::default().with_max_advice_size_bytes(0);
     // Even empty inputs reserve space for the default Merkle store.
-    let AdviceError::SizeBudgetExceeded { current: budget, .. } =
+    let AdviceError::SizeBudgetExceeded { current: budget, added: 0, max: 0 } =
         AdviceProvider::new(AdviceInputs::default(), &options).unwrap_err()
     else {
         panic!("a zero advice limit should reject the default Merkle store");
     };
     budget
+}
+
+fn assert_map_entry_over_budget<T>(result: Result<T, ExecutionError>, budget: usize) {
+    assert!(matches!(
+        result.map_err(ExecutionError::into_kind),
+        Err(ProcessorError::Advice(AdviceError::SizeBudgetExceeded { current, added: 40, max }))
+            if current == budget && max == budget
+    ));
 }
 
 #[test]
@@ -146,15 +154,10 @@ fn preparing_execution_validates_runtime_advice() {
         FastProcessor::prepare(request()),
         SteppingExecutor::prepare(request()),
     ] {
-        assert!(matches!(
-            result.map_err(ExecutionError::into_kind),
-            Err(ProcessorError::Advice(AdviceError::SizeBudgetExceeded { max, .. })) if max == budget
-        ));
+        assert_map_entry_over_budget(result, budget);
     }
-    assert!(matches!(
-        request().execute().run_sync(&mut DefaultHost::default()).map_err(ExecutionError::into_kind),
-        Err(ProcessorError::Advice(AdviceError::SizeBudgetExceeded { max, .. })) if max == budget
-    ));
+    let result = request().execute().run_sync(&mut DefaultHost::default());
+    assert_map_entry_over_budget(result, budget);
 
     // A single word key and one field element occupy 40 bytes.
     let exact = ExecutionOptions::default().with_max_advice_size_bytes(budget + 40);
@@ -176,10 +179,7 @@ fn legacy_program_advice_is_charged_at_start() {
         .unwrap_program()
         .with_advice_map(AdviceMap::from_iter([(Word::empty(), vec![Felt::ONE])]));
     let prepared = Processor::new(&program).with_options(options).execute().prepare().unwrap();
-    assert!(matches!(
-        prepared.start().map_err(ExecutionError::into_kind),
-        Err(ProcessorError::Advice(AdviceError::SizeBudgetExceeded { max, .. })) if max == budget
-    ));
+    assert_map_entry_over_budget(prepared.start(), budget);
 }
 
 #[tokio::test(flavor = "current_thread")]

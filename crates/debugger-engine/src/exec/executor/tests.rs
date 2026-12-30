@@ -274,9 +274,9 @@ fn into_stepper_keeps_the_event_handlers() {
 }
 
 #[test]
-fn into_stepper_checks_the_runtime_advice_budget() {
+fn into_stepper_checks_runtime_and_legacy_package_advice_budgets() {
     use miden_assembly::{Assembler, DefaultSourceManager};
-    use miden_core::Word;
+    use miden_core::{Word, advice::AdviceMap};
     use miden_processor::advice::AdviceError;
 
     let manager = Arc::new(DefaultSourceManager::default());
@@ -286,32 +286,45 @@ fn into_stepper_checks_the_runtime_advice_budget() {
         .into();
     let key = Word::from([1, 2, 3, 4].map(Felt::from_u32));
     let values = vec![Felt::from_u32(5), Felt::from_u32(6)];
-    let stepper = |bytes| {
-        let config = ExecutionConfig {
-            advice_inputs: AdviceInputs::default().with_map([(key, values.clone())]),
-            options: ExecutionOptions::default().with_max_advice_size_bytes(bytes),
-            ..Default::default()
+    let map = AdviceMap::from_iter([(key, values.clone())]);
+    let legacy = Arc::new((*program).clone().with_advice_map(map.clone()));
+    // Runtime inputs are charged at processor construction. Package advice is charged later
+    // when the stepper builds its initial resume context.
+    let cases = [(program, AdviceInputs::from(map)), (legacy, AdviceInputs::default())];
+    for (program, advice_inputs) in cases {
+        let stepper = |bytes| {
+            let config = ExecutionConfig {
+                advice_inputs: advice_inputs.clone(),
+                options: ExecutionOptions::default().with_max_advice_size_bytes(bytes),
+                ..Default::default()
+            };
+            Executor::from_config(config).into_stepper(program.clone(), manager.clone())
         };
-        Executor::from_config(config).into_stepper(program.clone(), manager.clone())
-    };
 
-    // With a zero budget even the default Merkle store is too large.
-    let Err(ProcessorError::Advice(AdviceError::SizeBudgetExceeded { current: base, .. })) =
-        stepper(0).map_err(ExecutionError::into_kind)
-    else {
-        panic!("expected the empty store to exceed the budget");
-    };
-    // The key takes 32 bytes and each of the two field elements takes eight.
-    let exact = base + 48;
-    assert!(matches!(
-        stepper(exact - 1).map_err(ExecutionError::into_kind),
-        Err(ProcessorError::Advice(AdviceError::SizeBudgetExceeded { current, added: 48, max }))
-            if current == base && max == exact - 1
-    ));
-    let (mut stepper, mut host) = stepper(exact).unwrap();
-    stepper.run_sync(&mut host, |_| {}).unwrap();
-    let output = stepper.into_output().unwrap();
-    assert_eq!(output.advice.get_mapped_values(&key), Some(values.as_slice()));
+        // With a zero budget even the default Merkle store is too large.
+        let Err(ProcessorError::Advice(AdviceError::SizeBudgetExceeded {
+            current: base,
+            added: 0,
+            max: 0,
+        })) = stepper(0).map_err(ExecutionError::into_kind)
+        else {
+            panic!("expected the empty store to exceed the budget");
+        };
+        // The key takes 32 bytes and each of the two field elements takes eight.
+        let exact = base + 48;
+        assert!(matches!(
+            stepper(exact - 1).map_err(ExecutionError::into_kind),
+            Err(ProcessorError::Advice(AdviceError::SizeBudgetExceeded {
+                current,
+                added: 48,
+                max,
+            })) if current == base && max == exact - 1
+        ));
+        let (mut stepper, mut host) = stepper(exact).unwrap();
+        stepper.run_sync(&mut host, |_| {}).unwrap();
+        let output = stepper.into_output().unwrap();
+        assert_eq!(output.advice.get_mapped_values(&key), Some(values.as_slice()));
+    }
 }
 
 #[test]
