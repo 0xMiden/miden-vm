@@ -12,7 +12,7 @@ use super::{
     smt::{SimpleSmt, Smt},
 };
 use crate::{
-    Map, Word,
+    Map, Set, Word,
     hash::eidos::Eidos,
     map_entries_in_key_order,
     utils::{ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable},
@@ -369,9 +369,10 @@ impl MerkleStore {
         R: Borrow<Word>,
     {
         let mut store = MerkleStore::new();
+        let mut expanded = Set::new();
         for root in roots {
             let root = *root.borrow();
-            store.clone_tree_from(root, self);
+            store.clone_tree_from(root, self, &mut expanded);
         }
         store
     }
@@ -393,8 +394,8 @@ impl MerkleStore {
         root: Word,
         max_depth: u8,
     ) -> impl Iterator<Item = (NodeIndex, Word)> + '_ {
-        let empty_roots = EmptySubtreeRoots::empty_hashes(max_depth);
         let terminal_depth = max_depth.min(NodeIndex::MAX_DEPTH);
+        let empty_roots = EmptySubtreeRoots::empty_hashes(terminal_depth);
         let mut stack = Vec::new();
         stack.push((NodeIndex::new_unchecked(0, 0), root));
 
@@ -516,13 +517,14 @@ impl MerkleStore {
     /// Copies the tree at `root` from `source` in depth-first order.
     ///
     /// If the source store does not contain a tree with the specified root, this is a noop.
-    fn clone_tree_from(&mut self, root: Word, source: &Self) {
+    fn clone_tree_from(&mut self, root: Word, source: &Self, expanded: &mut Set<Word>) {
         let mut stack = vec![root];
         while let Some(current) = stack.pop() {
-            // Insert first so we expand each node only once, even in a cycle.
-            if let Some(node) = source.nodes.get(&current)
-                && self.nodes.insert(current, *node).is_none()
+            // Track source expansion separately from the destination's initial empty nodes.
+            if expanded.insert(current)
+                && let Some(node) = source.nodes.get(&current)
             {
+                self.nodes.insert(current, *node);
                 stack.push(node.right);
                 stack.push(node.left);
             }

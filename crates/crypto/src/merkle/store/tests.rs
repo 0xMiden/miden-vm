@@ -1058,7 +1058,11 @@ fn subset_copies_descendants_of_an_overwritten_empty_root() -> Result<(), Merkle
     let empty_root = *EmptySubtreeRoots::entry(1, 0);
     let mut expected = MerkleStore::new();
     let child = expected.merge_roots(VALUES4[0], VALUES4[1])?;
-    expected.extend([InnerNodeInfo { value: empty_root, left: child, right: child }]);
+    expected.extend([InnerNodeInfo {
+        value: empty_root,
+        left: child,
+        right: child,
+    }]);
     let mut source = expected.clone();
     source.merge_roots(VALUES4[2], VALUES4[3])?;
 
