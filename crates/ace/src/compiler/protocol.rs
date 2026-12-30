@@ -164,6 +164,8 @@ pub struct AirGeometry {
 #[derive(Clone, Debug)]
 pub struct RelationGeometry {
     pub airs: Vec<AirGeometry>,
+    /// Include the first-column balance in the composition using two verifier-derived inputs.
+    pub first_row_balance: bool,
     pub preprocessed_width: usize,
     pub main_width: usize,
     /// Committed auxiliary base-field coordinates, including alignment padding.
@@ -194,6 +196,7 @@ impl RelationGeometry {
         }
         let mut result = Self {
             airs: Vec::with_capacity(airs.len()),
+            first_row_balance: false,
             preprocessed_width: 0,
             main_width: 0,
             aux_width: 0,
@@ -283,7 +286,8 @@ impl RelationGeometry {
     /// Checks the shape supported by the MASM LogUp, OOD and DEEP stages against the
     /// circuit's READ layout. AIRs must be in the same canonical order in both descriptions.
     ///
-    /// Each AIR contributes one normalized boundary value. Committed groups are padded to eight
+    /// Boundary inputs are one normalized value per AIR or the two verifier-derived values
+    /// for a joint first-row check. Committed groups are padded to eight
     /// base felts; OOD openings occupy one extension slot per committed coordinate, in two dense
     /// rows followed by the boundary values. Statement encoding and height rules remain the
     /// relation adapter's responsibility.
@@ -294,7 +298,13 @@ impl RelationGeometry {
                 "MASM staging requires 2..={MAX_ORDER_AIRS} AIRs and eight-felt trace alignment"
             )));
         }
-        if self.airs.iter().any(|air| air.num_aux_boundary != 1) || self.num_aux_boundary != n {
+        if self.first_row_balance {
+            if self.num_aux_boundary != 2 || self.airs.iter().any(|air| air.num_aux_boundary != 0) {
+                return Err(invalid("first-row balance needs a correction and fold weight"));
+            }
+        } else if self.airs.iter().any(|air| air.num_aux_boundary != 1)
+            || self.num_aux_boundary != n
+        {
             return Err(invalid("MASM LogUp staging requires one boundary value per AIR"));
         }
         for (name, derived, actual) in [
@@ -415,7 +425,9 @@ impl<'a> CompiledRelation<'a> {
         Self::with_quotient_chunks(airs, trace_alignment, None)
     }
 
-    pub(crate) fn with_quotient_chunks(
+    /// Compile with an explicit quotient chunk count, or derive it from the AIR degrees
+    /// when `chunks` is `None`. The count determines the width of the quotient openings.
+    pub fn with_quotient_chunks(
         airs: &[&'a CapturedAir],
         trace_alignment: usize,
         chunks: Option<usize>,
@@ -429,6 +441,24 @@ impl<'a> CompiledRelation<'a> {
     #[cfg(test)]
     pub(crate) fn airs(&self) -> &[&'a CapturedAir] {
         &self.airs
+    }
+
+    /// Add a single joint first-row check. The verifier derives both READ inputs
+    /// from the public boundary messages, the transcript, and the common height.
+    pub fn with_first_row_balance(mut self) -> Result<Self, AceError> {
+        if self.geometry.num_aux_boundary != 0
+            || self.geometry.airs.iter().any(|air| air.aux.raw_width < EXT_DEGREE)
+        {
+            return Err(invalid("expected a private accumulator in each AIR and no public sums"));
+        }
+        self.geometry.first_row_balance = true;
+        self.geometry.num_aux_boundary = 2;
+        self.geometry.num_constraints = self
+            .geometry
+            .num_constraints
+            .checked_add(1)
+            .ok_or_else(|| invalid("constraint count overflow"))?;
+        Ok(self)
     }
 
     pub fn geometry(&self) -> &RelationGeometry {

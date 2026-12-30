@@ -1,7 +1,11 @@
 //! Behavioral oracles for the PVM statement and shape transcript hook.
 
-use miden_air::precompiles::{ChipletAir, ChipletMultiAir};
+use miden_air::precompiles::{
+    ChipletAir, ChipletMultiAir, PVM_RELATION_DIGEST, protocol::PVM_PREPROCESSED_COMMITMENT,
+};
 use miden_core::{Felt, Word, field::QuadFelt};
+use miden_crypto::hash::eidos::MidenEidosChallenger;
+use miden_precompiles_stark::setup::config::eidos_config;
 use miden_stark::{
     TraceShape,
     air::Statement,
@@ -10,7 +14,6 @@ use miden_stark::{
     pcs::PcsParams,
     recursive::advice::packed_proof_parameters,
 };
-use miden_vm_stark::setup::config::eidos_config;
 use p3_challenger::{CanObserve, FieldChallenger};
 
 use super::pvm_layout_const;
@@ -19,6 +22,27 @@ use crate::helpers::{masm_push_word, masm_store_felts, read_memory_felt, stark_c
 const ROOT: [u64; 4] = [101, 102, 103, 104];
 const HEIGHTS: [u8; 12] = [6, 7, 8, 16, 10, 11, 12, 13, 14, 15, 9, 17];
 const MAIN_COMMITMENT: [u64; 4] = [201, 202, 203, 204];
+
+pub(super) fn statement_challenger(
+    params: PcsParams,
+    grinding: GrindingSchedule,
+    root: Word,
+    heights: Vec<u8>,
+) -> MidenEidosChallenger {
+    let config = eidos_config(params, grinding, PVM_RELATION_DIGEST.map(Felt::new_unchecked));
+    let mut challenger = protocol_challenger(&config);
+    challenger.observe_slice(&PVM_PREPROCESSED_COMMITMENT.map(Felt::new_unchecked));
+    let statement = Statement::<Felt, QuadFelt, _>::new(
+        ChipletMultiAir::new(),
+        vec![(ChipletAir::TRANSCRIPT_EVAL_INDEX, root.as_elements().to_vec())],
+        vec![],
+    )
+    .expect("PVM statement must match the native relation");
+    let shape =
+        TraceShape::from_log_heights::<Felt, QuadFelt, _>(statement.airs(), heights).unwrap();
+    statement.observe(&mut challenger, &shape);
+    challenger
+}
 
 fn pvm_masm_const(name: &str) -> u64 {
     let source = include_str!("../../asm/sys/pvm/parameters.masm");
@@ -105,23 +129,14 @@ fn pvm_public_input_hook_matches_the_rust_challenger(#[case] folding: FoldingGri
         .execute_for_output()
         .expect("PVM public-input hook must execute");
 
-    let relation_digest = pvm_word("RELATION_DIGEST");
-    let preprocessed_commitment = pvm_word("PREPROCESSED_COMMITMENT");
     let public_inputs_ptr = pvm_layout_const("PUBLIC_INPUTS_PTR");
     let preprocessed_com_ptr = stark_constant("PREPROCESSED_TRACE_COM_PTR");
-    let config = eidos_config(params, grinding, relation_digest.map(Felt::new_unchecked));
-    let mut challenger = protocol_challenger(&config);
-    challenger.observe_slice(&preprocessed_commitment.map(Felt::new_unchecked));
-    let statement = Statement::<Felt, QuadFelt, _>::new(
-        ChipletMultiAir::new(),
-        vec![(ChipletAir::TRANSCRIPT_EVAL_INDEX, ROOT.map(Felt::new_unchecked).to_vec())],
-        vec![],
-    )
-    .expect("PVM statement must match the native relation");
-    let shape =
-        TraceShape::from_log_heights::<Felt, QuadFelt, _>(statement.airs(), HEIGHTS.to_vec())
-            .unwrap();
-    statement.observe(&mut challenger, &shape);
+    let mut challenger = statement_challenger(
+        params,
+        grinding,
+        Word::new(ROOT.map(Felt::new_unchecked)),
+        HEIGHTS.to_vec(),
+    );
     challenger.observe_slice(&MAIN_COMMITMENT.map(Felt::new_unchecked));
     let mut cv_oracle = challenger.clone();
     let expected_cv: [Felt; 4] = core::array::from_fn(|_| cv_oracle.sample_algebra_element());
@@ -156,7 +171,7 @@ fn pvm_public_input_hook_matches_the_rust_challenger(#[case] folding: FoldingGri
             "public root extension coordinate {i} was not zeroed"
         );
     }
-    for (i, expected) in preprocessed_commitment.into_iter().enumerate() {
+    for (i, expected) in PVM_PREPROCESSED_COMMITMENT.into_iter().enumerate() {
         assert_eq!(
             read_memory_felt(&output, preprocessed_com_ptr + i as u32),
             Felt::new_unchecked(expected),

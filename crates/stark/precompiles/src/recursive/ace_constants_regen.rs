@@ -17,7 +17,7 @@ use miden_ace::{
     EXT_DEGREE, InputKey, InputLayout,
     compiler::{
         LayoutKind, MasmAuxTraceConfig, MasmConstraintsEvalConfig, MasmMemoryExtents,
-        MasmMemoryLayout, render_masm_aux_trace, render_masm_constraints_eval,
+        MasmMemoryLayout, RelationGeometry, render_masm_aux_trace, render_masm_constraints_eval,
         render_masm_deep_queries,
     },
 };
@@ -248,6 +248,7 @@ fn compute() -> Result<GeneratedArtifacts, String> {
     let parameters_masm =
         render_pvm_parameters(&geometry, &protocol, relation_digest, preprocessed_commitment)?;
     let constraints_eval_masm = render_pvm_constraints_eval(
+        compiled.geometry(),
         shape,
         circuit_digest,
         quotient_inputs,
@@ -355,6 +356,7 @@ pub const ACE_CIRCUIT_STREAM_PTR = {stream_ptr}
 }
 
 fn render_pvm_constraints_eval(
+    relation: &RelationGeometry,
     shape: CircuitShape,
     circuit_digest: Word,
     quotient_inputs: QuotientRecompositionInputs<Felt>,
@@ -362,13 +364,14 @@ fn render_pvm_constraints_eval(
     max_cycle_len_log: u32,
 ) -> Result<String, String> {
     render_masm_constraints_eval(&MasmConstraintsEvalConfig {
+        first_row_balance: relation.first_row_balance,
         generated_by: GENERATED_BY,
         layout_module: "miden::core::sys::pvm::layout",
         num_inputs: shape.num_inputs,
         num_eval_gates: shape.num_eval_gates,
         stream_len: shape.stream_len,
         max_cycle_len_log,
-        num_airs: NUM_CHIPLETS,
+        num_airs: relation.airs.len(),
         fold_coefficient_offset,
         quotient_inputs,
         circuit_digest,

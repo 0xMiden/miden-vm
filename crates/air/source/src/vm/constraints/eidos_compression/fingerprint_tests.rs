@@ -116,12 +116,13 @@ fn native_aux_preserves_lookup_prefix_and_closes_each_cycle() {
         None,
         &challenges,
     );
-    assert_eq!(sums, prefix_sums);
-    for row in 0..rows.len() {
-        assert_eq!(
-            &aux.values[row * AUX_COLS..row * AUX_COLS + NUM_LOGUP_COLS],
-            &prefix.values[row * NUM_LOGUP_COLS..(row + 1) * NUM_LOGUP_COLS]
-        );
+    assert!(sums.is_empty() && prefix_sums.is_empty());
+    assert_eq!(aux.values.len(), rows.len() * AUX_COLS);
+    assert_eq!(prefix.values.len(), rows.len() * NUM_LOGUP_COLS);
+    let aux_rows = aux.values.as_chunks::<AUX_COLS>().0;
+    let lookup_rows = prefix.values.as_chunks::<NUM_LOGUP_COLS>().0;
+    for (row, lookup) in aux_rows.iter().zip(lookup_rows) {
+        assert_eq!(&row[..NUM_LOGUP_COLS], lookup);
     }
     // The register's position is independent of the matrix stride. Its writer preserves both
     // the lookup prefix and any columns that follow the register.

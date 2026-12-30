@@ -1,66 +1,20 @@
-//! Constraint-path adapter for the closure-based LogUp API.
+//! Constrain the LogUp auxiliary columns declared by a [`LookupAir`].
 //!
-//! The adapter turns each row's interactions into cross-multiplied `(V, U)` pairs. Fraction
-//! columns check `U · aux − V = 0`; column 0 is the running accumulator.
+//! Each group contributes a fraction `V/U`. For a group with its own column `f`, the
+//! constraint is `U * f = V`. For the implicit group, the accumulator recurrence supplies
+//! `f` after subtracting the other groups' contributions. Only the lookup columns
+//! participate, even when the AIR stores additional auxiliary registers.
 //!
-//! ## LogUp constraint structure
-//!
-//! The aux trace has one **accumulator** (col 0) and several **fraction columns** (cols 1+).
-//! Each bus interaction on row `r` contributes a rational term `mᵢ / dᵢ` to one of the
-//! columns. Because the verifier cannot check rational equations directly, each column
-//! stores the *numerator–denominator pair* `(Nᵢ, Dᵢ)` — the cross-multiplied sum of all
-//! interactions assigned to that column on row `r`. The constraints then check:
-//!
-//! - Fraction columns (i > 0): `Dᵢ · acc[i] - Nᵢ = 0` on every row. This binds `acc[i]` to `Nᵢ/Dᵢ`,
-//!   the row's fraction sum for column `i`.
-//!
-//! - **Accumulator** (col 0): a normalized cyclic running sum.
-//!   - `when_first: acc[0] = 0` anchors the witness.
-//!   - On every row, including the last-to-first edge, `D₀ · (acc_next[0] - Σᵢ acc[i] +
-//!     sigma_prime) - N₀ = 0`.
-//!   - The committed value is `sigma_prime = sigma / n`. Summing the cyclic recurrence over all `n`
-//!     rows binds `n · sigma_prime` to the trace's global LogUp sum `sigma`.
-//!
-//! ## Algebra location
-//!
-//! Per Amendment B the per-interaction encoding lives inside each
-//! [`LookupMessage::encode`] body, so the adapter carries **no scratch
-//! buffer**: every `add` / `remove` / `insert` body is a two-liner that
-//! calls `msg.encode(self.challenges)` and absorbs the resulting
-//! `AB::ExprEF` denominator into the running `(V, U)` (group) or
-//! `(N, D)` (batch) pair.
-//!
-//! The running-pair updates are also inlined at every call site (no
-//! `absorb_single` / `absorb` helpers), which lets the `add` / `remove`
-//! paths skip the `flag * E::ONE` / `flag * E::NEG_ONE` multiplication
-//! — on the constraint path that shrinks the symbolic tree by one node
-//! per single-interaction call.
-//!
-//! ## Challenge handling
-//!
-//! The top-level [`ConstraintLookupBuilder`] reads α/β out of
-//! `ab.permutation_randomness()[0..2]` exactly once at construction time
-//! and stores them in a [`Challenges<AB::ExprEF>`], which
-//! precomputes both the β-power table (β⁰..β^(W-1)) and the bus-prefix
-//! table (`bus_prefix[i] = α + (i + 1) · β^W`) sized from the
-//! [`LookupAir`] passed to [`ConstraintLookupBuilder::new`]. The cached
-//! challenges flow through the per-column / per-group handles by shared
-//! reference, so each interaction sees the same precomputed tables
-//! without reconstructing them.
-//!
-//! The permutation column slices are *not* cached — each
-//! [`LookupBuilder::next_column`] call re-queries `ab.permutation()` to pick
-//! up the current-row / next-row `VarEF` values. `ab.permutation()` is
-//! cheap (it builds a window over references) and not caching keeps the
-//! builder small.
+//! [`LookupAccumulator`] determines the recurrence and the assignment of groups to columns.
+//! The builder caches the challenge powers and bus prefixes shared by all groups.
 
 use core::marker::PhantomData;
 
 use miden_crypto::field::PrimeCharacteristicRing;
 
 use super::{
-    Challenges, Deg, LookupAir, LookupBatch, LookupBuilder, LookupColumn, LookupGroup,
-    LookupMessage,
+    Challenges, Deg, LookupAccumulator, LookupAir, LookupBatch, LookupBuilder, LookupColumn,
+    LookupGroup, LookupMessage,
 };
 use crate::air::{ExtensionBuilder, LiftedAirBuilder, WindowAccess};
 
@@ -69,8 +23,7 @@ use crate::air::{ExtensionBuilder, LiftedAirBuilder, WindowAccess};
 
 /// Constraint-path [`LookupBuilder`] over a wrapped [`LiftedAirBuilder`].
 ///
-/// Column 0 is the sole running-sum accumulator; columns 1+ are fraction columns.
-/// All constraints are emitted inline during [`LookupBuilder::next_column`].
+/// Each call to [`LookupBuilder::next_column`] constrains one group in the lookup prefix.
 pub struct ConstraintLookupBuilder<'ab, AB>
 where
     AB: LiftedAirBuilder + 'ab,
@@ -79,6 +32,7 @@ where
     challenges: Challenges<AB::ExprEF>,
     column_idx: usize,
     num_columns: usize,
+    accumulator: LookupAccumulator,
 }
 
 impl<'ab, AB> ConstraintLookupBuilder<'ab, AB>
@@ -98,11 +52,19 @@ where
         let challenges =
             Challenges::<AB::ExprEF>::new(alpha, beta, air.max_message_width(), air.num_bus_ids());
 
+        let width = ab.permutation().current_slice().len();
+        assert!(
+            width >= num_columns,
+            "auxiliary trace has {width} columns, but LogUp declares {num_columns}"
+        );
+        let accumulator = air.accumulator();
+        assert!(accumulator.implicit_group() < num_columns, "implicit LogUp group out of range");
         Self {
             ab,
             challenges,
             column_idx: 0,
             num_columns,
+            accumulator,
         }
     }
 
@@ -179,45 +141,42 @@ where
         );
         self.column_idx += 1;
 
-        if col_idx == 0 {
-            let (acc, acc_next, sigma_prime) = {
-                let mp = self.ab.permutation();
-                let acc: AB::ExprEF = mp.current_slice()[0].into();
-                let acc_next: AB::ExprEF = mp.next_slice()[0].into();
-                let sigma_prime: AB::ExprEF = self.ab.permutation_values()[0].clone().into();
-                (acc, acc_next, sigma_prime)
-            };
+        let window = self.ab.permutation();
+        let row = &window.current_slice()[..self.num_columns];
+        if let Some(slot) = self.accumulator.fraction_column(col_idx) {
+            let fraction: AB::ExprEF = row[slot].into();
+            self.ab.assert_zero_ext(u * fraction - v);
+            return result;
+        }
 
-            // Sum the declared LogUp prefix only. Any trailing extension-field registers are
-            // independently constrained by the AIR and do not belong to this lookup argument.
-            let all_curr_sum = {
-                let mp = self.ab.permutation();
-                let current = mp.current_slice();
-                assert!(
-                    current.len() >= self.num_columns,
-                    "auxiliary trace has {} columns, but LogUp declares {}",
-                    current.len(),
-                    self.num_columns,
-                );
-                let mut sum: AB::ExprEF = current[0].into();
-                for &aux_i in &current[1..self.num_columns] {
-                    sum += aux_i.into();
+        let acc: AB::ExprEF = row[0].into();
+        let next: AB::ExprEF = window.next_slice()[0].into();
+        // Trailing auxiliary registers are independent of the lookup recurrence.
+        match self.accumulator {
+            LookupAccumulator::Centered => {
+                let mut sum = acc.clone();
+                for &fraction in &row[1..] {
+                    sum += fraction.into();
                 }
-                sum
-            };
-
-            // The recurrence is deliberately unfiltered: the permutation window wraps from the
-            // last row to the first, and summing all rows yields `n * sigma_prime = sigma`.
-            self.ab.when_first_row().assert_zero_ext(acc);
-            self.ab.assert_zero_ext(u * (acc_next - all_curr_sum + sigma_prime) - v);
-        } else {
-            // Fraction columns are bound on every row because the cyclic accumulator consumes the
-            // last row's contribution as well.
-            let acc_curr: AB::ExprEF = {
-                let mp = self.ab.permutation();
-                mp.current_slice()[col_idx].into()
-            };
-            self.ab.assert_zero_ext(u * acc_curr - v);
+                let mean: AB::ExprEF = self.ab.permutation_values()[0].clone().into();
+                self.ab.when_first_row().assert_zero_ext(acc);
+                self.ab.assert_zero_ext(u * (next - sum + mean) - v);
+            },
+            LookupAccumulator::Suffix { zero_last, .. } => {
+                let rest = row[1..].iter().fold(AB::ExprEF::ZERO, |a, &f| a + f.into());
+                let residual = acc - rest;
+                self.ab
+                    .when_transition()
+                    .assert_zero_ext(u.clone() * (residual.clone() - next) - v.clone());
+                if zero_last {
+                    // The separate checks avoid a product of the last-row selector, the
+                    // denominator and the accumulator. Other groups may still contribute.
+                    self.ab.when_last_row().assert_zero_ext(v);
+                    self.ab.when_last_row().assert_zero_ext(residual);
+                } else {
+                    self.ab.when_last_row().assert_zero_ext(u * residual - v);
+                }
+            },
         }
 
         result

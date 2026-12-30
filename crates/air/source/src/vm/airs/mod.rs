@@ -6,15 +6,14 @@ use miden_core::{Felt, field::ExtensionField, utils::RowMajorMatrix};
 use miden_stark::{
     air::{BaseAir, ConstraintDegrees, LiftedAir, LiftedAirBuilder, ReductionError},
     lookup::{
-        BoundaryBuilder, Challenges, LookupAir, build_logup_aux_trace_with_preprocessed,
-        build_logup_aux_trace_with_width,
+        BoundaryBuilder, Challenges, LookupAccumulator, LookupAir, build_logup_aux_trace_with_width,
     },
 };
 use p3_field::Algebra;
 
 use crate::vm::{
     constraints::{
-        eidos_compression::lookup::EidosCompressionLookupBuilder,
+        eidos_compression::lookup::{EidosCompressionLookupBuilder, NARROW_BATCH_COLUMNS},
         lookup::{
             and8_lookup_air::And8LookupBuilder, chiplet_air::ChipletLookupBuilder,
             main_air::MainLookupBuilder,
@@ -67,6 +66,21 @@ pub enum MidenAir {
 }
 
 impl MidenAir {
+    /// The implicit group determines the degree and successor reads of the last-row constraint.
+    /// Core group zero is inactive at HALT. Chiplets uses the low-degree hasher returns.
+    /// The final narrow Eidos pair reads the next row, but both slots are inactive on the footer.
+    pub const fn lookup_accumulator(self) -> LookupAccumulator {
+        match self {
+            Self::Core => LookupAccumulator::Suffix { implicit: 0, zero_last: true },
+            Self::Chiplets => LookupAccumulator::Suffix { implicit: 3, zero_last: false },
+            Self::EidosCompression => LookupAccumulator::Suffix {
+                implicit: NARROW_BATCH_COLUMNS - 1,
+                zero_last: true,
+            },
+            Self::And8Lookup => LookupAccumulator::Suffix { implicit: 0, zero_last: false },
+        }
+    }
+
     pub const CORE: Self = Self::Core;
     pub const CHIPLETS: Self = Self::Chiplets;
     pub const EIDOS_COMPRESSION: Self = Self::EidosCompression;
@@ -204,8 +218,7 @@ impl<EF: ExtensionField<Felt>> LiftedAir<Felt, EF> for MidenAir {
     }
 
     fn num_aux_values(&self) -> usize {
-        // One committed normalized LogUp sum `sigma_prime = sigma / n` per AIR instance.
-        1
+        self.lookup_accumulator().num_reports()
     }
 
     fn build_aux_trace(
@@ -233,30 +246,18 @@ impl<EF: ExtensionField<Felt>> LiftedAir<Felt, EF> for MidenAir {
         _aux_inputs: &[Felt],
         challenges: &[EF],
     ) -> (RowMajorMatrix<EF>, Vec<EF>) {
-        let (aux, sums) = if *self == Self::EidosCompression {
-            let (mut aux, sums) = build_logup_aux_trace_with_width(
-                self,
-                main,
-                preprocessed,
-                challenges,
-                crate::vm::constraints::eidos_compression::layout::AUX_COLS,
-            );
+        let width = <Self as LiftedAir<Felt, EF>>::aux_width(self);
+        let (mut aux, reports) =
+            build_logup_aux_trace_with_width(self, main, preprocessed, challenges, width);
+        if *self == Self::EidosCompression {
             crate::shared::eidos::fill_aux_register(
                 main,
                 &mut aux,
                 crate::vm::constraints::eidos_compression::layout::AUX_REGISTER_COL,
                 challenges[1],
             );
-            (aux, sums)
-        } else {
-            build_logup_aux_trace_with_preprocessed(self, main, preprocessed, challenges)
-        };
-        debug_assert_eq!(
-            sums.len(),
-            1,
-            "build_logup_aux_trace returns one normalized LogUp sum per AIR"
-        );
-        (aux, sums)
+        }
+        (aux, reports)
     }
 
     fn constraint_degree(&self) -> ConstraintDegrees {
@@ -280,6 +281,10 @@ where
         + EidosCompressionLookupBuilder
         + And8LookupBuilder,
 {
+    fn accumulator(&self) -> LookupAccumulator {
+        self.lookup_accumulator()
+    }
+
     fn column_shape(&self) -> &[usize] {
         MidenAir::column_shape(*self)
     }

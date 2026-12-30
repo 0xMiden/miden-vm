@@ -149,6 +149,9 @@ where
     LB: lookup::LookupBuilder<F = Felt>,
     source::MidenAir: lookup::LookupAir<LB>,
 {
+    fn accumulator(&self) -> lookup::LookupAccumulator {
+        self.0.lookup_accumulator()
+    }
     fn column_shape(&self) -> &[usize] {
         MidenAir::column_shape(*self)
     }

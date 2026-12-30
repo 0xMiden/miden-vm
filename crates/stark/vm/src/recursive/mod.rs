@@ -11,7 +11,7 @@
 //!
 //!   proof parameters (stark_params, fri_grinding) -> layout tag ->
 //!   authenticated precompile root -> Miden AIR heights -> main commit -> auxiliary PoW witness ->
-//!   aux commit -> aux finals -> composition PoW witness -> quotient commit -> OOD PoW witness ->
+//!   aux commit -> composition PoW witness -> quotient commit -> OOD PoW witness ->
 //!   deep alpha -> OOD evals -> DEEP PoW witness -> FRI rounds -> FRI remainder ->
 //!   query PoW witness
 //!
@@ -261,9 +261,11 @@ fn build_advice(
     pub_inputs: &PublicInputs,
     claim_commitment: Word,
 ) -> Result<RecursiveVerifierInputs, RecursiveVerifierInputsError> {
-    if stark.all_aux_values.len() != MIDEN_AIR_COUNT {
+    if stark.all_aux_values.len() != MIDEN_AIR_COUNT
+        || stark.all_aux_values.iter().any(|v| !v.is_empty())
+    {
         return Err(RecursiveVerifierInputsError::InvalidProofShape(
-            "unexpected number of aux-final groups",
+            "expected one empty auxiliary report group per VM AIR",
         ));
     }
 
@@ -506,8 +508,8 @@ mod tests {
         assert_eq!(
             digest,
             [
-                139, 230, 166, 142, 194, 195, 143, 180, 245, 66, 181, 186, 169, 55, 83, 13, 108,
-                70, 159, 183, 77, 124, 167, 116, 73, 238, 130, 209, 171, 115, 37, 82
+                139, 232, 5, 128, 50, 154, 99, 94, 116, 236, 80, 183, 208, 40, 164, 179, 29, 141,
+                22, 79, 58, 60, 78, 67, 234, 54, 43, 102, 24, 154, 2, 76
             ],
         );
     }

@@ -9,10 +9,9 @@ use miden_stark::{pcs::PcsParams, testing::blinded_commitment_order};
 use miden_vm_stark::setup::config::eidos_config;
 
 use super::{
-    AND8_LOOKUP_LOG_HEIGHT,
+    AND8_LOOKUP_LOG_HEIGHT, heights_for_order, permutations,
     pvm_sigma_scatter::{heights_for_order as pvm_heights_for_order, structured_orders},
     vm_security_header,
-    vm_sigma_scatter::{heights_for_order, permutations},
 };
 use crate::helpers::{read_memory_felt, stark_constant};
 

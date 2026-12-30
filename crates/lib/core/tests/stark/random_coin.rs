@@ -25,7 +25,7 @@ use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use rstest::rstest;
 
-use super::vm_security_header;
+use super::{grinding::witness_at_boundary, vm_security_header};
 use crate::{
     helpers::{
         masm_push_word, masm_store_felts, read_memory_felt, read_memory_word, stark_constant,
@@ -329,17 +329,6 @@ fn word_observations_match_scalar_and_native(
     assert_steps_match_native([109, 107, 103, 101].map(Felt::from_u32), &steps);
 }
 
-/// Select a witness that passes at eight bits and fails at nine. Each native check advances
-/// the challenger, so both must start from a clone of the same transcript state.
-fn witness_at_boundary(challenger: &(impl GrindingChallenger<Witness = Felt> + Clone)) -> Felt {
-    (0..65_536)
-        .map(Felt::from_u32)
-        .find(|&w| {
-            challenger.clone().check_witness(8, w) && !challenger.clone().check_witness(9, w)
-        })
-        .expect("the test transcript has a witness valid at eight bits but not nine")
-}
-
 #[rstest]
 #[case::auxiliary("AUXILIARY", "check_auxiliary_pow")]
 #[case::composition(
@@ -354,7 +343,7 @@ fn grinding_difficulty_matches_native_at_the_bit_boundary(
     #[case] procedure: &str,
 ) {
     let state = [131, 127, 113, 109].map(Felt::from_u32);
-    let advice = [witness_at_boundary(&challenger_with(state, 0)).as_canonical_u64()];
+    let advice = [witness_at_boundary(&challenger_with(state, 0), 9).as_canonical_u64()];
     let source = |bits| {
         format!(
             "{RANDOM_COIN_IMPORTS}
@@ -385,7 +374,7 @@ fn folding_difficulty_matches_native_at_the_bit_boundary(#[case] combined: bool)
     let commitment = [23, 29, 31, 41].map(Felt::from_u32);
     let mut challenger = challenger_with(state, 0);
     challenger.observe_slice(&commitment);
-    let witness = witness_at_boundary(&challenger);
+    let witness = witness_at_boundary(&challenger, 9);
     let source =
         |bits| steps_source(&state, &[Step::FoldingPow { commitment, witness, bits }], combined);
     build_test!(&source(8), &[]).execute().unwrap();
@@ -862,7 +851,7 @@ fn fri_layer_challenges_match_native_across_all_eleven_folds() {
             // The seventh slot spans bits 30..=34. Reading only the low limb would reduce
             // nine bits to one. End the advice here so no later fold can cause the rejection.
             let mut prefix = advice.clone();
-            prefix.push(witness_at_boundary(&challenger).as_canonical_u64());
+            prefix.push(witness_at_boundary(&challenger, usize::from(bits)).as_canonical_u64());
             expect_assert_error_code_from_msg!(
                 build_test!(source.as_str(), &[], &prefix),
                 "per-round FRI folding grinding check failed"

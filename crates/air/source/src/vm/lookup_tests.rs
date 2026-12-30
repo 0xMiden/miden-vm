@@ -16,7 +16,7 @@ use crate::vm::Felt;
 /// The chunked driver, over an AIR whose lookup reads a separate preprocessed window, matches
 /// slow accumulation of the same fractions. The And8 lookup's 2^16-row trace spans many
 /// accumulation chunks; a zero-multiplicity middle block and a live final row cover chunk
-/// boundaries and the cyclic closing edge.
+/// boundaries and the seed of the backwards scan.
 #[test]
 fn chunked_driver_matches_slow_accumulation_with_preprocessed_window() {
     use miden_stark::{air::BaseAir, lookup::build_lookup_fractions};
@@ -49,9 +49,9 @@ fn chunked_driver_matches_slow_accumulation_with_preprocessed_window() {
     let (actual, aux_values) = build_logup_aux_trace(&air, &main, &challenges);
     let borrowed =
         air.build_aux_trace_with_preprocessed(&main, Some(&preprocessed), &[], &[], &challenges);
-    assert_eq!(borrowed.0.values, actual.values);
-    assert_eq!(borrowed.1, aux_values);
-    assert_eq!(aux_values, [sigma_prime]);
+    assert_eq!(borrowed.0, actual);
+    assert!(borrowed.1.is_empty());
+    assert!(aux_values.is_empty());
     assert_eq!(actual.height(), num_rows);
     assert_eq!(actual.width(), expected.len());
     let output_width = actual.width() + 2;
@@ -69,8 +69,11 @@ fn chunked_driver_matches_slow_accumulation_with_preprocessed_window() {
         let padded_row = &padded.values[row_idx * output_width..(row_idx + 1) * output_width];
         assert_eq!(&padded_row[..actual.width()], row);
         assert_eq!(&padded_row[actual.width()..], &[QuadFelt::ZERO; 2]);
-        for (column, &value) in row.iter().enumerate() {
-            assert_eq!(value, expected[column][row_idx], "row {row_idx}, column {column}");
+        // Subtract the uncentered prefix from the total, including the live final row.
+        let suffix = sigma_prime * Felt::from_usize(num_rows - row_idx) - expected[0][row_idx];
+        assert_eq!(row[0], suffix, "row {row_idx}");
+        for column in 1..row.len() {
+            assert_eq!(row[column], expected[column][row_idx], "row {row_idx}, column {column}");
         }
     }
 }

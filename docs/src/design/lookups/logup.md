@@ -74,61 +74,61 @@ be the sum of all interactions emitted on that row.
 
 ### Constraints
 
-AIR constraints do not divide by encoded messages. For each packed set of row interactions, the
-lookup builder derives a numerator $N_k$ and denominator $D_k$ such that $N_k/D_k$ is their
-rational sum. Column 0 is the running accumulator; columns $k>0$ hold additional per-row fraction
-sums when one accumulator cannot contain every interaction within the AIR's degree bound. The
-fraction columns are constrained on every row by
+The lookup builder packs interactions into groups. For group $k$, let $N_k/D_k$ be the
+sum of its signed fractions. Column 0 holds the accumulator. Each group except one has a
+column $f_k$ constrained on every row by
 
 $$
-D_k a_k - N_k = 0 \qquad (k>0).
+D_k f_k - N_k = 0.
 $$
 
-The column-0 transition folds those values into the running accumulator. In the normalized cyclic
-form described below, its cross-multiplied constraint is
+The accumulator recurrence determines the remaining group's contribution. If group $h$ is
+implicit, write $s(r)=\sum_{k\ne h} f_k(r)$ for the sum of the explicit fractions on row $r$.
+When the denominators are nonzero, the row total is $t(r) = s(r) + N_h(r)/D_h(r)$.
+
+### Native VM execution proof
+
+The Core, Chiplets, Eidos compression, and `And8` AIRs each accumulate from the last row
+back to the first. For a trace of height $n$, the suffix sum satisfies
 
 $$
-D_0 \left(a'_0 - \sum_{k=0}^{L-1} a_k + \sigma'\right) - N_0 = 0,
+B(n-1)=t(n-1), \qquad B(r)=t(r)+B(r+1) \quad (0\le r<n-1).
 $$
 
-where $L$ is the number of LogUp columns in the AIR.
+On a transition row the AIR enforces $D_h(B(r)-B(r+1)-s(r))=N_h$. On the last row it
+enforces $D_h(B(n-1)-s(n-1))=N_h$. In Core and Eidos, the implicit group is inactive on
+the last row. These AIRs check $N_h=0$ and $B(n-1)=s(n-1)$ separately to keep the degree
+within their respective bounds. Other groups can still contribute on that row.
 
-### Normalized cyclic closure
-
-For an AIR with $n$ rows, define
+The first cell $B_i(0)$ of each AIR $i$ holds its total. All first rows correspond to
+$X=1$ after lifting, so a single constraint in the quotient checks
 
 $$
-\sigma = \sum_{r=0}^{n-1} t(r)
-\qquad\text{and}\qquad
-\sigma' = \frac{\sigma}{n}.
+\sum_i B_i(0) + c_{\mathrm{boundary}} = 0.
 $$
 
-The AIR commits to $\sigma'$ and constrains an accumulator anchored at $a(0)=0$ by
+Here $c_{\mathrm{boundary}}$ is the signed contribution of the program hash, deferred
+roots, and kernel procedure digests at the sampled challenges. The verifier uses the
+existing auxiliary openings to check the quotient. The proof contains no per-AIR means.
+
+### Aggregate precompile proof
+
+Each precompile AIR reports its mean $\sigma'=\frac{1}{n}\sum_r t(r)$ and starts its
+accumulator at $a(0)=0$.
+
+#### Normalized cyclic closure
+
+On every row, including the last-to-first transition, the AIR enforces
+$D_h(a(r+1)-a(r)-s(r)+\sigma')=N_h$, with row indices taken modulo $n$. For nonzero
+denominators this gives
 
 $$
 a((r + 1) \bmod n) = a(r) + t(r) - \sigma'.
 $$
 
-The recurrence is enforced on every row, including the last-to-first edge. Summing the $n$
-recurrence equations yields $n\sigma'=\sigma$.
-
-The native VM execution proof contains four AIRs with independent trace lengths: Core, Chiplets,
-Eidos compression, and the fixed `And8` table. Each uses the normalized cyclic form above. The
-verifier closes their shared buses with
-
-$$
-\sum_i n_i\sigma'_i + c_{\mathrm{boundary}} = 0,
-$$
-
-where $n_i$ is AIR $i$'s trace length and $c_{\mathrm{boundary}}$ is the signed sum of
-once-per-proof interactions derived from public statement data. Boundary contributions are added
-once; they are not scaled by a trace length.
-
-### Aggregate precompile proof
-
-Every AIR in the aggregate precompile proof uses the same normalized cyclic form. Each AIR commits
-$\sigma'_i = \sigma_i / n_i$, and the external closure reconstructs every raw sum by multiplying
-the residue by that AIR's trace length:
+Summing around the cycle cancels the accumulator differences, so the verifier recovers
+each total by multiplying the reported mean by the corresponding trace height. It checks
+the balance outside the quotient, adding the fixed boundary contribution once.
 
 $$
 \sum_i n_i\sigma'_i + c_{\mathrm{boundary}} = 0.

@@ -3368,6 +3368,8 @@ dependencies = [
  "miden-test-utils",
  "miden-utils-diagnostics",
  "miden-vm-stark",
+ "p3-air",
+ "p3-matrix",
  "p3-maybe-rayon",
  "paste",
  "pretty_assertions",

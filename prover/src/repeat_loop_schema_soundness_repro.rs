@@ -333,7 +333,7 @@ fn loop_skip_body_with_retired_hasher_rows_is_rejected() {
 
 #[test]
 fn forged_in_span_repeat_with_body_hash_evidence_is_rejected() {
-    // Hash evidence is valid; lookup construction rejects the unauthorized loop-body removal.
+    // The hash evidence is valid, but removing the loop body leaves the lookups unbalanced.
     // This exercises the block-hash relation without isolating the REPEAT predecessor constraint.
     let victim = execute(&build_basic_program(vec![Operation::Noop]), &[1, 1]);
     let body_program = build_loop_program(vec![Operation::Not]);
@@ -431,7 +431,7 @@ fn loop_body_end_flag_cannot_be_reassigned_to_another_end() {
     let error = result.expect_err("reassigning is_loop_body between END rows must be rejected");
     assert!(
         error.starts_with("prover rejected an unbalanced lookup:"),
-        "the forged END flags must fail at lookup construction: {error}"
+        "the forged END flags must fail the joint first-row check: {error}"
     );
 }
 

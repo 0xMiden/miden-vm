@@ -1,9 +1,6 @@
 use std::{env, fs, path::PathBuf};
 
-use miden_air_definitions::{
-    compiler::vm::{CapturedAir, CompiledRelation, LayoutKind},
-    vm::AIRS,
-};
+use miden_air_definitions::compiler::vm::{CapturedVmRelation, LayoutKind};
 use miden_constraint_compiler::backend::rust_eval::{AirEvaluator, emit_optimized_module};
 
 #[path = "build/precompiles.rs"]
@@ -18,14 +15,11 @@ fn main() {
         fs::write(&path, contents)
             .unwrap_or_else(|err| panic!("failed to write {}: {err}", path.display()));
     };
-    let captured: Vec<_> = AIRS
-        .iter()
-        .copied()
-        .map(|air| (air, CapturedAir::new(&air).expect("capture VM AIR")))
-        .collect();
+    let vm = CapturedVmRelation::new().expect("capture VM AIRs");
+    let captured = vm.airs();
     // If a product has a non-transition factors and b transition selectors, a <= d and
     // a+b <= d+1 imply aW+br <= dW+r for masked witness degree W >= repetition r.
-    for (air, graph) in &captured {
+    for (air, graph) in captured {
         let d = graph.degrees().max();
         let dt = graph.degrees_with_transitions().expect("transition degree").max();
         assert!(dt <= d + 1, "{} exceeds the masked degree envelope", air.name());
@@ -56,9 +50,7 @@ fn main() {
              {degree_arms} }} }}"
         ),
     );
-    let airs: Vec<_> = captured.iter().map(|(_, air)| air).collect();
-    let relation = CompiledRelation::from_captured(&airs, miden_crypto::hash::eidos::BLOCK_LEN)
-        .expect("compile VM relation");
+    let relation = vm.compile().expect("compile VM relation");
     write(
         "air_shape.rs",
         format!("{:?}", miden_air_definitions::compiler::vm::air_shape(&relation)),

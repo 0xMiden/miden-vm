@@ -1,25 +1,29 @@
 //! Grinding witnesses in recursive proof streams, and the witness checks shared by the MVM and
 //! PVM verifier tests.
 
-use miden_core::{Felt, mast::error_code_from_msg};
+use miden_core::{
+    Felt,
+    field::{Field, QuadFelt},
+    mast::error_code_from_msg,
+};
+use miden_crypto::hash::eidos::MidenEidosChallenger;
 use miden_processor::{
     ExecutionError, ProcessorError, advice::AdviceError, operation::OperationError,
 };
 use miden_stark::{
     grinding::GrindingSchedule,
     pcs::PcsParams,
-    testing::{canonical_domain, fri_final_poly_len, fri_num_rounds},
+    testing::{Coset, canonical_domain, fri_final_poly_len, fri_num_rounds},
 };
-
-/// Replacement witnesses tried at one site before the test gives up.
-const MAX_REPLACEMENT_CANDIDATES: u64 = 64;
+use p3_challenger::{CanObserve, FieldChallenger, GrindingChallenger};
 
 /// A grinding witness in a proof stream and the difficulty its check enforces.
 pub(super) struct GrindingSite {
-    pub(super) name: String,
-    pub(super) index: usize,
+    name: String,
+    index: usize,
     pub(super) difficulty: usize,
     pub(super) fold: bool,
+    replacement: u64,
 }
 
 /// Returns the number of full FRI folds for a proof of `log_max_height`.
@@ -30,87 +34,100 @@ pub(super) fn num_folds(pcs: PcsParams, log_max_height: usize) -> usize {
     fri_num_rounds(&pcs, &domain)
 }
 
-/// Returns every grinding witness of a proof stream in stream order: before the auxiliary,
-/// composition, OOD, and DEEP challenges, before each active fold, and before the query positions.
-///
-/// `main_offset` is the position of the main-trace commitment and `aux_value_felts` the length of
-/// the auxiliary values; `append_proof_payload` places the first three witnesses after them. The
-/// stream ends with the DEEP witness, a commitment and a witness for each fold, the final
-/// polynomial's extension coefficients, and the query witness. Count those witnesses from the end.
+/// Replay an ordinary proof from the native challenger after it has absorbed the statement
+/// and trace heights. Select the replacement at each site before running the MASM verifier.
 pub(super) fn grinding_sites(
-    stream_len: usize,
+    stream: &[u64],
+    mut challenger: MidenEidosChallenger,
     main_offset: usize,
     aux_value_felts: usize,
     log_max_height: usize,
     pcs: PcsParams,
     grinding: &GrindingSchedule,
 ) -> Vec<GrindingSite> {
-    let auxiliary = main_offset + 4;
-    let composition = auxiliary + 1 + 4 + aux_value_felts;
-    let ood = composition + 1 + 4;
-    let mut sites = vec![
-        GrindingSite {
-            name: "auxiliary".into(),
-            index: auxiliary,
-            difficulty: grinding.auxiliary(),
-            fold: false,
-        },
-        GrindingSite {
-            name: "composition".into(),
-            index: composition,
-            difficulty: grinding.composition(),
-            fold: false,
-        },
-        GrindingSite {
-            name: "OOD".into(),
-            index: ood,
-            difficulty: grinding.ood(),
-            fold: false,
-        },
-    ];
-
     let domain = canonical_domain::<Felt>(log_max_height.try_into().unwrap(), pcs.log_blowup());
     let num_folds = fri_num_rounds(&pcs, &domain);
     let final_poly_felts = 2 * fri_final_poly_len(&pcs, &domain);
-    let first_fold = stream_len - 1 - final_poly_felts - 5 * num_folds;
-    sites.push(GrindingSite {
-        name: "DEEP".into(),
-        index: first_fold - 1,
-        difficulty: grinding.pcs().deep(),
-        fold: false,
-    });
-    for fold in 0..num_folds {
+    // Each fold contributes a four-felt commitment and one witness before the final
+    // polynomial and the query witness.
+    let first_fold = stream.len() - 1 - final_poly_felts - 5 * num_folds;
+    let mut sites = Vec::new();
+    let mut site = |name: &str, fold, index: usize, difficulty, coin: &mut MidenEidosChallenger| {
+        let original = Felt::new_unchecked(stream[index]);
+        let replacement = if difficulty == 0 {
+            assert_eq!(original, Felt::ZERO);
+            1
+        } else {
+            let replacement = witness_at_boundary(coin, difficulty);
+            assert!(coin.check_witness(difficulty, original), "{name} witness");
+            replacement.as_canonical_u64()
+        };
         sites.push(GrindingSite {
-            name: format!("fold {fold}"),
-            index: first_fold + 5 * fold + 4,
-            difficulty: grinding
-                .pcs()
-                .folding()
-                .bits(fold)
-                .expect("the schedule covers every fold"),
-            fold: true,
+            name: name.into(),
+            fold,
+            index,
+            difficulty,
+            replacement,
         });
+    };
+
+    let values: Vec<_> = stream.iter().copied().map(Felt::new_unchecked).collect();
+    let auxiliary = main_offset + 4;
+    let composition = auxiliary + 1 + 4 + aux_value_felts;
+    let ood = composition + 1 + 4;
+    challenger.observe_slice(&values[main_offset..auxiliary]);
+    site("auxiliary", false, auxiliary, grinding.auxiliary(), &mut challenger);
+    let _: [QuadFelt; 2] = std::array::from_fn(|_| challenger.sample_algebra_element());
+
+    challenger.observe_slice(&values[auxiliary + 1..composition]);
+    site("composition", false, composition, grinding.composition(), &mut challenger);
+    let _: [QuadFelt; 2] = std::array::from_fn(|_| challenger.sample_algebra_element());
+
+    challenger.observe_slice(&values[composition + 1..ood]);
+    site("OOD", false, ood, grinding.ood(), &mut challenger);
+    loop {
+        let z: QuadFelt = challenger.sample_algebra_element();
+        if !z.is_zero() && !domain.trace_subgroup().contains(z) && !domain.lde_coset().contains(z) {
+            break;
+        }
     }
-    sites.push(GrindingSite {
-        name: "query".into(),
-        index: stream_len - 1,
-        difficulty: grinding.pcs().query(),
-        fold: false,
-    });
+
+    // Advice carries the two coordinates of the DEEP column challenge ahead of the OOD
+    // evaluations. Only the evaluations enter the transcript.
+    challenger.observe_slice(&values[ood + 3..first_fold - 1]);
+    site("DEEP", false, first_fold - 1, grinding.pcs().deep(), &mut challenger);
+    let _: [QuadFelt; 2] = std::array::from_fn(|_| challenger.sample_algebra_element());
+    for fold in 0..num_folds {
+        let start = first_fold + 5 * fold;
+        challenger.observe_slice(&values[start..start + 4]);
+        let bits = grinding.pcs().folding().bits(fold).unwrap();
+        site(&format!("fold {fold}"), true, start + 4, bits, &mut challenger);
+        let _: QuadFelt = challenger.sample_algebra_element();
+    }
+    let query = values.len() - 1;
+    challenger.observe_slice(&values[query - final_poly_felts..query]);
+    site("query", false, query, grinding.pcs().query(), &mut challenger);
     sites
 }
 
-/// Requires each grinding witness to be rejected by its own check.
-///
-/// Checks of one kind share an assertion code, so a rejection of the full stream alone could
-/// come from a later check on the changed transcript. Each site is therefore tested on the stream
-/// cut immediately after its witness, where no later check can run. With the original witness,
-/// execution passes the site's check and reaches advice exhaustion. A replacement that fails
-/// the site's assertion on that prefix was rejected by the site's check, and the full stream must
-/// reject it the same way. At zero difficulty the check requires a zero witness.
-///
-/// The query witness ends the stream, so its prefix is the whole stream: the original witness
-/// must verify, and a replacement that passes the check is skipped.
+/// A witness that passes at one bit below the required difficulty and fails at the
+/// required difficulty. Both checks start from the same native transcript state.
+pub(super) fn witness_at_boundary(
+    challenger: &(impl GrindingChallenger<Witness = Felt> + Clone),
+    bits: usize,
+) -> Felt {
+    (0..1 << 22)
+        .map(Felt::from_u32)
+        .find(|&w| {
+            challenger.clone().check_witness(bits - 1, w)
+                && !challenger.clone().check_witness(bits, w)
+        })
+        .expect("a witness at the requested bit boundary")
+}
+
+/// Stop after each witness so that a later check with the same error code cannot mask a
+/// missing check. The original must reach advice exhaustion and the replacement must fail
+/// at that site on both streams. The query witness already ends the full stream.
 pub(super) fn assert_grinding_witnesses_are_checked(
     stream: &[u64],
     sites: &[GrindingSite],
@@ -145,30 +162,12 @@ pub(super) fn assert_grinding_witnesses_are_checked(
             site.name
         );
 
-        let mut replacement = None;
-        for delta in 1..=MAX_REPLACEMENT_CANDIDATES {
-            let candidate = witness ^ delta;
-            let result = with_witness(candidate, prefix);
-            if fails_with(&result, check) {
-                replacement = Some(candidate);
-                break;
-            }
-            assert!(
-                whole_stream || exhausts_advice(&result),
-                "a changed {} witness failed before reaching its check: {result:?}",
-                site.name
-            );
+        let cut = with_witness(site.replacement, prefix);
+        assert!(fails_with(&cut, check), "cut stream, {}: {cut:?}", site.name);
+        if !whole_stream {
+            let full = with_witness(site.replacement, stream.len());
+            assert!(fails_with(&full, check), "full stream, {}: {full:?}", site.name);
         }
-        let replacement = replacement.unwrap_or_else(|| {
-            panic!("no changed {} witness failed its grinding check on the cut stream", site.name)
-        });
-
-        let full = with_witness(replacement, stream.len());
-        assert!(
-            fails_with(&full, check),
-            "the full stream must reject the changed {} witness at its check: {full:?}",
-            site.name
-        );
     }
 }
 
