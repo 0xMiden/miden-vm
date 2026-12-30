@@ -1155,9 +1155,66 @@ fn run_loads_a_masp_whose_kernel_shares_the_handler_section() {
 }
 
 #[test]
-fn test_advmap_cli() {
-    let working_dir = TempDir::new().unwrap();
-    let mut cmd = bin_under_test(working_dir.path());
-    cmd.arg("run").arg(fixture("tests/integration/cli/data/adv_map.masm"));
+fn cli_reads_advice_from_the_sibling_inputs_file() {
+    let dir = TempDir::new().unwrap();
+    let source = fixture("tests/integration/cli/data/adv_map.masm");
+    let mut cmd = bin_under_test(dir.path());
+    cmd.arg("run").arg(&source);
     cmd.assert().success();
+
+    // An explicit file overrides the sibling file. The program has no embedded fallback.
+    fs::write(dir.path().join("empty.inputs"), r#"{"operand_stack":[]}"#).unwrap();
+    let mut cmd = bin_under_test(dir.path());
+    cmd.arg("run").arg(&source).args(["--input", "empty.inputs"]);
+    cmd.assert()
+        .failure()
+        .stderr(predicate::str::contains("not present in the advice map"))
+        .stderr(predicate::str::contains("adv.push_mapval"));
+}
+
+#[test]
+fn exported_package_advice_matches_cli_inputs() {
+    use std::collections::BTreeMap;
+
+    use miden_core::{Felt, Word, advice::AdviceMap, chiplets::hasher};
+
+    let dir = TempDir::new().unwrap();
+    let source = fixture("tests/integration/cli/data/adv_map.masm");
+    let package = Assembler::default()
+        .assemble_program("program", fs::read_to_string(&source).unwrap())
+        .unwrap();
+    assert!(package.mast_forest().advice_map().is_empty());
+    package.write_to_file(dir.path().join("program.masp")).unwrap();
+
+    // Reproduce the previous fixture, including the implicit key for [2, 5].
+    let values = vec![Felt::from_u32(2), Felt::from_u32(5)];
+    let legacy = package.with_advice_map(AdviceMap::from_iter([
+        (hasher::hash_elements(&values), values),
+        (Word::from([2u32, 3, 4, 5]), vec![Felt::from_u32(3)]),
+        (Word::from([3u32, 4, 5, 6]), vec![Felt::from_u32(4)]),
+    ]));
+    let path = dir.path().join("legacy.masp");
+    legacy.write_to_file(&path).unwrap();
+    let old = Package::deserialize_from_file(&path).unwrap();
+    let mut map = BTreeMap::new();
+    for (key, values) in old.mast_forest().advice_map().iter() {
+        let elements: Vec<u64> = values.iter().map(Felt::as_canonical_u64).collect();
+        map.insert(key.to_hex(), elements);
+    }
+    let exported = serde_json::json!({ "operand_stack": [], "advice_map": map });
+    let inputs: serde_json::Value =
+        serde_json::from_slice(&fs::read(source.with_extension("inputs")).unwrap()).unwrap();
+    assert_eq!(exported, inputs);
+
+    let bytes = serde_json::to_vec(&exported).unwrap();
+    fs::write(dir.path().join("export.inputs"), bytes).unwrap();
+    fs::write(dir.path().join("empty.inputs"), r#"{"operand_stack":[]}"#).unwrap();
+    let run = |program, inputs, output| {
+        let mut cmd = bin_under_test(dir.path());
+        cmd.args(["run", program, "--input", inputs, "--output", output]);
+        cmd.assert().success();
+        fs::read(dir.path().join(output)).unwrap()
+    };
+    let expected = run("legacy.masp", "empty.inputs", "legacy.out");
+    assert_eq!(run("program.masp", "export.inputs", "program.out"), expected);
 }
