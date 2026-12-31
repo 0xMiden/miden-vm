@@ -336,27 +336,23 @@ For Rust examples, see [`Processor::with_advice`](https://github.com/0xMiden/mid
 
 #### Export advice from an older compiler package
 
-To recover read-only data from `old.masp`, use a version of `miden-mast-package` that can read it
-and still exposes `MastForest::advice_map`. Enable `std` and add `serde_json`.
-Run the exporter in a private directory because it copies the entire advice map.
+Use a version of `miden-mast-package` that can read the old package and still exposes
+`MastForest::advice_map`. Enable `std`, add `serde_json` and load the package with
+`Package::deserialize_from_file("old.masp")`.
 
 ```rust
-use miden_mast_package::Package;
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let package = Package::deserialize_from_file("old.masp")?;
+fn export_inputs(package: &miden_mast_package::Package) -> String {
     let mut map = std::collections::BTreeMap::new();
     for (key, values) in package.mast_forest().advice_map().iter() {
         let elements: Vec<_> = values.iter().map(|v| v.as_canonical_u64()).collect();
         map.insert(key.to_hex(), elements);
     }
-    let inputs = serde_json::json!({ "operand_stack": [], "advice_map": map });
-    serde_json::to_writer(std::fs::File::create_new("program.inputs")?, &inputs)?;
-    Ok(())
+    serde_json::json!({ "operand_stack": [], "advice_map": map }).to_string()
 }
 ```
 
-The exporter never overwrites `program.inputs`. If a write fails, discard the partial file.
+Save the JSON from `export_inputs(&package)` as `program.inputs`, as shown in the [full exporter](https://github.com/0xMiden/miden-vm/blob/cca020792eee8929fd3e5e31758bad3a96da8e3e/docs/src/usage.md#export-advice-from-an-older-compiler-package).
+Keep the file private because the map can contain other advice alongside the compiler's read-only data.
 If you already have inputs, merge them into `program.inputs` and resolve conflicting values.
 Rebuild with the same keys and an empty forest map. Compare the output of
 `miden-vm run program.masp --input program.inputs` with the old program's output.
