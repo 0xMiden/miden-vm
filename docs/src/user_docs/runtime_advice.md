@@ -87,37 +87,45 @@ the program before using it.
 The compiler stored each read-only segment under its digest in the package's
 forest. Export the map with a version of `miden-mast-package` that can read
 the original file and exposes `MastForest::advice_map`. Enable the crate's
-`std` feature and use the matching `miden-core` version. Add `serde_json` and
-`tempfile` to your dependencies. The example exports every entry because
-the map does not distinguish compiler data from other advice.
+`std` feature and use the matching `miden-core` version. The example uses
+`serde_json` for the input file and `tempfile` to avoid publishing a partial
+write. It uses `anyhow` to identify which operation failed. It exports every
+entry because the map does not distinguish compiler data from other advice.
 
 ```rust
 use std::collections::BTreeMap;
+use anyhow::Context;
 use miden_core::Felt;
 use miden_mast_package::Package;
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let old = Package::deserialize_from_file("old.masp")?;
+fn main() -> anyhow::Result<()> {
+    let old = Package::deserialize_from_file("old.masp").context("reading old.masp")?;
     let mut map = BTreeMap::new();
     for (key, values) in old.mast_forest().advice_map().iter() {
         let elements: Vec<u64> = values.iter().map(Felt::as_canonical_u64).collect();
         map.insert(key.to_hex(), elements);
     }
     let inputs = serde_json::json!({ "operand_stack": [], "advice_map": map });
-    let mut file = tempfile::NamedTempFile::new_in(".")?;
-    serde_json::to_writer_pretty(file.as_file_mut(), &inputs)?;
-    file.as_file().sync_all()?;
-    file.persist_noclobber("program.inputs")?;
+    let mut file = tempfile::NamedTempFile::new_in(".").context("creating a file in .")?;
+    serde_json::to_writer_pretty(file.as_file_mut(), &inputs)
+        .context("writing temporary data for program.inputs")?;
+    file.as_file().sync_all().context("syncing temporary data for program.inputs")?;
+    file.persist_noclobber("program.inputs").context("publishing program.inputs")?;
     #[cfg(unix)]
-    std::fs::File::open(".")?.sync_all()?;
+    {
+        let dir = std::fs::File::open(".")
+            .context("program.inputs was published but opening directory '.' failed")?;
+        dir.sync_all()
+            .context("program.inputs was published but syncing directory '.' failed")?;
+    }
     Ok(())
 }
 ```
 
 The example syncs the file before publishing it and leaves an existing
 destination untouched. On Unix it also syncs the directory so the new name
-survives a crash. If that last sync fails, the file has already been published.
-Check it before retrying. Other platforms skip the directory sync.
+survives a crash. If opening or syncing the directory fails, check the published
+file before retrying. Other platforms skip the directory sync.
 
 If you already have an input file, merge the exported entries into its
 `advice_map` and keep the other inputs. Resolve conflicting values before
