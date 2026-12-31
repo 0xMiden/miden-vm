@@ -422,7 +422,7 @@ impl MerkleStore {
                     }
 
                 // if the node is not in the store assume it is a leaf
-                } else {
+                } else if node_hash != *EmptySubtreeRoots::entry(0, 0) {
                     return Some((index, node_hash));
                 }
             }
