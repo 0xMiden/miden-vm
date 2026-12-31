@@ -86,12 +86,13 @@ the program before using it.
 
 The compiler stored each read-only segment under its digest in the package's
 forest. Export the map with a version of `miden-mast-package` that can read
-the original file and exposes `MastForest::advice_map`. This example uses the
-crate's `std` feature, the matching `miden-core` version and `serde_json`. It exports every entry because the
-map does not distinguish compiler data from other advice.
+the original file and exposes `MastForest::advice_map`. Enable the crate's
+`std` feature and use the matching `miden-core` version. Add `serde_json` and
+`tempfile` to your dependencies. The example exports every entry because
+the map does not distinguish compiler data from other advice.
 
 ```rust
-use std::{collections::BTreeMap, fs::File};
+use std::collections::BTreeMap;
 use miden_core::Felt;
 use miden_mast_package::Package;
 
@@ -103,7 +104,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         map.insert(key.to_hex(), elements);
     }
     let inputs = serde_json::json!({ "operand_stack": [], "advice_map": map });
-    serde_json::to_writer_pretty(File::create_new("program.inputs")?, &inputs)?;
+    let mut file = tempfile::NamedTempFile::new_in(".")?;
+    serde_json::to_writer_pretty(file.as_file_mut(), &inputs)?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber("program.inputs")?;
     Ok(())
 }
 ```

@@ -3,13 +3,12 @@ const B = 0x0200000000000000030000000000000004000000000000000500000000000000
 const C = [3, 4, 5, 6]
 
 begin
+    # Return the four digits in lookup order so the caller can check every value.
     push.A adv.push_mapval dropw
-    adv_push push.2 assert_eq
-    adv_push push.5 assert_eq
-
+    adv_push mul.10 adv_push add
     push.B adv.push_mapval dropw
-    adv_push push.3 assert_eq
-
+    mul.10 adv_push add
     push.C adv.push_mapval dropw
-    adv_push push.4 assert_eq
+    mul.10 adv_push add
+    swap drop
 end

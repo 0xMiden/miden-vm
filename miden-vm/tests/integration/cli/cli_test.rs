@@ -1159,8 +1159,11 @@ fn cli_reads_advice_from_the_sibling_inputs_file() {
     let dir = TempDir::new().unwrap();
     let source = fixture("tests/integration/cli/data/adv_map.masm");
     let mut cmd = bin_under_test(dir.path());
-    cmd.arg("run").arg(&source);
+    cmd.arg("run").arg(&source).args(["--output", "result.json"]);
     cmd.assert().success();
+    let result: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.path().join("result.json")).unwrap()).unwrap();
+    assert_eq!(result["stack"][0], "2534");
 
     // An explicit file overrides the sibling file. The program has no embedded fallback.
     fs::write(dir.path().join("empty.inputs"), r#"{"operand_stack":[]}"#).unwrap();
@@ -1168,7 +1171,9 @@ fn cli_reads_advice_from_the_sibling_inputs_file() {
     cmd.arg("run").arg(&source).args(["--input", "empty.inputs"]);
     cmd.assert()
         .failure()
-        .stderr(predicate::str::contains("not present in the advice map"))
+        .stderr(predicate::str::contains(
+            "value for key 0xa564b1f9afd03e16d80fa73b7950c50ff4e662e64a2f8a0426f5d2f2374e602b not present in the advice map",
+        ))
         .stderr(predicate::str::contains("adv.push_mapval"));
 }
 
@@ -1176,23 +1181,27 @@ fn cli_reads_advice_from_the_sibling_inputs_file() {
 fn exported_package_advice_matches_cli_inputs() {
     use std::collections::BTreeMap;
 
-    use miden_core::{Felt, Word, advice::AdviceMap, chiplets::hasher};
+    use miden_core::Felt;
 
     let dir = TempDir::new().unwrap();
     let source = fixture("tests/integration/cli/data/adv_map.masm");
-    let package = Assembler::default()
-        .assemble_program("program", fs::read_to_string(&source).unwrap())
-        .unwrap();
+    let masm = fs::read_to_string(&source).unwrap();
+    let package = Assembler::default().assemble_program("program", masm.as_str()).unwrap();
     assert!(package.mast_forest().advice_map().is_empty());
     package.write_to_file(dir.path().join("program.masp")).unwrap();
 
-    // Reproduce the previous fixture, including the implicit key for [2, 5].
-    let values = vec![Felt::from_u32(2), Felt::from_u32(5)];
-    let legacy = package.with_advice_map(AdviceMap::from_iter([
-        (hasher::hash_elements(&values), values),
-        (Word::from([2u32, 3, 4, 5]), vec![Felt::from_u32(3)]),
-        (Word::from([3u32, 4, 5, 6]), vec![Felt::from_u32(4)]),
-    ]));
+    // Recreate the old package using its original declarations and the same lookup code.
+    let (_, body) = masm.split_once("\nbegin\n").unwrap();
+    let legacy_source = format!(
+        "adv_map A = [2, 5]
+         adv_map B(0x0200000000000000030000000000000004000000000000000500000000000000) = [3]
+         adv_map C([3, 4, 5, 6]) = [4]
+         begin
+         {body}"
+    );
+    fs::write(dir.path().join("legacy.masm"), &legacy_source).unwrap();
+    let legacy = Assembler::default().assemble_program("legacy", legacy_source).unwrap();
+    assert_eq!(legacy.unwrap_program().hash(), package.unwrap_program().hash());
     let path = dir.path().join("legacy.masp");
     legacy.write_to_file(&path).unwrap();
     let old = Package::deserialize_from_file(&path).unwrap();
@@ -1215,6 +1224,9 @@ fn exported_package_advice_matches_cli_inputs() {
         cmd.assert().success();
         fs::read(dir.path().join(output)).unwrap()
     };
-    let expected = run("legacy.masp", "empty.inputs", "legacy.out");
+    let expected = run("legacy.masm", "empty.inputs", "legacy.out");
+    let result: serde_json::Value = serde_json::from_slice(&expected).unwrap();
+    assert_eq!(result["stack"][0], "2534");
+    assert_eq!(run("legacy.masp", "empty.inputs", "package.out"), expected);
     assert_eq!(run("program.masp", "export.inputs", "program.out"), expected);
 }
