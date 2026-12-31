@@ -108,9 +108,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     serde_json::to_writer_pretty(file.as_file_mut(), &inputs)?;
     file.as_file().sync_all()?;
     file.persist_noclobber("program.inputs")?;
+    #[cfg(unix)]
+    std::fs::File::open(".")?.sync_all()?;
     Ok(())
 }
 ```
+
+The example syncs the file before publishing it and leaves an existing
+destination untouched. On Unix it also syncs the directory so the new name
+survives a crash. If that last sync fails, the file has already been published.
+Check it before retrying. Other platforms skip the directory sync.
 
 If you already have an input file, merge the exported entries into its
 `advice_map` and keep the other inputs. Resolve conflicting values before

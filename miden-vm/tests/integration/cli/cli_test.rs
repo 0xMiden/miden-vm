@@ -1191,7 +1191,9 @@ fn exported_package_advice_matches_cli_inputs() {
     package.write_to_file(dir.path().join("program.masp")).unwrap();
 
     // Recreate the old package using its original declarations and the same lookup code.
-    let (_, body) = masm.split_once("\nbegin\n").unwrap();
+    let mut lines = masm.lines();
+    lines.find(|line| line.trim() == "begin").expect("fixture entrypoint");
+    let body = lines.collect::<Vec<_>>().join("\n");
     let legacy_source = format!(
         "adv_map A = [2, 5]
          adv_map B(0x0200000000000000030000000000000004000000000000000500000000000000) = [3]
