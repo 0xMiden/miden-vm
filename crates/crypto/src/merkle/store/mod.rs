@@ -402,25 +402,24 @@ impl MerkleStore {
         core::iter::from_fn(move || {
             while let Some((index, node_hash)) = stack.pop() {
                 if index.depth() == terminal_depth {
-                    // Index-limit leaves are opaque values; lower cutoffs prune empty subtrees.
-                    let is_empty = if terminal_depth == NodeIndex::MAX_DEPTH {
-                        node_hash == *EmptySubtreeRoots::entry(0, 0)
-                    } else {
-                        empty_roots.contains(&node_hash)
-                    };
-                    if terminal_depth == 0 || !is_empty {
-                        return Some((index, node_hash));
-                    }
-                    continue;
-                }
-                if empty_roots.contains(&node_hash) {
-                    continue;
+                    return Some((index, node_hash));
                 }
 
-                // Empty subtrees are pruned when visited, after applying the leaf boundary.
                 if let Some(node) = self.nodes.get(&node_hash) {
-                    stack.push((index.left_child(), node.left));
-                    stack.push((index.right_child(), node.right));
+                    let left = index.left_child();
+                    let right = index.right_child();
+                    // At the index limit, children are opaque leaf values rather than subtrees.
+                    let empty_roots = if left.depth() == NodeIndex::MAX_DEPTH {
+                        EmptySubtreeRoots::empty_hashes(0)
+                    } else {
+                        empty_roots
+                    };
+                    if !empty_roots.contains(&node.left) {
+                        stack.push((left, node.left));
+                    }
+                    if !empty_roots.contains(&node.right) {
+                        stack.push((right, node.right));
+                    }
 
                 // if the node is not in the store assume it is a leaf
                 } else {
