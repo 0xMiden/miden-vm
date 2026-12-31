@@ -791,6 +791,22 @@ fn non_empty_leaves_caps_empty_root_filtering() -> Result<(), MerkleError> {
 }
 
 #[test]
+fn non_empty_leaves_traverses_overwritten_empty_roots() {
+    let mut store = MerkleStore::new();
+    let root = *EmptySubtreeRoots::entry(1, 0);
+    store.extend([InnerNodeInfo {
+        value: root,
+        left: VALUES4[0],
+        right: VALUES4[1],
+    }]);
+    assert!(
+        store
+            .non_empty_leaves(root, 1)
+            .eq([(NodeIndex::make(1, 1), VALUES4[1]), (NodeIndex::make(1, 0), VALUES4[0]),])
+    );
+}
+
+#[test]
 fn non_empty_leaves_prunes_deep_empty_roots() {
     let store = MerkleStore::new();
     for depth in [129, u8::MAX] {
