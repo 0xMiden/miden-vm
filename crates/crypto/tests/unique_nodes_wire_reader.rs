@@ -9,14 +9,17 @@ fn frontier_boundary_depths_are_rejected_by_both_readers() {
     use miden_crypto::merkle::smt::PartialSmt;
 
     for depth in [0, SMT_DEPTH] {
+        let expected = format!(
+            "SMT frontier node at depth {depth}, position 0 must have depth in 1..{SMT_DEPTH}"
+        );
         let mut bytes = Vec::new();
         write_nodes_payload(&[(depth, &[(0, Word::from([1, 2, 3, 4u32]))])], &mut bytes);
         let error = UniqueNodes::read_from_bytes(&bytes)
             .expect_err("frontier depths must be strictly between root and leaves");
-        assert!(error.to_string().contains("frontier node"));
+        assert_eq!(error, DeserializationError::InvalidValue(expected.clone()));
         let error = PartialSmt::read_from_bytes(&bytes)
             .expect_err("the partial tree reader must enforce the same frontier depths");
-        assert!(error.to_string().contains("frontier node"));
+        assert_eq!(error, DeserializationError::InvalidValue(expected));
     }
 }
 

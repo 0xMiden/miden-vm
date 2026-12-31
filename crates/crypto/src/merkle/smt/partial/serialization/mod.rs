@@ -311,7 +311,7 @@ mod unique_nodes_arbitrary {
                 .prop_map(|(root, levels, leaf_pairs, value_only_positions)| {
                     let mut nodes = BTreeMap::new();
                     for (depth, count) in levels {
-                        let mask = if depth == 64 { u64::MAX } else { (1u64 << depth) - 1 };
+                        let mask = (1u64 << depth) - 1;
                         for i in 0..count as u64 {
                             let position = i.wrapping_mul(0x9e37_79b9_7f4a_7c15) & mask;
                             // Arbitrary (non-zero-biased) hash: the wire carries node hashes
