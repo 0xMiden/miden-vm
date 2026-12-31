@@ -94,10 +94,21 @@ impl AdviceMutation {
     ///     Ok(vec![AdviceMutation::extend_map(map)])
     /// }
     ///
+    /// # let key = Word::from([2u32, 3, 4, 5]);
+    /// # let table = AdviceMap::from_iter([(key, vec![Felt::from_u32(3)])]);
+    /// # let replies = [vec![AdviceMutation::extend_map(table)], vec![]];
+    /// # let expected = Arc::new(std::sync::Mutex::new(replies.into_iter()));
+    /// # let pending = expected.clone();
+    /// # let load = move |state: &ProcessorState| -> Result<Vec<AdviceMutation>, EventError> {
+    /// #     let reply = load(state)?;
+    /// #     assert_eq!(reply, pending.lock().unwrap().next().unwrap());
+    /// #     Ok(reply)
+    /// # };
     /// let mut host = DefaultHost::default();
     /// host.register_handler(EventName::new("example::load_table"), Arc::new(load))
     ///     .unwrap();
     /// Processor::new(&program).execute().run_sync(&mut host).unwrap();
+    /// # assert!(expected.lock().unwrap().next().is_none());
     /// ```
     pub fn extend_map(map: AdviceMap) -> Self {
         Self::ExtendMap { map }

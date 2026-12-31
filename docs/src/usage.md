@@ -303,7 +303,7 @@ The remaining fields are optional. Their combined size must fit within
 
 - `advice_stack` lists field elements as strings.
 - `advice_map` maps each word to an array of numbers. See [how to supply advice in an input file](#supply-advice-in-an-input-file).
-- `merkle_store` lists Merkle trees and witnesses. Each tree leaf contains four field elements encoded as 64 hexadecimal digits.
+- `merkle_store` lists Merkle trees and witnesses. Start each leaf with `0x`, followed by 64 hexadecimal digits. Encode the four field elements in order, each as eight little-endian bytes.
   - `merkle_tree` lists leaves in order.
   - `sparse_merkle_tree` uses pairs of the form `[index, leaf]`.
   - `partial_merkle_tree` uses pairs of the form `[[depth, index], leaf]`.
