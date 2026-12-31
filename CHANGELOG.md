@@ -31,6 +31,7 @@
 
 #### Fixes
 
+- [BREAKING] Fixed assembler stack overflows from long type alias chains. Limit active type declarations to 128 and cumulative type expression depth to 256. `TypeResolver::get_type` and `get_local_type` now take `depth: usize` ([#4408](https://github.com/0xMiden/miden-vm/pull/4408)).
 - [BREAKING] Fixed `mmr::add` clearing memory past the peak buffer. Appends now require `0 <= num_leaves < u32::MAX` ([#4406](https://github.com/0xMiden/miden-vm/pull/4406)).
 - Fixed `Debug` output for deferred witnesses and nodes to show chunk counts without exposing data such as private hash inputs. Serialized witnesses still contain the data ([#4349](https://github.com/0xMiden/miden-vm/pull/4349)).
 - Fixed trace construction from witnesses recorded by stepping through DYN or DYNCALL when the callee is loaded from the host ([#4392](https://github.com/0xMiden/miden-vm/pull/4392)).
