@@ -96,10 +96,11 @@ where
         Ok(self)
     }
 
-    /// Registers a single [`EventHandler`] into this host.
+    /// Registers an [`EventHandler`] for the named event.
     ///
-    /// The handler can be either a closure or a free function with signature
-    /// `fn(&mut ProcessorState) -> Result<(), EventHandler>`
+    /// The handler can be a closure or a function that takes `&ProcessorState` and returns
+    /// `Result<Vec<AdviceMutation>, EventError>`. See [`AdviceMutation::extend_map`] for an
+    /// example.
     pub fn register_handler(
         &mut self,
         event: EventName,

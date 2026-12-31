@@ -116,22 +116,34 @@ fn async_execution_futures_preserve_mode_outputs_and_send_bounds() {
     assert_future::<HaltedExecution<RecordWitness>>(session.run_to_completion(&mut host));
 }
 
-#[test]
-fn preparing_execution_validates_initial_advice_before_program_advice() {
-    let program = Assembler::default()
-        .assemble_program("execution_plan", "begin push.3 swap drop end")
-        .unwrap()
-        .unwrap_program();
-    let advice_map = AdviceMap::from_iter([(Word::empty(), vec![Felt::ONE])]);
-    let advice = AdviceInputs::from(advice_map.clone());
+fn empty_advice_size() -> usize {
     let options = ExecutionOptions::default().with_max_advice_size_bytes(0);
     // Even empty inputs reserve space for the default Merkle store.
-    let AdviceError::SizeBudgetExceeded { current: budget, .. } =
+    let AdviceError::SizeBudgetExceeded { current: budget, added: 0, max: 0 } =
         AdviceProvider::new(AdviceInputs::default(), &options).unwrap_err()
     else {
         panic!("a zero advice limit should reject the default Merkle store");
     };
-    let options = options.with_max_advice_size_bytes(budget);
+    budget
+}
+
+fn assert_map_entry_over_budget<T>(result: Result<T, ExecutionError>, budget: usize) {
+    assert!(matches!(
+        result.map_err(ExecutionError::into_kind),
+        Err(ProcessorError::Advice(AdviceError::SizeBudgetExceeded { current, added: 40, max }))
+            if current == budget && max == budget
+    ));
+}
+
+#[test]
+fn preparing_execution_validates_runtime_advice() {
+    let program = Assembler::default()
+        .assemble_program("execution_plan", "begin push.3 swap drop end")
+        .unwrap()
+        .unwrap_program();
+    let advice = AdviceInputs::default().with_map([(Word::empty(), vec![Felt::ONE])]);
+    let budget = empty_advice_size();
+    let options = ExecutionOptions::default().with_max_advice_size_bytes(budget);
     let request = || {
         Processor::new(&program)
             .with_advice(advice.clone())
@@ -142,29 +154,32 @@ fn preparing_execution_validates_initial_advice_before_program_advice() {
         FastProcessor::prepare(request()),
         SteppingExecutor::prepare(request()),
     ] {
-        assert!(matches!(
-            result.map_err(ExecutionError::into_kind),
-            Err(ProcessorError::Advice(AdviceError::SizeBudgetExceeded { max, .. })) if max == budget
-        ));
+        assert_map_entry_over_budget(result, budget);
     }
-    assert!(matches!(
-        request().execute().run_sync(&mut DefaultHost::default()).map_err(ExecutionError::into_kind),
-        Err(ProcessorError::Advice(AdviceError::SizeBudgetExceeded { max, .. })) if max == budget
-    ));
+    let result = request().execute().run_sync(&mut DefaultHost::default());
+    assert_map_entry_over_budget(result, budget);
 
+    // A single word key and one field element occupy 40 bytes.
+    let exact = ExecutionOptions::default().with_max_advice_size_bytes(budget + 40);
     let output = request()
-        .with_options(ExecutionOptions::default())
+        .with_options(exact)
         .execute()
         .run_sync(&mut DefaultHost::default())
         .unwrap();
     assert_eq!(output.advice.get_mapped_values(&Word::empty()), Some([Felt::ONE].as_slice()));
+}
 
-    let program = program.with_advice_map(advice_map);
+#[test]
+fn legacy_program_advice_is_charged_at_start() {
+    let budget = empty_advice_size();
+    let options = ExecutionOptions::default().with_max_advice_size_bytes(budget);
+    let program = Assembler::default()
+        .assemble_program("execution_plan", "begin nop end")
+        .unwrap()
+        .unwrap_program()
+        .with_advice_map(AdviceMap::from_iter([(Word::empty(), vec![Felt::ONE])]));
     let prepared = Processor::new(&program).with_options(options).execute().prepare().unwrap();
-    assert!(matches!(
-        prepared.start().map_err(ExecutionError::into_kind),
-        Err(ProcessorError::Advice(AdviceError::SizeBudgetExceeded { max, .. })) if max == budget
-    ));
+    assert_map_entry_over_budget(prepared.start(), budget);
 }
 
 #[tokio::test(flavor = "current_thread")]

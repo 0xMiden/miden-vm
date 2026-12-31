@@ -273,59 +273,82 @@ fn into_stepper_keeps_the_event_handlers() {
     assert_eq!(output.stack.get_element(0), Some(Felt::from(42u32)));
 }
 
-/// `into_stepper` returns the error of a program whose initial context cannot be built: the
-/// program's advice map conflicts with the advice inputs, or does not fit the options' advice
-/// budget on top of them. A budget that just fits the entry gives a stepper.
 #[test]
-fn into_stepper_returns_the_initial_context_error() {
-    use miden_assembly::DefaultSourceManager;
+fn into_stepper_checks_runtime_and_legacy_package_advice_budgets() {
+    use miden_assembly::{Assembler, DefaultSourceManager};
+    use miden_core::{Word, advice::AdviceMap};
     use miden_processor::advice::AdviceError;
 
-    let source_manager: Arc<DefaultSourceManager> = Arc::new(DefaultSourceManager::default());
-    let program: Arc<Package> = miden_assembly::Assembler::new(source_manager.clone())
-        .assemble_program("program", "adv_map A([1, 2, 3, 4]) = [5, 6]\nbegin push.1 drop end")
-        .map(Arc::from)
-        .expect("failed to assemble test program");
-    let (key, values) = program.mast_forest().advice_map().iter().next().expect("the entry");
-    assert_eq!(values.len(), 2);
-    let into_stepper = |config| {
-        Executor::from_config(config).into_stepper(program.clone(), source_manager.clone())
-    };
-    // The advice error that refuses the stepper.
-    let refusal = |config| match into_stepper(config).map_err(ExecutionError::into_kind) {
-        Err(ProcessorError::Advice(err)) => err,
-        Err(other) => panic!("expected an advice error: {other:?}"),
-        Ok(_) => panic!("the program's advice map must not give a stepper"),
-    };
+    let manager = Arc::new(DefaultSourceManager::default());
+    let program: Arc<Package> = Assembler::new(manager.clone())
+        .assemble_program("program", "begin nop end")
+        .unwrap()
+        .into();
+    let key = Word::from([1, 2, 3, 4].map(Felt::from_u32));
+    let values = vec![Felt::from_u32(5), Felt::from_u32(6)];
+    let map = AdviceMap::from_iter([(key, values.clone())]);
+    let legacy = Arc::new((*program).clone().with_advice_map(map.clone()));
+    // Runtime inputs are charged at processor construction. Package advice is charged later
+    // when the stepper builds its initial resume context.
+    let cases = [(program, AdviceInputs::from(map)), (legacy, AdviceInputs::default())];
+    for (program, advice_inputs) in cases {
+        let stepper = |bytes| {
+            let config = ExecutionConfig {
+                advice_inputs: advice_inputs.clone(),
+                options: ExecutionOptions::default().with_max_advice_size_bytes(bytes),
+                ..Default::default()
+            };
+            Executor::from_config(config).into_stepper(program.clone(), manager.clone())
+        };
 
-    // The same key with another value.
-    let conflicting = AdviceInputs::default().with_map([(*key, vec![Felt::from(7u32)])]);
-    let error = refusal(ExecutionConfig {
-        advice_inputs: conflicting,
-        ..Default::default()
-    });
-    assert!(matches!(error, AdviceError::MapKeyAlreadyPresent { .. }), "{error:?}");
+        // With a zero budget even the default Merkle store is too large.
+        let Err(ProcessorError::Advice(AdviceError::SizeBudgetExceeded {
+            current: base,
+            added: 0,
+            max: 0,
+        })) = stepper(0).map_err(ExecutionError::into_kind)
+        else {
+            panic!("expected the empty store to exceed the budget");
+        };
+        // The key takes 32 bytes and each of the two field elements takes eight.
+        let exact = base + 48;
+        assert!(matches!(
+            stepper(exact - 1).map_err(ExecutionError::into_kind),
+            Err(ProcessorError::Advice(AdviceError::SizeBudgetExceeded {
+                current,
+                added: 48,
+                max,
+            })) if current == base && max == exact - 1
+        ));
+        let (mut stepper, mut host) = stepper(exact).unwrap();
+        stepper.run_sync(&mut host, |_| {}).unwrap();
+        let output = stepper.into_output().unwrap();
+        assert_eq!(output.advice.get_mapped_values(&key), Some(values.as_slice()));
+    }
+}
 
-    let budget = |bytes| ExecutionConfig {
-        options: ExecutionOptions::default().with_max_advice_size_bytes(bytes),
+#[test]
+fn into_stepper_rejects_conflicting_legacy_package_advice() {
+    use miden_assembly::{Assembler, DefaultSourceManager};
+    use miden_core::{Word, advice::AdviceMap};
+    use miden_processor::advice::AdviceError;
+
+    let manager = Arc::new(DefaultSourceManager::default());
+    let program = Assembler::new(manager.clone())
+        .assemble_program("program", "begin nop end")
+        .unwrap()
+        .with_advice_map(AdviceMap::from_iter([(Word::empty(), vec![Felt::ONE])]));
+    let config = ExecutionConfig {
+        advice_inputs: AdviceInputs::default().with_map([(Word::empty(), vec![Felt::ZERO])]),
         ..Default::default()
     };
-    // The size of the empty advice inputs, the empty Merkle store's, is read off the
-    // processor's refusal of a budget of nothing.
-    let ExecutionConfig { inputs, advice_inputs, options } = budget(0);
-    let Err(AdviceError::SizeBudgetExceeded { current: size, .. }) =
-        FastProcessor::new_with_options(inputs, advice_inputs, options)
-    else {
-        panic!("the empty advice inputs take some of the budget");
-    };
-    // The entry's size is read off the refusal of a budget the empty advice inputs fill.
-    let entry = match refusal(budget(size)) {
-        AdviceError::SizeBudgetExceeded { current, added, .. } if current == size => added,
-        error => panic!("the entry must exceed a budget the empty advice inputs fill: {error:?}"),
-    };
-    // The entry takes its key's 32 bytes and its two values' eight bytes each.
-    assert_eq!(entry, 48);
-    let error = refusal(budget(size + entry - 1));
-    assert!(matches!(error, AdviceError::SizeBudgetExceeded { .. }), "{error:?}");
-    assert!(into_stepper(budget(size + entry)).is_ok(), "the entry fits the budget");
+    let result = Executor::from_config(config).into_stepper(Arc::new(program), manager);
+    assert!(matches!(
+        result.map_err(ExecutionError::into_kind),
+        Err(ProcessorError::Advice(AdviceError::MapKeyAlreadyPresent {
+            key,
+            prev_values,
+            new_values,
+        })) if key == Word::empty() && prev_values == [Felt::ZERO] && new_values == [Felt::ONE]
+    ));
 }

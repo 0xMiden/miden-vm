@@ -1,51 +1,32 @@
-use alloc::sync::Arc;
-use core::assert_matches;
-
-use miden_assembly::{Assembler, DefaultSourceManager};
-use miden_core::{ONE, Word, advice::AdviceMap, program::Program};
-use miden_processor::{advice::AdviceError, mast::MastForest};
+use miden_assembly::Assembler;
+use miden_core::{ONE, Word};
+use miden_processor::{
+    ProcessorError,
+    advice::{AdviceError, AdviceInputs},
+};
 use miden_vm::{DefaultHost, Processor};
 
 #[test]
-fn advice_map_loaded_before_execution() {
-    let source = "\
-    begin
-        push.1.1.1.1
-        adv.push_mapval
-        dropw
-    end";
-
-    // compile and execute program
-    let program_without_advice_map: Program = Assembler::default()
+fn advice_map_is_supplied_by_the_caller() {
+    let source = "begin push.1.1.1.1 adv.push_mapval dropw adv_push swap drop end";
+    let program = Assembler::default()
         .assemble_program("program", source)
         .unwrap()
         .unwrap_program();
-
-    // Ordinary execution fails if the program has no required advice map.
-    let mut host =
-        DefaultHost::default().with_source_manager(Arc::new(DefaultSourceManager::default()));
-    match Processor::new(&program_without_advice_map).execute().run_sync(&mut host) {
-        Ok(_) => panic!("Expected error"),
-        Err(e) => {
-            assert_matches!(
-                e.into_kind(),
-                miden_processor::ProcessorError::Advice(AdviceError::MapKeyNotFound { .. })
-            );
-        },
-    }
-
-    // Ordinary execution succeeds when the program provides its required advice map.
-    let mast_forest: MastForest = (**program_without_advice_map.mast_forest()).clone();
-
-    let key = Word::new([ONE, ONE, ONE, ONE]);
-    let value = vec![ONE, ONE];
-
-    let mast_forest = mast_forest.with_advice_map(AdviceMap::from_iter([(key, value)]));
-    let program_with_advice_map =
-        Program::new(mast_forest.into(), program_without_advice_map.entrypoint());
-
+    let key = Word::new([ONE; 4]);
     let mut host = DefaultHost::default();
-    Processor::new(&program_with_advice_map).execute().run_sync(&mut host).unwrap();
+    let error = Processor::new(&program).execute().run_sync(&mut host).unwrap_err();
+    assert!(matches!(
+        error.into_kind(),
+        ProcessorError::Advice(AdviceError::MapKeyNotFound { key: missing }) if missing == key
+    ));
+
+    let output = Processor::new(&program)
+        .with_advice(AdviceInputs::default().with_map([(key, vec![ONE])]))
+        .execute()
+        .run_sync(&mut host)
+        .unwrap();
+    assert_eq!(output.stack.get_element(0), Some(ONE));
 }
 
 #[cfg(feature = "internal")]

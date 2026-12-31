@@ -294,21 +294,70 @@ miden-vm verify-partial --proof program.proof --program-hash "$PROGRAM_HASH"
 
 ### Inputs
 
-As described [here](https://docs.miden.xyz/miden-vm/overview#inputs-and-outputs) the Miden VM can consume public and secret inputs.
+The JSON input file contains [public inputs and private advice](https://docs.miden.xyz/miden-vm/overview#inputs-and-outputs).
+Use `operand_stack` for up to 16 public inputs. Write each field element as a string.
+The VM pads the stack with zeros if you supply fewer than 16 values.
 
-- Public inputs:
-  - `operand_stack` - can be supplied to the VM to initialize the stack with the desired values before a program starts executing. If the number of provided input values is less than 16, the input stack will be padded with zeros to the length of 16. The maximum number of the stack inputs is limited by 16 values, providing more than 16 values will cause an error.
-- Secret (or nondeterministic) inputs:
-  - `advice_stack` - can be supplied to the VM. The combined logical advice size is bounded by `execution.max-advice-size-bytes`. This is provided as a string array where each string entry represents a field element.
-  - `advice_map` - is supplied as a map of 64-character hex keys, each mapped to an array of numbers. The hex keys are interpreted as 4 field elements and the arrays of numbers are interpreted as arrays of field elements.
-  - `merkle_store` - the Merkle store is container that allows the user to define `merkle_tree`, `sparse_merkle_tree` and `partial_merkle_tree` data structures.
-    - `merkle_tree` - is supplied as an array of 64-character hex values where each value represents a leaf (4 elements) in the tree.
-    - `sparse_merkle_tree` - is supplied as an array of tuples of the form (number, 64-character hex string). The number represents the leaf index and the hex string represents the leaf value (4 elements).
-    - `partial_merkle_tree` - is supplied as an array of tuples of the form ((number, number), 64-character hex string). The internal tuple represents the leaf depth and index at this depth, and the hex string represents the leaf value (4 elements).
+The remaining fields are optional. Their combined size must fit within
+`execution.max-advice-size-bytes`. Write advice map keys and Merkle leaves as `0x` followed by
+64 hexadecimal digits. Encode the four field elements in order, each as eight little-endian bytes.
+
+- `advice_stack` lists field elements as strings.
+- `advice_map` maps each word to an array of numbers. See [how to supply advice in an input file](#supply-advice-in-an-input-file).
+- `merkle_store` lists Merkle trees and witnesses.
+  - `merkle_tree` lists leaves in order.
+  - `sparse_merkle_tree` uses pairs of the form `[index, leaf]`.
+  - `partial_merkle_tree` uses pairs of the form `[[depth, index], leaf]`.
+  - `smt_witness` contains a serialized `SmtWitness` as a hex string starting with `0x`.
 
 _Check out the [comparison example](https://github.com/0xMiden/examples/blob/main/examples/comparison.masm) to see how secret inputs work._
 
 After a program finishes executing, the elements that remain on the stack become the outputs of the program. Notice that the number of values on the operand stack at the end of the program execution can not be greater than 16, otherwise the program will return an error. The [`truncate_stack`](./user_docs/core_lib/sys.md) utility procedure from the core library could be used to conveniently truncate the stack at the end of the program.
+
+#### Supply advice in an input file
+
+Save the program as `table.masm` and its inputs as `table.inputs` in the same directory.
+
+```masm
+begin push.[2, 3, 4, 5] adv.push_mapval dropw adv_push push.3 assert_eq end
+```
+
+```json
+{
+  "operand_stack": [],
+  "advice_map": { "0x0200000000000000030000000000000004000000000000000500000000000000": [3] }
+}
+```
+
+Run `miden-vm run table.masm` to check that the first value for `[2, 3, 4, 5]` is 3.
+The CLI loads `table.inputs` automatically. Use `--input` to select another file.
+
+For Rust examples, see [`Processor::with_advice`](https://github.com/0xMiden/miden-vm/blob/next/processor/src/execution_plan.rs)
+for startup inputs and [`AdviceMutation::extend_map`](https://github.com/0xMiden/miden-vm/blob/next/processor/src/host/mod.rs)
+for loading data on first use.
+
+#### Export advice from an older compiler package
+
+Use a version of `miden-mast-package` that can read the old package and still exposes
+`MastForest::advice_map`. Enable `std`, add `serde_json` and load the package with
+`Package::deserialize_from_file("old.masp")`.
+
+```rust
+fn export_inputs(package: &miden_mast_package::Package) -> serde_json::Value {
+    let mut map = std::collections::BTreeMap::new();
+    for (key, values) in package.mast_forest().advice_map().iter() {
+        let elements: Vec<_> = values.iter().map(|v| v.as_canonical_u64()).collect();
+        map.insert(key.to_hex(), elements);
+    }
+    serde_json::json!({ "operand_stack": [], "advice_map": map })
+}
+```
+
+Save the bytes from `serde_json::to_vec_pretty(&export_inputs(&package))?` in a new `program.inputs` file.
+Keep the file private because the map can contain other advice alongside the compiler's read-only data.
+If you already have inputs, merge them into `program.inputs` and resolve conflicting values.
+Rebuild with the same keys and an empty forest map. Compare the output of
+`miden-vm run program.masp --input program.inputs` with the old program's output.
 
 ## Fibonacci example
 
