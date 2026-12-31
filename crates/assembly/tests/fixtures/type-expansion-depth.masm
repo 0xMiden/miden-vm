@@ -1,0 +1,31 @@
+namespace depth_property
+pub type T0 = [[[[[[[[[[[[[[[[[[[[[[[[[[felt; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]
+pub type T1 = [[[[[[[[[[[[[[[[[[[T0; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]
+pub type T2 = [[[[[[[[[[[[[[[[[[[[[[[[[[[T1; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]
+pub type T3 = [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[T2; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]
+pub type T4 = [[[[[[[[[[[[[[[T3; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]
+pub type T5 = [[[[[[[[[[[[[[[[[[[[[[[[[[T4; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]
+pub type T6 = [[[[[[[[[[[[[[[[[[[[[[T5; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]
+pub type T7 = [[[[[[[[[[[[[[[[[[[[[[[T6; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]
+pub type T8 = struct { value: [[[T7; 1]; 1]; 1] }
+pub type T9 = struct { value: [[[[[[[[[[[[[T8; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1] }
+pub type T10 = struct { value: [[[[[[[[T9; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1] }
+pub type T11 = struct { value: [[[[[[[[[[[[[[[T10; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1] }
+pub type T12 = struct { value: [[[[[T11; 1]; 1]; 1]; 1]; 1] }
+pub type T13 = [[[[[[[[[[[[[[[[[[T12; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]; 1]
+pub type T14 = [[[[struct { value: [struct { value: [ptr<[[[ptr<struct { value: ptr<struct { value: ptr<struct { value: [ptr<struct { value: ptr<struct { value: T13 }> }>; 1] }> }> }>; 1]; 1]; 1]>; 1] }; 1] }; 1]; 1]; 1]; 1]
+pub type T15 = [T14; 1]
+pub type T16 = struct { value: ptr<struct { value: [[[[struct { value: ptr<ptr<struct { value: struct { value: [ptr<struct { value: [[struct { value: ptr<[[struct { value: [[T15; 1]; 1] }; 1]; 1]> }; 1]; 1] }>; 1] } }>> }; 1]; 1]; 1]; 1] }> }
+pub type T17 = struct { value: struct { value: struct { value: ptr<struct { value: T16 }> } } }
+pub type T18 = [[[struct { value: [struct { value: struct { value: T17 } }; 1] }; 1]; 1]; 1]
+pub type T19 = [[struct { value: struct { value: T18 } }; 1]; 1]
+pub type T20 = ptr<struct { value: ptr<[ptr<T19>; 1]> }>
+pub type T21 = struct { value: ptr<ptr<[ptr<ptr<ptr<T20>>>; 1]>> }
+pub type T22 = struct { value: [[ptr<ptr<struct { value: struct { value: struct { value: struct { value: struct { value: ptr<ptr<struct { value: ptr<ptr<ptr<T21>>> }>> } } } } }>>; 1]; 1] }
+pub type T23 = T22
+pub type T24 = struct { value: [[struct { value: struct { value: ptr<[struct { value: ptr<[[struct { value: ptr<ptr<struct { value: [struct { value: ptr<ptr<[struct { value: [ptr<struct { value: struct { value: struct { value: struct { value: struct { value: [T23; 1] } } } } }>; 1] }; 1]>> }; 1] }>> }; 1]; 1]> }; 1]> } }; 1]; 1] }
+pub type T25 = ptr<[ptr<[struct { value: struct { value: [struct { value: ptr<[struct { value: ptr<ptr<struct { value: struct { value: T24 } }>> }; 1]> }; 1] } }; 1]>; 1]>
+pub type T26 = struct { value: [ptr<[struct { value: ptr<struct { value: [struct { value: ptr<[struct { value: ptr<[[[struct { value: struct { value: ptr<struct { value: ptr<ptr<ptr<T25>>> }> } }; 1]; 1]; 1]> }; 1]> }; 1] }> }; 1]>; 1] }
+pub proc check(value: T26) -> T26
+    nop
+end

@@ -243,6 +243,17 @@ pub enum LinkerError {
         #[source_code]
         source_file: Option<Arc<SourceFile>>,
     },
+    #[error("alias expansion depth exceeded")]
+    #[diagnostic(help(
+        "type declarations may expand through at most {max_depth} active declarations"
+    ))]
+    TypeExpansionDepthExceeded {
+        #[label]
+        span: SourceSpan,
+        #[source_code]
+        source_file: Option<Arc<SourceFile>>,
+        max_depth: usize,
+    },
     #[error("recursive type definition")]
     #[diagnostic(help(
         "this type refers to itself without an intervening pointer, so it would have infinite \

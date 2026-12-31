@@ -15,7 +15,7 @@ use crate::{
 ///
 /// This limit is intended to prevent stack overflows from maliciously deep type expressions while
 /// remaining far above typical type nesting in real programs.
-pub(crate) const MAX_TYPE_EXPR_NESTING: usize = 256;
+pub const MAX_TYPE_EXPR_NESTING: usize = 256;
 
 /// Abstracts over resolving an item to a concrete [Type], using one of:
 ///
@@ -41,16 +41,25 @@ pub trait TypeResolver<E> {
     /// recursive group that is still being resolved, in which case the only thing that can be
     /// produced for it is a back-reference. Nothing becomes a [Type] until the whole group is
     /// known; see [`Self::finalize`].
+    ///
+    /// `depth` is the cumulative expression depth at the declaration body. A root starts at zero,
+    /// and a referring [`TypeExpr::Ref`] adds one before calling this method. Preserve this depth
+    /// when rebinding modules or re-expanding aliases. Cached types and recursive back-references
+    /// return without descending into a body. This is separate from the active-declaration limit.
     fn get_type(
         &mut self,
         context: SourceSpan,
         gid: GlobalItemIndex,
+        depth: usize,
     ) -> Result<Option<TypeTemplate>, E>;
     /// Resolve the item in the current module given by `id` to a type template.
+    ///
+    /// `depth` follows the same cumulative expression-depth contract as [`Self::get_type`].
     fn get_local_type(
         &mut self,
         context: SourceSpan,
         id: ItemIndex,
+        depth: usize,
     ) -> Result<Option<TypeTemplate>, E>;
     /// Attempt to resolve a symbol path, given by a `TypeExpr::Ref`, to an item
     fn resolve_type_ref(&mut self, ty: Span<&Path>) -> Result<SymbolResolution, E>;
@@ -334,7 +343,13 @@ impl TypeExpr {
         self.resolve_template_with_depth(resolver, 0)
     }
 
-    fn resolve_template_with_depth<E, R>(
+    /// Resolve a template while retaining the depth of enclosing declaration expansions.
+    ///
+    /// `depth` starts at zero for a root expression. Descending into an array element, pointer
+    /// pointee, or struct field adds one. A reference adds one before entering its declaration
+    /// body, and the resolver must retain that depth across module changes and alias re-expansion.
+    /// Cached types and recursive back-references do not descend into another expression body.
+    pub fn resolve_template_with_depth<E, R>(
         &self,
         resolver: &mut R,
         depth: usize,
@@ -359,7 +374,11 @@ impl TypeExpr {
                 loop {
                     match resolver.resolve_type_ref(current_path.as_deref())? {
                         SymbolResolution::Local(item) => {
-                            return resolver.get_local_type(current_path.span(), item.into_inner());
+                            return resolver.get_local_type(
+                                current_path.span(),
+                                item.into_inner(),
+                                depth + 1,
+                            );
                         },
                         SymbolResolution::External(path) => {
                             // We don't have a definition for this type yet
@@ -369,7 +388,7 @@ impl TypeExpr {
                             current_path = path;
                         },
                         SymbolResolution::Exact { gid, .. } => {
-                            return resolver.get_type(current_path.span(), gid);
+                            return resolver.get_type(current_path.span(), gid, depth + 1);
                         },
                         SymbolResolution::Module { path: module_path, .. } => {
                             break Err(resolver.resolve_local_failed(
@@ -1318,6 +1337,7 @@ mod tests {
             &mut self,
             context: SourceSpan,
             _gid: GlobalItemIndex,
+            _depth: usize,
         ) -> Result<Option<TypeTemplate>, SymbolResolutionError> {
             Err(SymbolResolutionError::undefined(context, self.source_manager.as_ref()))
         }
@@ -1326,6 +1346,7 @@ mod tests {
             &mut self,
             _context: SourceSpan,
             _id: ItemIndex,
+            _depth: usize,
         ) -> Result<Option<TypeTemplate>, SymbolResolutionError> {
             Ok(None)
         }
