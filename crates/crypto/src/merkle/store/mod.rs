@@ -395,25 +395,32 @@ impl MerkleStore {
         max_depth: u8,
     ) -> impl Iterator<Item = (NodeIndex, Word)> + '_ {
         let terminal_depth = max_depth.min(NodeIndex::MAX_DEPTH);
-        let empty_roots = EmptySubtreeRoots::empty_hashes(terminal_depth);
+        let empty_roots = EmptySubtreeRoots::empty_hashes(max_depth);
         let mut stack = Vec::new();
         stack.push((NodeIndex::new_unchecked(0, 0), root));
 
         core::iter::from_fn(move || {
             while let Some((index, node_hash)) = stack.pop() {
                 if index.depth() == terminal_depth {
-                    return Some((index, node_hash));
+                    // Index-limit leaves are opaque values; lower cutoffs prune empty subtrees.
+                    let is_empty = if terminal_depth == NodeIndex::MAX_DEPTH {
+                        node_hash == *EmptySubtreeRoots::entry(0, 0)
+                    } else {
+                        empty_roots.contains(&node_hash)
+                    };
+                    if terminal_depth == 0 || !is_empty {
+                        return Some((index, node_hash));
+                    }
+                    continue;
+                }
+                if empty_roots.contains(&node_hash) {
+                    continue;
                 }
 
-                // fetch the nodes children and push them onto the stack if they are not the roots
-                // of empty subtrees
+                // Empty subtrees are pruned when visited, after applying the leaf boundary.
                 if let Some(node) = self.nodes.get(&node_hash) {
-                    if !empty_roots.contains(&node.left) {
-                        stack.push((index.left_child(), node.left));
-                    }
-                    if !empty_roots.contains(&node.right) {
-                        stack.push((index.right_child(), node.right));
-                    }
+                    stack.push((index.left_child(), node.left));
+                    stack.push((index.right_child(), node.right));
 
                 // if the node is not in the store assume it is a leaf
                 } else {
@@ -521,8 +528,8 @@ impl MerkleStore {
         let mut stack = vec![root];
         while let Some(current) = stack.pop() {
             // Track source expansion separately from the destination's initial empty nodes.
-            if expanded.insert(current)
-                && let Some(node) = source.nodes.get(&current)
+            if let Some(node) = source.nodes.get(&current)
+                && expanded.insert(current)
             {
                 self.nodes.insert(current, *node);
                 stack.push(node.right);
