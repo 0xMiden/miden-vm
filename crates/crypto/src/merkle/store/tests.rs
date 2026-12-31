@@ -791,6 +791,34 @@ fn non_empty_leaves_caps_empty_root_filtering() -> Result<(), MerkleError> {
 }
 
 #[test]
+fn non_empty_leaves_prunes_deep_empty_roots() {
+    let store = MerkleStore::new();
+    for depth in [129, u8::MAX] {
+        let root = *EmptySubtreeRoots::entry(depth, 0);
+        assert!(store.non_empty_leaves(root, depth).next().is_none());
+    }
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(32))]
+
+    #[test]
+    fn non_empty_leaves_matches_single_leaf_smt_proptest(
+        position in proptest::prelude::any::<u64>(),
+        empty_height in 1u8..=u8::MAX,
+        depth in 64u8..=u8::MAX,
+    ) {
+        let value = *EmptySubtreeRoots::entry(empty_height, 0);
+        let tree = SimpleSmt::<64>::with_leaves([(position, value)]).unwrap();
+        let store = MerkleStore::from(&tree);
+        let expected: alloc::vec::Vec<_> = tree.leaves()
+            .map(|(position, value)| (NodeIndex::make(64, position), *value)).collect();
+        let actual: alloc::vec::Vec<_> = store.non_empty_leaves(tree.root(), depth).collect();
+        proptest::prop_assert_eq!(actual, expected);
+    }
+}
+
+#[test]
 fn get_leaf_depth_depth_0_reports_bare_leaf_roots_as_not_in_store() {
     // The store tracks only internal nodes, so the depth-zero empty root (a bare leaf) is
     // reported as not in the store; this early return happens before any path computation.
@@ -1069,6 +1097,27 @@ fn subset_copies_descendants_of_an_overwritten_empty_root() -> Result<(), Merkle
     let subset = source.subset([empty_root, empty_root].iter());
     assert_eq!(subset, expected);
     assert_eq!(subset.get_node(empty_root, NodeIndex::make(2, 0))?, VALUES4[0]);
+    Ok(())
+}
+
+#[test]
+fn subset_expansion_tracks_only_stored_internal_nodes() -> Result<(), MerkleError> {
+    let mut source = MerkleStore::new();
+    let mut subset = MerkleStore::new();
+    let mut expanded = crate::Set::new();
+    for value in 10_000..11_024 {
+        let root = int_to_node(value);
+        assert!(!source.nodes.contains_key(&root));
+        subset.clone_tree_from(root, &source, &mut expanded);
+    }
+    assert!(expanded.is_empty());
+    assert_eq!(subset, MerkleStore::new());
+
+    let root = source.merge_roots(VALUES4[0], VALUES4[1])?;
+    subset.clone_tree_from(root, &source, &mut expanded);
+    assert_eq!(expanded, crate::Set::from([root]));
+    assert_eq!(subset.get_node(root, NodeIndex::make(1, 0))?, VALUES4[0]);
+    assert_eq!(subset.get_node(root, NodeIndex::make(1, 1))?, VALUES4[1]);
     Ok(())
 }
 
