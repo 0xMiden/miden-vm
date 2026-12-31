@@ -332,7 +332,9 @@ begin push.[2, 3, 4, 5] adv.push_mapval dropw adv_push push.3 assert_eq end
 Run `miden-vm run table.masm` to check that the first value for `[2, 3, 4, 5]` is 3.
 The CLI loads `table.inputs` automatically. Use `--input` to select another file.
 
-For Rust examples, see [`Processor::with_advice`](https://github.com/0xMiden/miden-vm/blob/cca020792eee8929fd3e5e31758bad3a96da8e3e/processor/src/execution_plan.rs#L58-L88) for startup inputs and [`AdviceMutation::extend_map`](https://github.com/0xMiden/miden-vm/blob/cca020792eee8929fd3e5e31758bad3a96da8e3e/processor/src/host/mod.rs#L55-L113) for loading data on first use.
+For Rust examples, see [`Processor::with_advice`](https://github.com/0xMiden/miden-vm/blob/next/processor/src/execution_plan.rs)
+for startup inputs and [`AdviceMutation::extend_map`](https://github.com/0xMiden/miden-vm/blob/next/processor/src/host/mod.rs)
+for loading data on first use.
 
 #### Export advice from an older compiler package
 
@@ -351,7 +353,7 @@ fn export_inputs(package: &miden_mast_package::Package) -> serde_json::Value {
 }
 ```
 
-Save the JSON from `export_inputs(&package)` as `program.inputs`, as shown in the [full exporter](https://github.com/0xMiden/miden-vm/blob/cca020792eee8929fd3e5e31758bad3a96da8e3e/docs/src/usage.md#export-advice-from-an-older-compiler-package).
+Save the bytes from `serde_json::to_vec_pretty(&export_inputs(&package))?` in a new `program.inputs` file.
 Keep the file private because the map can contain other advice alongside the compiler's read-only data.
 If you already have inputs, merge them into `program.inputs` and resolve conflicting values.
 Rebuild with the same keys and an empty forest map. Compare the output of
