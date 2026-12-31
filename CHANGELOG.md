@@ -31,6 +31,7 @@
 
 #### Fixes
 
+- Fixed invalid inline call ranges when statically linking nested `exec` calls to a resolved helper ([#4410](https://github.com/0xMiden/miden-vm/pull/4410)).
 - [BREAKING] Fixed `mmr::add` clearing memory past the peak buffer. Appends now require `0 <= num_leaves < u32::MAX` ([#4406](https://github.com/0xMiden/miden-vm/pull/4406)).
 - Fixed `Debug` output for deferred witnesses and nodes to show chunk counts without exposing data such as private hash inputs. Serialized witnesses still contain the data ([#4349](https://github.com/0xMiden/miden-vm/pull/4349)).
 - Fixed trace construction from witnesses recorded by stepping through DYN or DYNCALL when the callee is loaded from the host ([#4392](https://github.com/0xMiden/miden-vm/pull/4392)).
