@@ -52,6 +52,53 @@ impl AdviceMutation {
         Self::ExtendStack { stack: elements.into_iter().collect() }
     }
 
+    /// Adds entries to the advice map when the VM processes the event handler's reply.
+    /// The VM rejects an entry if its key already maps to different values.
+    ///
+    /// # Example
+    ///
+    /// Leave the key out of the initial advice so it stays absent if the program never calls
+    /// `read`. Each call emits an event before the lookup. The handler supplies the entry on
+    /// the first call and returns no changes on the second. The program checks the value
+    /// against a known constant before using it.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use miden_assembly::Assembler;
+    /// use miden_processor::{
+    ///     DefaultHost, Felt, Processor, ProcessorState, Word,
+    ///     advice::{AdviceMap, AdviceMutation},
+    ///     event::{EventError, EventName},
+    /// };
+    ///
+    /// let source = r#"
+    ///     proc read
+    ///         emit.event("example::load_table")
+    ///         push.[2, 3, 4, 5] adv.push_mapval dropw
+    ///         adv_push push.3 assert_eq
+    ///     end
+    ///     begin
+    ///         exec.read exec.read
+    ///     end
+    /// "#;
+    /// let program = Assembler::default().assemble_program("table", source).unwrap().unwrap_program();
+    ///
+    /// fn load(state: &ProcessorState) -> Result<Vec<AdviceMutation>, EventError> {
+    ///     let key = Word::from([2u32, 3, 4, 5]);
+    ///     let value = Felt::from_u32(3);
+    ///     if state.advice_provider().get_mapped_values(&key) == Some(&[value]) {
+    ///         return Ok(vec![]);
+    ///     }
+    ///     let map = AdviceMap::from_iter([(key, vec![value])]);
+    ///     Ok(vec![AdviceMutation::extend_map(map)])
+    /// }
+    ///
+    /// let mut host = DefaultHost::default();
+    /// host.register_handler(EventName::new("example::load_table"), Arc::new(load))
+    ///     .unwrap();
+    /// Processor::new(&program).execute().run_sync(&mut host).unwrap();
+    /// ```
     pub fn extend_map(map: AdviceMap) -> Self {
         Self::ExtendMap { map }
     }

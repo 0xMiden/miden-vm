@@ -55,6 +55,36 @@ impl<'p> Processor<'p> {
         self
     }
 
+    /// Sets the advice available when the program starts.
+    ///
+    /// The caller can check for a key with `adv.has_mapkey` before it calls a library.
+    /// If the key should appear only when the library needs it, have an event handler
+    /// return [`AdviceMutation::extend_map`](crate::advice::AdviceMutation::extend_map).
+    ///
+    /// # Example
+    ///
+    /// The program looks up the key `[2, 3, 4, 5]` and checks that the first value is 3.
+    ///
+    /// ```
+    /// use miden_assembly::Assembler;
+    /// use miden_processor::{DefaultHost, Felt, Processor, Word, advice::AdviceInputs};
+    ///
+    /// let program = Assembler::default()
+    ///     .assemble_program(
+    ///         "table",
+    ///         "begin push.[2, 3, 4, 5] adv.push_mapval dropw adv_push push.3 assert_eq end",
+    ///     )
+    ///     .unwrap()
+    ///     .unwrap_program();
+    /// let key = Word::from([2u32, 3, 4, 5]);
+    /// let advice = AdviceInputs::default().with_map([(key, vec![Felt::from_u32(3)])]);
+    ///
+    /// Processor::new(&program)
+    ///     .with_advice(advice)
+    ///     .execute()
+    ///     .run_sync(&mut DefaultHost::default())
+    ///     .unwrap();
+    /// ```
     pub fn with_advice(mut self, advice: AdviceInputs) -> Self {
         self.advice_inputs = advice;
         self
