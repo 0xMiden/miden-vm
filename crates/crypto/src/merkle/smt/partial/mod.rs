@@ -542,13 +542,6 @@ impl PartialSmt {
             active_by_depth.entry(SMT_DEPTH).or_default().insert(index);
         }
         for &index in unique_nodes.nodes.keys() {
-            if !is_frontier_depth(index.depth()) {
-                return Err(DeserializationError::InvalidValue(format!(
-                    "SMT frontier node at depth {}, position {} must have depth in 1..{SMT_DEPTH}",
-                    index.depth(),
-                    index.position(),
-                )));
-            }
             active_by_depth.entry(index.depth()).or_default().insert(index);
         }
 

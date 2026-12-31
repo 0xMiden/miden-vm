@@ -32,6 +32,7 @@ use crate::{
 /// # Serialization
 ///
 /// Deserialization requires nonempty levels with increasing depths and increasing map positions.
+/// Frontier node depths must be in `1..SMT_DEPTH`.
 /// It validates node indices, checks embedded leaf indices, and rejects overlap between the leaf
 /// maps. Serializing a value with mismatched leaf indices or overlapping leaf maps panics.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -90,8 +91,17 @@ impl UniqueNodes {
             .unwrap_or_else(|| *EmptySubtreeRoots::entry(SMT_DEPTH, index.depth()))
     }
 
-    /// Checks embedded leaf positions and exclusivity of the leaf maps.
+    /// Checks frontier depths, embedded leaf positions and exclusivity of the leaf maps.
     pub(super) fn validate(&self) -> Result<(), DeserializationError> {
+        for index in self.nodes.keys() {
+            if !super::is_frontier_depth(index.depth()) {
+                return Err(DeserializationError::InvalidValue(format!(
+                    "SMT frontier node at depth {}, position {} must have depth in 1..{SMT_DEPTH}",
+                    index.depth(),
+                    index.position(),
+                )));
+            }
+        }
         for (&position, leaf) in &self.leaves {
             if self.value_only_leaves.contains_key(&position) {
                 return Err(DeserializationError::InvalidValue(format!(
@@ -278,7 +288,10 @@ mod unique_nodes_arbitrary {
     use super::UniqueNodes;
     use crate::{
         Felt, Word,
-        merkle::{NodeIndex, smt::Smt},
+        merkle::{
+            NodeIndex,
+            smt::{SMT_DEPTH, Smt},
+        },
     };
 
     impl Arbitrary for UniqueNodes {
@@ -291,7 +304,7 @@ mod unique_nodes_arbitrary {
             // BTreeMap deduplication keeps every map key unique; empty maps are valid inputs.
             (
                 any::<Word>(),
-                proptest::collection::vec((0u8..=64, 0usize..=3), 0..=4),
+                proptest::collection::vec((1u8..SMT_DEPTH, 0usize..=3), 0..=4),
                 proptest::collection::vec((any::<Word>(), any::<Word>()), 0..=3),
                 proptest::collection::vec(any::<u64>(), 0..=3),
             )

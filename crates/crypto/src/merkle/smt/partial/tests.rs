@@ -821,6 +821,8 @@ fn unique_nodes_roundtrips_at_frontier_depth_limits() {
 
 #[test]
 fn unique_nodes_rejects_root_and_leaf_frontier_depths() {
+    use crate::utils::ByteWriter;
+
     for (index, expected_message) in [
         (
             NodeIndex::root(),
@@ -833,7 +835,16 @@ fn unique_nodes_rejects_root_and_leaf_frontier_depths() {
     ] {
         let mut unique = UniqueNodes::empty();
         unique.nodes.insert(index, Word::from([ONE; 4]));
-        let bytes = unique.to_bytes();
+        // Write malformed input directly because the checked writer rejects these records.
+        let mut bytes = Vec::new();
+        unique.root.write_into(&mut bytes);
+        bytes.write_u64(1);
+        bytes.write_u8(index.depth());
+        bytes.write_u64(1);
+        bytes.write_u64(index.position());
+        Word::from([ONE; 4]).write_into(&mut bytes);
+        bytes.write_u64(0);
+        bytes.write_u64(0);
 
         assert_matches!(
             PartialSmt::from_unique_nodes(unique),
@@ -843,7 +854,7 @@ fn unique_nodes_rejects_root_and_leaf_frontier_depths() {
         assert_matches!(
             PartialSmt::read_from_bytes(&bytes),
             Err(DeserializationError::InvalidValue(message))
-                if message == format!("invalid value: {expected_message}")
+                if message == expected_message
         );
     }
 }
