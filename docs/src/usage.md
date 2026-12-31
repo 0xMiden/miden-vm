@@ -299,11 +299,12 @@ Use `operand_stack` for up to 16 public inputs. Write each field element as a st
 The VM pads the stack with zeros if you supply fewer than 16 values.
 
 The remaining fields are optional. Their combined size must fit within
-`execution.max-advice-size-bytes`.
+`execution.max-advice-size-bytes`. Write advice map keys and Merkle leaves as `0x` followed by
+64 hexadecimal digits. Encode the four field elements in order, each as eight little-endian bytes.
 
 - `advice_stack` lists field elements as strings.
 - `advice_map` maps each word to an array of numbers. See [how to supply advice in an input file](#supply-advice-in-an-input-file).
-- `merkle_store` lists Merkle trees and witnesses. Start each leaf with `0x`, followed by 64 hexadecimal digits. Encode the four field elements in order, each as eight little-endian bytes.
+- `merkle_store` lists Merkle trees and witnesses.
   - `merkle_tree` lists leaves in order.
   - `sparse_merkle_tree` uses pairs of the form `[index, leaf]`.
   - `partial_merkle_tree` uses pairs of the form `[[depth, index], leaf]`.
@@ -315,91 +316,50 @@ After a program finishes executing, the elements that remain on the stack become
 
 #### Supply advice in an input file
 
-Keep the key in your program and supply its values when you run the program.
-For example, save the following program as `table.masm`. It looks up the key
-`[2, 3, 4, 5]` and checks that the first value is 3.
+Save the program as `table.masm` and its inputs as `table.inputs` in the same directory.
 
 ```masm
-begin
-    push.[2, 3, 4, 5] adv.push_mapval dropw
-    adv_push push.3 assert_eq
-end
+begin push.[2, 3, 4, 5] adv.push_mapval dropw adv_push push.3 assert_eq end
 ```
-
-Save the input file as `table.inputs` in the same directory. To write the key,
-start with `0x` and append the four field elements in order. Encode each element
-as eight bytes in little-endian order. Leave `operand_stack` empty because
-the program takes no public inputs.
 
 ```json
 {
   "operand_stack": [],
-  "advice_map": {
-    "0x0200000000000000030000000000000004000000000000000500000000000000": [3]
-  }
+  "advice_map": { "0x0200000000000000030000000000000004000000000000000500000000000000": [3] }
 }
 ```
 
-Run `miden-vm run table.masm`. The CLI loads `table.inputs` automatically.
-Use `--input` to select a different file. The lookup fails if the key is missing.
+Run `miden-vm run table.masm` to check that the first value for `[2, 3, 4, 5]` is 3.
+The CLI loads `table.inputs` automatically. Use `--input` to select another file.
 
-In Rust, use `Processor::with_advice` to supply advice at startup. If a library's
-keys should appear only when the program calls it, see the example for
-`AdviceMutation::extend_map` in the `miden-processor` API documentation.
+For Rust examples, see [`Processor::with_advice`](https://github.com/0xMiden/miden-vm/blob/cca020792eee8929fd3e5e31758bad3a96da8e3e/processor/src/execution_plan.rs#L58-L88) for startup inputs and [`AdviceMutation::extend_map`](https://github.com/0xMiden/miden-vm/blob/cca020792eee8929fd3e5e31758bad3a96da8e3e/processor/src/host/mod.rs#L55-L113) for loading data on first use.
 
 #### Export advice from an older compiler package
 
-The compiler stored each segment of read-only data under its digest in the package's
-MAST forest. To recover the data, use a version of `miden-mast-package` that can read
-the package and still has `MastForest::advice_map`. Enable the `std` feature and use
-the matching version of `miden-core`.
-
-Save the old package as `old.masp`. The following Rust program uses `serde_json`,
-`tempfile` and `anyhow` to write `program.inputs`. It exports the entire map because
-the compiler did not mark which entries contain read-only data. Keep the file private.
+To recover read-only data from `old.masp`, use a version of `miden-mast-package` that can read it
+and still exposes `MastForest::advice_map`. Enable `std` and add `serde_json`.
+Run the exporter in a private directory because it copies the entire advice map.
 
 ```rust
-use std::collections::BTreeMap;
-use anyhow::Context;
-use miden_core::Felt;
 use miden_mast_package::Package;
 
-fn main() -> anyhow::Result<()> {
-    let old = Package::deserialize_from_file("old.masp").context("reading old.masp")?;
-    let mut map = BTreeMap::new();
-    for (key, values) in old.mast_forest().advice_map().iter() {
-        let elements: Vec<u64> = values.iter().map(Felt::as_canonical_u64).collect();
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let package = Package::deserialize_from_file("old.masp")?;
+    let mut map = std::collections::BTreeMap::new();
+    for (key, values) in package.mast_forest().advice_map().iter() {
+        let elements: Vec<_> = values.iter().map(|v| v.as_canonical_u64()).collect();
         map.insert(key.to_hex(), elements);
     }
     let inputs = serde_json::json!({ "operand_stack": [], "advice_map": map });
-    let mut file = tempfile::NamedTempFile::new_in(".").context("creating a file in .")?;
-    serde_json::to_writer_pretty(file.as_file_mut(), &inputs)
-        .context("writing temporary data for program.inputs")?;
-    file.as_file().sync_all().context("syncing temporary data for program.inputs")?;
-    file.persist_noclobber("program.inputs").context("publishing program.inputs")?;
-    #[cfg(unix)]
-    {
-        let dir = std::fs::File::open(".")
-            .context("program.inputs was published but opening directory '.' failed")?;
-        dir.sync_all()
-            .context("program.inputs was published but syncing directory '.' failed")?;
-    }
+    serde_json::to_writer(std::fs::File::create_new("program.inputs")?, &inputs)?;
     Ok(())
 }
 ```
 
-The exporter writes to a temporary file first. It leaves an existing `program.inputs`
-untouched. On Unix, it also syncs the directory after it creates `program.inputs`.
-If opening or syncing the directory fails, check the new file before you retry.
-
-If you already have an input file, merge the exported entries into its `advice_map`.
-Keep the other inputs and resolve any conflicting values.
-
-The exporter leaves the old package unchanged. Rebuild the program with the same
-keys and an empty advice map in the forest. Run
-`miden-vm run program.masp --input program.inputs` and compare the result with the
-old program's output. Remove a required entry from a copy of the input file and
-run the program again with that copy. The lookup should fail.
+The exporter never overwrites `program.inputs`. If a write fails, discard the partial file.
+If you already have inputs, merge them into `program.inputs` and resolve conflicting values.
+Rebuild with the same keys and an empty forest map. Compare the output of
+`miden-vm run program.masp --input program.inputs` with the old program's output.
 
 ## Fibonacci example
 
