@@ -12,7 +12,7 @@ use super::{
     smt::{SimpleSmt, Smt},
 };
 use crate::{
-    Map, Word,
+    Map, Set, Word,
     hash::eidos::Eidos,
     map_entries_in_key_order,
     utils::{ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable},
@@ -250,9 +250,6 @@ impl MerkleStore {
         index: u64,
     ) -> Result<u8, MerkleError> {
         // validate depth and index
-        if tree_depth > 64 {
-            return Err(MerkleError::DepthTooBig(tree_depth as u64));
-        }
         NodeIndex::new(tree_depth, index)?;
 
         // check if the root exists, providing the proper error report if it doesn't
@@ -313,9 +310,7 @@ impl MerkleStore {
         root_index: NodeIndex,
         tree_depth: u8,
     ) -> Result<Option<(NodeIndex, Word)>, MerkleError> {
-        // we set max depth at u64::BITS as this is the largest meaningful value for a 64-bit index
-        const MAX_DEPTH: u8 = u64::BITS as u8;
-        if tree_depth > MAX_DEPTH {
+        if tree_depth > NodeIndex::MAX_DEPTH {
             return Err(MerkleError::DepthTooBig(tree_depth as u64));
         }
         let empty = EmptySubtreeRoots::empty_hashes(tree_depth);
@@ -374,9 +369,10 @@ impl MerkleStore {
         R: Borrow<Word>,
     {
         let mut store = MerkleStore::new();
+        let mut expanded = Set::new();
         for root in roots {
             let root = *root.borrow();
-            store.clone_tree_from(root, self);
+            store.clone_tree_from(root, self, &mut expanded);
         }
         store
     }
@@ -388,36 +384,45 @@ impl MerkleStore {
             .map(|(r, n)| InnerNodeInfo { value: *r, left: n.left, right: n.right })
     }
 
-    /// Iterator over the non-empty leaves of the Merkle tree associated with the specified `root`
-    /// and `max_depth`.
+    /// Iterates over the non-empty leaves of the Merkle tree at `root`.
+    ///
+    /// Nodes at `max_depth` or depth 64, the deepest level a [NodeIndex] can address, are
+    /// treated as leaves even if the store contains their children. When `max_depth` is zero,
+    /// the iterator returns `root` unchanged, even when it is empty.
     pub fn non_empty_leaves(
         &self,
         root: Word,
         max_depth: u8,
     ) -> impl Iterator<Item = (NodeIndex, Word)> + '_ {
+        let terminal_depth = max_depth.min(NodeIndex::MAX_DEPTH);
         let empty_roots = EmptySubtreeRoots::empty_hashes(max_depth);
         let mut stack = Vec::new();
         stack.push((NodeIndex::new_unchecked(0, 0), root));
 
         core::iter::from_fn(move || {
             while let Some((index, node_hash)) = stack.pop() {
-                // if we are at the max depth then we have reached a leaf
-                if index.depth() == max_depth {
+                if index.depth() == terminal_depth {
                     return Some((index, node_hash));
                 }
 
-                // fetch the nodes children and push them onto the stack if they are not the roots
-                // of empty subtrees
                 if let Some(node) = self.nodes.get(&node_hash) {
+                    let left = index.left_child();
+                    let right = index.right_child();
+                    // At the index limit, children are opaque leaf values rather than subtrees.
+                    let empty_roots = if left.depth() == NodeIndex::MAX_DEPTH {
+                        EmptySubtreeRoots::empty_hashes(0)
+                    } else {
+                        empty_roots
+                    };
                     if !empty_roots.contains(&node.left) {
-                        stack.push((index.left_child(), node.left));
+                        stack.push((left, node.left));
                     }
                     if !empty_roots.contains(&node.right) {
-                        stack.push((index.right_child(), node.right));
+                        stack.push((right, node.right));
                     }
 
                 // if the node is not in the store assume it is a leaf
-                } else {
+                } else if node_hash != *EmptySubtreeRoots::entry(0, 0) {
                     return Some((index, node_hash));
                 }
             }
@@ -515,17 +520,19 @@ impl MerkleStore {
         self.nodes
     }
 
-    /// Recursively clones a tree with the specified root from the specified source into self.
+    /// Copies the tree at `root` from `source` in depth-first order.
     ///
     /// If the source store does not contain a tree with the specified root, this is a noop.
-    fn clone_tree_from(&mut self, root: Word, source: &Self) {
-        // process the node only if it is in the source
-        if let Some(node) = source.nodes.get(&root) {
-            // if the node has already been inserted, no need to process it further as all of its
-            // descendants should be already cloned from the source store
-            if self.nodes.insert(root, *node).is_none() {
-                self.clone_tree_from(node.left, source);
-                self.clone_tree_from(node.right, source);
+    fn clone_tree_from(&mut self, root: Word, source: &Self, expanded: &mut Set<Word>) {
+        let mut stack = vec![root];
+        while let Some(current) = stack.pop() {
+            // Track source expansion separately from the destination's initial empty nodes.
+            if let Some(node) = source.nodes.get(&current)
+                && expanded.insert(current)
+            {
+                self.nodes.insert(current, *node);
+                stack.push(node.right);
+                stack.push(node.left);
             }
         }
     }

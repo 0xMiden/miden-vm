@@ -39,6 +39,95 @@ const VALUES8: [Word; 8] = [
     int_to_node(37),
 ];
 
+#[test]
+fn adding_an_existing_internal_path_preserves_leaves() {
+    let full = MerkleTree::new(VALUES8).unwrap();
+    let store = MerkleStore::from(&full);
+    let deep = store.get_path(full.root(), NODE33).unwrap();
+    let shallow = store.get_path(full.root(), NODE10).unwrap();
+    let mut partial = PartialMerkleTree::with_paths([(3, deep.value, deep.path)]).unwrap();
+    let leaves: Vec<_> = partial.leaves().collect();
+
+    partial.add_path(0, shallow.value, shallow.path).unwrap();
+
+    assert_eq!(partial.root(), full.root());
+    assert_eq!(partial.leaves().collect::<Vec<_>>(), leaves);
+
+    let sibling = store.get_path(full.root(), NODE11).unwrap();
+    partial.add_path(1, sibling.value, sibling.path).unwrap();
+    assert_eq!(partial.leaves().collect::<Vec<_>>(), leaves);
+    assert_eq!(PartialMerkleTree::read_from_bytes(&partial.to_bytes()).unwrap(), partial);
+}
+
+proptest::proptest! {
+    #[test]
+    fn proptest_adding_shallow_path_preserves_leaves(
+        values in proptest::array::uniform8(proptest::arbitrary::any::<Word>()),
+        position in 0usize..8,
+    ) {
+        let full = MerkleTree::new(values).unwrap();
+        let store = MerkleStore::from(&full);
+        let deep_index = NodeIndex::new(3, position as u64).unwrap();
+        let shallow_index = NodeIndex::new(1, (position / 4) as u64).unwrap();
+        let deep = store.get_path(full.root(), deep_index).unwrap();
+        let mut partial = PartialMerkleTree::with_paths([
+            (position as u64, deep.value, deep.path),
+        ]).unwrap();
+        let leaves: Vec<_> = partial.leaves().collect();
+
+        for index in [shallow_index, shallow_index.sibling()] {
+            let shallow = store.get_path(full.root(), index).unwrap();
+            partial.add_path(index.position(), shallow.value, shallow.path).unwrap();
+
+            proptest::prop_assert_eq!(partial.root(), full.root());
+            proptest::prop_assert_eq!(partial.leaves().collect::<Vec<_>>(), leaves.clone());
+        }
+        proptest::prop_assert_eq!(
+            PartialMerkleTree::read_from_bytes(&partial.to_bytes()).unwrap(),
+            partial,
+        );
+    }
+}
+
+#[test]
+fn adding_internal_paths_preserves_leaves_at_depth_boundaries() {
+    use crate::merkle::smt::SimpleSmt;
+
+    for (deep_depth, shallow_depth) in
+        [(2_u8, 1_u8), (32, 1), (32, 31), (64, 1), (64, 32), (64, 63)]
+    {
+        let right_leaf_position = 1_u64 << (64 - shallow_depth);
+        let full = SimpleSmt::<64>::with_leaves([
+            (0, int_to_node(1)),
+            (1, int_to_node(2)),
+            (right_leaf_position, int_to_node(3)),
+            (right_leaf_position + 1, int_to_node(4)),
+        ])
+        .unwrap();
+        let store = MerkleStore::from(&full);
+        let mut partial = PartialMerkleTree::new();
+
+        for position in [0, 1_u64 << (deep_depth - shallow_depth)] {
+            let index = NodeIndex::new(deep_depth, position).unwrap();
+            let path = store.get_path(full.root(), index).unwrap();
+            partial.add_path(position, path.value, path.path).unwrap();
+        }
+        let leaves: Vec<_> = partial.leaves().collect();
+        assert_eq!(partial.root(), full.root());
+
+        for position in [0, 1] {
+            let index = NodeIndex::new(shallow_depth, position).unwrap();
+            assert!(!leaves.iter().any(|(leaf, _)| *leaf == index));
+            let path = store.get_path(full.root(), index).unwrap();
+            partial.add_path(position, path.value, path.path).unwrap();
+
+            assert_eq!(partial.leaves().collect::<Vec<_>>(), leaves);
+            assert_eq!(partial.root(), full.root());
+            assert_eq!(PartialMerkleTree::read_from_bytes(&partial.to_bytes()).unwrap(), partial);
+        }
+    }
+}
+
 // TESTS
 // ================================================================================================
 

@@ -20,6 +20,10 @@ pub use witness::SmtWitness;
 #[cfg(test)]
 mod tests;
 
+fn is_frontier_depth(depth: u8) -> bool {
+    (1..SMT_DEPTH).contains(&depth)
+}
+
 // ARBITRARY (proptest)
 // ================================================================================================
 
@@ -512,8 +516,8 @@ impl PartialSmt {
     /// # Errors
     ///
     /// - [`DeserializationError::InvalidValue`] if a leaf's map key does not match its embedded
-    ///   index, a frontier node overlaps a supplied descendant, or the reconstructed tree fails
-    ///   validation.
+    ///   index, a frontier node has a depth outside `1..SMT_DEPTH` or overlaps a supplied
+    ///   descendant, or the reconstructed tree fails validation.
     pub fn from_unique_nodes(unique_nodes: UniqueNodes) -> Result<Self, DeserializationError> {
         Self::from_unique_nodes_with_limit(unique_nodes, usize::MAX)
     }

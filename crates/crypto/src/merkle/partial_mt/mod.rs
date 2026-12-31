@@ -400,14 +400,14 @@ impl PartialMerkleTree {
 
         self.update_depth(index_value.depth());
 
-        // add provided node and its sibling to the leaves set
-        self.leaves.insert(index_value);
+        // Existing internal nodes must stay internal when a shallower path is supplied.
         let sibling_node_index = index_value.sibling();
-        self.leaves.insert(sibling_node_index);
-
-        // add provided node and its sibling to the nodes map
-        self.nodes.insert(index_value, value);
-        self.nodes.insert(sibling_node_index, path[0]);
+        if self.nodes.insert(index_value, value).is_none() {
+            self.leaves.insert(index_value);
+        }
+        if self.nodes.insert(sibling_node_index, path[0]).is_none() {
+            self.leaves.insert(sibling_node_index);
+        }
 
         // traverse to the root, updating the nodes from the staged parent hashes
         let mut index_value = index_value;

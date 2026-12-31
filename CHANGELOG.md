@@ -34,6 +34,7 @@
 - [BREAKING] Fixed `mmr::add` clearing memory past the peak buffer. Appends now require `0 <= num_leaves < u32::MAX` ([#4406](https://github.com/0xMiden/miden-vm/pull/4406)).
 - Fixed `Debug` output for deferred witnesses and nodes to show chunk counts without exposing data such as private hash inputs. Serialized witnesses still contain the data ([#4349](https://github.com/0xMiden/miden-vm/pull/4349)).
 - Fixed trace construction from witnesses recorded by stepping through DYN or DYNCALL when the callee is loaded from the host ([#4392](https://github.com/0xMiden/miden-vm/pull/4392)).
+- [BREAKING] Fixed `PartialMerkleTree` leaf classification and restricted `PartialSmt` frontier nodes to depths 1 through 63. Limited `MerkleStore` leaf traversal to depth 64 and made subset copying iterative ([#4391](https://github.com/0xMiden/miden-vm/pull/4391)).
 - Updated the documentation preview to use `parse5` 8.1.1 to address [GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84).
 - [BREAKING] The Core AIR now enforces the same u32 arithmetic input bounds as the processor. The VM verifier root changed. Stored execution witnesses must be recorded again with `ExecutionWitness` wire version 3 ([#4357](https://github.com/0xMiden/miden-vm/pull/4357)).
 - Fixed debugger `Event` ordering to compare by event ID, the same key `Eq` and `Hash` use. A named event and its unknown form no longer sort on opposite sides of a third event ([#4342](https://github.com/0xMiden/miden-vm/pull/4342)).

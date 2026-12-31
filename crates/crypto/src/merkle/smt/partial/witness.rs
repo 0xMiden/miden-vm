@@ -1,6 +1,6 @@
 use alloc::collections::BTreeMap;
 
-use super::{PartialSmt, SMT_DEPTH, UniqueNodes};
+use super::{PartialSmt, SMT_DEPTH, UniqueNodes, is_frontier_depth};
 use crate::{
     Word,
     merkle::{NodeIndex, smt::SmtLeaf},
@@ -82,10 +82,12 @@ impl Deserializable for SmtWitness {
         }
         let root = Word::read_from(source)?;
         let nodes: BTreeMap<NodeIndex, Word> = read_ordered_map(source)?;
-        if nodes.keys().any(|index| index.depth() == 0 || index.depth() >= SMT_DEPTH) {
-            return Err(DeserializationError::InvalidValue(
-                "SMT witness frontier nodes must have depths 1..64".into(),
-            ));
+        if let Some(index) = nodes.keys().find(|index| !is_frontier_depth(index.depth())) {
+            return Err(DeserializationError::InvalidValue(format!(
+                "SMT witness frontier node at depth {}, position {} must have depth in 1..{SMT_DEPTH}",
+                index.depth(),
+                index.position(),
+            )));
         }
 
         let leaf_count = source.read_usize()?;
@@ -126,6 +128,33 @@ fn read_ordered_map<R: ByteReader, K: Deserializable + Ord, V: Deserializable>(
         map.insert(key, value);
     }
     Ok(map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn witness_rejects_root_and_leaf_frontier_depths() {
+        for (index, message) in [
+            (
+                NodeIndex::root(),
+                "SMT witness frontier node at depth 0, position 0 must have depth in 1..64",
+            ),
+            (
+                NodeIndex::make(SMT_DEPTH, 7),
+                "SMT witness frontier node at depth 64, position 7 must have depth in 1..64",
+            ),
+        ] {
+            let mut unique = UniqueNodes::empty();
+            unique.nodes.insert(index, Word::default());
+            let error = SmtWitness::read_from_bytes(&SmtWitness(unique).to_bytes()).unwrap_err();
+            let DeserializationError::InvalidValue(actual) = error else {
+                panic!("expected a frontier-depth error, got {error}");
+            };
+            assert_eq!(actual, message);
+        }
+    }
 }
 
 #[cfg(any(test, feature = "arbitrary"))]

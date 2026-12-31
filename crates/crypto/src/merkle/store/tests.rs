@@ -10,7 +10,8 @@ use assert_matches::assert_matches;
 use seq_macro::seq;
 
 use super::{
-    EmptySubtreeRoots, MerkleError, MerklePath, MerkleStore, NodeIndex, PartialMerkleTree,
+    EmptySubtreeRoots, InnerNodeInfo, MerkleError, MerklePath, MerkleStore, NodeIndex,
+    PartialMerkleTree,
 };
 #[cfg(feature = "std")]
 use crate::utils::Deserializable;
@@ -749,6 +750,101 @@ fn node_path_should_be_truncated_by_midtier_insert() {
 // ================================================================================================
 
 #[test]
+fn non_empty_leaves_at_depth_zero_returns_the_root_unchanged() {
+    let store = MerkleStore::new();
+    let empty_root = EmptySubtreeRoots::empty_hashes(0)[0];
+    let internal_root = EmptySubtreeRoots::empty_hashes(1)[0];
+    assert_ne!(empty_root, VALUES4[0]);
+    for root in [empty_root, VALUES4[0], internal_root] {
+        assert!(store.non_empty_leaves(root, 0).eq([(NodeIndex::root(), root)]));
+    }
+}
+
+#[test]
+fn non_empty_leaves_stops_at_maximum_index_depth() -> Result<(), MerkleError> {
+    let mut store = MerkleStore::new();
+    // The last addressable leaf is itself the root of another tree in the store.
+    let leaf = store.merge_roots(VALUES4[0], VALUES4[1])?;
+    let index = NodeIndex::make(64, u64::MAX);
+    let root = store.set_node(*EmptySubtreeRoots::entry(64, 0), index, leaf)?.root;
+
+    let parent = index.parent();
+    let parent_hash = store.get_node(root, parent)?;
+    assert!(store.non_empty_leaves(root, 63).eq([(parent, parent_hash)]));
+    for depth in [64, 65] {
+        assert!(store.non_empty_leaves(root, depth).eq([(index, leaf)]));
+    }
+    Ok(())
+}
+
+#[test]
+fn non_empty_leaves_caps_empty_root_filtering() -> Result<(), MerkleError> {
+    let mut store = MerkleStore::new();
+    let leaf = *EmptySubtreeRoots::entry(65, 0);
+    let index = NodeIndex::make(64, u64::MAX);
+    let root = store.set_node(*EmptySubtreeRoots::entry(64, 0), index, leaf)?.root;
+
+    for depth in [64, 65, u8::MAX] {
+        assert!(store.non_empty_leaves(root, depth).eq([(index, leaf)]));
+    }
+    Ok(())
+}
+
+#[test]
+fn non_empty_leaves_skips_bare_empty_roots() {
+    let store = MerkleStore::new();
+    let empty = *EmptySubtreeRoots::entry(0, 0);
+    for depth in [1, 64, u8::MAX] {
+        assert!(store.non_empty_leaves(VALUES4[0], depth).eq([(NodeIndex::root(), VALUES4[0])]));
+        assert!(store.non_empty_leaves(empty, depth).next().is_none(), "depth {depth}");
+    }
+}
+
+#[test]
+fn non_empty_leaves_traverses_overwritten_empty_roots() {
+    let mut store = MerkleStore::new();
+    let root = *EmptySubtreeRoots::entry(1, 0);
+    store.extend([InnerNodeInfo {
+        value: root,
+        left: VALUES4[0],
+        right: VALUES4[1],
+    }]);
+    assert!(
+        store
+            .non_empty_leaves(root, 1)
+            .eq([(NodeIndex::make(1, 1), VALUES4[1]), (NodeIndex::make(1, 0), VALUES4[0]),])
+    );
+}
+
+#[test]
+fn non_empty_leaves_prunes_deep_empty_roots() {
+    let store = MerkleStore::new();
+    for depth in [129, u8::MAX] {
+        let root = *EmptySubtreeRoots::entry(depth, 0);
+        assert!(store.non_empty_leaves(root, depth).next().is_none());
+    }
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(32))]
+
+    #[test]
+    fn non_empty_leaves_matches_single_leaf_smt_proptest(
+        position in proptest::prelude::any::<u64>(),
+        empty_height in 1u8..=u8::MAX,
+        depth in 64u8..=u8::MAX,
+    ) {
+        let value = *EmptySubtreeRoots::entry(empty_height, 0);
+        let tree = SimpleSmt::<64>::with_leaves([(position, value)]).unwrap();
+        let store = MerkleStore::from(&tree);
+        let expected: alloc::vec::Vec<_> = tree.leaves()
+            .map(|(position, value)| (NodeIndex::make(64, position), *value)).collect();
+        let actual: alloc::vec::Vec<_> = store.non_empty_leaves(tree.root(), depth).collect();
+        proptest::prop_assert_eq!(actual, expected);
+    }
+}
+
+#[test]
 fn get_leaf_depth_depth_0_reports_bare_leaf_roots_as_not_in_store() {
     // The store tracks only internal nodes, so the depth-zero empty root (a bare leaf) is
     // reported as not in the store; this early return happens before any path computation.
@@ -758,6 +854,21 @@ fn get_leaf_depth_depth_0_reports_bare_leaf_roots_as_not_in_store() {
         store.get_leaf_depth(root, 0, 0),
         Err(MerkleError::RootNotInStore(r)) if r == root
     ));
+}
+
+#[test]
+fn get_leaf_depth_validates_the_index_before_looking_up_the_root() {
+    let store = MerkleStore::new();
+    let root = VALUES4[0];
+    assert_matches!(store.get_leaf_depth(root, 65, 0), Err(MerkleError::DepthTooBig(65)));
+    assert_matches!(
+        store.get_leaf_depth(root, 1, 2),
+        Err(MerkleError::InvalidNodeIndex { depth: 1, position: 2 })
+    );
+    assert_matches!(
+        store.get_leaf_depth(root, 64, u64::MAX),
+        Err(MerkleError::RootNotInStore(actual)) if actual == root
+    );
 }
 
 #[test]
@@ -982,6 +1093,104 @@ fn find_lone_leaf_in_trees_shallower_than_64() {
 
 // SUBSET EXTRACTION
 // ================================================================================================
+
+#[test]
+fn subset_copies_shared_children_and_ignores_missing_roots() -> Result<(), MerkleError> {
+    let [a, b, c, d] = VALUES4;
+    let tree = MerkleTree::new([a, b, a, b])?;
+    let expected = MerkleStore::from(&tree);
+    let mut store = expected.clone();
+    store.merge_roots(c, d)?;
+
+    assert_eq!(store.subset([tree.root(), a].iter()), expected);
+    assert_eq!(store.subset([a, tree.root()].iter()), expected);
+    Ok(())
+}
+
+#[test]
+fn subset_copies_descendants_of_an_overwritten_empty_root() -> Result<(), MerkleError> {
+    let empty_root = *EmptySubtreeRoots::entry(1, 0);
+    let mut expected = MerkleStore::new();
+    let child = expected.merge_roots(VALUES4[0], VALUES4[1])?;
+    expected.extend([InnerNodeInfo {
+        value: empty_root,
+        left: child,
+        right: child,
+    }]);
+    let mut source = expected.clone();
+    source.merge_roots(VALUES4[2], VALUES4[3])?;
+
+    let subset = source.subset([empty_root, empty_root].iter());
+    assert_eq!(subset, expected);
+    assert_eq!(subset.get_node(empty_root, NodeIndex::make(2, 0))?, VALUES4[0]);
+    Ok(())
+}
+
+#[test]
+fn subset_expansion_tracks_only_stored_internal_nodes() -> Result<(), MerkleError> {
+    let mut source = MerkleStore::new();
+    let mut subset = MerkleStore::new();
+    let mut expanded = crate::Set::new();
+    for value in 10_000..11_024 {
+        let root = int_to_node(value);
+        assert!(!source.nodes.contains_key(&root));
+        subset.clone_tree_from(root, &source, &mut expanded);
+    }
+    assert!(expanded.is_empty());
+    assert_eq!(subset, MerkleStore::new());
+
+    let root = source.merge_roots(VALUES4[0], VALUES4[1])?;
+    subset.clone_tree_from(root, &source, &mut expanded);
+    assert_eq!(expanded, crate::Set::from([root]));
+    assert_eq!(subset.get_node(root, NodeIndex::make(1, 0))?, VALUES4[0]);
+    assert_eq!(subset.get_node(root, NodeIndex::make(1, 1))?, VALUES4[1]);
+    Ok(())
+}
+
+#[test]
+fn subset_copies_a_bounded_deep_node_chain() {
+    const LENGTH: u64 = 1024;
+
+    // Explicit store links form a bounded chain beyond normal tree depth.
+    let expected: MerkleStore = (1..=LENGTH)
+        .map(|value| InnerNodeInfo {
+            value: int_to_node(value),
+            left: int_to_node(value + 1),
+            right: int_to_node(LENGTH + 2),
+        })
+        .collect();
+    assert_eq!(expected.nodes.len(), MerkleStore::new().nodes.len() + LENGTH as usize);
+    let mut source = expected.clone();
+    source.extend([InnerNodeInfo {
+        value: int_to_node(LENGTH + 3),
+        left: int_to_node(LENGTH + 4),
+        right: int_to_node(LENGTH + 5),
+    }]);
+
+    assert_eq!(source.subset([int_to_node(1)].iter()), expected);
+}
+
+#[test]
+fn subset_copies_each_reachable_node_in_a_cycle() {
+    let [a, b, c, unrelated] = VALUES4;
+    let leaf = int_to_node(5);
+    let expected: MerkleStore = [
+        InnerNodeInfo { value: a, left: b, right: c },
+        InnerNodeInfo { value: b, left: a, right: c },
+        InnerNodeInfo { value: c, left: c, right: leaf },
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(expected.nodes.len(), MerkleStore::new().nodes.len() + 3);
+    let mut source = expected.clone();
+    source.extend([InnerNodeInfo {
+        value: unrelated,
+        left: leaf,
+        right: leaf,
+    }]);
+
+    assert_eq!(source.subset([a, b, a].iter()), expected);
+}
 
 #[test]
 fn mstore_subset() {
