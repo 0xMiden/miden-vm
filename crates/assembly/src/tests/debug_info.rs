@@ -984,6 +984,134 @@ fn plain_exec_preserves_dynamic_dependency_reexports() -> TestResult {
 }
 
 #[test]
+fn static_import_resolves_external_calls_in_nested_exec_definitions() -> TestResult {
+    let context = TestContext::default();
+    let helper: Arc<Package> =
+        Arc::from(Assembler::new(context.source_manager()).assemble_library(
+            "helper",
+            "namespace helper\npub proc leaf push.42 drop end",
+            None::<String>,
+        )?);
+    let dependency = Assembler::new(context.source_manager())
+        .with_package(Arc::clone(&helper), Linkage::Dynamic)?
+        .assemble_library(
+            "dep",
+            "namespace dep
+             use helper
+             proc core(flag: i1)
+                 if.true exec.helper::leaf end
+             end
+             pub proc wrapper push.1 exec.core end",
+            None::<String>,
+        )?;
+
+    // Resolve leaf before importing both the invocation and the definition of core.
+    let package = Assembler::new(context.source_manager())
+        .with_package(helper, Linkage::Static)?
+        .with_package(Arc::from(dependency), Linkage::Static)?
+        .assemble_program(
+            "test",
+            "use helper\nuse dep\nbegin exec.helper::leaf exec.dep::wrapper end",
+        )?;
+    let debug = package.debug_info().into_diagnostic()?.unwrap();
+    let core = debug
+        .functions()
+        .iter()
+        .find(|f| debug[f.name_idx].ends_with("::core"))
+        .unwrap()
+        .source_node
+        .into_option()
+        .unwrap();
+    let calls = reachable_source_nodes(&debug, core)
+        .into_iter()
+        .flat_map(|source| debug[source].inline_calls.iter())
+        .map(|call| debug[debug.get_function(call.callee_idx).unwrap().name_idx].to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(calls, ["::helper::leaf"]);
+    Ok(())
+}
+
+#[test]
+fn static_import_resolves_branching_external_calls_in_nested_exec_definitions() -> TestResult {
+    let context = TestContext::default();
+    let helper: Arc<Package> =
+        Arc::from(Assembler::new(context.source_manager()).assemble_library(
+            "helper",
+            "namespace helper
+             pub proc leaf(flag: i1)
+                 if.true push.42 drop else push.43 drop end
+             end",
+            None::<String>,
+        )?);
+    let dependency: Arc<Package> = Arc::from(
+        Assembler::new(context.source_manager())
+            .with_package(Arc::clone(&helper), Linkage::Dynamic)?
+            .assemble_library(
+                "dep",
+                "namespace dep
+                 use helper
+                 proc core(flag: i1)
+                     if.true push.1 exec.helper::leaf end
+                 end
+                 pub proc wrapper push.1 exec.core end",
+                None::<String>,
+            )?,
+    );
+
+    for calls in [
+        "push.1 exec.helper::leaf exec.dep::wrapper",
+        "exec.dep::wrapper push.1 exec.helper::leaf",
+    ] {
+        let package = Assembler::new(context.source_manager())
+            .with_package(Arc::clone(&helper), Linkage::Static)?
+            .with_package(Arc::clone(&dependency), Linkage::Static)?
+            .assemble_program("test", format!("use helper\nuse dep\nbegin {calls} end"))?;
+        let debug = package.debug_info().into_diagnostic()?.unwrap();
+        let core = debug
+            .functions()
+            .iter()
+            .find(|function| debug[function.name_idx].ends_with("::core"))
+            .unwrap()
+            .source_node
+            .into_option()
+            .unwrap();
+        let branches = reachable_source_nodes(&debug, core)
+            .into_iter()
+            .filter(|source| {
+                let node = &debug[*source];
+                matches!(package.mast_forest()[node.exec_node], MastNode::Split(_))
+                    && node.children.iter().zip(["push.42", "push.43"]).all(|(child, expected)| {
+                        debug[*child]
+                            .asm_ops
+                            .iter()
+                            .any(|op| debug[op.op_name_idx].as_ref() == expected)
+                    })
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(branches.len(), 1, "{calls}");
+        let branch = &debug[branches[0]];
+        assert_eq!(branch.children.len(), 2);
+        for (child, push) in branch.children.iter().zip(["push.42", "push.43"]) {
+            let node = &debug[*child];
+            assert_matches!(package.mast_forest()[node.exec_node], MastNode::Block(_));
+            let operations =
+                node.asm_ops.iter().map(|op| debug[op.op_name_idx].as_ref()).collect::<Vec<_>>();
+            assert_eq!(operations, [push, "drop"], "{calls}");
+            for op in &node.asm_ops {
+                let names = debug
+                    .inline_calls_for_operation(*child, op.op_idx)
+                    .map(|call| {
+                        debug[debug.get_function(call.callee_idx).unwrap().name_idx].as_ref()
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(names, ["::helper::leaf"], "{calls}: {push}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn static_imports_preserve_resolved_external_inline_calls_in_either_order() -> TestResult {
     let context = TestContext::default();
     let dependency: Arc<Package> =

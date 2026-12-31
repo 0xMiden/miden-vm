@@ -230,11 +230,40 @@ impl MastForestFinalizer {
             })
             .collect::<Vec<_>>();
 
+        // Resolving an external boundary preserves its source ID, but can attach children
+        // allocated after that boundary. Finalize children before their parents rather than
+        // assuming that allocation order still describes the source graph.
         let mut source_id_by_ref = BTreeMap::new();
-        for &source_ref in &live_source_refs {
-            source_id_by_ref
-                .insert(source_ref, DebugSourceNodeId::from(source_id_by_ref.len() as u32));
+        let mut ordered_source_refs = Vec::with_capacity(live_source_refs.len());
+        let mut pending = Vec::new();
+        for source_ref in live_source_refs {
+            pending.push((source_ref, false));
+            while let Some((source_ref, children_finalized)) = pending.pop() {
+                if source_id_by_ref.contains_key(&source_ref) {
+                    continue;
+                }
+                if children_finalized {
+                    source_id_by_ref.insert(
+                        source_ref,
+                        DebugSourceNodeId::from(ordered_source_refs.len() as u32),
+                    );
+                    ordered_source_refs.push(source_ref);
+                    continue;
+                }
+
+                pending.push((source_ref, true));
+                for &child_ref in source_debug_info[source_ref].children.iter().rev() {
+                    if !node_id_by_ref.contains_key(&source_debug_info[child_ref].exec_node) {
+                        return Err(Report::new(MastForestBuilderError::MissingFinalSourceChild {
+                            source_ref,
+                            child_ref,
+                        }));
+                    }
+                    pending.push((child_ref, false));
+                }
+            }
         }
+        let live_source_refs = ordered_source_refs;
 
         for &source_ref in &live_source_refs {
             let pending_source_node = &source_debug_info[source_ref];
