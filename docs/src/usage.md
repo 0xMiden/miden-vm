@@ -341,13 +341,13 @@ Use a version of `miden-mast-package` that can read the old package and still ex
 `Package::deserialize_from_file("old.masp")`.
 
 ```rust
-fn export_inputs(package: &miden_mast_package::Package) -> String {
+fn export_inputs(package: &miden_mast_package::Package) -> serde_json::Value {
     let mut map = std::collections::BTreeMap::new();
     for (key, values) in package.mast_forest().advice_map().iter() {
         let elements: Vec<_> = values.iter().map(|v| v.as_canonical_u64()).collect();
         map.insert(key.to_hex(), elements);
     }
-    serde_json::json!({ "operand_stack": [], "advice_map": map }).to_string()
+    serde_json::json!({ "operand_stack": [], "advice_map": map })
 }
 ```
 
