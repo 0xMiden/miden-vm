@@ -71,7 +71,8 @@ Representative logical relations and physical column groupings include:
 - The domain-separated `RangeCheck` [bus](../range.md#communication-bus), which matches requests
   from [u32 operations](../stack/u32_ops.md), Merkle depth and canonical-index checks from
   [Merkle operations](../stack/crypto_ops.md#merkle-range-checks), the
-  [memory chiplet](../chiplets/memory.md), and the Eidos compression AIR against the fixed 16-bit
+  [memory chiplet](../chiplets/memory.md), the [ACE chiplet](../chiplets/ace.md#wire-count-and-topological-order),
+  and the Eidos compression AIR against the fixed 16-bit
   table in [`And8LookupAir`](../range.md#fixed-byte-pair-table). These `RangeCheck` interactions
   share the participating AIRs' LogUp columns with other domain-separated relations.
 

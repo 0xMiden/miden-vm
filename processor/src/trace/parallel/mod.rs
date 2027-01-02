@@ -166,7 +166,7 @@ impl VmWitness {
         let eidos_compression_trace_len = chiplets.eidos_compression_trace_len();
         let eidos_compression_height = pad_to_trace_length(eidos_compression_trace_len);
         let range_checker =
-            initialize_range_checker(range_checker_replay, &chiplets, eidos_compression_height);
+            initialize_range_checker(range_checker_replay, &chiplets, eidos_compression_height)?;
 
         let mut core_trace_data = generate_core_trace_row_major(
             core_trace_contexts,
@@ -574,7 +574,7 @@ fn initialize_range_checker(
     range_checker_replay: RangeCheckerReplay,
     chiplets: &Chiplets,
     eidos_compression_height: usize,
-) -> RangeChecker {
+) -> Result<RangeChecker, TraceGenerationError> {
     let mut range_checker = RangeChecker::new();
 
     // Add all range checks recorded during execution.
@@ -582,12 +582,8 @@ fn initialize_range_checker(
         range_checker.add_range_checks(values.as_ref());
     }
 
-    // Add all hasher- and memory-related range checks.
-    chiplets.append_range_checks(&mut range_checker);
-
-    chiplets.append_eidos_compression_range_checks(eidos_compression_height, &mut range_checker);
-
-    range_checker
+    chiplets.append_range_checks(eidos_compression_height, &mut range_checker)?;
+    Ok(range_checker)
 }
 
 /// Replays recorded operations to populate chiplet traces. Results were already used during

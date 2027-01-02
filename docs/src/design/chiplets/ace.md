@@ -94,11 +94,12 @@ Whenever the processor creates a new node (when loading a variable or evaluating
 Each later use of that node consumes one copy of $(id,v)$ from the wiring bus.
 The message also includes the section's $(clk, ctx)$ pair, so nodes from different circuit
 evaluations cannot satisfy each other's wiring requests except through a random-encoding collision.
-The relation balances globally and does not require a wire to be produced before it is used.
-Together with the local constraints, it enforces two properties:
+The wiring bus balances globally. Separate range checks enforce that each operand refers to an earlier wire.
+Together with the local constraints, these checks establish three properties.
 
-1. The final output wire has value 0.
+1. The instructions are in topological order.
 2. Every inserted tuple is consumed exactly $m$ times.
+3. The final output wire has value 0.
 
 ## Trace layout
 
@@ -427,12 +428,7 @@ The actual instruction is given by the field element $instr$ read from memory. I
   > instr \gets id_1 + id_2 \cdot 2^{30} + (op+1)\cdot 2^{60}.
   > $$
 
-It is clear from the constraint on $op$ that $op+1$ will always require 2 bits, and that range constraints on $id_1, id_2$ are unnecessary.
-These IDs are consumed as-is from the wire bus with multiplicity $-1$.
-Bus balance requires a matching node provider with the same identifier and value.
-The section bounds supplied by the initialization message and the constrained node-ID sequence
-ensure that the provider uses the corresponding $id_0$.
-Therefore, as long as the trusted circuit contains fewer than $2^{30}$ IDs, the $id_1$ and $id_2$ values can never overflow this bound.
+The constraint on $op$ ensures that $op+1$ fits in two bits. The wire count and ordering checks below ensure that both operand IDs fit in their 30-bit fields.
 
 To ensure the circuit has finished evaluating and that the final output value is 0, we enforce that the node with $id_0 = 0$ has value $v_0 = 0$ in the last row of the section.
 
@@ -442,6 +438,28 @@ To ensure the circuit has finished evaluating and that the final output value is
 > f_{end} \cdot v_0 &= 0 && | \deg = d + 3
 > \end{aligned}
 > $$
+
+### Wire count and topological order
+
+The wire IDs count down to zero, with two wires assigned per READ row and one per EVAL row.
+Counting backwards from the last row shows that the first $id_0$ equals the total number of wires minus one.
+Even at the maximum trace height of $2^{29}$ rows, this count cannot wrap in the field.
+On the first READ row of each section, ACE therefore enforces the 32,768-wire limit with one 16-bit lookup
+
+$$
+2^{15} - 1 - id_0 \in [0,2^{16}).
+$$
+
+The wire bus matches each operand to a wire in this section, so both operand IDs belong to $[0,2^{15})$.
+On every EVAL row, ACE requests two more 16-bit lookups
+
+$$
+id_1 - id_0 - 1 \in [0,2^{16}), \qquad id_2 - id_0 - 1 \in [0,2^{16}).
+$$
+
+An immediately preceding wire gives a difference of zero. A self-reference or a reference to a later wire gives a negative integer whose field representative exceeds $2^{16}-1$.
+Thus every operand has a strictly larger ID than its result and was produced earlier in the section.
+The chiplet responses column batches the wire count check with the initialization message and the two operand checks together on EVAL rows.
 
 ### Wire bus
 

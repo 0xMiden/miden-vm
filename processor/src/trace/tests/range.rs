@@ -1,20 +1,26 @@
 //! Range-check bus tests.
 //!
-//! Verifies `RangeMsg` interactions from u32, Merkle, and memory operations. [`InteractionLog`]
+//! Verifies `RangeMsg` interactions from u32, Merkle, memory and ACE operations. [`InteractionLog`]
 //! collects messages across every Eidos AIR and auxiliary column, so the tests do not depend on
 //! the current width-neutral packing.
 
 use alloc::vec::Vec;
 use core::{borrow::BorrowMut, mem::size_of};
 
+use miden_ace::instruction::{Op, encode_instruction};
 use miden_air_definitions::vm::{
-    ControllerCols, CoreCols,
-    logup::{HasherMsg, RangeMsg, StackOverflowMsg},
+    AceCols, ControllerCols, CoreCols, MemoryCols, VmTrace,
+    logup::{AceWireMsg, HasherMsg, RangeMsg, StackOverflowMsg},
     trace::{
         MainTrace, RowIndex,
         and8_lookup::{NUM_AND8_LOOKUP_COLS, RANGE_CHECK_LOOKUP_COL},
-        chiplets::hasher::{
-            CONTROLLER_ROWS_PER_HASHER_OP_FELT, MAX_MERKLE_DEPTH, MERKLE_DEPTH_RANGE_SCALE,
+        chiplets::{
+            NUM_ACE_SELECTORS, NUM_MEMORY_SELECTORS,
+            ace::{ACE_CHIPLET_NUM_COLS, MAX_EVAL_CIRCUIT_WIRES},
+            hasher::{
+                CONTROLLER_ROWS_PER_HASHER_OP_FELT, MAX_MERKLE_DEPTH, MERKLE_DEPTH_RANGE_SCALE,
+            },
+            memory::TRACE_WIDTH as MEMORY_WIDTH,
         },
     },
 };
@@ -40,6 +46,119 @@ use super::{
 const CONTROLLER_WIDTH: usize = size_of::<ControllerCols<u8>>();
 // The Eidos controller overlay follows the top-level chiplet selector.
 const CONTROLLER_OFFSET: usize = 1;
+
+/// Two zero inputs (IDs 5, 4) followed by four subtractions (IDs 3 through 0). The first
+/// instruction uses the immediately preceding wire twice, so both gaps are zero.
+fn ace_trace() -> VmTrace {
+    let first = encode_instruction(4, 4, Op::Sub).unwrap();
+    let other = encode_instruction(5, 5, Op::Sub).unwrap();
+    build_trace_from_ops_with_inputs(
+        vec![
+            Operation::AdvPopW,
+            Operation::Push(Felt::from_u8(4)),
+            Operation::MStoreW,
+            Operation::Drop,
+            Operation::Drop,
+            Operation::Drop,
+            Operation::Drop,
+            Operation::EvalCircuit,
+        ],
+        stack_inputs_from_ints([0, 0, 0, 0, 0, 2, 4]),
+        AdviceInputs::default().with_stack(vec![first, other, other, other].into()),
+    )
+}
+
+#[test]
+fn ace_range_checks_wire_count_and_both_operands() {
+    let trace = ace_trace();
+    miden_vm_stark::debug::check_constraints(&trace);
+    let main = trace.main_trace();
+    let start = (0..main.chiplets_height()).find(|&i| main.is_ace_row(i.into())).unwrap();
+    let log = InteractionLog::new(&trace);
+    let mut expected = Expectations::new(&log);
+    expected.remove(
+        start,
+        &RangeMsg {
+            value: Felt::from_u32(MAX_EVAL_CIRCUIT_WIRES - 6),
+        },
+    );
+    for (i, gap) in [0, 2, 3, 4].into_iter().enumerate() {
+        let msg = RangeMsg { value: Felt::from_u16(gap) };
+        expected.remove(start + 1 + i, &msg).remove(start + 1 + i, &msg);
+    }
+    log.assert_contains(&expected);
+
+    // Probe the first-row lookup directly, bypassing the processor's allocation limit.
+    let (core, mut chiplets, eidos, and8) = main.clone().into_air_matrices();
+    let offset = start * chiplets.width() + NUM_ACE_SELECTORS;
+    for (wires, value) in
+        [(MAX_EVAL_CIRCUIT_WIRES, ZERO), (MAX_EVAL_CIRCUIT_WIRES + 1, Felt::NEG_ONE)]
+    {
+        let ace: &mut AceCols<Felt> =
+            chiplets.values[offset..offset + ACE_CHIPLET_NUM_COLS].borrow_mut();
+        ace.id_0 = Felt::from_u32(wires - 1);
+        let log = InteractionLog::from_air_matrices(&core, &chiplets, &eidos, &and8);
+        let capacity = RangeMsg { value };
+        log.assert_contains(Expectations::new(&log).remove(start, &capacity));
+        if wires > MAX_EVAL_CIRCUIT_WIRES {
+            assert_eq!(log.net_multiplicity(&capacity), -Felt::ONE);
+        }
+    }
+}
+
+#[test]
+fn ace_rejects_self_and_forward_references_even_when_wiring_balances() {
+    let trace = ace_trace();
+    let main = trace.main_trace();
+    let store = find_op_row(main, opcodes::MSTOREW);
+    let eval = find_op_row(main, opcodes::EVALCIRCUIT);
+    for (left, right, target, gap) in [(3, 4, 3, -Felt::ONE), (4, 2, 2, -Felt::TWO)] {
+        let (mut core, mut chiplets, eidos, mut and8) = main.clone().into_air_matrices();
+        // Change the advice-supplied first instruction throughout the stack and memory.
+        let gate = encode_instruction(left, right, Op::Sub).unwrap();
+        set_stack_element(&mut core, store - 1, 0, gate);
+        set_stack_element(&mut core, store, 1, gate);
+        set_stack_element(&mut core, store + 1, 0, gate);
+        for (i, row) in chiplets.values.chunks_exact_mut(chiplets.width).enumerate() {
+            if main.is_memory_row(i.into()) {
+                let mem: &mut MemoryCols<Felt> =
+                    row[NUM_MEMORY_SELECTORS..][..MEMORY_WIDTH].borrow_mut();
+                if mem.word_addr == Felt::from_u8(4) {
+                    mem.values[0] = gate;
+                }
+            } else if main.is_ace_row(i.into()) {
+                let ace: &mut AceCols<Felt> =
+                    row[NUM_ACE_SELECTORS..][..ACE_CHIPLET_NUM_COLS].borrow_mut();
+                // All values stay zero. Transfer one use of wire 4 to the new operand.
+                if ace.s_start == Felt::ONE {
+                    ace.read_mut().m_1 -= Felt::ONE;
+                }
+                if ace.id_0 == Felt::from_u8(3) {
+                    ace.id_1 = Felt::from_u32(left);
+                    ace.eval_mut().id_2 = Felt::from_u32(right);
+                }
+                if ace.id_0 == Felt::from_u32(target) {
+                    ace.eval_mut().m_0 += Felt::ONE;
+                }
+            }
+        }
+        // Retire the old zero gap. The replacement gap has no row in the range table.
+        and8.values[RANGE_CHECK_LOOKUP_COL] -= Felt::ONE;
+        let log = InteractionLog::from_air_matrices(&core, &chiplets, &eidos, &and8);
+        for id in [4, target] {
+            let wire = AceWireMsg {
+                clk: main.clk(eval),
+                ctx: main.ctx(eval),
+                id: Felt::from_u32(id),
+                v0: ZERO,
+                v1: ZERO,
+            };
+            assert_eq!(log.net_multiplicity(&wire), ZERO);
+        }
+        assert_eq!(log.net_multiplicity(&RangeMsg { value: gap }), -Felt::ONE);
+        super::lookup::assert_trace_constraints_reject(&trace, core, chiplets, eidos, and8);
+    }
+}
 
 /// Both inputs and outputs of 1 + 255 = 256 contribute a limb pair, including five zeroes.
 #[test]

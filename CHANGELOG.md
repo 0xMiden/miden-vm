@@ -15,6 +15,7 @@
 
 #### Changes
 
+- [BREAKING] The VM AIR now enforces the 32,768-wire limit for `eval_circuit` and requires both operands of every gate to refer to earlier wires. This changes the VM proof relation and recursive VM verifier root.
 - [BREAKING] The MVM and PVM recursive verifiers and security estimators accept blowups 8, 16, 32 and 64. All four procedure roots changed.
 - [BREAKING] `stark::proof_parameters::decode` returns the log blowup as its ninth output. `stark::utils::load_proof_parameters` must validate it before either `load_air_context` runs. `validate_inputs` caps the LDE at `2^32` rows. `LOG_BLOWUP_MIN` and `LOG_BLOWUP_MAX` replace `LOG_BLOWUP_FACTOR`. `parameters::blowup_constants` replaces the fixed preprocessed commitment, mask and depth. Removed `stark::security::FRI_FOLDING_BASE_BITS`.
 - [BREAKING] `MasmConstraintsEvalConfig::quotient_shift_ratio` replaces `quotient_inputs`. `miden_stark::security` now provides the shared Q16 constants, `SECURITY_CAP`, `bits_per_query` and `folding_base`. Removed `miden_air::vm::security::{COLLISION_RESISTANCE, FOLDING_COEFFICIENT}` and the PVM's per-hash setup getters and `PreprocessedHandle`.

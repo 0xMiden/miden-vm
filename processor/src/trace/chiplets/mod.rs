@@ -16,7 +16,7 @@ use miden_core::{Felt, ONE, ZERO, field::PrimeCharacteristicRing};
 
 use crate::{
     operation::OperationError,
-    trace::{ChipletTraceFragment, range::RangeChecker},
+    trace::{ChipletTraceFragment, TraceGenerationError, range::RangeChecker},
 };
 
 mod aead_stream;
@@ -44,7 +44,7 @@ mod memory;
 pub(crate) use memory::Memory;
 
 mod ace;
-pub(crate) use ace::{Ace, CircuitEvaluation, MAX_NUM_ACE_WIRES, PTR_OFFSET_ELEM, PTR_OFFSET_WORD};
+pub(crate) use ace::{Ace, CircuitEvaluation, PTR_OFFSET_ELEM, PTR_OFFSET_WORD};
 pub use ace::{MAX_EVAL_CIRCUIT_INVOCATIONS, MAX_EVAL_CIRCUIT_WIRES};
 
 mod kernel_rom;
@@ -149,20 +149,17 @@ impl Chiplets {
     // EXECUTION TRACE
     // --------------------------------------------------------------------------------------------
 
-    /// Adds all range checks required by the memory chiplet to the provided `RangeChecker`
-    /// instance.
-    pub fn append_range_checks(&self, range_checker: &mut RangeChecker) {
-        self.memory.append_range_checks(range_checker);
-    }
-
-    /// Adds range checks emitted by the standalone Eidos compression AIR.
-    pub fn append_eidos_compression_range_checks(
+    /// Collects the memory, ACE and standalone Eidos compression range checks.
+    pub fn append_range_checks(
         &self,
         eidos_compression_height: usize,
         range_checker: &mut RangeChecker,
-    ) {
+    ) -> Result<(), TraceGenerationError> {
+        self.memory.append_range_checks(range_checker);
+        self.ace.append_range_checks(range_checker)?;
         self.hasher
             .append_eidos_compression_range_checks(eidos_compression_height, range_checker);
+        Ok(())
     }
 
     /// Returns execution traces for `ChipletsAir` and `EidosCompressionAir`.
