@@ -1,9 +1,10 @@
 use alloc::collections::BTreeMap;
 
+pub use miden_air_definitions::vm::trace::chiplets::ace::MAX_EVAL_CIRCUIT_WIRES;
 use miden_air_definitions::vm::trace::{RowIndex, chiplets::ace::ACE_CHIPLET_NUM_COLS};
 use miden_core::{Felt, field::PrimeCharacteristicRing};
 
-use crate::trace::ChipletTraceFragment;
+use crate::trace::{ChipletTraceFragment, TraceGenerationError, range::RangeChecker};
 
 mod trace;
 pub(crate) use trace::CircuitEvaluation;
@@ -13,13 +14,7 @@ mod tests;
 
 pub const PTR_OFFSET_ELEM: Felt = Felt::ONE;
 pub const PTR_OFFSET_WORD: Felt = Felt::new_unchecked(4);
-pub const MAX_NUM_ACE_WIRES: u32 = miden_ace::instruction::MAX_ID;
-
-/// Maximum combined number of READ and EVAL wires accepted by one `eval_circuit` operation.
-///
-/// Bounds host allocation and work before circuit evaluation begins. Both recursive verifier
-/// circuits must fit this limit (see `sys/{vm,pvm}/constraints_eval.masm` in the core library).
-pub const MAX_EVAL_CIRCUIT_WIRES: u32 = 1 << 15;
+const _: () = assert!(MAX_EVAL_CIRCUIT_WIRES - 1 <= miden_ace::instruction::MAX_ID);
 
 /// Maximum number of `eval_circuit` invocations recorded in an execution witness.
 ///
@@ -43,6 +38,16 @@ impl Ace {
     /// Gets the total trace length of the ACE chiplet.
     pub(crate) fn trace_len(&self) -> usize {
         self.circuit_evaluations.values().map(CircuitEvaluation::num_rows).sum()
+    }
+
+    pub(super) fn append_range_checks(
+        &self,
+        range: &mut RangeChecker,
+    ) -> Result<(), TraceGenerationError> {
+        for circuit in self.circuit_evaluations.values() {
+            circuit.append_range_checks(range)?;
+        }
+        Ok(())
     }
 
     /// Fills the portion of the main trace allocated to the ACE chiplet.

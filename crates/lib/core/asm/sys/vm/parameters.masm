@@ -3,10 +3,10 @@
 use miden::core::stark::types
 
 # Protocol commitments under the native Eidos configuration.
-pub const RELATION_DIGEST_0 = 5973816234723707055
-pub const RELATION_DIGEST_1 = 6878888573554655243
-pub const RELATION_DIGEST_2 = 514415476790135449
-pub const RELATION_DIGEST_3 = 1593304147778432652
+pub const RELATION_DIGEST_0 = 6813183189021079629
+pub const RELATION_DIGEST_1 = 6052007837647985692
+pub const RELATION_DIGEST_2 = 1847747629168467095
+pub const RELATION_DIGEST_3 = 8716222462540193639
 
 # Security descriptor from miden_air::vm::security.
 pub const MAX_MESSAGE_WIDTH = 16

@@ -175,8 +175,9 @@ decoder and stack, and the Chiplets AIR emits the matching responses. Their orde
 not affect the lookup argument.
 
 The chiplet response column carries memory, bitwise, hasher, ACE initialization, kernel ROM, and
-AEAD-stream byte-pair operations. A separate return column carries completed hasher digests and
-chaining values.
+AEAD-stream byte-pair operations. It also carries the [ACE range checks](./ace.md#wire-count-and-topological-order)
+for the circuit size and operand order. A separate return column carries completed hasher digests
+and chaining values.
 
 ### Chiplets bus constraints
 

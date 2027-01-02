@@ -18,16 +18,19 @@ use miden_core::field::PrimeCharacteristicRing;
 use miden_stark::lookup::{Deg, LookupBatch, LookupColumn, LookupGroup};
 
 use super::super::operations::{aead_stream, merkle};
-use crate::vm::constraints::{
-    chiplets::columns::PeriodicCols,
-    lookup::{
-        chiplet_air::{ChipletBusContext, ChipletLookupBuilder},
-        messages::{
-            AceInitMsg, BitwiseMsg, BusId, HasherMsg, HasherPayload, KernelRomMsg,
-            MemoryResponseMsg,
+use crate::vm::{
+    constraints::{
+        chiplets::columns::PeriodicCols,
+        lookup::{
+            chiplet_air::{ChipletBusContext, ChipletLookupBuilder},
+            messages::{
+                AceInitMsg, BitwiseMsg, BusId, HasherMsg, HasherPayload, KernelRomMsg,
+                MemoryResponseMsg, RangeMsg,
+            },
         },
+        utils::{BoolNot, pack_u32_bytes_le},
     },
-    utils::{BoolNot, pack_u32_bytes_le},
+    trace::chiplets::ace::MAX_EVAL_CIRCUIT_WIRES,
 };
 
 /// Upper bound on fractions this emitter pushes into its column per row.
@@ -36,9 +39,9 @@ use crate::vm::constraints::{
 /// most one chiplet runs per row). Within the hasher branch, init variants are gated by
 /// mutually exclusive selector/start combinations. The kernel-ROM branch
 /// emits two fractions per active row: an INIT-labeled remove (multiplicity 1) plus a
-/// CALL-labeled add with multiplicity equal to the row's `multiplicity` column. Every
-/// other chiplet emits exactly one fraction when active. AEAD stream rows emit four
-/// byte-pair removals. Per-row max: 4.
+/// CALL-labeled add with multiplicity equal to the row's `multiplicity` column. ACE emits two
+/// fractions at section start or on EVAL rows, which are disjoint. AEAD stream rows emit four
+/// byte-pair removals. The remaining chiplets emit at most one fraction each. Per-row max: 4.
 pub(in crate::vm::constraints::lookup) const MAX_INTERACTIONS_PER_ROW: usize = 4;
 
 /// Declared degree of the chiplet-responses lookup column.
@@ -82,8 +85,9 @@ pub(in crate::vm::constraints::lookup) fn emit_chiplet_responses<LB>(
     // Normal bitwise rows use one row per operation.
     let is_bitwise_responding: LB::Expr = ctx.chiplet_active.bitwise.clone();
 
-    // ACE init: responds only on ACE start rows.
+    // Sections start with a READ row, so these two batches never overlap.
     let is_ace_init: LB::Expr = ctx.chiplet_active.ace.clone() * ace.s_start.into();
+    let is_ace_eval: LB::Expr = ctx.chiplet_active.ace.clone() * ace.s_block.into();
 
     // --- Emit everything into a single LogUp column ---
 
@@ -187,22 +191,41 @@ pub(in crate::vm::constraints::lookup) fn emit_chiplet_responses<LB>(
                         Deg { v: 3, u: 7 },
                     );
 
-                    // ACE init.
-                    g.add(
+                    // The ID sequence counts down to zero, so the first ID is exactly the
+                    // number of wires minus one. Check the remaining capacity once per section.
+                    g.batch(
                         "ace_init",
                         is_ace_init,
-                        || {
+                        |b| {
+                            let num_wires = ace.id_0.into() + LB::Expr::ONE;
                             let num_eval = ace.read().num_eval.into() + LB::Expr::ONE;
-                            let num_read = ace.id_0.into() + LB::Expr::ONE - num_eval.clone();
-                            AceInitMsg {
+                            let init = AceInitMsg {
                                 clk: ace.clk.into(),
                                 ctx: ace.ctx.into(),
                                 ptr: ace.ptr.into(),
-                                num_read,
+                                num_read: num_wires.clone() - num_eval.clone(),
                                 num_eval,
+                            };
+                            b.add("ace_init", init, Deg { v: 5, u: 6 });
+                            let value = LB::Expr::from_u32(MAX_EVAL_CIRCUIT_WIRES) - num_wires;
+                            b.remove("ace_wire_count", RangeMsg { value }, Deg { v: 5, u: 6 });
+                        },
+                        Deg { v: 6, u: 7 },
+                    );
+
+                    // AceWiring binds each operand to a wire in this section. Earlier wires
+                    // have larger IDs, so self and forward references wrap outside u16.
+                    g.batch(
+                        "ace_operand_order",
+                        is_ace_eval,
+                        |b| {
+                            let first_prior_id = ace.id_0.into() + LB::Expr::ONE;
+                            for id in [ace.id_1, ace.eval().id_2] {
+                                let value = id.into() - first_prior_id.clone();
+                                b.remove("ace_operand_gap", RangeMsg { value }, Deg { v: 5, u: 6 });
                             }
                         },
-                        Deg { v: 5, u: 6 },
+                        Deg { v: 6, u: 7 },
                     );
 
                     // Kernel ROM: two fractions per active row.

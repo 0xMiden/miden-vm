@@ -12,8 +12,11 @@ use miden_core::{
     serde::{ByteReader, ByteWriter, Deserializable, DeserializationError, Serializable},
 };
 
-use super::MAX_NUM_ACE_WIRES;
-use crate::{AceError, ContextId};
+use super::MAX_EVAL_CIRCUIT_WIRES;
+use crate::{
+    AceError, ContextId,
+    trace::{TraceGenerationError, range::RangeChecker},
+};
 
 /// One row of the ACE chiplet trace in `READ` mode: two memory-loaded wires per row, plus the
 /// pointer of the word that was loaded.
@@ -72,11 +75,11 @@ impl CircuitEvaluation {
     ///
     /// # Panics:
     /// This function panics if `num_eval_rows` is zero or if the number of rows for each section
-    /// leads to more than [`MAX_NUM_ACE_WIRES`] wires.
+    /// leads to more than [`MAX_EVAL_CIRCUIT_WIRES`] wires.
     pub fn new(ctx: ContextId, clk: RowIndex, num_read_rows: u32, num_eval_rows: u32) -> Self {
         assert!(num_eval_rows > 0, "ACE circuit evaluation must contain at least one eval row");
         let num_wires = 2 * (num_read_rows as u64) + (num_eval_rows as u64);
-        assert!(num_wires <= MAX_NUM_ACE_WIRES as u64, "too many wires");
+        assert!(num_wires <= MAX_EVAL_CIRCUIT_WIRES as u64, "too many wires");
 
         Self {
             ctx,
@@ -148,6 +151,25 @@ impl CircuitEvaluation {
             id_2,
             v_2: v_r,
         });
+        Ok(())
+    }
+
+    /// Count the section's remaining wire capacity and both operand gaps per gate. A replay
+    /// can contain arbitrary field elements, so reject gaps that cannot index the range table.
+    pub(super) fn append_range_checks(
+        &self,
+        range: &mut RangeChecker,
+    ) -> Result<(), TraceGenerationError> {
+        range.add_value((MAX_EVAL_CIRCUIT_WIRES - self.wire_bus.num_wires) as u16);
+        for node in &self.eval_nodes {
+            let first_prior_id = node.id_0 + Felt::ONE;
+            for id in [node.id_1, node.id_2] {
+                let gap = (id - first_prior_id).as_canonical_u64();
+                range.add_value(u16::try_from(gap).map_err(|_| {
+                    TraceGenerationError::InvalidReplay("ACE operand gap outside the 16-bit range")
+                })?);
+            }
+        }
         Ok(())
     }
 
@@ -244,9 +266,6 @@ fn quad_to_expr(v: QuadFelt) -> QuadFeltExpr<Felt> {
 }
 
 /// Processor-local state used to construct the circuit witness sequentially.
-///
-/// Unlike the ACE AIR's order-independent wiring relation, this resolves only wires already
-/// inserted by the processor.
 ///
 /// Gates are fan-in 2 but can have fan-out up to the field characteristic which, given the bounds
 /// on the execution trace length, means practically arbitrary fan-out.
@@ -385,9 +404,9 @@ impl Deserializable for WireBus {
                 "ACE wire bus must contain at least one wire".into(),
             ));
         }
-        if num_wires > MAX_NUM_ACE_WIRES {
+        if num_wires > MAX_EVAL_CIRCUIT_WIRES {
             return Err(DeserializationError::InvalidValue(format!(
-                "ACE declared wire count {num_wires} exceeds maximum {MAX_NUM_ACE_WIRES}"
+                "ACE declared wire count {num_wires} exceeds maximum {MAX_EVAL_CIRCUIT_WIRES}"
             )));
         }
         if wire_count != num_wires as usize {
@@ -449,16 +468,7 @@ impl CircuitEvaluation {
             DeserializationError::InvalidValue("ACE total wire count overflow".into())
         })?;
 
-        if expected_wires == 0 {
-            return Err(DeserializationError::InvalidValue(
-                "ACE circuit evaluation must contain at least one wire".into(),
-            ));
-        }
-        if expected_wires > MAX_NUM_ACE_WIRES as usize {
-            return Err(DeserializationError::InvalidValue(format!(
-                "ACE circuit evaluation wire count {expected_wires} exceeds maximum {MAX_NUM_ACE_WIRES}"
-            )));
-        }
+        // WireBus::read_from already checked the per-section limit.
         if self.wire_bus.num_wires as usize != expected_wires {
             return Err(DeserializationError::InvalidValue(format!(
                 "ACE wire bus count {} does not match read/eval node wire count {expected_wires}",
@@ -473,6 +483,8 @@ impl CircuitEvaluation {
 #[cfg(test)]
 mod serialization_tests {
     use alloc::vec;
+
+    use miden_core::field::PrimeCharacteristicRing;
 
     use super::*;
 
@@ -497,6 +509,31 @@ mod serialization_tests {
             id_2: Felt::ONE,
             v_2: value,
         }
+    }
+
+    #[test]
+    fn wire_bus_rejects_oversized_replay() {
+        let mut bus = WireBus::new(MAX_EVAL_CIRCUIT_WIRES + 1);
+        bus.wires.resize(bus.num_wires as usize, (QuadFelt::ZERO, 0));
+        let err = WireBus::read_from_bytes(&bus.to_bytes()).unwrap_err();
+        let DeserializationError::InvalidValue(message) = err else {
+            panic!("expected invalid ACE wire count error");
+        };
+        assert!(message.contains("exceeds maximum"));
+    }
+
+    #[test]
+    fn replay_rejects_an_unrepresentable_operand_gap() {
+        let mut circuit = CircuitEvaluation::new(ContextId::default(), RowIndex::from(0), 1, 1);
+        circuit.do_read(Felt::ZERO, Word::default());
+        // The serialized operand and result have the same ID.
+        circuit.eval_nodes.push(sample_eval_node(QuadFelt::ZERO));
+        circuit.wire_bus.insert(QuadFelt::ZERO);
+        let replay = CircuitEvaluation::read_from_bytes(&circuit.to_bytes()).unwrap();
+        assert!(matches!(
+            replay.append_range_checks(&mut RangeChecker::new()),
+            Err(TraceGenerationError::InvalidReplay(_))
+        ));
     }
 
     #[test]
@@ -606,7 +643,7 @@ mod arbitrary {
 
         fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
             // The reader enforces num_wires == wires.len() and 1 <= num_wires <=
-            // MAX_NUM_ACE_WIRES; bound the length by construction (well under the maximum) and
+            // MAX_EVAL_CIRCUIT_WIRES; bound the length by construction (well under the maximum) and
             // let id_next pass through verbatim. Multiplicities are any-valid u32s on the wire.
             proptest::collection::vec((quad(), any::<u32>()), 1..=8)
                 .prop_map(|wires| {
@@ -628,7 +665,7 @@ mod arbitrary {
         fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
             // The reader enforces eval_nodes non-empty and wire_bus.num_wires ==
             // 2 * read_nodes.len() + eval_nodes.len(); construct with matching counts (bounded
-            // well under MAX_NUM_ACE_WIRES).
+            // well under MAX_EVAL_CIRCUIT_WIRES).
             (any::<ContextId>(), any::<RowIndex>(), 0usize..=4, 1usize..=4)
                 .prop_flat_map(|(ctx, clk, read_count, eval_count)| {
                     (

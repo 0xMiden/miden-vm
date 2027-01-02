@@ -64,6 +64,9 @@ Range-check requests come from:
   active row; and
 - the Eidos compression AIR, which range-checks fused message/output limbs.
 
+The [ACE chiplet](./chiplets/ace.md#wire-count-and-topological-order) also checks the wire count
+once per circuit and both operand IDs relative to the result ID on each EVAL row.
+
 On an `MPVERIFY` or `MRUPDATE` row, the six Core helpers are `[addr, b, y0, y1, y2, y3]`.
 `CoreAir` enforces booleanity of $b$ and
 

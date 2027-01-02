@@ -8,8 +8,7 @@ use crate::{
     AceError, ContextId, ProcessorError,
     processor::{MemoryInterface, Processor, StackInterface, SystemInterface},
     trace::chiplets::{
-        CircuitEvaluation, MAX_EVAL_CIRCUIT_WIRES, MAX_NUM_ACE_WIRES, PTR_OFFSET_ELEM,
-        PTR_OFFSET_WORD,
+        CircuitEvaluation, MAX_EVAL_CIRCUIT_WIRES, PTR_OFFSET_ELEM, PTR_OFFSET_WORD,
     },
     tracer::Tracer,
 };
@@ -58,9 +57,8 @@ where
 ///
 /// This reads `num_vars` quadratic extension field elements from memory (the READ section), then
 /// reads `num_eval` base field element gate encodings (the EVAL section), evaluating each gate
-/// in sequence. Each operand must therefore have been resolved when its gate is encountered. This
-/// is a limitation of this witness-construction strategy, not a causality check enforced by the
-/// ACE AIR. Returns the resulting [`CircuitEvaluation`] if the circuit evaluates to zero.
+/// in sequence. Each operand must refer to an earlier wire, as enforced by the ACE AIR.
+/// Returns the resulting [`CircuitEvaluation`] if the circuit evaluates to zero.
 pub(crate) fn eval_circuit_impl(
     ctx: ContextId,
     ptr: Felt,
@@ -74,7 +72,6 @@ pub(crate) fn eval_circuit_impl(
 
     let num_wires = num_vars.saturating_add(num_eval);
     // Reject oversized circuits before allocating their witness or accessing memory.
-    const { assert!(MAX_EVAL_CIRCUIT_WIRES <= MAX_NUM_ACE_WIRES) };
     if num_wires > MAX_EVAL_CIRCUIT_WIRES as u64 {
         return Err(AceError(format!(
             "num of wires cannot exceed {MAX_EVAL_CIRCUIT_WIRES} but was {num_wires}"
